@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#13213a"/>
+      <stop offset="1" stop-color="#060a13"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.42" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2a7fff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#2a7fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="e" gradientUnits="userSpaceOnUse" x1="0" y1="68" x2="0" y2="188">
+      <stop offset="0" stop-color="#b8f1ff"/>
+      <stop offset="0.5" stop-color="#5cc8ff"/>
+      <stop offset="1" stop-color="#2b7cf0"/>
+    </linearGradient>
+    <linearGradient id="j" gradientUnits="userSpaceOnUse" x1="0" y1="68" x2="0" y2="188">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cfe3ff"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <g id="E">
+      <rect x="44" y="68" width="24" height="120" rx="3"/>
+      <rect x="44" y="68" width="80" height="24" rx="3"/>
+      <rect x="44" y="116" width="70" height="24" rx="3"/>
+      <rect x="44" y="164" width="80" height="24" rx="3"/>
+    </g>
+    <path id="J" d="M188 68 H212 V146 A42 42 0 0 1 170 188 H168 A34 34 0 0 1 134 154 V146 H158 V154 A10 10 0 0 0 168 164 H170 A18 18 0 0 0 188 146 Z"/>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="url(#bg)"/>
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="url(#halo)"/>
+  <rect x="5" y="5" width="246" height="246" rx="55" fill="none" stroke="#8fc4ff" stroke-opacity="0.18" stroke-width="2"/>
+  <use href="#E" fill="#3aa8ff" opacity="0.75" filter="url(#glow)"/>
+  <use href="#J" fill="#9fd0ff" opacity="0.35" filter="url(#glow)"/>
+  <use href="#E" fill="url(#e)"/>
+  <use href="#J" fill="url(#j)"/>
+</svg>
