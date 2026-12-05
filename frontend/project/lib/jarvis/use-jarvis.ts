@@ -59,7 +59,8 @@ export function useJarvis() {
             }))
           } else if (event.type === 'approval') {
             nextMessageId += 1
-            const approval = { id: event.id, shell: event.shell, code: event.code, explanation: event.explanation }
+            const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
+              explanation: event.explanation, confirm: event.confirm || 'Run' }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval }])
           } else if (event.type === 'approval_result') {
             setMessages(current => current.map(message =>

@@ -1,0 +1,214 @@
+"""Press a key in a specific app window, only after checking that window is really in front.
+
+Used for actions the user approved on the island's card, such as pressing Enter in WhatsApp to
+send a drafted message. If the right window can't be brought to the front, nothing is pressed.
+"""
+import ctypes
+import time
+from ctypes import wintypes
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+VK = {"enter": 0x0D, "ctrl": 0x11, "a": 0x41, "c": 0x43, "unused": 0xE8}
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+KEYUP = 0x0002
+SW_RESTORE = 9
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+
+
+def open_clipboard():
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def get_clipboard():
+    """The clipboard's text, or None if it holds no text."""
+    if not open_clipboard():
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        pointer = kernel32.GlobalLock(handle)
+        try:
+            return ctypes.wstring_at(pointer)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard(text):
+    if not open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        if text is None:
+            return True
+        data = ctypes.create_unicode_buffer(text)
+        size = ctypes.sizeof(data)
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        pointer = kernel32.GlobalLock(handle)
+        ctypes.memmove(pointer, data, size)
+        kernel32.GlobalUnlock(handle)
+        return bool(user32.SetClipboardData(CF_UNICODETEXT, handle))
+    finally:
+        user32.CloseClipboard()
+
+
+def focused_text():
+    """Select and copy the text in the focused box, then put the user's clipboard back."""
+    saved = get_clipboard()
+    marker = "jarvis-check-" + str(time.time())
+    set_clipboard(marker)
+    tap("ctrl", "a")
+    time.sleep(0.1)
+    tap("ctrl", "c")
+    copied = marker
+    for _ in range(10):
+        time.sleep(0.1)
+        copied = get_clipboard()
+        if copied != marker:
+            break
+    set_clipboard(saved)
+    return None if copied == marker else copied
+
+
+def same_text(a, b):
+    tidy = lambda s: " ".join((s or "").split())
+    return bool(tidy(b)) and tidy(a) == tidy(b)
+
+EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+
+
+def title(hwnd):
+    size = user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(size + 1)
+    user32.GetWindowTextW(hwnd, buffer, size + 1)
+    return buffer.value
+
+
+def program(hwnd):
+    """File name (lower case) of the program that owns the window, e.g. whatsapp.root.exe."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return buffer.value.rsplit("\\", 1)[-1].casefold()
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def windows(match):
+    """Visible top-level windows for which match(title, program) is true."""
+    found = []
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            text = title(hwnd)
+            if text and match(text, program(hwnd)):
+                found.append(hwnd)
+        return True
+
+    user32.EnumWindows(EnumProc(visit), 0)
+    return found
+
+
+def tap(*keys):
+    codes = [(VK[k], user32.MapVirtualKeyW(VK[k], 0)) for k in keys]
+    for code, scan in codes:
+        user32.keybd_event(code, scan, 0, 0)
+        time.sleep(0.02)
+    for code, scan in reversed(codes):
+        user32.keybd_event(code, scan, KEYUP, 0)
+        time.sleep(0.02)
+
+
+def focus(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    # Windows only lets the process that received the last input change the foreground window.
+    # Pressing a key code no keyboard has (so no app reacts to it) makes that this process. Alt
+    # would also work but opens menus in many apps, which would swallow the next keys.
+    tap("unused")
+    user32.BringWindowToTop(hwnd)
+    user32.SetForegroundWindow(hwnd)
+    for _ in range(20):
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def press_in(match, keys, wait=8.0, expect_text=None):
+    """Wait up to `wait` seconds for a window where match(title, program) is true, focus it, press keys.
+
+    With expect_text, the keys are pressed only if the focused box holds exactly that text, so a
+    keypress can never send a different draft or land somewhere unexpected.
+    Returns (ok, window title or error).
+    """
+    deadline = time.time() + wait
+    while True:
+        found = windows(match)
+        if found:
+            break
+        if time.time() > deadline:
+            return False, "The window isn't open."
+        time.sleep(0.4)
+    hwnd = found[0]
+    name = title(hwnd)
+    if not focus(hwnd):
+        return False, f"Windows wouldn't bring {name} to the front."
+    time.sleep(0.25)
+    if expect_text is not None and not same_text(focused_text(), expect_text):
+        return False, f"The message box in {name} doesn't hold the approved message."
+    if user32.GetForegroundWindow() != hwnd:  # the user switched away: don't press into another app
+        return False, f"{name} lost focus."
+    tap(*keys)
+    return True, name
+
+
+def wait_until(check, seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if check():
+            return True
+        time.sleep(0.3)
+    return False

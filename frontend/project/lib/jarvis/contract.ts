@@ -16,17 +16,22 @@ export type SkipHelp = {
     | { kind: 'connection'; id: 'discord_dm'; requestId?: string; label: string }
 }
 
-/** A PowerShell command or Python script that waits for the user to click Run. */
+/**
+ * Anything Jarvis won't do without a click: a command or script to run, or a message to send.
+ * `title` labels the details (e.g. "PowerShell command", "WhatsApp to +91…"); `confirm` is the button text.
+ */
 export type Approval = {
   id: string
-  shell: 'powershell' | 'python'
-  code: string
+  action: string
+  title: string
+  detail: string
   explanation: string
+  confirm: string
   decision?: 'run' | 'cancel' | 'timeout'
 }
 
 export type JarvisEvent =
-  | { type: 'approval'; id: string; shell: Approval['shell']; code: string; explanation: string }
+  | ({ type: 'approval' } & Omit<Approval, 'decision'>)
   | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
   | { type: 'status'; label: string; help?: SkipHelp }
   | { type: 'answered'; id: string }

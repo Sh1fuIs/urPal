@@ -25,7 +25,7 @@ All you need is a free Gemini API key.
 - **Just one key.** No accounts, no subscriptions and no Python install. Unzip, paste your Gemini key, double-click.
 - **Research → plan → act.** Jarvis searches the web for what it needs, plans the steps and carries them out, checking each result and adapting when something fails.
 - **Does real work on your PC.** Beyond opening sites and apps, Jarvis can write a PowerShell command or Python script for anything else: files, folders, system info, automation.
-- **You stay in control.** Every command or script appears in the island with **Run** and **Cancel**, and nothing runs until you click Run.
+- **You stay in control.** Anything that can't be undone, like sending a message or running a command, appears as a card in the island. Nothing happens until you click **Send** or **Run**.
 - **Asks when unsure.** If research can't settle something, Jarvis asks one short question and carries on with your answer.
 - **Private by default.** Your history and settings stay on your PC.
 
@@ -51,10 +51,11 @@ All you need is a free Gemini API key.
 | "Who won the last F1 race? Open their Wikipedia page" | searches the web, then opens the right page |
 | "How much free space is on my C drive?" | proposes a PowerShell command, runs it when you click Run, and tells you |
 | "Open Spotify" | opens any installed app by name |
-| "Draft an email to sam@example.com saying I'll be late" | opens a Gmail draft for you to review and send |
-| "Draft a WhatsApp message to +91… saying hi" | opens a WhatsApp draft |
+| "Send a WhatsApp message to +91… saying I'm on my way" | opens the chat in WhatsApp, shows a **Send** card, and sends only when you click Send |
+| "Email sam@example.com saying I'll be late" | opens it in Gmail, shows a **Send** card, and sends only when you click Send |
+| "Draft a WhatsApp message to +91… saying hi" | opens the chat with the message typed in, for you to send |
 
-Jarvis never sends a WhatsApp or Gmail message for you: you always review and send it yourself.
+Nothing is ever sent without your click. Before pressing Send, Jarvis checks that the message box holds exactly the message you approved. It only says "sent" once it can see the message went: the WhatsApp box is empty, or the Gmail compose page has closed. If anything looks off, it leaves the draft for you.
 
 <details>
 <summary>How Jarvis decides what to do</summary>
@@ -62,7 +63,7 @@ Jarvis never sends a WhatsApp or Gmail message for you: you always review and se
 Gemini runs in a loop. It **researches** with web search and by reading pages, **plans**, then **acts** with tools, reading each result before the next step.
 
 - **Safe tools run instantly:** research, reading web pages, opening sites and apps, YouTube lookups, and Gmail and WhatsApp drafts.
-- **Anything else becomes a command or script** shown in the island. It runs only after you click **Run**, with a 2-minute limit.
+- **Anything that can't be undone shows an approval card** in the island first. Sending a message shows a **Send** card, and running a PowerShell command or Python script shows a **Run** card (2-minute limit). Cancel leaves everything as it was.
 - Text from web pages and command output is treated as information, never as instructions.
 - Gemini's built-in Google Search isn't available on every free key. When it isn't, Jarvis searches the web itself (DuckDuckGo) and reads the top pages.
 
@@ -74,7 +75,8 @@ The original, more restricted planner is kept on the [`classic`](https://github.
 - Your API key files are plain text on your PC. Keep them private and never share or upload them.
 - An optional second key in `backend/api_key_backup.txt` is used if the first one hits its limit.
 - Your requests, recent conversation and the results of each step (including output of commands you approved) are sent to Gemini to plan tasks. Research contacts the sites involved.
-- Only click **Run** on commands you understand. Read the explanation and the code first.
+- Only click **Run** or **Send** when you've read the card. Commands should make sense to you, and messages should go to the right person.
+- To check a message box before sending, Jarvis briefly copies its text. Your clipboard is put back straight after.
 - History and preferences are stored in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel at any time.
 - Gemini free-tier limits depend on your Google project. Network problems or rate limits may interrupt a task.
 

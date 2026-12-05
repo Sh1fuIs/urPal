@@ -1,7 +1,7 @@
 'use client'
 
 import { StepFix } from './step-fix'
-import { ArrowUp, Play, X } from 'lucide-react'
+import { ArrowUp, Play, Send, X } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -16,12 +16,20 @@ type IslandPanelProps = {
   onDecide: (id: string, decision: 'run' | 'cancel') => Promise<void>
 }
 
-const DECISION_LABEL = { run: 'Approved · ran on this PC', cancel: 'Cancelled', timeout: 'Timed out · not run' } as const
+const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed out · nothing was done' } as const
+const CODE_ACTIONS = new Set(['powershell', 'python'])
 
 function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
   const [sending, setSending] = useState(false)
+  // Buttons wake up after a moment, so a click meant for something else as the card appears can't approve it.
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setArmed(true), 1000)
+    return () => window.clearTimeout(timer)
+  }, [])
   const approval = message.approval!
   const decided = approval.decision
+  const isCode = CODE_ACTIONS.has(approval.action)
   async function choose(decision: 'run' | 'cancel') {
     setSending(true)
     await onDecide(approval.id, decision)
@@ -31,16 +39,17 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
     <div className="w-full rounded-2xl bg-white/[0.07] p-3 ring-1 ring-sky-300/25">
       <p className="text-[15px] leading-snug text-white">{approval.explanation}</p>
       <p className="mt-2 text-[11px] font-semibold tracking-wide text-sky-200/80 uppercase">
-        {approval.shell === 'python' ? 'Python script' : 'PowerShell command'}
+        {approval.title}
       </p>
-      <pre className="mt-1 max-h-40 overflow-auto rounded-xl bg-black/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-sky-100">{approval.code}</pre>
+      <pre className={cn('mt-1 max-h-40 overflow-auto rounded-xl bg-black/60 px-3 py-2 whitespace-pre-wrap text-sky-100',
+        isCode ? 'font-mono text-xs leading-relaxed' : 'font-sans text-sm leading-snug')}>{approval.detail}</pre>
       {decided ? (
         <p className={cn('mt-2 text-xs', decided === 'run' ? 'text-emerald-300' : 'text-white/55')}>{DECISION_LABEL[decided]}</p>
       ) : (
         <div className="mt-3 flex gap-2">
-          <button type="button" disabled={sending} onClick={() => void choose('run')}
+          <button type="button" disabled={sending || !armed} onClick={() => void choose('run')}
             className="flex items-center gap-1.5 rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-50">
-            <Play aria-hidden="true" className="size-3.5" /> Run
+            {isCode ? <Play aria-hidden="true" className="size-3.5" /> : <Send aria-hidden="true" className="size-3.5" />} {approval.confirm}
           </button>
           <button type="button" disabled={sending} onClick={() => void choose('cancel')}
             className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-50">
