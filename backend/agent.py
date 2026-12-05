@@ -134,9 +134,19 @@ TOOLS = [
 ]
 
 
+DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis"
+NO_KEY = ("Jarvis needs your Gemini API key. Run the Jarvis installer again to add it, "
+          "or paste it into backend/api_key.txt.")
+
+
 def read_key(name):
-    path = ROOT / "backend" / name
-    return path.read_text(encoding="utf-8-sig").strip() if path.exists() else ""
+    """A key file next to the app (portable ZIP) wins; the installer keeps keys in %LOCALAPPDATA%\\Jarvis."""
+    for path in (ROOT / "backend" / name, DATA / name):
+        if path.exists():
+            key = path.read_text(encoding="utf-8-sig").strip()
+            if key:
+                return key
+    return ""
 
 
 def models():
@@ -148,7 +158,7 @@ def gemini(body, emit, quiet=False):
     """Call Gemini, falling back to the backup key and the next model on overload or quota errors."""
     key = read_key("api_key.txt")
     if not key:
-        raise ValueError("Paste your Gemini API key into backend/api_key.txt and try again.")
+        raise ValueError(NO_KEY)
     keys = [key] + [k for k in [read_key("api_key_backup.txt")] if k and k != key]
     last = None
     for model in models():

@@ -40,11 +40,10 @@ SETTINGS = {
 }
 
 def gemini(instruction, context, emit):
-    key = (ROOT / "backend/api_key.txt").read_text(encoding="utf-8-sig").strip()
+    key = agent.read_key("api_key.txt")
     if not key:
-        raise ValueError("Paste your Gemini API key into backend/api_key.txt and try again.")
-    backup_file = ROOT / "backend/api_key_backup.txt"
-    backup = backup_file.read_text(encoding="utf-8-sig").strip() if backup_file.exists() else ""
+        raise ValueError(agent.NO_KEY)
+    backup = agent.read_key("api_key_backup.txt")
     body = {"systemInstruction": {"parts": [{"text": instruction}]},
             "contents": [{"parts": [{"text": json.dumps(context, ensure_ascii=False)}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1,

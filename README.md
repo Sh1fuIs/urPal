@@ -35,11 +35,19 @@ All you need is a free Gemini API key.
 
 ## Get started in 3 steps
 
-1. **Download** the latest **Windows x64 ZIP** from [Releases](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest) and extract the whole ZIP to a folder you can write to.
-2. **Get a free Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey). Paste just the key into `backend/api_key.txt` and save it.
-3. **Double-click `E.A.S.Y-J.A.R.V.I.S.exe`.** Jarvis appears at the top of your screen.
+1. **Get a free Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
+2. **Download `E.A.S.Y-J.A.R.V.I.S-Setup.exe`** from [Releases](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest) and run it.
+3. **Paste your key and click Install.** Jarvis appears at the top of your screen and starts with Windows (you can untick that).
+
+Setup installs for you only, with no admin prompt. It adds Jarvis to the Start menu and to **Settings → Apps → Installed apps**, where you can uninstall it. To update, run the newest Setup: your key and history are kept.
 
 > Jarvis needs the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which is already installed on most Windows 10/11 PCs. Python and the interface come bundled.
+
+<details>
+<summary>Prefer no install? Use the portable ZIP</summary>
+
+Download the **Windows x64 ZIP** from Releases and extract all of it. Paste your key into `backend/api_key.txt`, then double-click `E.A.S.Y-J.A.R.V.I.S.exe`.
+</details>
 
 **To quit Jarvis:** click the **^** arrow by the clock, right-click the **EJ** tray icon and choose **Quit Jarvis**.
 
@@ -72,8 +80,8 @@ The original, more restricted planner is kept on the [`classic`](https://github.
 
 ## Keys and privacy
 
-- Your API key files are plain text on your PC. Keep them private and never share or upload them.
-- An optional second key in `backend/api_key_backup.txt` is used if the first one hits its limit.
+- Your key is saved as plain text on your PC. Setup keeps it in `%LOCALAPPDATA%\Jarvis\api_key.txt`, and the portable ZIP in `backend/api_key.txt`. Keep it private and never share or upload it.
+- An optional second key in `api_key_backup.txt` (in either place) is used if the first one hits its limit.
 - Your requests, recent conversation and the results of each step (including output of commands you approved) are sent to Gemini to plan tasks. Research contacts the sites involved.
 - Only click **Run** or **Send** when you've read the card. Commands should make sense to you, and messages should go to the right person.
 - To check a message box before sending, Jarvis briefly copies its text. Your clipboard is put back straight after.
@@ -86,7 +94,7 @@ The original, more restricted planner is kept on the [`classic`](https://github.
 The app isn't code-signed yet. Click **More info → Run anyway** if you downloaded it from this repo's Releases page.
 
 **Nothing happens when I open it.**
-Check that `backend/api_key.txt` contains your key and that the WebView2 Runtime is installed. Make sure you extracted the *whole* ZIP and didn't run the .exe from inside it.
+Check that the WebView2 Runtime is installed. If Jarvis says it needs a key, run Setup again and paste it. With the portable ZIP, make sure you extracted the *whole* ZIP and didn't run the .exe from inside it.
 
 **Where did the window go?**
 Jarvis has no normal window or taskbar button. Look for the pill at the top-centre of your main screen and the EJ icon in the system tray.
@@ -105,6 +113,8 @@ Source lives in `backend/` (the Python planner, the HTTP server and the Windows 
       /r:Microsoft.Web.WebView2.Core.dll /r:Microsoft.Web.WebView2.WinForms.dll ^
       /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:E.A.S.Y-J.A.R.V.I.S.exe backend\Launcher.cs
   ```
+
+- **Installer:** `.\installer\build.ps1 -App <built app folder> -Out <folder>` builds `E.A.S.Y-J.A.R.V.I.S-Setup.exe` with the same built-in compiler. The app folder's key files must be empty.
 
   The WebView2 DLLs ship with the release. The logo source is `backend/jarvis-logo.svg`. The release includes third-party notices.
 
