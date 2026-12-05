@@ -1,0 +1,266 @@
+"""Work in any app window, and check the result instead of assuming it worked.
+
+- list_open_windows: what's open, so the right window can be picked.
+- type_into: bring a window to the front, paste text at its cursor, then read it back to confirm.
+- press: press keys or shortcuts in a window that is verified to be in front.
+- screenshot_png: a picture of a window, so Gemini can look at the result itself.
+"""
+import ctypes
+import re
+import struct
+import time
+import zlib
+
+import desktop_keys as keys
+
+user32, gdi32 = keys.user32, ctypes.WinDLL("gdi32")
+try:  # real pixel coordinates on scaled displays
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+except (AttributeError, OSError):
+    user32.SetProcessDPIAware()
+
+from ctypes import wintypes as w
+H = w.HANDLE
+user32.GetWindowRect.argtypes = [w.HWND, ctypes.c_void_p]
+user32.GetDC.argtypes, user32.GetDC.restype = [w.HWND], H
+user32.ReleaseDC.argtypes = [w.HWND, H]
+gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [H], H
+gdi32.CreateCompatibleBitmap.argtypes, gdi32.CreateCompatibleBitmap.restype = [H, ctypes.c_int, ctypes.c_int], H
+gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [H, H], H
+gdi32.SetStretchBltMode.argtypes = [H, ctypes.c_int]
+gdi32.StretchBlt.argtypes = [H] + [ctypes.c_int] * 4 + [H] + [ctypes.c_int] * 4 + [w.DWORD]
+gdi32.GetDIBits.argtypes = [H, H, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
+gdi32.DeleteObject.argtypes = [H]
+gdi32.DeleteDC.argtypes = [H]
+
+JARVIS = {"e.a.s.y-j.a.r.v.i.s.exe"}
+SKIP_TITLES = {"program manager", "pop-uphost", "windows input experience", "settings"}
+
+keys.VK.update({
+    "shift": 0x10, "alt": 0x12, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20,
+    "backspace": 0x08, "delete": 0x2E, "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pagedown": 0x22, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    "v": 0x56, "n": 0x4E,
+})
+for i in range(26):
+    keys.VK.setdefault(chr(97 + i), 0x41 + i)
+for i in range(10):
+    keys.VK.setdefault(str(i), 0x30 + i)
+for i in range(1, 13):
+    keys.VK["f" + str(i)] = 0x70 + i - 1
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def all_windows():
+    """Visible app windows, front-most first (Windows lists them in stacking order)."""
+    found = []
+    for hwnd in keys.windows(lambda t, p: p not in JARVIS and t.strip().casefold() not in SKIP_TITLES):
+        rect = RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        if rect.right - rect.left > 80 and rect.bottom - rect.top > 60:
+            found.append(hwnd)
+    return found
+
+
+def describe(hwnd):
+    return {"title": keys.title(hwnd), "app": keys.program(hwnd).removesuffix(".exe")}
+
+
+def list_open_windows():
+    return [describe(h) for h in all_windows()][:25]
+
+
+def find(query):
+    """The front-most window whose title or program name contains query (case-insensitive)."""
+    want = query.casefold().strip()
+    if not want:
+        return None
+    for hwnd in all_windows():
+        if want in keys.title(hwnd).casefold() or want in keys.program(hwnd).casefold():
+            return hwnd
+    return None
+
+
+def wait_for(query, seconds=10):
+    deadline = time.time() + seconds
+    while True:
+        hwnd = find(query)
+        if hwnd or time.time() > deadline:
+            return hwnd
+        time.sleep(0.4)
+
+
+def parse_keys(text):
+    """'ctrl+s, enter' -> [('ctrl', 's'), ('enter',)]. Unknown keys raise ValueError."""
+    combos = []
+    for part in re.split(r"[,;]\s*|\s+then\s+", text.strip().casefold()):
+        if not part:
+            continue
+        names = tuple(n.strip().replace("control", "ctrl").replace("return", "enter")
+                      for n in part.split("+"))
+        unknown = [n for n in names if n not in keys.VK]
+        if unknown or "win" in names:
+            raise ValueError("Unknown key: " + ", ".join(unknown or ["win"]))
+        combos.append(names)
+    if not combos:
+        raise ValueError("No keys given.")
+    return combos
+
+
+def bring_to_front(hwnd):
+    if not keys.focus(hwnd):
+        return False
+    time.sleep(0.3)
+    return user32.GetForegroundWindow() == hwnd
+
+
+def type_into(hwnd, text, new_document=False):
+    """Paste text at the cursor in hwnd and confirm it arrived. Returns a result for Gemini."""
+    name = keys.title(hwnd)
+    if not bring_to_front(hwnd):
+        return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so nothing was typed."}
+    if new_document:
+        keys.tap("ctrl", "n")
+        time.sleep(1.2)
+        hwnd = user32.GetForegroundWindow()
+        name = keys.title(hwnd)
+    saved = keys.get_clipboard()
+    try:
+        keys.set_clipboard(text)
+        time.sleep(0.1)
+        if user32.GetForegroundWindow() != hwnd:
+            return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
+        keys.tap("ctrl", "v")
+        time.sleep(0.6)
+    finally:
+        keys.set_clipboard(saved)
+    # Read the text back: the focused control's own text if it's a classic text box, otherwise
+    # select all + copy. Apps that allow neither get a screenshot for Gemini to check.
+    tidy = lambda s: " ".join((s or "").split())
+    seen = control_text(hwnd)
+    if seen is None or tidy(text) not in tidy(seen):
+        copied = keys.focused_text()
+        keys.tap("ctrl", "end")
+        seen = copied if copied is not None else seen
+    result = {"window": keys.title(hwnd)}
+    if seen is None:
+        image, blank = screenshot_png(hwnd)
+        result.update(ok=True, verified=False, _png=image, note=(
+            "Pasted, but this app doesn't let Jarvis read its text back. Check the attached screenshot "
+            "before telling the user it worked." if not blank else
+            "Pasted, but this app hides its content, so it couldn't be checked. Tell the user to check it."))
+    elif tidy(text) in tidy(seen):
+        result.update(ok=True, verified=True)
+    else:
+        result.update(ok=False, verified=False, error=(
+            "Pasted, but the text isn't in the focused box, so it didn't land. Use look_at_window "
+            "to see what's on screen, then try another way."))
+    return result
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", w.DWORD), ("flags", w.DWORD), ("hwndActive", w.HWND), ("hwndFocus", w.HWND),
+                ("hwndCapture", w.HWND), ("hwndMenuOwner", w.HWND), ("hwndMoveSize", w.HWND),
+                ("hwndCaret", w.HWND), ("rcCaret", RECT)]
+
+
+user32.GetGUIThreadInfo.argtypes = [w.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+user32.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p, w.UINT, w.UINT,
+                                       ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+TEXT_CLASSES = ("edit", "richedit", "windowsforms10.edit", "windowsforms10.richedit", "scintilla")
+
+
+def class_name(hwnd):
+    name = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, name, 128)
+    return name.value
+
+
+def is_terminal(hwnd):
+    """A console or Windows Terminal window, where pasted text could run as commands."""
+    return class_name(hwnd) in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
+
+
+def control_text(hwnd):
+    """Text of the focused control in hwnd if it's a classic text box (Notepad, WinForms, many tools)."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(hwnd, None)
+    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or not info.hwndFocus:
+        return None
+    if not class_name(info.hwndFocus).casefold().startswith(TEXT_CLASSES):
+        return None
+    length = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(info.hwndFocus, 0x000E, 0, None, 2, 1000, ctypes.byref(length)):  # WM_GETTEXTLENGTH
+        return None
+    buffer = ctypes.create_unicode_buffer(min(length.value, 2_000_000) + 1)
+    copied = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(info.hwndFocus, 0x000D, len(buffer), buffer, 2, 1000, ctypes.byref(copied)):  # WM_GETTEXT
+        return None
+    return buffer.value
+
+
+def press(hwnd, combos):
+    name = keys.title(hwnd)
+    if not bring_to_front(hwnd):
+        return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
+    for combo in combos:
+        if user32.GetForegroundWindow() != hwnd:
+            return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
+        keys.tap(*combo)
+        time.sleep(0.25)
+    return {"ok": True, "window": keys.title(user32.GetForegroundWindow()),
+            "note": "Keys pressed. Use look_at_window if you need to confirm the result."}
+
+
+def screenshot_png(hwnd, max_width=1280):
+    """PNG of the window's area of the screen, after bringing it to the front."""
+    bring_to_front(hwnd)
+    time.sleep(0.3)
+    rect = RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    left, top = max(rect.left, 0), max(rect.top, 0)
+    width, height = min(rect.right, screen_w) - left, min(rect.bottom, screen_h) - top
+    if width <= 0 or height <= 0:
+        raise ValueError("The window is off screen or minimised.")
+    scale = min(1.0, max_width / width)
+    out_w, out_h = max(1, int(width * scale)), max(1, int(height * scale))
+
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, out_w, out_h)
+    old = gdi32.SelectObject(memory, bitmap)
+    try:
+        gdi32.SetStretchBltMode(memory, 4)                       # HALFTONE: smooth downscaling
+        gdi32.StretchBlt(memory, 0, 0, out_w, out_h, screen, left, top, width, height, 0x00CC0020 | 0x40000000)
+        header = struct.pack("<IiiHHIIiiII", 40, out_w, -out_h, 1, 32, 0, 0, 0, 0, 0, 0)
+        info = ctypes.create_string_buffer(header + b"\x00" * 16)
+        pixels = ctypes.create_string_buffer(out_w * out_h * 4)
+        gdi32.GetDIBits(memory, bitmap, 0, out_h, pixels, info, 0)
+    finally:
+        gdi32.SelectObject(memory, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(None, screen)
+
+    raw = bytearray()
+    data = pixels.raw
+    blank = data == data[:4] * (len(data) // 4)
+    stride = out_w * 4
+    for y in range(out_h):
+        row = data[y * stride:(y + 1) * stride]
+        rgb = bytearray(out_w * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
+        raw += b"\x00" + rgb
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", out_w, out_h, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b""))
+    return png, blank

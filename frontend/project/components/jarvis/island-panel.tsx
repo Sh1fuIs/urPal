@@ -17,7 +17,7 @@ type IslandPanelProps = {
 }
 
 const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed out · nothing was done' } as const
-const CODE_ACTIONS = new Set(['powershell', 'python'])
+const CODE_ACTIONS = new Set(['powershell', 'python', 'keys'])
 
 function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
   const [sending, setSending] = useState(false)

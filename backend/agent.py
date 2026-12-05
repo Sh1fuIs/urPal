@@ -24,6 +24,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 import answer_memory
+import desktop_apps
 import desktop_keys
 import youtube_video
 
@@ -66,6 +67,15 @@ Tools:
   youtube_latest_video, find_contact, draft_gmail, draft_whatsapp. They run immediately.
 - send_whatsapp and send_gmail wait for the user's Send click.
   If research gives only search results, read the most promising pages with read_page before acting.
+- Working in apps: to write new text into a document, prefer create_file (it saves a new file and opens
+  it). To put text into a window that's already open (a chat box, a form, the open document), use
+  list_windows to pick the window, then type_in_window. It checks the text arrived and tells you if not.
+  For shortcuts or Enter use press_keys (the user approves it). Use look_at_window to see a window when
+  you need to check a result or read what's on screen.
+- Never simulate typing, key presses, clicks or pastes with run_powershell or run_python (SendKeys,
+  keybd_event, pyautogui and so on): Jarvis's own window has the focus, so they go nowhere.
+- Only say you did something in an app if a tool confirmed it (verified: true) or you saw it with
+  look_at_window. If a check fails, say so plainly instead of claiming success.
 - run_powershell and run_python are for everything else (files, folders, system info, settings,
   automation). Each one waits for the user to click Run, so give a plain-language explanation and
   the smallest command that does the job. Show results in your reply when the user asked for information.
@@ -123,6 +133,23 @@ TOOLS = [
     tool("send_whatsapp", "Send a WhatsApp message: opens it in WhatsApp, shows the user a Send card, and sends only if they click Send.",
          phone=string("International number with country code, digits only, e.g. 919876543210."),
          text=string("Message text.")),
+    {"name": "list_windows", "description": "Read-only: list the app windows open on the PC (title and app), front-most first.",
+     "parameters": {"type": "object", "properties": {}}},
+    {"name": "type_in_window", "description": "Bring a window to the front and paste text at its cursor, then read it back to check it arrived. Does not press Enter.",
+     "parameters": {"type": "object", "required": ["window", "text"], "properties": {
+         "window": string("Part of the window title or app name, from list_windows (e.g. Notepad, Untitled, Word)."),
+         "text": string("The text to put in."),
+         "new_document": {"type": "boolean", "description": "Press Ctrl+N first to start a new document or tab."}}}},
+    tool("press_keys", "Press keys or shortcuts in a window after the user approves, e.g. 'ctrl+s' or 'enter' or 'ctrl+a, delete'.",
+         window=string("Part of the window title or app name."),
+         keys=string("Keys: combos joined with +, steps separated by commas. No Windows key."),
+         explanation=string("One plain-language sentence: what the keys will do.")),
+    tool("look_at_window", "Take a screenshot of a window and see it, to check a result or read what's on screen.",
+         window=string("Part of the window title or app name.")),
+    tool("create_file", "Create a new text file in Documents\\Jarvis (never overwrites) and open it.",
+         name=string("File name with extension, e.g. shopping-list.txt or notes.md."),
+         content=string("The full text of the file."),
+         open_with=string("notepad, or default for the usual app for that file type.")),
     tool("run_powershell", "Run a PowerShell command on the PC after the user approves it. Returns its output.",
          command=string("The PowerShell command or script."),
          explanation=string("One plain-language sentence: what it does and why.")),
@@ -444,6 +471,91 @@ def send_gmail(to, subject, body, emit, prompt):
     return {"ok": True, "sent": True, "note": "Sent from Gmail (the compose page closed)."}
 
 
+PRIVATE_TITLE = re.compile(r"(?i)api[_ -]?key|gemini_key|password|\.env\b")
+FAKE_INPUT = re.compile(r"(?i)sendkeys|sendwait|keybd_event|sendinput|pyautogui|pynput|mouse_event|wscript\.shell.*appactivate")
+NO_FAKE_INPUT = ("Simulated typing, keys and clicks from a script go to Jarvis's own window, not the app. "
+                 "Use type_in_window or press_keys instead.")
+
+
+def target_window(query, emit):
+    """The window to work in, or an error result for Gemini."""
+    emit("status", label="Finding " + query[:60])
+    hwnd = desktop_apps.wait_for(query, 8)
+    if not hwnd:
+        return None, {"ok": False, "error": f"No open window matches '{query}'.",
+                      "open_windows": desktop_apps.list_open_windows()}
+    found = desktop_apps.describe(hwnd)
+    if PRIVATE_TITLE.search(found["title"]):
+        return None, {"ok": False, "error": "That window looks like it holds a key or password, so Jarvis won't touch it."}
+    return hwnd, None
+
+
+def type_in_window(query, text, new_document, emit, prompt):
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    if desktop_apps.is_terminal(hwnd):
+        return {"ok": False, "error": "Typing into a terminal could run commands. Use run_powershell instead."}
+    emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
+    result = desktop_apps.type_into(hwnd, text, new_document)
+    if result["ok"]:
+        answer_memory.record_action(prompt, "Typed into " + result["window"][:80], {"characters": len(text)})
+    return result
+
+
+def press_keys(query, keys_text, explanation, emit, prompt):
+    try:
+        combos = desktop_apps.parse_keys(keys_text)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    shown = ", ".join("+".join(combo) for combo in combos)
+    window = desktop_keys.title(hwnd)
+    if not ask_approval("keys", "Press keys in " + window[:60], shown, explanation, emit, confirm="Press"):
+        return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
+    result = desktop_apps.press(hwnd, combos)
+    answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "ok": result["ok"]})
+    return result
+
+
+def look_at_window(query, emit):
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    emit("status", label="Looking at " + desktop_keys.title(hwnd)[:60])
+    image, blank = desktop_apps.screenshot_png(hwnd)
+    result = {"ok": True, "window": desktop_keys.title(hwnd), "_png": image,
+              "note": "The screenshot is attached after this result."}
+    if blank:
+        result["note"] = "The screenshot came out blank: this app blocks screenshots, so its content can't be seen."
+    return result
+
+
+def create_file(name, content, open_with, emit, prompt):
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", Path(name).name).strip(" .") or "note.txt"
+    if "." not in stem:
+        stem += ".txt"
+    if PRIVATE_TITLE.search(stem) or stem.casefold().endswith((".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk")):
+        return {"ok": False, "error": "Jarvis only creates documents here, not programs or key files."}
+    folder = Path.home() / "Documents" / "Jarvis"
+    folder.mkdir(parents=True, exist_ok=True)
+    path, base, ext, n = folder / stem, Path(stem).stem, Path(stem).suffix, 2
+    while path.exists():
+        path, n = folder / f"{base} ({n}){ext}", n + 1
+    path.write_text(content, encoding="utf-8")
+    if path.read_text(encoding="utf-8") != content:
+        return {"ok": False, "error": "The file didn't save correctly."}
+    emit("status", label="Opening " + path.name)
+    if open_with.casefold().strip() == "default":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["notepad.exe", str(path)])
+    answer_memory.record_action(prompt, "Created " + path.name, {"path": str(path)})
+    return {"ok": True, "verified": True, "path": str(path), "note": "Saved and opened."}
+
+
 def dispatch(name, args, emit, prompt):
     text = lambda key, limit=4000: str(args.get(key, ""))[:limit]
     try:
@@ -482,6 +594,18 @@ def dispatch(name, args, emit, prompt):
             if name == "send_whatsapp":
                 return send_whatsapp(phone, text("text"), emit, prompt)
             return open_whatsapp(phone, text("text"), emit, prompt)
+        if name == "list_windows":
+            return {"ok": True, "windows": desktop_apps.list_open_windows()}
+        if name == "type_in_window":
+            return type_in_window(text("window", 200), text("text", 20000), bool(args.get("new_document")), emit, prompt)
+        if name == "press_keys":
+            return press_keys(text("window", 200), text("keys", 200), text("explanation", 500), emit, prompt)
+        if name == "look_at_window":
+            return look_at_window(text("window", 200), emit)
+        if name == "create_file":
+            return create_file(text("name", 120), text("content", 200000), text("open_with", 20), emit, prompt)
+        if name in ("run_powershell", "run_python") and FAKE_INPUT.search(text("command", 20000) + text("code", 50000)):
+            return {"ok": False, "error": NO_FAKE_INPUT}
         if name == "run_powershell":
             return run_powershell(text("command", 20000), text("explanation", 500), emit, prompt)
         if name == "run_python":
@@ -530,23 +654,31 @@ def run(prompt, emit):
         contents.append(content)
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         said = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought")).strip()
+        said = re.sub(r"^thought\s*\n", "", said).strip()  # some models leak a "thought" label
         if not calls:
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
             return finish(prompt, said or "Done.", emit)
         if said:
             emit("status", label=said[:200])
-        responses = []
+        responses, images = [], []
         for call in calls:
             name, args = call.get("name", ""), call.get("args") or {}
             if name == "ask_user":
                 return finish(prompt, str(args.get("question", "Can you tell me more?"))[:1000], emit,
                               label="Answer needed", completed=False)
             result = dispatch(name, args, emit, prompt)
+            image = result.pop("_png", None)
+            if image:
+                images.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode()}})
             response = {"name": name, "response": result}
             if call.get("id"):
                 response["id"] = call["id"]
             responses.append({"functionResponse": response})
-        contents.append({"role": "user", "parts": responses})
+        if images:  # keep only the newest screenshots so requests stay small
+            for turn in contents:
+                turn["parts"] = [{"text": "(older screenshot removed)"} if "inlineData" in p else p
+                                 for p in turn.get("parts", [])]
+        contents.append({"role": "user", "parts": responses + images})
     finish(prompt, f"I stopped after {MAX_STEPS} steps without finishing. Try a smaller or clearer request.",
            emit, label="Stopped", completed=False)
