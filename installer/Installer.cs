@@ -86,18 +86,20 @@ static class Setup {
         }
     }
 
-    public static void Install(string key, bool startWithWindows, Action<string> report) {
-        report("Closing Jarvis if it's running…");
+    public static void Install(string key, bool startWithWindows, Action<string, int> report) {
+        report("Closing Jarvis if it's running…", 4);
         StopJarvis();
         if (Directory.Exists(InstallDir)) {
-            report("Removing the old version…");
+            report("Removing the old version…", 10);
             Retry(() => Directory.Delete(InstallDir, true));
         }
-        report("Copying Jarvis…");
+        report("Copying Jarvis…", 15);
         Directory.CreateDirectory(InstallDir);
         using (var zip = new ZipArchive(Resource("payload.zip"), ZipArchiveMode.Read)) {
             string root = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
+            int done = 0, total = Math.Max(1, zip.Entries.Count);
             foreach (var entry in zip.Entries) {
+                if (++done % 8 == 0) report("Copying Jarvis…", 15 + 70 * done / total);
                 string target = Path.GetFullPath(Path.Combine(InstallDir, entry.FullName.Replace('/', '\\')));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     continue;                                   // never write outside the install folder
@@ -114,12 +116,12 @@ static class Setup {
             uninstaller.CopyTo(file);
 
         if (!string.IsNullOrEmpty(key)) {
-            report("Saving your key…");
+            report("Saving your key…", 90);
             Directory.CreateDirectory(DataDir);
             File.WriteAllText(KeyFile, key);
         }
 
-        report("Adding Jarvis to the Start menu…");
+        report("Adding Jarvis to the Start menu…", 95);
         string exe = Path.Combine(InstallDir, Exe);
         MakeShortcut(Shortcut, exe);
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey)) {
@@ -195,155 +197,5 @@ static class Setup {
         Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & del \"" + self + "\"") {
             CreateNoWindow = true, UseShellExecute = false
         });
-    }
-}
-
-class SetupForm : Form {
-    readonly TextBox key = new TextBox();
-    readonly CheckBox show = new CheckBox();
-    readonly CheckBox startup = new CheckBox();
-    readonly CheckBox launch = new CheckBox();
-    readonly Button install = new Button();
-    readonly Label status = new Label();
-    readonly bool haveKey = File.Exists(Setup.KeyFile) && File.ReadAllText(Setup.KeyFile).Trim().Length > 0;
-
-    static readonly Color Back = Color.FromArgb(14, 14, 18);
-    static readonly Color Text2 = Color.FromArgb(170, 175, 190);
-    static readonly Color Accent = Color.FromArgb(125, 211, 252);
-
-    public SetupForm() {
-        Text = "Install " + Setup.Name;
-        Icon = Setup.Logo();
-        Font = new Font("Segoe UI", 10f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Back;
-        ForeColor = Color.White;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-
-        // One column that sizes itself to its contents, so nothing overlaps at any display scale.
-        var page = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                                          Padding = new Padding(24, 20, 24, 20) };
-        page.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 460));
-
-        var header = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 16) };
-        header.Controls.Add(new PictureBox { Image = new Icon(Setup.Logo(), 64, 64).ToBitmap(),
-                                             SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(56, 56),
-                                             Margin = new Padding(0, 0, 12, 0) });
-        var names = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        names.Controls.Add(new Label { Text = "E.A.S.Y-J.A.R.V.I.S", Font = new Font("Segoe UI Semibold", 16f), AutoSize = true });
-        names.Controls.Add(new Label { Text = "Your personal assistant · version " + Setup.Version,
-                                       ForeColor = Text2, AutoSize = true });
-        header.Controls.Add(names);
-
-        var keyRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0) };
-        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        keyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        keyRow.Controls.Add(new Label { Text = "Gemini API key", Font = new Font("Segoe UI Semibold", 10f), AutoSize = true });
-        var getKey = new LinkLabel { Text = "Get a free key", AutoSize = true, LinkColor = Accent, ActiveLinkColor = Color.White,
-                                     Anchor = AnchorStyles.Right };
-        getKey.LinkClicked += delegate { Process.Start("https://aistudio.google.com/apikey"); };
-        keyRow.Controls.Add(getKey);
-
-        key.Dock = DockStyle.Fill;
-        key.UseSystemPasswordChar = true;
-        key.BackColor = Color.FromArgb(32, 32, 40);
-        key.ForeColor = Color.White;
-        key.BorderStyle = BorderStyle.FixedSingle;
-        key.Margin = new Padding(0, 6, 0, 4);
-        key.TextChanged += delegate { UpdateButton(); };
-        var keyHint = Wrapped(haveKey ? "A key is already saved on this PC. Leave the box empty to keep it."
-                                      : "Paste the key from Google AI Studio. It stays on this PC.");
-        show.Text = "Show key";
-        show.ForeColor = Text2;
-        show.AutoSize = true;
-        show.CheckedChanged += delegate { key.UseSystemPasswordChar = !show.Checked; };
-
-        startup.Text = "Start Jarvis when Windows starts";
-        startup.Checked = true;
-        startup.AutoSize = true;
-        startup.Margin = new Padding(0, 16, 0, 2);
-        launch.Text = "Open Jarvis when setup finishes";
-        launch.Checked = true;
-        launch.AutoSize = true;
-
-        var where = Wrapped("Installs for you only, no admin needed, in " + Setup.InstallDir);
-        where.Font = new Font("Segoe UI", 8.5f);
-        where.Margin = new Padding(0, 14, 0, 0);
-
-        var footer = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 18, 0, 0) };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        status.ForeColor = Text2;
-        status.AutoSize = true;
-        status.Anchor = AnchorStyles.Left;
-        install.Text = "Install";
-        install.AutoSize = true;
-        install.Padding = new Padding(22, 6, 22, 6);
-        install.FlatStyle = FlatStyle.Flat;
-        install.FlatAppearance.BorderSize = 0;
-        install.ForeColor = Color.FromArgb(10, 10, 14);
-        install.Font = new Font("Segoe UI Semibold", 10f);
-        install.Anchor = AnchorStyles.Right;
-        install.Click += delegate { Run(); };
-        AcceptButton = install;
-        footer.Controls.Add(status);
-        footer.Controls.Add(install);
-
-        foreach (Control control in new Control[] { header, keyRow, key, keyHint, show, startup, launch, where, footer })
-            page.Controls.Add(control);
-        Controls.Add(page);
-        UpdateButton();
-    }
-
-    static Label Wrapped(string text) {
-        return new Label { Text = text, ForeColor = Text2, AutoSize = true, MaximumSize = new Size(460, 0),
-                           Margin = new Padding(0, 2, 0, 2) };
-    }
-
-    void UpdateButton() {
-        install.Enabled = haveKey || key.Text.Trim().Length >= 20;
-        install.BackColor = install.Enabled ? Accent : Color.FromArgb(60, 60, 70);
-    }
-
-    void SetInputs(bool on) {
-        foreach (Control control in new Control[] { key, show, startup, launch }) control.Enabled = on;
-        if (on) UpdateButton();
-        else { install.Enabled = false; install.BackColor = Color.FromArgb(60, 60, 70); }
-    }
-
-    void Run() {
-        string newKey = key.Text.Trim();
-        bool atStartup = startup.Checked, open = launch.Checked;
-        SetInputs(false);
-        var worker = new Thread(() => {
-            try {
-                Setup.Install(newKey, atStartup, text => BeginInvoke(new Action(() => status.Text = text)));
-                BeginInvoke(new Action(() => Finish(open)));
-            } catch (Exception e) {
-                BeginInvoke(new Action(() => {
-                    MessageBox.Show(this, "Setup couldn't finish: " + e.Message, Setup.Name,
-                                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    SetInputs(true);
-                    status.Text = "";
-                }));
-            }
-        });
-        worker.IsBackground = true;
-        worker.Start();
-    }
-
-    void Finish(bool open) {
-        status.Text = "Installed";
-        string exe = Path.Combine(Setup.InstallDir, Setup.Exe);
-        if (open) Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Setup.InstallDir });
-        MessageBox.Show(this, "Jarvis is installed." +
-                        (open ? " Look for the island at the top of your screen." : " Open it from the Start menu.") +
-                        "\n\nTo quit it, right-click the EJ icon by the clock.",
-                        Setup.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
-        Close();
     }
 }

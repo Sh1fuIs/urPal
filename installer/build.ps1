@@ -24,10 +24,10 @@ $common = @('-nologo', '-target:winexe', '-platform:anycpu', '-optimize+',
             "-win32icon:$icon", "-win32manifest:$here\installer.manifest", "-resource:$icon,jarvis.ico",
             '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', '-r:System.IO.Compression.dll',
             '-r:System.IO.Compression.FileSystem.dll', '-r:System.Core.dll')
-& $csc @common "-out:$work\uninstall.exe" "$here\Installer.cs"
+& $csc @common "-out:$work\uninstall.exe" "$here\Installer.cs" "$here\SetupUi.cs"
 if ($LASTEXITCODE) { throw 'uninstall.exe failed to build' }
 $setup = Join-Path $Out 'E.A.S.Y-J.A.R.V.I.S-Setup.exe'
-& $csc @common "-resource:$payload,payload.zip" "-resource:$work\uninstall.exe,uninstall.exe" "-out:$setup" "$here\Installer.cs"
+& $csc @common "-resource:$payload,payload.zip" "-resource:$work\uninstall.exe,uninstall.exe" "-out:$setup" "$here\Installer.cs" "$here\SetupUi.cs"
 if ($LASTEXITCODE) { throw 'Setup failed to build' }
 Remove-Item $work -Recurse -Force
 Get-Item $setup
