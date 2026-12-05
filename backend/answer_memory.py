@@ -1,0 +1,185 @@
+"""Local question and answer history for the Jarvis planner."""
+from contextlib import contextmanager, closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from uuid import uuid4
+
+DATABASE = Path(os.environ["LOCALAPPDATA"]) / "Jarvis" / "answers.sqlite3"
+
+
+@contextmanager
+def database():
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(DATABASE, timeout=10)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE IF NOT EXISTS questions (
+            id TEXT PRIMARY KEY, thread TEXT NOT NULL, task TEXT NOT NULL,
+            question TEXT NOT NULL, answer TEXT, resumed INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS draft_state (
+            question_id TEXT PRIMARY KEY, details TEXT NOT NULL)""")
+        db.execute("CREATE TABLE IF NOT EXISTS contacts (app TEXT, alias TEXT, address TEXT, PRIMARY KEY(app,alias))")
+        db.execute("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL UNIQUE)")
+        db.execute("CREATE TABLE IF NOT EXISTS action_history (id INTEGER PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL, details TEXT NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS youtube_channels (
+            name TEXT PRIMARY KEY, channel_id TEXT NOT NULL, checked_at INTEGER NOT NULL)""")
+        yield db
+
+
+def ask(task, question, thread=None, draft=None, previous=None):
+    ident = uuid4().hex
+    with database() as db:
+        if previous and db.execute("UPDATE questions SET resumed=1 WHERE id=? AND resumed=0", (previous,)).rowcount != 1:
+            return None
+        db.execute("INSERT INTO questions(id, thread, task, question) VALUES(?,?,?,?)",
+                   (ident, thread or ident, task, question))
+        if draft is not None:
+            db.execute("INSERT INTO draft_state VALUES(?,?)", (ident, json.dumps(draft)))
+    return {"kind": "clarify", "id": ident, "question": question}
+
+
+def save(ident, answer):
+    with database() as db:
+        db.execute("UPDATE questions SET answer=? WHERE id=? AND answer IS NULL", (answer, ident))
+        row = db.execute("SELECT * FROM questions WHERE id=?", (ident,)).fetchone()
+        if row is None:
+            raise ValueError("This question is no longer available. Submit the request again.")
+        if row["answer"] != answer:
+            raise ValueError("This question already has a saved answer.")
+        result = dict(row)
+        draft = db.execute("SELECT details FROM draft_state WHERE question_id=?", (ident,)).fetchone()
+        if draft:
+            result["draft"] = json.loads(draft["details"])
+        return result
+
+
+def claim(ident):
+    with database() as db:
+        return db.execute("UPDATE questions SET resumed=1 WHERE id=? AND resumed=0", (ident,)).rowcount == 1
+
+
+def thread_answers(thread):
+    with database() as db:
+        rows = db.execute("""SELECT q.question, q.answer, d.details FROM questions q
+            LEFT JOIN draft_state d ON d.question_id=q.id WHERE q.thread=? AND q.answer IS NOT NULL
+            ORDER BY q.rowid""", (thread,))
+        return [{"question": row["question"], "answer": row["answer"],
+                 "alias": json.loads(row["details"] or "{}").get("alias", "")} for row in rows]
+
+
+def relevant(task, thread=None):
+    if not DATABASE.exists():
+        return []
+    def terms(text):
+        return set(re.findall(r"\w{3,}", text.casefold())) - {
+            "the", "for", "and", "can", "you", "with", "please", "open", "search", "what", "which"}
+    wanted = terms(task)
+    with database() as db:
+        rows = db.execute("SELECT thread, task, question, answer FROM questions WHERE answer IS NOT NULL ORDER BY rowid DESC")
+        ranked = []
+        for row in rows:
+            same_thread = row["thread"] == thread
+            score = len(wanted & terms(row["task"] + " " + row["question"] + " " + row["answer"]))
+            if same_thread or score:
+                ranked.append(((same_thread, score), {key: row[key] for key in ("task", "question", "answer")}))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [item for _, item in ranked[:12]]
+def contact(app, alias):
+    if not DATABASE.exists():
+        return ""
+    with database() as db:
+        row = db.execute("SELECT address FROM contacts WHERE app=? AND alias=?", (app, alias.casefold())).fetchone()
+        return row[0] if row else ""
+
+
+def remember_contact(app, alias, address):
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO contacts VALUES(?,?,?)", (app, alias.casefold(), address))
+
+
+def memories():
+    with database() as db:
+        return [dict(row) for row in db.execute("SELECT id,note FROM memories ORDER BY id")]
+
+
+def manage(tool, prompt):
+    with database() as db:
+        if tool["state"] == "remember":
+            note = tool.get("note")
+            if not isinstance(note, str) or not 1 <= len(note.strip()) <= 400 or note.strip() not in prompt:
+                raise ValueError("Jarvis needs the exact fact you want remembered, up to 400 characters.")
+            note = note.strip()
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM memories WHERE note=?", (note,)).fetchone():
+                if db.execute("SELECT count(*) FROM memories").fetchone()[0] >= 50:
+                    raise ValueError("Memory is full. Ask Jarvis to forget an old note first.")
+                db.execute("INSERT INTO memories(note) VALUES (?)", (note,))
+            return "Saved to memory: " + note
+        if tool["state"] in ("recall", "forget"):
+            ident = tool.get("memory_id")
+            if type(ident) is not int:
+                raise ValueError("Choose a saved note.")
+            row = db.execute("SELECT note FROM memories WHERE id=?", (ident,)).fetchone()
+            if not row:
+                return "That note is no longer in memory."
+            if tool["state"] == "recall":
+                return row["note"]
+            db.execute("DELETE FROM memories WHERE id=?", (ident,))
+            return "Removed from memory: " + row["note"]
+        notes = [row[0] for row in db.execute("SELECT note FROM memories ORDER BY id")]
+        return chr(10).join(notes) if notes else "You have no saved memory notes."
+
+def record_action(request, result, details):
+    with database() as db:
+        db.execute("INSERT INTO action_history(request,result,details) VALUES (?,?,?)",
+                   (request, result, json.dumps(details)))
+
+
+def cached_channel(name):
+    with database() as db:
+        row = db.execute("""SELECT channel_id FROM youtube_channels WHERE name=?
+            AND checked_at >= unixepoch('now', '-30 days')""", (name,)).fetchone()
+        return row[0] if row else None
+
+
+def cache_channel(name, channel_id):
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO youtube_channels VALUES (?,?,unixepoch())", (name, channel_id))
+
+
+def recent_actions():
+    with database() as db:
+        rows = db.execute("SELECT * FROM action_history ORDER BY id DESC LIMIT 5")
+        return [{**dict(row), "details": json.loads(row["details"])} for row in rows]
+
+
+def older_actions(query, before_id):
+    terms = list(dict.fromkeys(re.findall(r"\w+", query.lower())))[:8]
+    if not terms:
+        return []
+    # All interpolated SQL fragments are fixed. User search terms are bound parameters.
+    hit = "(instr(lower(request || ' ' || result || ' ' || details), ?) > 0)"
+    score = " + ".join([hit] * len(terms))
+    with database() as db:
+        rows = db.execute(f"""SELECT id, request, result, details FROM (
+            SELECT *, ({score}) AS score FROM action_history WHERE id < ?)
+            WHERE score > 0 ORDER BY score DESC, id DESC LIMIT 5""", (*terms, before_id))
+        return [{**dict(row), "details": json.loads(row["details"])} for row in rows]
+
+
+def clear_task_history():
+    with database() as db:
+        db.execute("DELETE FROM action_history")
+        db.execute("DELETE FROM youtube_channels")
+        db.execute("DELETE FROM draft_state")
+        db.execute("DELETE FROM questions")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_retries'").fetchone():
+            db.execute("DELETE FROM skill_retries")
+
+def saved_workflows():
+    with database() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills'").fetchone():
+            return []
+        return [json.loads(row[0]) for row in db.execute("SELECT definition FROM skills")]

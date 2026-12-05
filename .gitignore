@@ -1,0 +1,8 @@
+backend/api_key*.txt
+backend/runtime/
+__pycache__/
+*.sqlite3*
+*.bot
+.env*
+*.exe
+*.dll
