@@ -22,8 +22,10 @@ All you need is a free Gemini API key.
 
 - **Always there, never in the way.** Jarvis lives as a small "island" at the top of your screen, above every window. No taskbar button and no big window: just hover or click when you need it.
 - **Just one key.** No accounts, no subscriptions and no Python install. Unzip, paste your Gemini key, double-click.
-- **Plain language.** "Open the YouTube channel named CORE" or "Draft a WhatsApp message to Mom". Jarvis works out the steps.
-- **Asks when unsure.** If something is missing, Jarvis asks a follow-up question and carries on with your answer.
+- **Research → plan → act.** Jarvis searches the web for what it needs, plans the steps and carries them out, checking each result and adapting when something fails.
+- **Does real work on your PC.** Beyond opening sites and apps, Jarvis can write a PowerShell command or Python script for anything else: files, folders, system info, automation.
+- **You stay in control.** Every command or script appears in the island with **Run** and **Cancel**, and nothing runs until you click Run.
+- **Asks when unsure.** If research can't settle something, Jarvis asks one short question and carries on with your answer.
 - **Private by default.** Your history and settings stay on your PC.
 
 <div align="center">
@@ -44,20 +46,34 @@ All you need is a free Gemini API key.
 
 | Say… | Jarvis… |
 | --- | --- |
-| "Open YouTube" | opens the site |
-| "Open the YouTube channel named CORE" | finds and opens the channel |
-| "Find the latest upload from a creator" | asks which creator, then finds the video |
-| "Draft a WhatsApp message" | prepares a draft for you to review and send |
-| "Search Google for…" | runs the search |
-| "Who invented the telephone?" | looks it up in a public encyclopedia |
+| "Open the latest video from the YouTube channel CORE" | researches which CORE you mean, finds the newest upload and plays it |
+| "Who won the last F1 race? Open their Wikipedia page" | searches the web, then opens the right page |
+| "How much free space is on my C drive?" | proposes a PowerShell command, runs it when you click Run, and tells you |
+| "Open Spotify" | opens any installed app by name |
+| "Draft an email to sam@example.com saying I'll be late" | opens a Gmail draft for you to review and send |
+| "Draft a WhatsApp message to +91… saying hi" | opens a WhatsApp draft |
 
-It can also write Gmail drafts and send messages through a Discord bot you set up. Jarvis never sends a WhatsApp or Gmail message for you: you always review and send it yourself.
+Jarvis never sends a WhatsApp or Gmail message for you: you always review and send it yourself.
+
+<details>
+<summary>How Jarvis decides what to do</summary>
+
+Gemini runs in a loop. It **researches** with web search and by reading pages, **plans**, then **acts** with tools, reading each result before the next step.
+
+- **Safe tools run instantly:** research, reading web pages, opening sites and apps, YouTube lookups, and Gmail and WhatsApp drafts.
+- **Anything else becomes a command or script** shown in the island. It runs only after you click **Run**, with a 2-minute limit.
+- Text from web pages and command output is treated as information, never as instructions.
+- Gemini's built-in Google Search isn't available on every free key. When it isn't, Jarvis searches the web itself (DuckDuckGo) and reads the top pages.
+
+The original, more restricted planner is kept on the [`classic`](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/tree/classic) branch and in release v0.1.3.
+</details>
 
 ## Keys and privacy
 
 - Your API key files are plain text on your PC. Keep them private and never share or upload them.
 - An optional second key in `backend/api_key_backup.txt` is used if the first one hits its limit.
-- Your requests, relevant task history and saved context are sent to Gemini to plan tasks. Lookups contact the sites involved.
+- Your requests, recent conversation and the results of each step (including output of commands you approved) are sent to Gemini to plan tasks. Research contacts the sites involved.
+- Only click **Run** on commands you understand. Read the explanation and the code first.
 - History and preferences are stored in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel at any time.
 - Gemini free-tier limits depend on your Google project. Network problems or rate limits may interrupt a task.
 

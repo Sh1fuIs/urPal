@@ -8,20 +8,26 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 class Jarvis {
-    // Runs in the page: hides the page background and reports the island's box (in window pixels).
+    // Runs in the page: hides the page background and reports the boxes of the island and of any
+    // open dialog (in window pixels) as ""x,y,w,h,radius;..."".
     const string IslandScript = @"document.addEventListener('DOMContentLoaded', function () {
   var style = document.createElement('style');
   style.textContent = 'html,body,main{background:transparent!important}';
   document.head.appendChild(style);
   var last = '';
+  function box(el) {
+    var b = el.getBoundingClientRect(), k = window.devicePixelRatio || 1;
+    var radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+    return [Math.floor(b.left * k), Math.floor(b.top * k), Math.ceil(b.width * k) + 1,
+            Math.ceil(b.height * k) + 1, Math.round(radius * k)].join(',');
+  }
   function send() {
     var el = document.querySelector('.jarvis-shell');
     if (!el || !window.chrome || !window.chrome.webview) return;
-    var b = el.getBoundingClientRect(), k = window.devicePixelRatio || 1;
-    var radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
-    var box = [Math.floor(b.left * k), Math.floor(b.top * k), Math.ceil(b.width * k) + 1,
-               Math.ceil(b.height * k) + 1, Math.round(radius * k)].join(',');
-    if (box !== last) { last = box; window.chrome.webview.postMessage(box); }
+    var boxes = [box(el)];
+    document.querySelectorAll('dialog[open]').forEach(function (d) { boxes.push(box(d)); });
+    var all = boxes.join(';');
+    if (all !== last) { last = all; window.chrome.webview.postMessage(all); }
   }
   function watch() {
     var el = document.querySelector('.jarvis-shell');
@@ -29,6 +35,7 @@ class Jarvis {
     new ResizeObserver(send).observe(el);
     el.addEventListener('transitionend', send);
     window.addEventListener('resize', send);
+    new MutationObserver(send).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
     setInterval(send, 250);
     send();
   }
@@ -63,7 +70,7 @@ class Jarvis {
                 window.Region = new Region(Rectangle.Empty);
                 window.StartPosition = FormStartPosition.Manual;
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
-                window.ClientSize = new Size(400, 540);
+                window.ClientSize = new Size(480, 720);
                 window.Location = new Point(screen.Left + (screen.Width - window.Width) / 2, screen.Top);
                 view.DefaultBackgroundColor = Color.Transparent;
                 view.Dock = DockStyle.Fill;
@@ -83,24 +90,29 @@ class Jarvis {
                         string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Jarvis\WebView");
                         var env = await CoreWebView2Environment.CreateAsync(null, profile);
                         await view.EnsureCoreWebView2Async(env);
-                        // The page reports the island's box; the window takes exactly that shape.
+                        // The page reports the island's box (and any open dialog's); the window takes exactly that shape.
                         view.CoreWebView2.WebMessageReceived += (sender, message) => {
-                            string[] part = (message.TryGetWebMessageAsString() ?? "").Split(',');
-                            int x, y, w, h, r;
-                            if (part.Length != 5 || !int.TryParse(part[0], out x) || !int.TryParse(part[1], out y) ||
-                                !int.TryParse(part[2], out w) || !int.TryParse(part[3], out h) || !int.TryParse(part[4], out r) ||
-                                w <= 0 || h <= 0)
-                                return;
                             using (var path = new GraphicsPath()) {
-                                int d = Math.Min(2 * r, Math.Min(w, h));
-                                if (d <= 0) path.AddRectangle(new Rectangle(x, y, w, h));
-                                else {
-                                    path.AddArc(x, y, d, d, 180, 90);
-                                    path.AddArc(x + w - d, y, d, d, 270, 90);
-                                    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-                                    path.AddArc(x, y + h - d, d, d, 90, 90);
-                                    path.CloseFigure();
+                                foreach (string item in (message.TryGetWebMessageAsString() ?? "").Split(';')) {
+                                    string[] part = item.Split(',');
+                                    int x, y, w, h, r;
+                                    if (part.Length != 5 || !int.TryParse(part[0], out x) || !int.TryParse(part[1], out y) ||
+                                        !int.TryParse(part[2], out w) || !int.TryParse(part[3], out h) || !int.TryParse(part[4], out r) ||
+                                        w <= 0 || h <= 0)
+                                        continue;
+                                    int d = Math.Min(2 * r, Math.Min(w, h));
+                                    path.StartFigure();
+                                    if (d <= 0) path.AddRectangle(new Rectangle(x, y, w, h));
+                                    else {
+                                        path.AddArc(x, y, d, d, 180, 90);
+                                        path.AddArc(x + w - d, y, d, d, 270, 90);
+                                        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+                                        path.AddArc(x, y + h - d, d, d, 90, 90);
+                                        path.CloseFigure();
+                                    }
                                 }
+                                if (path.PointCount == 0) return;
+                                path.FillMode = FillMode.Winding;
                                 Region old = window.Region;
                                 window.Region = new Region(path);
                                 if (old != null) old.Dispose();

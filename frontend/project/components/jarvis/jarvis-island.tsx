@@ -19,7 +19,7 @@ type IntroPhase = 'boot' | 'greeting' | 'complete'
 type IslandLabel = { key: string; content: ReactNode }
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, pendingApproval } = useJarvis()
   const [introPhase, setIntroPhase] = useState<IntroPhase>('boot')
   const [isOpen, setIsOpen] = useState(false)
   const [phraseIndex, setPhraseIndex] = useState(0)
@@ -71,8 +71,17 @@ export function JarvisIsland() {
     window.clearTimeout(closeTimerRef.current)
   }
 
+  // A command waiting for Run/Cancel must be visible: open the island and keep it open.
+  const pendingApprovalRef = useRef(false)
+  pendingApprovalRef.current = pendingApproval
+  useEffect(() => {
+    if (!pendingApproval) return
+    window.clearTimeout(revealTimer.current)
+    openIsland()
+  }, [pendingApproval])
+
   function scheduleCloseWhenIdle() {
-    if (isPointerInsideRef.current || isComposerFocusedRef.current) return
+    if (isPointerInsideRef.current || isComposerFocusedRef.current || pendingApprovalRef.current) return
     cancelScheduledClose()
     closeTimerRef.current = window.setTimeout(closeIsland, IDLE_CLOSE_DELAY_MS)
   }
@@ -151,8 +160,8 @@ export function JarvisIsland() {
           aria-controls="jarvis-panel"
           onClick={handleToggleClick}
           className={cn(
-            'relative flex items-center gap-2.5 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-sky-400',
-            isOpen ? 'h-11 w-full px-4' : 'h-10 px-4',
+            'relative flex items-center gap-3 text-[15px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-sky-400',
+            isOpen ? 'h-14 w-full px-5' : 'h-12 px-5',
           )}
         >
           <StatusOrb status={status} />
@@ -164,7 +173,7 @@ export function JarvisIsland() {
                 animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
                 exit={{ opacity: 0, y: -6, filter: 'blur(4px)' }}
                 transition={{ duration: 0.2 }}
-                className="block max-w-60 truncate whitespace-nowrap"
+                className="block max-w-80 truncate whitespace-nowrap"
               >
                 {label.content}
               </motion.span>
@@ -180,6 +189,7 @@ export function JarvisIsland() {
               isWorking={status === 'working'}
               onSend={submitTask}
               onClearHistory={() => { window.clearTimeout(revealTimer.current); return clearHistory() }}
+              onDecide={decide}
               onComposerFocusChange={handleComposerFocusChange}
             />
           </div>

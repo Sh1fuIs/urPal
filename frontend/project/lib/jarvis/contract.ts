@@ -16,7 +16,18 @@ export type SkipHelp = {
     | { kind: 'connection'; id: 'discord_dm'; requestId?: string; label: string }
 }
 
+/** A PowerShell command or Python script that waits for the user to click Run. */
+export type Approval = {
+  id: string
+  shell: 'powershell' | 'python'
+  code: string
+  explanation: string
+  decision?: 'run' | 'cancel' | 'timeout'
+}
+
 export type JarvisEvent =
+  | { type: 'approval'; id: string; shell: Approval['shell']; code: string; explanation: string }
+  | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
   | { type: 'status'; label: string; help?: SkipHelp }
   | { type: 'answered'; id: string }
   | { type: 'answer_saved'; id: string }
@@ -25,6 +36,7 @@ export type JarvisEvent =
   | { type: 'error'; message: string }
 
 export type JarvisMessage = {
+  approval?: Approval
   help?: SkipHelp
   id: number
   role: 'user' | 'jarvis' | 'error'

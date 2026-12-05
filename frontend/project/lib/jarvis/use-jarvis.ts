@@ -57,6 +57,15 @@ export function useJarvis() {
               if (event.type === 'answered') return { ...message, text: 'Clarification answered', help: undefined }
               return { ...message, help: { ...message.help, fix: { ...fix, savedAnswer: prompt } } }
             }))
+          } else if (event.type === 'approval') {
+            nextMessageId += 1
+            const approval = { id: event.id, shell: event.shell, code: event.code, explanation: event.explanation }
+            setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval }])
+          } else if (event.type === 'approval_result') {
+            setMessages(current => current.map(message =>
+              message.approval?.id === event.id
+                ? { ...message, approval: { ...message.approval, decision: event.decision } }
+                : message))
           } else if (event.type === 'status') {
             setActivity(event.label)
             appendMessage('jarvis', event.label, event.help)
@@ -111,7 +120,20 @@ export function useJarvis() {
     }
   }
 
-  return { status, activity, messages, send, clearHistory }
+  const decide = useCallback(async (id: string, decision: 'run' | 'cancel') => {
+    try {
+      const response = await fetch('/approve', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision }),
+      })
+      if (!response.ok) throw new Error()
+    } catch {
+      appendMessage('error', 'Jarvis could not receive your choice. Please try again.')
+    }
+  }, [appendMessage])
+
+  const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
+
+  return { status, activity, messages, send, clearHistory, decide, pendingApproval }
 }
 
 

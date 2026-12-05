@@ -12,11 +12,11 @@ export function StatusOrb({ status }: { status: JarvisStatus }) {
   const isWorking = status === 'working'
 
   return (
-    <span aria-hidden="true" className="relative flex size-3 shrink-0 items-center justify-center">
+    <span aria-hidden="true" className="relative flex size-3.5 shrink-0 items-center justify-center">
       {isWorking && <span className="absolute inset-0 animate-ping rounded-full bg-cyan-300/60" />}
       <span
         className={cn(
-          'size-2.5 rounded-full transition-colors duration-300',
+          'size-3 rounded-full transition-colors duration-300',
           ORB_COLOR_BY_STATUS[status],
           status === 'idle' && 'animate-pulse',
         )}

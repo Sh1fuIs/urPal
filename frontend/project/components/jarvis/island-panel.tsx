@@ -1,7 +1,7 @@
 'use client'
 
 import { StepFix } from './step-fix'
-import { ArrowUp, X } from 'lucide-react'
+import { ArrowUp, Play, X } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -13,6 +13,43 @@ type IslandPanelProps = {
   onClearHistory: () => Promise<void>
   onSend: (text: string, questionId?: string) => void
   onComposerFocusChange: (isFocused: boolean) => void
+  onDecide: (id: string, decision: 'run' | 'cancel') => Promise<void>
+}
+
+const DECISION_LABEL = { run: 'Approved · ran on this PC', cancel: 'Cancelled', timeout: 'Timed out · not run' } as const
+
+function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
+  const [sending, setSending] = useState(false)
+  const approval = message.approval!
+  const decided = approval.decision
+  async function choose(decision: 'run' | 'cancel') {
+    setSending(true)
+    await onDecide(approval.id, decision)
+    setSending(false)
+  }
+  return (
+    <div className="w-full rounded-2xl bg-white/[0.07] p-3 ring-1 ring-sky-300/25">
+      <p className="text-[15px] leading-snug text-white">{approval.explanation}</p>
+      <p className="mt-2 text-[11px] font-semibold tracking-wide text-sky-200/80 uppercase">
+        {approval.shell === 'python' ? 'Python script' : 'PowerShell command'}
+      </p>
+      <pre className="mt-1 max-h-40 overflow-auto rounded-xl bg-black/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-sky-100">{approval.code}</pre>
+      {decided ? (
+        <p className={cn('mt-2 text-xs', decided === 'run' ? 'text-emerald-300' : 'text-white/55')}>{DECISION_LABEL[decided]}</p>
+      ) : (
+        <div className="mt-3 flex gap-2">
+          <button type="button" disabled={sending} onClick={() => void choose('run')}
+            className="flex items-center gap-1.5 rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-50">
+            <Play aria-hidden="true" className="size-3.5" /> Run
+          </button>
+          <button type="button" disabled={sending} onClick={() => void choose('cancel')}
+            className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-50">
+            Cancel
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
@@ -21,7 +58,7 @@ const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
   error: 'self-start bg-rose-500/20 text-rose-200',
 }
 
-export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onComposerFocusChange }: IslandPanelProps) {
+export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onComposerFocusChange, onDecide }: IslandPanelProps) {
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -61,7 +98,7 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
       initial={{ opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0, transition: { duration: 0.25, delay: 0.08 } }}
       exit={{ opacity: 0, y: -6, transition: { duration: 0.12 } }}
-      className="flex flex-col gap-3 px-3 pb-3"
+      className="flex flex-col gap-3 px-4 pb-4"
     >
       <button type="button" disabled={isWorking}
         className="self-end rounded-full px-3 py-1 text-xs text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline-sky-300 disabled:opacity-40"
@@ -72,15 +109,17 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
         }}>
         Clear task history
       </button>
-      <div ref={transcriptRef} aria-live="polite" className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+      <div ref={transcriptRef} aria-live="polite" className="flex max-h-96 flex-col gap-2.5 overflow-y-auto">
         {messages.length === 0 ? (
-          <p className="px-1 py-2 text-sm text-white/60">Ask Jarvis anything.</p>
+          <p className="px-1 py-2 text-[15px] text-white/60">Ask Jarvis anything. It can research the web and get things done on your PC.</p>
         ) : (
-          messages.map(message => (
+          messages.map(message => message.approval ? (
+            <ApprovalCard key={message.id} message={message} onDecide={onDecide} />
+          ) : (
             <p
               key={message.id}
               className={cn(
-                'max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-snug wrap-break-word',
+                'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-snug wrap-break-word whitespace-pre-line',
                 BUBBLE_STYLE_BY_ROLE[message.role],
               )}
             >
@@ -140,7 +179,7 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
 
       <form
         onSubmit={handleSubmit}
-        className={cn('flex', 'items-center gap-2 rounded-full bg-white/10 py-1 pr-1 pl-4 ring-1 ring-white/10 transition-shadow focus-within:ring-2 focus-within:ring-sky-400')}
+        className={cn('flex', 'items-center gap-2 rounded-full bg-white/10 py-1.5 pr-1.5 pl-5 ring-1 ring-white/10 transition-shadow focus-within:ring-2 focus-within:ring-sky-400')}
       >
         <label htmlFor="jarvis-prompt" className="sr-only">
           Message Jarvis
@@ -153,13 +192,13 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
           onBlur={() => onComposerFocusChange(false)}
           placeholder="Ask Jarvis…"
           autoComplete="off"
-          className="min-w-0 flex-1 bg-transparent py-2 text-sm text-white outline-none placeholder:text-white/40"
+          className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-white outline-none placeholder:text-white/40"
         />
         <button
           type="submit"
           aria-label="Send message"
           disabled={isWorking || draft.trim() === ''}
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 active:scale-95 disabled:opacity-30 disabled:hover:scale-100"
+          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 active:scale-95 disabled:opacity-30 disabled:hover:scale-100"
         >
           <ArrowUp aria-hidden="true" className="size-4" />
         </button>

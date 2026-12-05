@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
+import agent
 import skills
 import messaging
 import discord_dm
@@ -305,7 +306,7 @@ class Handler(SimpleHTTPRequestHandler):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if self.headers.get("Origin") != origin or self.headers.get("Host") != origin[7:]:
             return self.send_error(403)
-        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear") or self.headers.get_content_type() != "application/json":
+        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve") or self.headers.get_content_type() != "application/json":
             return self.send_error(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -317,9 +318,15 @@ class Handler(SimpleHTTPRequestHandler):
             if self.path == "/history/clear":
                 try:
                     answer_memory.clear_task_history()
+                    agent.clear()
                 except sqlite3.Error:
                     return self.send_error(503)
                 self.send_response(204)
+                self.end_headers()
+                return
+            if self.path == "/approve":
+                ok = isinstance(payload.get("id"), str) and agent.decide(payload["id"], payload.get("decision"))
+                self.send_response(204 if ok else 404)
                 self.end_headers()
                 return
             if self.path == "/fix/settings":
@@ -375,8 +382,10 @@ class Handler(SimpleHTTPRequestHandler):
                     emit("done")
                 else:
                     execute(saved["task"], emit, saved)
-            else:
+            elif os.environ.get("JARVIS_CLASSIC"):
                 execute(prompt, emit)
+            else:
+                agent.run(prompt, emit)
         except sqlite3.Error:
             emit("error", message="Jarvis could not access the local answer database. Check disk space and folder access.")
         except HTTPError as error:
