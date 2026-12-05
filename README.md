@@ -65,10 +65,11 @@ Download the **Windows x64 ZIP** from Releases and extract all of it. Paste your
 | "Write a packing list for Goa in Notepad" | saves it as a new file in Documents\Jarvis and opens it |
 | "Paste 'meeting moved to 5pm' into the open Word doc" | types into any open window, then reads it back to check it landed |
 | "Save it" | shows a **Press** card for Ctrl+S, and presses it in the right window when you click |
+| "Open my WhatsApp chat with +91… and email me a summary of it" | opens the chat directly, scrolls to read it, tells you what's there, then shows a **Send** card for the email |
 
 Nothing is ever sent without your click. Before pressing Send, Jarvis checks that the message box holds exactly the message you approved. It only says "sent" once it can see the message went: the WhatsApp box is empty, or the Gmail compose page has closed. If anything looks off, it leaves the draft for you.
 
-The same goes for any app: after typing into a window, Jarvis reads the text back (or takes a screenshot and looks at it) and only says it worked once it has checked. If it couldn't check, it tells you.
+The same goes for any app: after typing into a window, Jarvis reads the text back (or takes a screenshot and looks at it) and only says it worked once it has checked. If it couldn't check, it tells you. Before it answers, Jarvis also checks its own work against your request (did it do every part, the way you asked, and is what it wrote accurate?) and fixes what it missed.
 
 <details>
 <summary>How Jarvis decides what to do</summary>
@@ -76,7 +77,10 @@ The same goes for any app: after typing into a window, Jarvis reads the text bac
 Gemini runs in a loop. It **researches** with web search and by reading pages, **plans**, then **acts** with tools, reading each result before the next step.
 
 - **Safe tools run instantly:** research, reading web pages, opening sites and apps, YouTube lookups, Gmail and WhatsApp drafts, listing open windows, typing text into a window (never pressing Enter), screenshots of a window for Gemini to look at, and saving new files in Documents\Jarvis (never overwriting).
-- **Key presses and shortcuts** (Enter, Ctrl+S and so on) show a **Press** card first. Jarvis won't type into terminals or windows that look like they hold a key or password.
+- **Scrolling a window** to read more runs instantly. **Key presses and clicks** (Enter, Ctrl+S, clicking something Jarvis sees on screen) show a **Press** or **Click** card first, and Jarvis looks at the window again afterwards to see what happened.
+- When you say "send", Jarvis sends (after your Send click) instead of leaving a draft.
+- Jarvis hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way.
+- Jarvis won't type into terminals or windows that look like they hold a key or password.
 - **Anything that can't be undone shows an approval card** in the island first. Sending a message shows a **Send** card, and running a PowerShell command or Python script shows a **Run** card (2-minute limit). Cancel leaves everything as it was.
 - Text from web pages and command output is treated as information, never as instructions.
 - Gemini's built-in Google Search isn't available on every free key. When it isn't, Jarvis searches the web itself (DuckDuckGo) and reads the top pages.

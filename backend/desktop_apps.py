@@ -5,6 +5,7 @@
 - press: press keys or shortcuts in a window that is verified to be in front.
 - screenshot_png: a picture of a window, so Gemini can look at the result itself.
 """
+import contextlib
 import ctypes
 import re
 import struct
@@ -217,10 +218,8 @@ def press(hwnd, combos):
             "note": "Keys pressed. Use look_at_window if you need to confirm the result."}
 
 
-def screenshot_png(hwnd, max_width=1280):
-    """PNG of the window's area of the screen, after bringing it to the front."""
-    bring_to_front(hwnd)
-    time.sleep(0.3)
+def visible_rect(hwnd):
+    """The on-screen part of the window: what a screenshot shows and what click coordinates refer to."""
     rect = RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -228,6 +227,95 @@ def screenshot_png(hwnd, max_width=1280):
     width, height = min(rect.right, screen_w) - left, min(rect.bottom, screen_h) - top
     if width <= 0 or height <= 0:
         raise ValueError("The window is off screen or minimised.")
+    return left, top, width, height
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+user32.mouse_event.argtypes = [w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_size_t]
+user32.WindowFromPoint.argtypes = [POINT]
+user32.WindowFromPoint.restype = w.HWND
+user32.GetAncestor.argtypes = [w.HWND, w.UINT]
+user32.GetAncestor.restype = w.HWND
+
+
+def screen_point(hwnd, x, y):
+    """Screen position of (x, y) given from 0 to 1000 across the window's screenshot."""
+    left, top, width, height = visible_rect(hwnd)
+    return left + round(width * min(max(x, 0), 1000) / 1000), top + round(height * min(max(y, 0), 1000) / 1000)
+
+
+@contextlib.contextmanager
+def jarvis_hidden():
+    """Hide Jarvis's own windows for a moment so they don't cover what's being looked at or clicked."""
+    own = keys.windows(lambda t, p: p in JARVIS)
+    for hwnd in own:
+        user32.ShowWindow(hwnd, 0)          # SW_HIDE
+    try:
+        if own:
+            time.sleep(0.15)
+        yield
+    finally:
+        for hwnd in own:
+            user32.ShowWindow(hwnd, 8)      # SW_SHOWNA: show again without taking the focus
+
+
+def _at_mouse(hwnd, x, y, action):
+    with jarvis_hidden():
+        return _mouse(hwnd, x, y, action)
+
+
+def _mouse(hwnd, x, y, action):
+    """Move the mouse to (x, y) in hwnd, act, then put the user's mouse back."""
+    if not bring_to_front(hwnd):
+        return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
+    px, py = screen_point(hwnd, x, y)
+    if user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2) != hwnd:  # GA_ROOT
+        return {"ok": False, "error": "Something else is covering that spot, so nothing was done."}
+    saved = POINT()
+    user32.GetCursorPos(ctypes.byref(saved))
+    try:
+        user32.SetCursorPos(px, py)
+        time.sleep(0.08)
+        if user32.GetForegroundWindow() != hwnd:
+            return {"ok": False, "error": "The window lost focus, so nothing was done."}
+        action()
+    finally:
+        time.sleep(0.15)
+        user32.SetCursorPos(saved.x, saved.y)
+    return {"ok": True}
+
+
+def click(hwnd, x, y, double=False):
+    def act():
+        for _ in range(2 if double else 1):
+            user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
+            user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
+            time.sleep(0.05)
+    return _at_mouse(hwnd, x, y, act)
+
+
+def scroll(hwnd, direction, steps=5, x=500, y=500):
+    amount = 120 if direction == "up" else -120
+    def act():
+        for _ in range(max(1, min(int(steps), 30))):
+            user32.mouse_event(0x0800, 0, 0, amount & 0xFFFFFFFF, 0)   # wheel
+            time.sleep(0.04)
+    return _at_mouse(hwnd, x, y, act)
+
+
+def screenshot_png(hwnd, max_width=1600):
+    """PNG of the window's area of the screen, after bringing it to the front."""
+    with jarvis_hidden():
+        return _screenshot(hwnd, max_width)
+
+
+def _screenshot(hwnd, max_width):
+    bring_to_front(hwnd)
+    time.sleep(0.3)
+    left, top, width, height = visible_rect(hwnd)
     scale = min(1.0, max_width / width)
     out_w, out_h = max(1, int(width * scale)), max(1, int(height * scale))
 

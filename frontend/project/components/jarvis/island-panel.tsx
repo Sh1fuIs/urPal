@@ -18,6 +18,7 @@ type IslandPanelProps = {
 
 const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed out · nothing was done' } as const
 const CODE_ACTIONS = new Set(['powershell', 'python', 'keys'])
+const MESSAGE_ACTIONS = new Set(['whatsapp', 'gmail'])
 
 function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
   const [sending, setSending] = useState(false)
@@ -49,7 +50,7 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
         <div className="mt-3 flex gap-2">
           <button type="button" disabled={sending || !armed} onClick={() => void choose('run')}
             className="flex items-center gap-1.5 rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-50">
-            {isCode ? <Play aria-hidden="true" className="size-3.5" /> : <Send aria-hidden="true" className="size-3.5" />} {approval.confirm}
+            {MESSAGE_ACTIONS.has(approval.action) ? <Send aria-hidden="true" className="size-3.5" /> : <Play aria-hidden="true" className="size-3.5" />} {approval.confirm}
           </button>
           <button type="button" disabled={sending} onClick={() => void choose('cancel')}
             className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-50">

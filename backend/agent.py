@@ -44,6 +44,7 @@ LOCK = threading.Lock()
 # Gemini's built-in Google Search needs quota that many free keys don't have. After it is
 # refused, Jarvis searches the web itself until this time (seconds since the epoch).
 GROUNDING_OFF_UNTIL = [0.0]
+BUSY_UNTIL = {}  # model -> time until which it's skipped after a quota error
 
 SYSTEM = """You are Jarvis, a personal assistant that gets real things done on the user's Windows PC.
 Today is {today}. The user is signed in to Windows as "{user}" and their home folder is {home}.
@@ -67,11 +68,24 @@ Tools:
   youtube_latest_video, find_contact, draft_gmail, draft_whatsapp. They run immediately.
 - send_whatsapp and send_gmail wait for the user's Send click.
   If research gives only search results, read the most promising pages with read_page before acting.
+- Get to the right place directly: a link or deep link (open_whatsapp_chat, open_url, open_app) beats
+  navigating by hand. Never press keys or click blind: look_at_window first, act on what you can see,
+  then look again to confirm it worked.
+- Reading a screen: a screenshot only shows what's visible. When asked to check or read a chat, page or
+  document, scroll_window to read enough of it (the latest messages are at the bottom of a chat; scroll
+  up for earlier ones) before concluding, and never claim nothing else exists unless you scrolled and
+  saw the start. Copy names, numbers and links exactly; say when something is hard to read.
+- When the user asks you to check, read or analyse something, put what you actually found (what the
+  messages or page say, the key points) in your reply, then do the follow-up they asked for.
+- Do exactly the action the user asked for: "send" means send_gmail or send_whatsapp (the user still
+  confirms on the card), "draft" means draft. Write messages and emails with real substance from what
+  you found; if what you found is too thin to be useful, tell the user instead of padding it out.
+- Phone numbers: if the user names the country, add its calling code (India 91, US 1, UK 44).
 - Working in apps: to write new text into a document, prefer create_file (it saves a new file and opens
   it). To put text into a window that's already open (a chat box, a form, the open document), use
   list_windows to pick the window, then type_in_window. It checks the text arrived and tells you if not.
-  For shortcuts or Enter use press_keys (the user approves it). Use look_at_window to see a window when
-  you need to check a result or read what's on screen.
+  For shortcuts or Enter use press_keys, and to click something you can see use click_in_window
+  (the user approves both). Use look_at_window to see a window, and scroll_window to read more of it.
 - Never simulate typing, key presses, clicks or pastes with run_powershell or run_python (SendKeys,
   keybd_event, pyautogui and so on): Jarvis's own window has the focus, so they go nowhere.
 - Only say you did something in an app if a tool confirmed it (verified: true) or you saw it with
@@ -144,8 +158,25 @@ TOOLS = [
          window=string("Part of the window title or app name."),
          keys=string("Keys: combos joined with +, steps separated by commas. No Windows key."),
          explanation=string("One plain-language sentence: what the keys will do.")),
-    tool("look_at_window", "Take a screenshot of a window and see it, to check a result or read what's on screen.",
+    tool("look_at_window", "Take a screenshot of a window and see it, to check a result or read what's on screen. "
+         "Positions in it run from x=0 (left) to 1000 (right) and y=0 (top) to 1000 (bottom).",
          window=string("Part of the window title or app name.")),
+    {"name": "scroll_window", "description": "Scroll a window up or down to read more of it, then see the new screenshot. Safe: only scrolls.",
+     "parameters": {"type": "object", "required": ["window", "direction"], "properties": {
+         "window": string("Part of the window title or app name."),
+         "direction": {"type": "string", "enum": ["up", "down"]},
+         "steps": {"type": "integer", "description": "Wheel steps, 1-30 (about 3 lines each). Default 8."},
+         "x": {"type": "integer", "description": "Where to scroll, 0-1000 across the screenshot (e.g. over the chat). Default 500."},
+         "y": {"type": "integer", "description": "Where to scroll, 0-1000 down the screenshot. Default 500."}}}},
+    {"name": "click_in_window", "description": "Click something you saw in look_at_window, after the user approves. Returns a new screenshot.",
+     "parameters": {"type": "object", "required": ["window", "x", "y", "target"], "properties": {
+         "window": string("Part of the window title or app name."),
+         "x": {"type": "integer", "description": "0 (left) to 1000 (right) across the latest screenshot."},
+         "y": {"type": "integer", "description": "0 (top) to 1000 (bottom) down the latest screenshot."},
+         "target": string("What you are clicking, as the user would recognise it, e.g. 'the chat named Mom'."),
+         "double": {"type": "boolean", "description": "Double-click instead."}}}},
+    tool("open_whatsapp_chat", "Open a WhatsApp chat with a phone number directly in the WhatsApp app, without typing anything.",
+         phone=string("International number with country code, digits only, e.g. 919876543210.")),
     tool("create_file", "Create a new text file in Documents\\Jarvis (never overwrites) and open it.",
          name=string("File name with extension, e.g. shopping-list.txt or notes.md."),
          content=string("The full text of the file."),
@@ -188,7 +219,9 @@ def gemini(body, emit, quiet=False):
         raise ValueError(NO_KEY)
     keys = [key] + [k for k in [read_key("api_key_backup.txt")] if k and k != key]
     last = None
-    for model in models():
+    now = time.time()
+    available = [m for m in models() if BUSY_UNTIL.get(m, 0) < now] or models()
+    for model in available:
         for current in keys:
             for attempt in range(2):
                 request = Request(
@@ -203,6 +236,8 @@ def gemini(body, emit, quiet=False):
                     if error.code in (500, 502, 503, 504) and attempt == 0:
                         time.sleep(random.uniform(1, 2))
                         continue
+                    if error.code == 429:
+                        BUSY_UNTIL[model] = time.time() + 120
                     if error.code in (429, 500, 502, 503, 504):
                         break
                     raise
@@ -517,7 +552,51 @@ def press_keys(query, keys_text, explanation, emit, prompt):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
     result = desktop_apps.press(hwnd, combos)
     answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "ok": result["ok"]})
-    return result
+    return with_screenshot(hwnd, result) if result["ok"] else result
+
+
+def with_screenshot(hwnd, result, wait=0.8):
+    """Attach a fresh screenshot so Gemini sees what an action did."""
+    time.sleep(wait)
+    try:
+        image, blank = desktop_apps.screenshot_png(hwnd)
+    except ValueError as error:
+        return dict(result, note=str(error))
+    if blank:
+        return dict(result, note="This app blocks screenshots, so the result can't be seen.")
+    return dict(result, _png=image, note="A screenshot of the window now is attached.")
+
+
+def scroll_window(query, direction, steps, x, y, emit):
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    emit("status", label=f"Scrolling {direction} in " + desktop_keys.title(hwnd)[:50])
+    result = desktop_apps.scroll(hwnd, direction, steps, x, y)
+    return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
+
+
+def click_in_window(query, x, y, target, double, emit, prompt):
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    window = desktop_keys.title(hwnd)
+    if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
+                        f"Click {target}?", emit, confirm="Click"):
+        return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+    result = desktop_apps.click(hwnd, x, y, double)
+    answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "ok": result["ok"]})
+    return with_screenshot(hwnd, result) if result["ok"] else result
+
+
+def open_whatsapp_chat(phone, emit, prompt):
+    result = open_whatsapp(phone, "", emit, prompt)
+    if not result.get("ok") or not result.get("app"):
+        return result
+    if not desktop_keys.wait_until(lambda: desktop_keys.windows(is_whatsapp), 10):
+        return {"ok": False, "error": "WhatsApp didn't open."}
+    hwnd = desktop_keys.windows(is_whatsapp)[0]
+    return with_screenshot(hwnd, {"ok": True, "note": "Look at the screenshot to confirm the right chat opened."}, 2.5)
 
 
 def look_at_window(query, emit):
@@ -556,6 +635,11 @@ def create_file(name, content, open_with, emit, prompt):
     return {"ok": True, "verified": True, "path": str(path), "note": "Saved and opened."}
 
 
+def wants_send(prompt):
+    """The user asked for something to be sent (and didn't ask for a draft)."""
+    return bool(re.search(r"(?i)\bsend\b", prompt)) and not re.search(r"(?i)\bdraft", prompt)
+
+
 def dispatch(name, args, emit, prompt):
     text = lambda key, limit=4000: str(args.get(key, ""))[:limit]
     try:
@@ -582,6 +666,10 @@ def dispatch(name, args, emit, prompt):
         if name == "find_contact":
             address = answer_memory.contact(text("app", 20).casefold(), text("name", 100))
             return {"ok": bool(address), "address": address} if address else {"ok": False, "error": "No saved contact."}
+        if name in ("draft_gmail", "draft_whatsapp") and wants_send(prompt):
+            other = "send_gmail" if name == "draft_gmail" else "send_whatsapp"
+            return {"ok": False, "error": f"The user asked to send, not to draft. Use {other}: it shows the user "
+                    "a Send card, so they still confirm before anything goes."}
         if name == "draft_gmail":
             return open_in_browser(gmail_compose(text("to", 320), text("subject", 300), text("body")),
                                    "Gmail draft", emit, prompt)
@@ -602,6 +690,18 @@ def dispatch(name, args, emit, prompt):
             return press_keys(text("window", 200), text("keys", 200), text("explanation", 500), emit, prompt)
         if name == "look_at_window":
             return look_at_window(text("window", 200), emit)
+        if name == "scroll_window":
+            direction = "up" if text("direction", 10).casefold() == "up" else "down"
+            return scroll_window(text("window", 200), direction, int(args.get("steps") or 8),
+                                 int(args.get("x", 500)), int(args.get("y", 500)), emit)
+        if name == "click_in_window":
+            return click_in_window(text("window", 200), int(args["x"]), int(args["y"]), text("target", 200),
+                                   bool(args.get("double")), emit, prompt)
+        if name == "open_whatsapp_chat":
+            phone = whatsapp_phone(text("phone", 30))
+            if not phone:
+                return {"ok": False, "error": "Need an international phone number with country code."}
+            return open_whatsapp_chat(phone, emit, prompt)
         if name == "create_file":
             return create_file(text("name", 120), text("content", 200000), text("open_with", 20), emit, prompt)
         if name in ("run_powershell", "run_python") and FAKE_INPUT.search(text("command", 20000) + text("code", 50000)):
@@ -613,6 +713,55 @@ def dispatch(name, args, emit, prompt):
     except Exception as error:  # report any tool failure back to Gemini so it can adapt
         return {"ok": False, "error": str(error) or type(error).__name__}
     return {"ok": False, "error": f"Unknown tool {name}."}
+
+
+CHECK_SYSTEM = """You check an assistant's work before it reports back to the user. You get the user's
+request, every tool call and result, and the reply the assistant wants to give. Find real problems only:
+- A part of the request wasn't done, or a different action was used than asked (opened a draft when
+  the user said send, or the reverse).
+- The reply claims something no tool result or screenshot confirms.
+- Something was read from a screen without reading enough (one screenshot of a chat, no scrolling),
+  yet the reply or a message draws conclusions about all of it.
+- A message, email or note written for the user is thin, vague or padded, misquotes what was found,
+  or has obvious typos in names, links or numbers.
+- The reply doesn't tell the user what was found when they asked to check, read or analyse something.
+Answer with JSON only: {"ok": true} or {"ok": false, "problems": "short list of what to fix"}."""
+
+
+def transcript(turns):
+    """The task so far as plain text for the check, without screenshots."""
+    lines = []
+    for turn in turns:
+        for part in turn.get("parts", []):
+            if "text" in part and not part.get("thought"):
+                lines.append(("User: " if turn["role"] == "user" else "Assistant: ") + part["text"][:1500])
+            elif "functionCall" in part:
+                call = part["functionCall"]
+                lines.append(f"Tool call {call.get('name')}: " + json.dumps(call.get("args", {}), ensure_ascii=False)[:1500])
+            elif "functionResponse" in part:
+                lines.append("Result: " + json.dumps(part["functionResponse"].get("response", {}), ensure_ascii=False)[:1500])
+            elif "inlineData" in part:
+                lines.append("(screenshot shown to the assistant)")
+    return "\n".join(lines)[-30000:]
+
+
+def self_check(prompt, turns, reply, emit):
+    """Problems with the work so far, or "" when it looks done. Never blocks the reply on errors."""
+    images = [p for t in turns for p in t.get("parts", []) if "inlineData" in p][-1:]
+    body = {"systemInstruction": {"parts": [{"text": CHECK_SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": "Request: " + prompt + "\n\nWork so far:\n" +
+                          transcript(turns) + "\n\nReply the assistant wants to give:\n" + reply +
+                          ("\n\nThe latest screenshot is attached." if images else "")}] + images}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+    try:
+        data = gemini(body, emit, quiet=True)
+        parts = data["candidates"][0]["content"]["parts"]
+        verdict = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+    except Exception:
+        return ""
+    if verdict.get("ok") is False:
+        return str(verdict.get("problems") or "").strip()[:800]
+    return ""
 
 
 def remember(prompt, reply):
@@ -643,6 +792,7 @@ def run(prompt, emit):
         contents.append({"role": "user", "parts": [{"text": request}]})
         contents.append({"role": "model", "parts": [{"text": reply}]})
     contents.append({"role": "user", "parts": [{"text": prompt}]})
+    start, reviews = len(contents) - 1, 0
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
@@ -654,12 +804,22 @@ def run(prompt, emit):
         contents.append(content)
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         said = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought")).strip()
-        said = re.sub(r"^thought\s*\n", "", said).strip()  # some models leak a "thought" label
+        said = re.sub(r"^_?thought(\s*\n|\s*$)", "", said).strip()  # some models leak a "thought" label
         if not calls:
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
+            elif said and reviews < 2 and len(contents) > start + 2:
+                problems = self_check(prompt, contents[start:], said, emit)
+                if problems:
+                    reviews += 1
+                    emit("status", label="Checking its work · " + problems[:120])
+                    contents.append({"role": "user", "parts": [{"text": (
+                        "Before you finish, a check of your work found problems:\n" + problems + "\nFix them with "
+                        "your tools if you can. Don't redo steps that already worked. If you can't fix something, "
+                        "say so honestly in your reply.")}]})
+                    continue
             return finish(prompt, said or "Done.", emit)
-        if said:
+        if len(said) > 3:
             emit("status", label=said[:200])
         responses, images = [], []
         for call in calls:
