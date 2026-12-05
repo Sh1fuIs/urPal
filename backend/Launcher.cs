@@ -1,12 +1,40 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 class Jarvis {
+    // Runs in the page: hides the page background and reports the island's box (in window pixels).
+    const string IslandScript = @"document.addEventListener('DOMContentLoaded', function () {
+  var style = document.createElement('style');
+  style.textContent = 'html,body,main{background:transparent!important}';
+  document.head.appendChild(style);
+  var last = '';
+  function send() {
+    var el = document.querySelector('.jarvis-shell');
+    if (!el || !window.chrome || !window.chrome.webview) return;
+    var b = el.getBoundingClientRect(), k = window.devicePixelRatio || 1;
+    var radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+    var box = [Math.floor(b.left * k), Math.floor(b.top * k), Math.ceil(b.width * k) + 1,
+               Math.ceil(b.height * k) + 1, Math.round(radius * k)].join(',');
+    if (box !== last) { last = box; window.chrome.webview.postMessage(box); }
+  }
+  function watch() {
+    var el = document.querySelector('.jarvis-shell');
+    if (!el) { requestAnimationFrame(watch); return; }
+    new ResizeObserver(send).observe(el);
+    el.addEventListener('transitionend', send);
+    window.addEventListener('resize', send);
+    setInterval(send, 250);
+    send();
+  }
+  watch();
+});";
+
     [STAThread]
     static void Main() {
         Application.EnableVisualStyles();
@@ -26,12 +54,13 @@ class Jarvis {
             using (var view = new WebView2()) {
                 window.Text = "E.A.S.Y-J.A.R.V.I.S";
                 // Float the island at the top of the screen, above other windows, with no frame.
-                var key = Color.FromArgb(1, 1, 1);
+                // The window is cut to the island's shape (see WebMessageReceived below), so the
+                // island takes clicks and everything around it passes through to the desktop.
                 window.FormBorderStyle = FormBorderStyle.None;
                 window.TopMost = true;
                 window.ShowInTaskbar = false;
-                window.BackColor = key;
-                window.TransparencyKey = key;
+                window.BackColor = Color.Black;
+                window.Region = new Region(Rectangle.Empty);
                 window.StartPosition = FormStartPosition.Manual;
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
                 window.ClientSize = new Size(400, 540);
@@ -54,10 +83,30 @@ class Jarvis {
                         string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Jarvis\WebView");
                         var env = await CoreWebView2Environment.CreateAsync(null, profile);
                         await view.EnsureCoreWebView2Async(env);
-                        // Let the page background show through so only the island is visible.
-                        await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                            "document.addEventListener('DOMContentLoaded',function(){var s=document.createElement('style');" +
-                            "s.textContent='html,body,main{background:transparent!important}';document.head.appendChild(s);});");
+                        // The page reports the island's box; the window takes exactly that shape.
+                        view.CoreWebView2.WebMessageReceived += (sender, message) => {
+                            string[] part = (message.TryGetWebMessageAsString() ?? "").Split(',');
+                            int x, y, w, h, r;
+                            if (part.Length != 5 || !int.TryParse(part[0], out x) || !int.TryParse(part[1], out y) ||
+                                !int.TryParse(part[2], out w) || !int.TryParse(part[3], out h) || !int.TryParse(part[4], out r) ||
+                                w <= 0 || h <= 0)
+                                return;
+                            using (var path = new GraphicsPath()) {
+                                int d = Math.Min(2 * r, Math.Min(w, h));
+                                if (d <= 0) path.AddRectangle(new Rectangle(x, y, w, h));
+                                else {
+                                    path.AddArc(x, y, d, d, 180, 90);
+                                    path.AddArc(x + w - d, y, d, d, 270, 90);
+                                    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+                                    path.AddArc(x, y + h - d, d, d, 90, 90);
+                                    path.CloseFigure();
+                                }
+                                Region old = window.Region;
+                                window.Region = new Region(path);
+                                if (old != null) old.Dispose();
+                            }
+                        };
+                        await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
                         view.Source = address;
                     } catch (Exception e) {
                         if (!window.IsDisposed) {
