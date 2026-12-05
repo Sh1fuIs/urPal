@@ -13,6 +13,7 @@ All you need is a free Gemini API key.
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0b1120?style=flat-square&logo=windows)
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-0b1120?style=flat-square&logo=googlegemini)
 ![No install](https://img.shields.io/badge/Setup-unzip%20%26%20run-0b1120?style=flat-square)
+[![MIT License](https://img.shields.io/badge/License-MIT-0b1120?style=flat-square)](LICENSE)
 
 <img src="docs/island.png" width="520" alt="Jarvis island floating at the top of the screen">
 
@@ -110,3 +111,7 @@ Source lives in `backend/` (the Python planner, the HTTP server and the Windows 
 This is an early release, built to be the simplest personal assistant you can set up. Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/issues) with your prompt, what you expected and the last status message. Please remove personal info and API keys first.
 
 If Jarvis helps you, a ⭐ on the repo helps other people find it.
+
+## License
+
+E.A.S.Y-J.A.R.V.I.S is free and open source under the [MIT License](LICENSE). Bundled third-party components keep their own licenses (see the notices in the release).
