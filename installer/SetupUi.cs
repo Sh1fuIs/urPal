@@ -444,7 +444,7 @@ class SetupForm : Form {
         box.Box.Text = key;
         panel.Controls.Add(box);
         Add(panel, Ui.Text(haveKey ? "A key is already saved on this PC. Leave this empty to keep it."
-                                   : "Paste the whole key. It usually starts with AIza.",
+                                   : "Paste the whole key. It starts with AIza or AQ.",
                            9f, false, haveKey ? Ui.Accent : Color.FromArgb(105, 105, 115), x + Ui.S(4), box.Bottom + Ui.S(8), w, ContentAlignment.TopLeft));
 
         var back = new PillButton("Back", false, Ui.S(110));

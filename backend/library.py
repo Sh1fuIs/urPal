@@ -92,7 +92,8 @@ def save_key(slot, key):
         if target.exists():
             target.write_text("", encoding="utf-8")
         return "Backup key removed."
-    if not re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", key):
+    # Older keys look like AIza…; newer ones like AQ.Ab8…, with dots.
+    if not re.fullmatch(r"[A-Za-z0-9._\-]{20,200}", key):
         raise ValueError("That doesn't look like a Gemini API key. Copy it again from Google AI Studio.")
     state = check_key(key)
     if state == "invalid":
