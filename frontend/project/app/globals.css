@@ -179,6 +179,10 @@
 }
 /* The library: the island grows into a sidebar of big tab cards and a page beside it. */
 .jarvis-shell[data-library="true"] { --panel-width: min(880px, calc(100vw - 1.5rem)); }
+/* A file-change sheet lies on its side, so the island widens for its two panes. */
+.jarvis-shell[data-sheet="true"] { --panel-width: min(800px, calc(100vw - 1.5rem)); }
+/* Thin, quiet scrollbars inside the sheet, like a phone's. */
+.sheet-scroll { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.22) transparent; }
 .jarvis-library { height: min(580px, calc(100dvh - 6.5rem)); }
 .jarvis-shell[data-open="true"] { width: var(--panel-width); border-radius: 32px; }
 .jarvis-panel-rows {
@@ -194,3 +198,14 @@
 @media (prefers-reduced-motion: reduce) {
   .jarvis-shell, .jarvis-panel-rows { transition: none; }
 }
+
+/* Idle island glance (weather, battery, Gemini quota) */
+@keyframes glance-drift { 0%, 100% { transform: translateX(-1.5px); } 50% { transform: translateX(1.5px); } }
+@keyframes glance-bob { 0%, 100% { transform: translateY(-1px) rotate(-8deg); } 50% { transform: translateY(1px) rotate(8deg); } }
+@keyframes glance-drop { 0% { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(7px); opacity: 0; } }
+@keyframes glance-flash { 0%, 84%, 100% { opacity: 0.6; } 86%, 92% { opacity: 1; filter: drop-shadow(0 0 4px #facc15); } 89% { opacity: 0.35; } }
+@keyframes glance-charge { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes glance-pulse { 0%, 100% { opacity: 0.6; transform: translateY(-50%) scale(0.9); } 50% { opacity: 1; transform: translateY(-50%) scale(1.1); } }
+@keyframes glance-twinkle { 0%, 100% { transform: scale(0.8) rotate(0deg); opacity: 0.75; } 50% { transform: scale(1.1) rotate(25deg); opacity: 1; } }
+@keyframes glance-ring { from { stroke-dashoffset: var(--glance-ring); } }
+@media (prefers-reduced-motion: reduce) { .glance, .glance * { animation: none !important; } }

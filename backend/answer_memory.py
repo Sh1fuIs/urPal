@@ -30,6 +30,7 @@ def database():
             limited TEXT NOT NULL DEFAULT '', PRIMARY KEY(day, slot))""")
         db.execute("""CREATE TABLE IF NOT EXISTS youtube_channels (
             name TEXT PRIMARY KEY, channel_id TEXT NOT NULL, checked_at INTEGER NOT NULL)""")
+        db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
         yield db
 
 
@@ -255,3 +256,13 @@ def usage(day):
         return {row["slot"]: {"requests": row["requests"], "limited": row["limited"].split()}
                 for row in db.execute("SELECT * FROM gemini_usage WHERE day=?", (day,))}
 
+
+def setting(name, default=""):
+    with database() as db:
+        row = db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(name, value):
+    with database() as db:
+        db.execute("INSERT OR REPLACE INTO settings(name, value) VALUES (?,?)", (name, value))

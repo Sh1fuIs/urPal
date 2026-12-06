@@ -13,7 +13,7 @@ All you need is a free Gemini API key.
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0b1120?style=flat-square&logo=windows)
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-0b1120?style=flat-square&logo=googlegemini)
 ![No install](https://img.shields.io/badge/Setup-unzip%20%26%20run-0b1120?style=flat-square)
-[![MIT License](https://img.shields.io/badge/License-MIT-0b1120?style=flat-square)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-0b1120?style=flat-square)](LICENSE)
 
 <img src="docs/island.png" width="520" alt="Jarvis island floating at the top of the screen">
 
@@ -60,6 +60,8 @@ Open the island and click the **library icon** at its top left. The island grows
 
 Press **Esc** to close the library, and Esc again to close the island.
 
+**While idle**, the closed island shows the weather, your battery (with a charging animation) and how much Gemini quota is left, one after another.
+
 **While a task runs**, the closed island shows the app Jarvis is working in, with a dot for each step circling its icon and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green with the total time when it's done.
 
 **To quit Jarvis:** click the **^** arrow by the clock, right-click the **EJ** tray icon and choose **Quit Jarvis**.
@@ -95,6 +97,7 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - Jarvis hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way.
 - Jarvis won't type into terminals or windows that look like they hold a key or password.
 - **Anything that can't be undone shows an approval card** in the island first. Sending a message shows a **Send** card, and running a PowerShell command or Python script shows a **Run** card (2-minute limit). Cancel leaves everything as it was.
+- **File changes slide up as a sheet** listing every file Jarvis wants to create, edit or delete. For an edit you can open the **Old** and **New** versions, with the changed lines marked. Nothing changes until you click **Apply**; edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and Jarvis never touches system folders, programs or key files.
 - Text from web pages and command output is treated as information, never as instructions.
 - Gemini's built-in Google Search isn't available on every free key. When it isn't, Jarvis searches the web itself (DuckDuckGo) and reads the top pages.
 
@@ -109,6 +112,8 @@ The original, more restricted planner is kept on the [`classic`](https://github.
 - Only click **Run** or **Send** when you've read the card. Commands should make sense to you, and messages should go to the right person.
 - To type into apps and check messages, Jarvis briefly uses your clipboard. It's put back straight after.
 - When Jarvis looks at a window, a screenshot of that window is sent to Gemini.
+- The idle island shows weather from [wttr.in](https://wttr.in), which sees your internet address (so roughly your city) about every 30 minutes. Nothing else is sent. Turn it off in **Library → Connections → On the island**. Battery and quota are read on your PC only.
+- When Jarvis starts, it asks GitHub which version is newest (at most every 6 hours) and shows a popup if there's an update. **Download** only opens the official Releases page; nothing is downloaded or installed by itself. Turn the check off in **Library → Connections → Updates**.
 - History and preferences are stored in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel at any time.
 - Gemini free-tier limits depend on your Google project. Network problems or rate limits may interrupt a task.
 
@@ -144,10 +149,20 @@ Source lives in `backend/` (the Python planner, the HTTP server and the Windows 
 
 ## Feedback
 
-This is an early release, built to be the simplest personal assistant you can set up. Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/issues) with your prompt, what you expected and the last status message. Please remove personal info and API keys first.
+This is an early release, built to be the simplest personal assistant you can set up. Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/issues) with your prompt, what you expected and the last status message. Please remove personal info and API keys first. Want to send code? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 If Jarvis helps you, a ⭐ on the repo helps other people find it.
 
 ## License
 
-E.A.S.Y-J.A.R.V.I.S is free and open source under the [MIT License](LICENSE). Bundled third-party components keep their own licenses (see the notices in the release).
+From version 0.5.0, E.A.S.Y-J.A.R.V.I.S is **source-available** under the [PolyForm Noncommercial License 1.0.0](LICENSE). In plain words (the license text is what counts):
+
+- ✅ Read the code, run Jarvis, and change it for your own personal, non-commercial use.
+- ✅ Share it, or your changed version, for free, as long as the license and the copyright notice come with it.
+- ❌ Don't sell it, charge for it, or use it in a business or paid product.
+
+**Commercial use:** want to use Jarvis at work or build it into something you sell? [Open an issue](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/issues) and ask for a commercial license.
+
+**Name and logo:** the license covers the code only. Don't use the name "E.A.S.Y-J.A.R.V.I.S" or its logo for your own copy or in a way that suggests it's the official app or that I made or endorse it.
+
+Versions 0.4.0 and earlier were released under the MIT License, and copies of those versions keep it. Bundled third-party components keep their own licenses (see the notices in the release).

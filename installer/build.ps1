@@ -15,6 +15,18 @@ foreach ($name in 'api_key.txt', 'api_key_backup.txt') {
     if ((Test-Path $file) -and (Get-Item $file).Length -gt 0) { throw "$file is not empty. Remove the key first." }
 }
 
+# The app's version (shown in Connections and used for the update popup) must match the installer's.
+$appVersion = (Get-Content (Join-Path $App 'backend\version.txt') -Raw).Trim()
+$setupVersion = [regex]::Match((Get-Content "$here\Installer.cs" -Raw), 'Version = "([^"]+)"').Groups[1].Value
+if ($appVersion -ne $setupVersion) { throw "backend\version.txt says $appVersion but Installer.cs says $setupVersion." }
+
+# The license shipped with the app must be the repo's current one.
+$license = Join-Path $App 'LICENSE.txt'
+if (-not (Test-Path $license) -or
+    (Get-Content $license -Raw).Trim() -ne (Get-Content (Join-Path $here '..\LICENSE') -Raw).Trim()) {
+    throw "$license is missing or differs from the repo's LICENSE. Copy LICENSE there as LICENSE.txt."
+}
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $payload = Join-Path $work 'payload.zip'
 Remove-Item $payload -ErrorAction SilentlyContinue

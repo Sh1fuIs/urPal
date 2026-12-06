@@ -1,9 +1,9 @@
 import {
   Brain, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlugZap, Plus, RotateCcw,
-  Search, Trash2, Users, type LucideIcon,
+  CloudSun, Download, RefreshCw, Search, Trash2, Users, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { library, type Connections as ConnectionsData, type PastTask, type Quota } from '@/lib/jarvis/library'
+import { library, type Connections as ConnectionsData, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
 
 export type LibraryTab = 'home' | 'connections' | 'history'
@@ -129,9 +129,88 @@ export function ConnectionsPage({ onChanged }: { onChanged: () => void }) {
           )
         })}
       </div>
+      <IslandSection weather={data.settings.weather}
+        onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
+      <UpdatesSection enabled={data.settings.updates}
+        onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
       <ContactsSection data={data} onChange={contacts => setData({ ...data, contacts })} />
       <MemoriesSection data={data} onChange={memories => setData({ ...data, memories })} />
     </div>
+  )
+}
+
+/** What the closed island shows while idle. Weather is the only part that goes online, so it can be switched off. */
+function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (on: boolean) => void }) {
+  const [saving, setSaving] = useState(false)
+  async function toggle() {
+    setSaving(true)
+    try {
+      await library('set_weather', { on: !weather })
+      onWeather(!weather)
+    } catch { /* the switch stays as it was */ } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Section icon={CloudSun} color="#facc15" title="On the island">
+      <div className="flex items-center gap-3">
+        <p className="flex-1 text-xs font-semibold text-white/65">
+          While idle, the island shows weather, battery and Gemini quota in turn. Battery and quota never leave
+          your PC. Weather comes from wttr.in, which sees your internet address (so roughly your city).
+        </p>
+        <button type="button" role="switch" aria-checked={weather} aria-label="Show weather" disabled={saving} onClick={toggle}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff] disabled:opacity-50',
+            weather ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', weather ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+    </Section>
+  )
+}
+
+/** Which version this is, whether a newer one is out, and the switch for the check at launch. */
+function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (on: boolean) => void }) {
+  const [info, setInfo] = useState<UpdateInfo | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { library<UpdateInfo>('update_check').then(setInfo).catch(() => {}) }, [])
+  async function checkNow() {
+    setBusy(true)
+    try { setInfo(await library<UpdateInfo>('update_check', { force: true })) } catch { /* keep what we had */ } finally { setBusy(false) }
+  }
+  async function toggle() {
+    try {
+      await library('set_updates', { on: !enabled })
+      onEnabled(!enabled)
+    } catch { /* the switch stays as it was */ }
+  }
+  const state = !info ? 'Checking…'
+    : info.newer ? `Version ${info.latest} is available`
+      : info.latest ? 'Up to date' : enabled ? "Couldn't check right now" : 'Not checked'
+  return (
+    <Section icon={Download} color={ACCENT} title="Updates"
+      aside={<button type="button" className={chip} disabled={busy} onClick={() => void checkNow()}>
+        <RefreshCw className={cn('mr-1 inline size-3.5', busy && 'animate-spin')} aria-hidden="true" />Check now</button>}>
+      <div className="flex items-center gap-3">
+        <p className="flex-1 text-sm font-bold">
+          Version {info?.current ?? '…'}
+          <span className={cn('ml-2 text-xs font-bold', info?.newer ? 'text-[#ffc46b]' : info?.latest ? 'text-[#6ee7a8]' : 'text-white/60')}>{state}</span>
+        </p>
+        {info?.newer && (
+          <button type="button" className={chip} onClick={() => void library('open_releases').catch(() => {})}>Download</button>
+        )}
+      </div>
+      <div className="mt-2 flex items-center gap-3">
+        <p className="flex-1 text-xs font-semibold text-white/65">
+          Check GitHub for a new version when Jarvis starts. It only asks which version is newest; nothing is
+          downloaded or installed without you.
+        </p>
+        <button type="button" role="switch" aria-checked={enabled} aria-label="Check for updates" onClick={() => void toggle()}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+            enabled ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+    </Section>
   )
 }
 

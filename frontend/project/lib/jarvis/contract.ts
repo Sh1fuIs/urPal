@@ -20,6 +20,22 @@ export type SkipHelp = {
  * Anything Jarvis won't do without a click: a command or script to run, or a message to send.
  * `title` labels the details (e.g. "PowerShell command", "WhatsApp to +91…"); `confirm` is the button text.
  */
+/** One file on the file-change sheet. `old`/`new` are the texts to show (cut short when `*_cut`). */
+export type FileChange = {
+  id: number
+  action: 'create' | 'edit' | 'delete'
+  path: string
+  name: string
+  folder: string
+  /** Short folder for the sheet, e.g. "Desktop / Notes". */
+  place: string
+  size: number
+  old?: string
+  new?: string
+  old_cut?: boolean
+  new_cut?: boolean
+}
+
 export type Approval = {
   id: string
   action: string
@@ -27,6 +43,8 @@ export type Approval = {
   detail: string
   explanation: string
   confirm: string
+  /** For action 'files': every change, shown on the sheet. */
+  changes?: FileChange[]
   decision?: 'run' | 'cancel' | 'timeout'
 }
 
@@ -47,6 +65,14 @@ export type JarvisMessage = {
   id: number
   role: 'user' | 'jarvis' | 'error'
   text: string
+  /** When it arrived (ms), for the task card's timer. */
+  at?: number
+  /** Progress during a task: 'step' is a tool Jarvis used, 'note' any other status line. Shown in the task card. */
+  progress?: 'step' | 'note'
+  tool?: string
+  target?: string
+  /** A step whose text was replaced by the tool's own, more specific status line. */
+  merged?: boolean
 }
 
 export type JarvisStatus = 'idle' | 'working' | 'done' | 'error'

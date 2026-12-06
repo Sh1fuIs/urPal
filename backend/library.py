@@ -3,8 +3,12 @@
 Keys never leave this module: the page only ever sees the last four characters.
 """
 import ctypes
+import json
 import datetime
 import re
+import threading
+import time
+import webbrowser
 import winreg
 from ctypes import wintypes
 from urllib.error import HTTPError, URLError
@@ -144,7 +148,117 @@ def connections():
         ],
         "contacts": answer_memory.contacts(),
         "memories": answer_memory.memories(),
+        "settings": {"weather": answer_memory.setting("weather", "on") == "on",
+                     "updates": answer_memory.setting("updates", "on") == "on"},
     }
+
+
+class PowerStatus(ctypes.Structure):
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", wintypes.DWORD), ("BatteryFullLifeTime", wintypes.DWORD)]
+
+
+def battery():
+    """{percent, charging, plugged} for laptops, None on PCs without a battery."""
+    status = PowerStatus()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        return None
+    if status.BatteryFlag & 128 or status.BatteryLifePercent > 100:  # no system battery / unknown
+        return None
+    plugged = status.ACLineStatus == 1
+    return {"percent": status.BatteryLifePercent, "plugged": plugged,
+            "charging": bool(status.BatteryFlag & 8) or (plugged and status.BatteryLifePercent < 100)}
+
+
+# wttr.in weather codes grouped into the few looks the island animates.
+WEATHER_KINDS = {
+    "clear": {113}, "partly": {116}, "cloudy": {119, 122}, "fog": {143, 248, 260},
+    "thunder": {200, 386, 389, 392, 395},
+    "snow": {179, 182, 185, 227, 230, 281, 284, 311, 314, 317, 320, 323, 326, 329, 332, 335, 338, 350, 362, 365, 368,
+             371, 374, 377},
+}
+WEATHER_TTL = 30 * 60
+weather_cache = {"at": 0.0, "value": None}
+weather_lock = threading.Lock()
+
+
+def weather():
+    """Current weather near this PC, from wttr.in (no key; location comes from the PC's internet address).
+    Cached for 30 minutes; after a failure it waits 5 minutes before trying again. None when unavailable
+    or switched off in Connections."""
+    if answer_memory.setting("weather", "on") != "on":
+        return None
+    with weather_lock:
+        age = time.time() - weather_cache["at"]
+        if age < (WEATHER_TTL if weather_cache["value"] else 300):
+            return weather_cache["value"]
+        weather_cache["at"] = time.time()
+        try:
+            request = Request("https://wttr.in/?format=j1", headers={"User-Agent": "curl/8"})
+            with urlopen(request, timeout=8) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            now = data["current_condition"][0]
+            code = int(now["weatherCode"])
+            kind = next((name for name, codes in WEATHER_KINDS.items() if code in codes), "rain")
+            area = (data.get("nearest_area") or [{}])[0]
+            weather_cache["value"] = {
+                "temp": round(float(now["temp_C"])), "kind": kind,
+                "text": now["weatherDesc"][0]["value"].strip().capitalize()[:24],
+                "place": ((area.get("areaName") or [{}])[0].get("value") or "")[:40],
+            }
+        except Exception:  # offline, rate-limited or a changed format: the island just skips weather
+            weather_cache["value"] = None
+        return weather_cache["value"]
+
+
+# Update check: only asks GitHub which version is newest. Nothing is downloaded or run, and the link to the
+# Releases page is fixed here, never taken from GitHub's answer.
+RELEASES_API = "https://api.github.com/repos/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest"
+RELEASES_PAGE = "https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest"
+UPDATE_TTL = 6 * 60 * 60
+update_cache = {"at": 0.0, "latest": None}
+update_lock = threading.Lock()
+
+
+def parse_version(text):
+    match = re.fullmatch(r"v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})", str(text).strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def app_version():
+    try:
+        return parse_version((agent.ROOT / "backend" / "version.txt").read_text(encoding="utf-8")) or (0, 0, 0)
+    except OSError:
+        return (0, 0, 0)
+
+
+def update_check(force=False):
+    """{current, latest, newer, enabled}. Asks GitHub at most every 6 hours (30 minutes after a failure)."""
+    current = app_version()
+    info = {"current": ".".join(map(str, current)), "enabled": answer_memory.setting("updates", "on") == "on"}
+    if not info["enabled"] and not force:
+        return info
+    with update_lock:
+        age = time.time() - update_cache["at"]
+        if force or age >= (UPDATE_TTL if update_cache["latest"] else 1800):
+            update_cache["at"] = time.time()
+            try:
+                request = Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
+                                                         "User-Agent": "E.A.S.Y-J.A.R.V.I.S-update-check"})
+                with urlopen(request, timeout=6) as response:
+                    update_cache["latest"] = parse_version(json.loads(response.read(1_000_000))["tag_name"])
+            except Exception:  # offline, rate-limited or an unexpected answer: just no popup this time
+                update_cache["latest"] = None
+        latest = update_cache["latest"]
+    if latest:
+        info["latest"] = ".".join(map(str, latest))
+        info["newer"] = latest > current
+    return info
+
+
+def glance():
+    """What the closed island cycles through: weather, battery and Gemini quota."""
+    return {"weather": weather(), "battery": battery(), "quota": quota()}
 
 
 def handle(payload):
@@ -154,6 +268,19 @@ def handle(payload):
     try:
         if action == "info":
             return 200, {"quota": quota(), "connections": connections()}
+        if action == "set_weather":
+            answer_memory.set_setting("weather", "on" if payload.get("on") is True else "off")
+            return 200, {"weather": payload.get("on") is True}
+        if action == "update_check":
+            return 200, update_check(force=payload.get("force") is True)
+        if action == "set_updates":
+            answer_memory.set_setting("updates", "on" if payload.get("on") is True else "off")
+            return 200, {"updates": payload.get("on") is True}
+        if action == "open_releases":
+            webbrowser.open(RELEASES_PAGE)
+            return 200, {"opened": True}
+        if action == "glance":
+            return 200, glance()
         if action == "quota":
             return 200, quota()
         if action == "history":

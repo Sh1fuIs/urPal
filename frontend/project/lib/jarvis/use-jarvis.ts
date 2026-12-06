@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
 import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
+import { stepLabel } from './steps'
 
 const DONE_VISIBLE_MS = 2400
 const ERROR_VISIBLE_MS = 4000
 const CONNECTION_ERROR_TEXT = "Couldn't reach Jarvis. Check that the backend is running."
+// Status lines a tool sends about itself; they replace its step's generic text ("Researching" → "Researching · …").
+const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking at|Researching|Reading|Checking the newest upload|Running PowerShell|Running Python|Changing files)/
 
 let nextMessageId = 0
 
@@ -18,10 +21,11 @@ export function useJarvis() {
   const requestRef = useRef<AbortController | null>(null)
   const resetTimerRef = useRef<number | undefined>(undefined)
 
-  const appendMessage = useCallback((role: JarvisMessage['role'], text: string, help?: JarvisMessage['help']) => {
+  const appendMessage = useCallback((role: JarvisMessage['role'], text: string, help?: JarvisMessage['help'],
+    extra?: Partial<JarvisMessage>) => {
     nextMessageId += 1
     const id = nextMessageId
-    setMessages(current => [...current, { id, role, text, help }])
+    setMessages(current => [...current, { id, role, text, help, at: Date.now(), ...extra }])
   }, [])
 
   const settleStatus = useCallback((settled: 'done' | 'error', visibleMs: number) => {
@@ -67,18 +71,40 @@ export function useJarvis() {
           } else if (event.type === 'approval') {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
-              explanation: event.explanation, confirm: event.confirm || 'Run' }
-            setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval }])
+              explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes }
+            setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
           } else if (event.type === 'approval_result') {
             setMessages(current => current.map(message =>
               message.approval?.id === event.id
                 ? { ...message, approval: { ...message.approval, decision: event.decision } }
                 : message))
           } else if (event.type === 'step') {
-            setSteps(current => [...current, { tool: event.tool, target: event.target ?? '' }])
+            const step = { tool: event.tool, target: event.target ?? '' }
+            setSteps(current => [...current, step])
+            appendMessage('jarvis', stepLabel(step), undefined, { progress: 'step', ...step })
           } else if (event.type === 'status') {
-            setActivity(event.label)
-            appendMessage('jarvis', event.label, event.help)
+            // Jarvis's self-check text is for Jarvis, not the user.
+            setActivity(/^Checking its work/.test(event.label) ? 'Double-checking the answer' : event.label)
+            if (event.help) {
+              appendMessage('jarvis', event.label, event.help)
+            } else if (/^Waiting for your approval/.test(event.label)) {
+              // The approval card in the task card already says so.
+            } else if (TOOL_STATUS.test(event.label)) {
+              const label = event.label
+              setMessages(current => {
+                // Every tool sends a step before it runs, so its own status line belongs to the newest step.
+                const index = current.findLastIndex(message => message.progress === 'step' || message.role === 'user')
+                const last = current[index]
+                if (last?.progress === 'step' && !last.merged) {
+                  return current.map((message, i) => i === index ? { ...message, text: label, merged: true } : message)
+                }
+                nextMessageId += 1
+                const tool = last?.progress === 'step' ? { tool: last.tool, target: last.target } : {}
+                return [...current, { id: nextMessageId, role: 'jarvis', text: label, at: Date.now(), progress: 'step', merged: true, ...tool }]
+              })
+            } else {
+              appendMessage('jarvis', event.label, undefined, { progress: 'note' })
+            }
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
           } else if (event.type === 'done') {

@@ -1,8 +1,10 @@
 'use client'
 
+import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
+import { TaskCard } from './task-card'
 import { ArrowUp, Play, Send, X } from 'lucide-react'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
@@ -14,6 +16,8 @@ type IslandPanelProps = {
   onSend: (text: string, questionId?: string) => void
   onComposerFocusChange: (isFocused: boolean) => void
   onDecide: (id: string, decision: 'run' | 'cancel') => Promise<void>
+  /** The file-change sheet opened or closed. */
+  onSheetChange?: (open: boolean) => void
 }
 
 const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed out · nothing was done' } as const
@@ -62,13 +66,43 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
   )
 }
 
+type ChatItem =
+  | { kind: 'message'; message: JarvisMessage }
+  | { kind: 'task'; key: number; entries: JarvisMessage[]; start: number; end?: number; failed: boolean }
+
+/** Each task's progress updates and approval cards become one task card; everything else stays a bubble. */
+function groupTasks(messages: JarvisMessage[], isWorking: boolean): ChatItem[] {
+  const items: ChatItem[] = []
+  let task: Extract<ChatItem, { kind: 'task' }> | null = null
+  let started = 0
+  for (const message of messages) {
+    if (message.progress || message.approval) {
+      if (!task) {
+        task = { kind: 'task', key: message.id, entries: [], start: started || message.at || 0, failed: false }
+        items.push(task)
+      }
+      task.entries.push(message)
+      continue
+    }
+    if (task) {
+      task.end = message.at
+      task.failed = message.role === 'error'
+      task = null
+    }
+    if (message.role === 'user') started = message.at ?? 0
+    items.push({ kind: 'message', message })
+  }
+  if (task && !isWorking) task.end = task.entries[task.entries.length - 1].at
+  return items
+}
+
 const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
   user: 'self-end bg-white text-black',
   jarvis: 'self-start bg-white/10 text-white',
   error: 'self-start bg-rose-500/20 text-rose-200',
 }
 
-export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onComposerFocusChange, onDecide }: IslandPanelProps) {
+export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onComposerFocusChange, onDecide, onSheetChange }: IslandPanelProps) {
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -89,6 +123,21 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
 
   const transcriptRef = useRef<HTMLDivElement>(null)
 
+  // A file-change approval slides up as a sheet as soon as it arrives. Closing it leaves it waiting:
+  // "Review changes" in the task card brings it back.
+  const [sheetId, setSheetId] = useState<string | null>(null)
+  const shownSheets = useRef(new Set<string>())
+  const waitingFiles = messages.find(message => message.approval?.action === 'files' && !message.approval.decision)?.approval
+  useEffect(() => {
+    if (waitingFiles && !shownSheets.current.has(waitingFiles.id)) {
+      shownSheets.current.add(waitingFiles.id)
+      setSheetId(waitingFiles.id)
+    }
+  }, [waitingFiles])
+  const sheet = waitingFiles && waitingFiles.id === sheetId ? waitingFiles : undefined
+  const sheetShown = Boolean(sheet)
+  useEffect(() => { onSheetChange?.(sheetShown) }, [sheetShown, onSheetChange])
+
   useEffect(() => {
     const transcript = transcriptRef.current
     if (transcript) transcript.scrollTop = transcript.scrollHeight
@@ -102,30 +151,7 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
     setDraft('')
   }
 
-  return (
-    <motion.div
-      id="jarvis-panel"
-      initial={{ opacity: 0, y: -8 }}
-      animate={{ opacity: 1, y: 0, transition: { duration: 0.25, delay: 0.08 } }}
-      exit={{ opacity: 0, y: -6, transition: { duration: 0.12 } }}
-      className="flex flex-col gap-3 px-4 pb-4"
-    >
-      <button type="button" disabled={isWorking}
-        className="self-end rounded-full px-3 py-1 text-xs text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline-sky-300 disabled:opacity-40"
-        onClick={() => {
-          if (window.confirm('Clear remembered tasks, chat, and pending follow-ups on this PC?')) {
-            void onClearHistory()
-          }
-        }}>
-        Clear task history
-      </button>
-      <div ref={transcriptRef} aria-live="polite" className="flex max-h-96 flex-col gap-2.5 overflow-y-auto">
-        {messages.length === 0 ? (
-          <p className="px-1 py-2 text-[15px] text-white/60">Ask Jarvis anything. It can research the web and get things done on your PC.</p>
-        ) : (
-          messages.map(message => message.approval ? (
-            <ApprovalCard key={message.id} message={message} onDecide={onDecide} />
-          ) : (
+  const bubble = (message: JarvisMessage) => (
             <p
               key={message.id}
               className={cn(
@@ -155,7 +181,36 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
                 >?</button>
               )}
             </p>
-          ))
+  )
+
+  return (
+    <motion.div
+      id="jarvis-panel"
+      initial={{ opacity: 0, y: -8 }}
+      animate={{ opacity: 1, y: 0, transition: { duration: 0.25, delay: 0.08 } }}
+      exit={{ opacity: 0, y: -6, transition: { duration: 0.12 } }}
+      className={cn('relative flex flex-col gap-3 px-4 pb-4', sheet && 'min-h-[400px]')}
+    >
+      <button type="button" disabled={isWorking}
+        className="self-end rounded-full px-3 py-1 text-xs text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline-sky-300 disabled:opacity-40"
+        onClick={() => {
+          if (window.confirm('Clear remembered tasks, chat, and pending follow-ups on this PC?')) {
+            void onClearHistory()
+          }
+        }}>
+        Clear task history
+      </button>
+      <div ref={transcriptRef} aria-live="polite" className="flex max-h-96 flex-col gap-2.5 overflow-y-auto">
+        {messages.length === 0 ? (
+          <p className="px-1 py-2 text-[15px] text-white/60">Ask Jarvis anything. It can research the web and get things done on your PC.</p>
+        ) : (
+          groupTasks(messages, isWorking).map(item => item.kind === 'task' ? (
+            <TaskCard key={item.key} entries={item.entries} start={item.start} end={item.end} failed={item.failed}
+              running={isWorking && item.end === undefined}
+              renderApproval={message => message.approval?.action === 'files'
+                ? <FileApprovalCard message={message} onReview={() => setSheetId(message.approval!.id)} />
+                : <ApprovalCard message={message} onDecide={onDecide} />} />
+          ) : bubble(item.message))
         )}
       </div>
 
@@ -213,6 +268,10 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
           <ArrowUp aria-hidden="true" className="size-4" />
         </button>
       </form>
+
+      <AnimatePresence>
+        {sheet && <FileSheet key={sheet.id} approval={sheet} onDecide={onDecide} onClose={() => setSheetId(null)} />}
+      </AnimatePresence>
     </motion.div>
   )
 }

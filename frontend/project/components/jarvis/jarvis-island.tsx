@@ -7,6 +7,8 @@ import { IDLE_PHRASE_INTERVAL_MS, IDLE_PHRASES } from '@/lib/jarvis/idle-phrases
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { cn } from '@/lib/utils'
 import { AnimatedGreeting } from './animated-greeting'
+import { GlanceView, useGlance } from './glance'
+import { UpdatePopup, useUpdate } from './update-popup'
 import { IslandPanel } from './island-panel'
 import { ConnectionsPage, HistoryPage, LibrarySidebar, useQuota, type LibraryTab } from './library'
 import { StatusOrb } from './status-orb'
@@ -24,9 +26,13 @@ type IslandLabel = { key: string; content: ReactNode }
 export function JarvisIsland() {
   const { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt } = useJarvis()
   const [libraryOpen, setLibraryOpen] = useState(false)
+  // A file-change sheet is open: the island widens so the sheet can lie on its side, in two panes.
+  const [sheetOpen, setSheetOpen] = useState(false)
   const [tab, setTab] = useState<LibraryTab>('home')
   const [refresh, setRefresh] = useState(0)
   const quota = useQuota(`${refresh}-${libraryOpen}-${status}-${steps.length}`)
+  const update = useUpdate()
+  const glanceItems = useGlance(`${refresh}-${status === 'idle'}`)
   const libraryOpenRef = useRef(false)
   libraryOpenRef.current = libraryOpen
   const [introPhase, setIntroPhase] = useState<IntroPhase>('boot')
@@ -157,6 +163,9 @@ export function JarvisIsland() {
     : pendingApproval ? 'needs'
       : status === 'working' ? 'working'
         : status === 'done' && startedAt ? 'done' : null
+  // While idle and closed, the island cycles through weather, battery and Gemini quota.
+  const glance = !isOpen && introPhase === 'complete' && status === 'idle' && glanceItems.length
+    ? glanceItems[phraseIndex % glanceItems.length] : null
   const titles: Record<LibraryTab, string> = { home: 'Home', connections: 'Connections', history: 'Task history' }
 
   const home = (
@@ -168,14 +177,17 @@ export function JarvisIsland() {
       onClearHistory={() => { window.clearTimeout(revealTimer.current); return clearHistory() }}
       onDecide={decide}
       onComposerFocusChange={handleComposerFocusChange}
+      onSheetChange={setSheetOpen}
     />
   )
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-50 flex justify-center px-3">
+      <UpdatePopup update={update} visible={!isOpen && introPhase === 'complete' && status === 'idle'} />
       <div
         data-open={isOpen}
         data-library={isOpen && libraryOpen}
+        data-sheet={isOpen && sheetOpen && !libraryOpen}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onKeyDown={handleKeyDown}
@@ -204,6 +216,19 @@ export function JarvisIsland() {
         >
           {orbit ? (
             <TaskOrbit state={orbit} steps={steps} startedAt={startedAt} finishedAt={finishedAt} doneLabel={activity || 'Done'} />
+          ) : glance ? (
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span
+                key={glance.kind}
+                initial={{ opacity: 0, y: 8, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                exit={{ opacity: 0, y: -8, filter: 'blur(4px)' }}
+                transition={{ duration: 0.3 }}
+                className="block whitespace-nowrap"
+              >
+                <GlanceView item={glance} />
+              </motion.span>
+            </AnimatePresence>
           ) : (
           <>
           <StatusOrb status={status} />
