@@ -6,32 +6,49 @@
 
 **A tiny personal assistant that floats at the top of your Windows screen.**
 Type what you want in plain English. Jarvis plans it and gets it done.
-All you need is a free Gemini API key.
+**100% free to run:** all you need is a free Gemini API key. No subscription, no account, no credit card.
 
 [![Download for Windows](https://img.shields.io/github/v/release/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S?label=Download%20for%20Windows&style=for-the-badge&color=2b7cf0)](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest)
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0b1120?style=flat-square&logo=windows)
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-0b1120?style=flat-square&logo=googlegemini)
+![Free](https://img.shields.io/badge/Cost-free%20Gemini%20key-0b1120?style=flat-square)
 ![No install](https://img.shields.io/badge/Setup-unzip%20%26%20run-0b1120?style=flat-square)
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-0b1120?style=flat-square)](LICENSE)
 
-<img src="docs/island.png" width="520" alt="The Jarvis island at the top of the screen, showing the weather while idle">
+<img src="docs/demo/hero.gif" width="720" alt="Jarvis takes a request, shows each step in the island while it works, and reports back">
+
+▶️ **[Watch the full 1½-minute demo](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/download/v0.5.1/jarvis-demo.mp4)**
 
 </div>
 
 ## Why Jarvis?
 
 - **Always there, never in the way.** Jarvis lives as a small "island" at the top of your screen, above every window. No taskbar button and no big window: just hover or click when you need it.
-- **Just one key.** No accounts, no subscriptions and no Python install. Unzip, paste your Gemini key, double-click.
+- **Free, with just one key.** Runs on Google's free Gemini API tier. No accounts, no subscriptions and no Python install. Run Setup, paste your key, done.
 - **Research → plan → act.** Jarvis searches the web for what it needs, plans the steps and carries them out, checking each result and adapting when something fails.
 - **Does real work on your PC.** Beyond opening sites and apps, Jarvis can create, edit and delete files, and write a PowerShell command or Python script for anything else: folders, system info, automation.
 - **You stay in control.** Anything that can't be undone, like sending a message, running a command or changing files, waits for you in the island. Nothing happens until you click **Send**, **Run** or **Apply**.
 - **Asks when unsure.** If research can't settle something, Jarvis asks one short question and carries on with your answer.
 - **Private by default.** Your history and settings stay on your PC.
 
-<div align="center">
-<img src="docs/home-task.png" width="460" alt="Jarvis Home: a request, a task card with every step ticked off, and the reply">
-</div>
+## See it in action
+
+<table>
+<tr>
+<td width="50%"><b>Give it a task</b><br>Type a request; the island shows every step live, then a card with what it did.<br><img src="docs/demo/task.gif" alt="Typing a request, live steps in the island, then the finished task card"></td>
+<td width="50%"><b>Approve every file change</b><br>A sheet lists each file to create, edit or delete. Peek at Old and New, then Apply.<br><img src="docs/demo/files.gif" alt="The file-change sheet with Old and New views and the Apply button"></td>
+</tr>
+<tr>
+<td><b>A glanceable island</b><br>While idle it cycles weather, battery and your free Gemini quota.<br><img src="docs/demo/island.gif" alt="The idle island cycling weather, battery and Gemini quota"></td>
+<td><b>The library</b><br>Keys, apps, contacts, memories and a searchable task history.<br><img src="docs/demo/library.gif" alt="The library: Connections and Task history"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><b>Never miss an update</b>: a popup tells you when a new version is out; Download just opens the Releases page.<br><img src="docs/demo/update.gif" width="480" alt="The update-available popup"></td>
+</tr>
+</table>
+
+<sub>Demo recorded with made-up data. All clips are also attached to the <a href="https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/tag/v0.5.1">v0.5.1 release</a> as MP4s.</sub>
 
 ## See every file change before it happens
 
