@@ -418,7 +418,7 @@ class SetupForm : Form {
         var title = Add(panel, Ui.Text("E.A.S.Y-J.A.R.V.I.S", 20f, true, Color.White, 0, Ui.S(200), w, ContentAlignment.TopCenter));
         var sub = Add(panel, Ui.Text("Your personal assistant that floats on top of your screen. Ask for anything: it researches, plans and gets it done.",
                                      10.5f, false, Ui.Muted, Ui.S(44), title.Bottom + Ui.S(6), w - Ui.S(88), ContentAlignment.TopCenter));
-        Add(panel, Ui.Text("Version " + Setup.Version + " · free and open source", 9f, false, Color.FromArgb(105, 105, 115),
+        Add(panel, Ui.Text("Version " + Setup.Version + " · free for personal use", 9f, false, Color.FromArgb(105, 105, 115),
                            0, sub.Bottom + Ui.S(10), w, ContentAlignment.TopCenter));
         var start = new PillButton("Get started", true, Ui.S(220));
         start.Location = new Point((w - start.Width) / 2, panel.Height - Ui.S(84));
