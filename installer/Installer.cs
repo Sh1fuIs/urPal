@@ -18,7 +18,7 @@ using Microsoft.Win32;
 
 static class Setup {
     public const string Name = "E.A.S.Y-J.A.R.V.I.S";
-    public const string Version = "0.3.2";
+    public const string Version = "0.4.0";
     public const string Exe = "E.A.S.Y-J.A.R.V.I.S.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";

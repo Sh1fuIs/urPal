@@ -70,7 +70,7 @@ class Jarvis {
                 window.Region = new Region(Rectangle.Empty);
                 window.StartPosition = FormStartPosition.Manual;
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
-                window.ClientSize = new Size(480, 720);
+                window.ClientSize = new Size(920, 720);  // room for the library; clicks outside the island pass through
                 window.Location = new Point(screen.Left + (screen.Width - window.Width) / 2, screen.Top);
                 view.DefaultBackgroundColor = Color.Transparent;
                 view.Dock = DockStyle.Fill;

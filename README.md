@@ -49,6 +49,19 @@ Setup installs for you only, with no admin prompt. It adds Jarvis to the Start m
 Download the **Windows x64 ZIP** from Releases and extract all of it. Paste your key into `backend/api_key.txt`, then double-click `E.A.S.Y-J.A.R.V.I.S.exe`.
 </details>
 
+## The library
+
+Open the island and click the **library icon** at its top left. The island grows into a bigger panel with tabs down the side:
+
+- **Home:** the chat you already know.
+- **Connections:** check your Gemini key (it shows only the last 4 characters), change it or add a backup key, see which apps Jarvis can use (WhatsApp, Gmail in your browser), and save **contacts** ("Mum" → her number) and **memories** (short notes like "I prefer short replies"). Jarvis uses both in every task.
+- **Task history:** search everything Jarvis did, grouped by day, with what went fine and what had a problem. Click **Run again** on any task.
+- **Gemini today:** a bar at the bottom shows how many requests Jarvis has made today, when the free quota resets, and which models hit their daily limit. Google doesn't share the exact remaining quota, so the bar counts against a typical ~250 a day.
+
+Press **Esc** to close the library, and Esc again to close the island.
+
+**While a task runs**, the closed island shows the app Jarvis is working in, with a dot for each step circling its icon and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green with the total time when it's done.
+
 **To quit Jarvis:** click the **^** arrow by the clock, right-click the **EJ** tray icon and choose **Quit Jarvis**.
 
 ## Things to try

@@ -1,5 +1,6 @@
 'use client'
 
+import { LibraryBig } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IDLE_PHRASE_INTERVAL_MS, IDLE_PHRASES } from '@/lib/jarvis/idle-phrases'
@@ -7,7 +8,9 @@ import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { cn } from '@/lib/utils'
 import { AnimatedGreeting } from './animated-greeting'
 import { IslandPanel } from './island-panel'
+import { ConnectionsPage, HistoryPage, LibrarySidebar, useQuota, type LibraryTab } from './library'
 import { StatusOrb } from './status-orb'
+import { TaskOrbit, type OrbitState } from './task-orbit'
 
 const GREETING_TEXT = 'Jarvis says Hi!'
 const GREETING_DELAY_MS = 350
@@ -19,7 +22,13 @@ type IntroPhase = 'boot' | 'greeting' | 'complete'
 type IslandLabel = { key: string; content: ReactNode }
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, pendingApproval } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt } = useJarvis()
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [tab, setTab] = useState<LibraryTab>('home')
+  const [refresh, setRefresh] = useState(0)
+  const quota = useQuota(`${refresh}-${libraryOpen}-${status}-${steps.length}`)
+  const libraryOpenRef = useRef(false)
+  libraryOpenRef.current = libraryOpen
   const [introPhase, setIntroPhase] = useState<IntroPhase>('boot')
   const [isOpen, setIsOpen] = useState(false)
   const [phraseIndex, setPhraseIndex] = useState(0)
@@ -81,7 +90,7 @@ export function JarvisIsland() {
   }, [pendingApproval])
 
   function scheduleCloseWhenIdle() {
-    if (isPointerInsideRef.current || isComposerFocusedRef.current || pendingApprovalRef.current) return
+    if (isPointerInsideRef.current || isComposerFocusedRef.current || pendingApprovalRef.current || libraryOpenRef.current) return
     cancelScheduledClose()
     closeTimerRef.current = window.setTimeout(closeIsland, IDLE_CLOSE_DELAY_MS)
   }
@@ -89,6 +98,7 @@ export function JarvisIsland() {
   async function submitTask(prompt: string, questionId?: string) {
     const id = ++submission.current
     window.clearTimeout(revealTimer.current)
+    setTab('home')
     closeIsland()
     const completed = await send(prompt, questionId)
     if (submission.current !== id) return
@@ -137,16 +147,35 @@ export function JarvisIsland() {
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') {
       window.clearTimeout(revealTimer.current)
-      closeIsland()
+      if (libraryOpen) setLibraryOpen(false)
+      else closeIsland()
     }
   }
 
   const label = getIslandLabel(introPhase, status, activity, isOpen, phraseIndex)
+  const orbit: OrbitState | null = isOpen || introPhase !== 'complete' ? null
+    : pendingApproval ? 'needs'
+      : status === 'working' ? 'working'
+        : status === 'done' && startedAt ? 'done' : null
+  const titles: Record<LibraryTab, string> = { home: 'Home', connections: 'Connections', history: 'Task history' }
+
+  const home = (
+    <IslandPanel
+      key="panel"
+      messages={messages}
+      isWorking={status === 'working'}
+      onSend={submitTask}
+      onClearHistory={() => { window.clearTimeout(revealTimer.current); return clearHistory() }}
+      onDecide={decide}
+      onComposerFocusChange={handleComposerFocusChange}
+    />
+  )
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-50 flex justify-center px-3">
       <div
         data-open={isOpen}
+        data-library={isOpen && libraryOpen}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onKeyDown={handleKeyDown}
@@ -154,6 +183,15 @@ export function JarvisIsland() {
           'jarvis-shell pointer-events-auto overflow-hidden bg-black text-white ring-1 ring-white/10 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.55)]',
         )}
       >
+        <div className={cn('flex items-center', isOpen && 'pl-3')}>
+        {isOpen && (
+          <button type="button" onClick={() => setLibraryOpen(open => !open)} aria-pressed={libraryOpen}
+            aria-label={libraryOpen ? 'Close library' : 'Open library'} title="Library"
+            className={cn('grid size-9 shrink-0 place-items-center rounded-xl border-[1.5px] transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+              libraryOpen ? 'border-[#a5adff] bg-[#232650] text-[#a5adff]' : 'border-white/15 text-white/85 hover:border-white/35 hover:text-white')}>
+            <LibraryBig className="size-[18px]" strokeWidth={2.4} aria-hidden="true" />
+          </button>
+        )}
         <button
           type="button"
           aria-expanded={isOpen}
@@ -161,9 +199,13 @@ export function JarvisIsland() {
           onClick={handleToggleClick}
           className={cn(
             'relative flex items-center gap-3 text-[15px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-sky-400',
-            isOpen ? 'h-14 w-full px-5' : 'h-12 px-5',
+            isOpen ? 'h-14 w-full px-4' : orbit ? 'h-12 pr-5 pl-1.5' : 'h-12 px-5',
           )}
         >
+          {orbit ? (
+            <TaskOrbit state={orbit} steps={steps} startedAt={startedAt} finishedAt={finishedAt} doneLabel={activity || 'Done'} />
+          ) : (
+          <>
           <StatusOrb status={status} />
           <AnimatePresence mode="popLayout" initial={false}>
             {label && (
@@ -179,19 +221,29 @@ export function JarvisIsland() {
               </motion.span>
             )}
           </AnimatePresence>
+          </>
+          )}
         </button>
+        </div>
 
         <div className="jarvis-panel-rows" inert={!isOpen} aria-hidden={!isOpen}>
           <div className="min-h-0 overflow-hidden">
-            <IslandPanel
-              key="panel"
-              messages={messages}
-              isWorking={status === 'working'}
-              onSend={submitTask}
-              onClearHistory={() => { window.clearTimeout(revealTimer.current); return clearHistory() }}
-              onDecide={decide}
-              onComposerFocusChange={handleComposerFocusChange}
-            />
+            {libraryOpen ? (
+              <div className="jarvis-library flex border-t border-white/10">
+                <LibrarySidebar tab={tab} onTab={setTab} quota={quota} />
+                <div className="min-w-0 flex-1 overflow-y-auto">
+                  {tab === 'home' ? <div className="pt-3">{home}</div> : (
+                    <div className="p-4">
+                      <h2 className="mb-3 text-xl font-extrabold">{titles[tab]}</h2>
+                      {tab === 'connections'
+                        ? <ConnectionsPage onChanged={() => setRefresh(n => n + 1)} />
+                        : <HistoryPage refreshKey={`${refresh}-${status}`} onRunAgain={request => void submitTask(request)}
+                            onClear={async () => { window.clearTimeout(revealTimer.current); await clearHistory(); setRefresh(n => n + 1) }} />}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : home}
           </div>
         </div>
       </div>
@@ -213,7 +265,7 @@ function getIslandLabel(
   if (status === 'working') return { key: `working-${activity}`, content: activity }
   if (status === 'done') return { key: 'done', content: activity || 'Done' }
   if (status === 'error') return { key: 'error', content: "Can't reach Jarvis" }
-  if (isOpen) return { key: 'open', content: 'Jarvis' }
+  if (isOpen) return { key: 'open', content: <span className="font-extrabold">Jarvis</span> }
 
   const phrase = IDLE_PHRASES[phraseIndex]
   return {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
-import type { JarvisMessage, JarvisStatus } from './contract'
+import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
 
 const DONE_VISIBLE_MS = 2400
 const ERROR_VISIBLE_MS = 4000
@@ -12,6 +12,9 @@ export function useJarvis() {
   const [status, setStatus] = useState<JarvisStatus>('idle')
   const [activity, setActivity] = useState('')
   const [messages, setMessages] = useState<JarvisMessage[]>([])
+  const [steps, setSteps] = useState<TaskStep[]>([])
+  const [startedAt, setStartedAt] = useState(0)
+  const [finishedAt, setFinishedAt] = useState(0)
   const requestRef = useRef<AbortController | null>(null)
   const resetTimerRef = useRef<number | undefined>(undefined)
 
@@ -23,6 +26,7 @@ export function useJarvis() {
 
   const settleStatus = useCallback((settled: 'done' | 'error', visibleMs: number) => {
     setStatus(settled)
+    setFinishedAt(Date.now())
     window.clearTimeout(resetTimerRef.current)
     resetTimerRef.current = window.setTimeout(() => setStatus('idle'), visibleMs)
   }, [])
@@ -37,6 +41,9 @@ export function useJarvis() {
       appendMessage('user', prompt)
       setActivity('Listening')
       setStatus('working')
+      setSteps([])
+      setStartedAt(Date.now())
+      setFinishedAt(0)
 
       let completed = false
       let hasSettled = false
@@ -67,6 +74,8 @@ export function useJarvis() {
               message.approval?.id === event.id
                 ? { ...message, approval: { ...message.approval, decision: event.decision } }
                 : message))
+          } else if (event.type === 'step') {
+            setSteps(current => [...current, { tool: event.tool, target: event.target ?? '' }])
           } else if (event.type === 'status') {
             setActivity(event.label)
             appendMessage('jarvis', event.label, event.help)
@@ -105,6 +114,8 @@ export function useJarvis() {
 
   async function clearHistory() {
     window.clearTimeout(resetTimerRef.current)
+    setSteps([])
+    setStartedAt(0)
     setStatus('working')
     setActivity('Clearing task history')
     try {
@@ -134,7 +145,7 @@ export function useJarvis() {
 
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
-  return { status, activity, messages, send, clearHistory, decide, pendingApproval }
+  return { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt }
 }
 
 

@@ -25,6 +25,7 @@ from urllib.request import Request, urlopen
 
 import answer_memory
 import desktop_apps
+import library
 import desktop_keys
 import youtube_video
 
@@ -230,14 +231,23 @@ def gemini(body, emit, quiet=False):
                     headers={"Content-Type": "application/json", "x-goog-api-key": current})
                 try:
                     with urlopen(request, timeout=90) as response:
-                        return json.load(response)
+                        data = json.load(response)
+                    library.count_request(current)
+                    return data
                 except HTTPError as error:
                     last = error
                     if error.code in (500, 502, 503, 504) and attempt == 0:
                         time.sleep(random.uniform(1, 2))
                         continue
                     if error.code == 429:
-                        BUSY_UNTIL[model] = time.time() + 120
+                        try:
+                            daily = b"PerDay" in error.read()
+                        except OSError:
+                            daily = False
+                        # A daily limit lasts until the reset; a per-minute one clears quickly.
+                        BUSY_UNTIL[model] = time.time() + (1800 if daily else 120)
+                        if daily:
+                            library.count_request(current, model)
                     if error.code in (429, 500, 502, 503, 504):
                         break
                     raise
@@ -748,7 +758,10 @@ def transcript(turns):
 def self_check(prompt, turns, reply, emit):
     """Problems with the work so far, or "" when it looks done. Never blocks the reply on errors."""
     images = [p for t in turns for p in t.get("parts", []) if "inlineData" in p][-1:]
-    body = {"systemInstruction": {"parts": [{"text": CHECK_SYSTEM}]},
+    # The assistant is told today's date, so the check must know it too or it flags the date as made up.
+    known = (f"\n\nKnown facts the assistant was given (not claims to check): today is "
+             f"{datetime.date.today().strftime('%A %d %B %Y')}, local time {datetime.datetime.now().strftime('%H:%M')}.")
+    body = {"systemInstruction": {"parts": [{"text": CHECK_SYSTEM + known}]},
             "contents": [{"role": "user", "parts": [{"text": "Request: " + prompt + "\n\nWork so far:\n" +
                           transcript(turns) + "\n\nReply the assistant wants to give:\n" + reply +
                           ("\n\nThe latest screenshot is attached." if images else "")}] + images}],
@@ -781,10 +794,25 @@ def finish(prompt, reply, emit, label="Done", completed=True):
     emit("done", label=label, completed=completed)
 
 
+def saved_context():
+    """What the user saved in the library: memory notes and contact names (find_contact gives the address)."""
+    try:
+        notes = [m["note"] for m in answer_memory.memories()]
+        people = sorted({f'{c["alias"]} ({c["app"]})' for c in answer_memory.contacts()})
+    except Exception:
+        return ""
+    extra = ""
+    if notes:
+        extra += "\n\nThings the user asked you to remember:\n" + "\n".join("- " + n for n in notes[:50])
+    if people:
+        extra += "\n\nSaved contacts (use find_contact for the address): " + ", ".join(people[:100])
+    return extra
+
+
 def run(prompt, emit):
     home = Path.home()
     system = SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"),
-                           user=os.environ.get("USERNAME", "user"), home=home)
+                           user=os.environ.get("USERNAME", "user"), home=home) + saved_context()
     contents = []
     with LOCK:
         past = list(HISTORY)
@@ -827,6 +855,7 @@ def run(prompt, emit):
             if name == "ask_user":
                 return finish(prompt, str(args.get("question", "Can you tell me more?"))[:1000], emit,
                               label="Answer needed", completed=False)
+            emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app") or "")[:80])
             result = dispatch(name, args, emit, prompt)
             image = result.pop("_png", None)
             if image:

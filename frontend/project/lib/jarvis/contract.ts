@@ -34,6 +34,7 @@ export type JarvisEvent =
   | ({ type: 'approval' } & Omit<Approval, 'decision'>)
   | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
   | { type: 'status'; label: string; help?: SkipHelp }
+  | { type: 'step'; tool: string; target?: string }
   | { type: 'answered'; id: string }
   | { type: 'answer_saved'; id: string }
   | { type: 'reply'; text: string }
@@ -49,5 +50,8 @@ export type JarvisMessage = {
 }
 
 export type JarvisStatus = 'idle' | 'working' | 'done' | 'error'
+
+/** One tool Jarvis used during the current task, shown as a dot around the collapsed island's app icon. */
+export type TaskStep = { tool: string; target: string }
 
 

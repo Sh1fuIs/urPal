@@ -175,15 +175,18 @@
   max-width: 100%;
   border-radius: 28px;
   interpolate-size: allow-keywords;
-  transition: width 220ms ease, border-radius 220ms ease;
+  transition: width 420ms cubic-bezier(.2, .8, .2, 1), border-radius 420ms cubic-bezier(.2, .8, .2, 1);
 }
+/* The library: the island grows into a sidebar of big tab cards and a page beside it. */
+.jarvis-shell[data-library="true"] { --panel-width: min(880px, calc(100vw - 1.5rem)); }
+.jarvis-library { height: min(580px, calc(100dvh - 6.5rem)); }
 .jarvis-shell[data-open="true"] { width: var(--panel-width); border-radius: 32px; }
 .jarvis-panel-rows {
   display: grid;
   width: var(--panel-width);
   contain: inline-size;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms ease;
+  transition: grid-template-rows 420ms cubic-bezier(.2, .8, .2, 1);
 }
 .jarvis-shell[data-open="false"] .jarvis-panel-rows { width: 0; }
 .jarvis-panel-rows > div { width: var(--panel-width); }

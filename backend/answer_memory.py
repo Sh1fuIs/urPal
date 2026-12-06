@@ -23,6 +23,11 @@ def database():
         db.execute("CREATE TABLE IF NOT EXISTS contacts (app TEXT, alias TEXT, address TEXT, PRIMARY KEY(app,alias))")
         db.execute("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL UNIQUE)")
         db.execute("CREATE TABLE IF NOT EXISTS action_history (id INTEGER PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL, details TEXT NOT NULL)")
+        if "created" not in {row[1] for row in db.execute("PRAGMA table_info(action_history)")}:
+            db.execute("ALTER TABLE action_history ADD COLUMN created INTEGER")
+        db.execute("""CREATE TABLE IF NOT EXISTS gemini_usage (
+            day TEXT NOT NULL, slot TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
+            limited TEXT NOT NULL DEFAULT '', PRIMARY KEY(day, slot))""")
         db.execute("""CREATE TABLE IF NOT EXISTS youtube_channels (
             name TEXT PRIMARY KEY, channel_id TEXT NOT NULL, checked_at INTEGER NOT NULL)""")
         yield db
@@ -133,7 +138,7 @@ def manage(tool, prompt):
 
 def record_action(request, result, details):
     with database() as db:
-        db.execute("INSERT INTO action_history(request,result,details) VALUES (?,?,?)",
+        db.execute("INSERT INTO action_history(request,result,details,created) VALUES (?,?,?,unixepoch())",
                    (request, result, json.dumps(details)))
 
 
@@ -183,3 +188,70 @@ def saved_workflows():
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skills'").fetchone():
             return []
         return [json.loads(row[0]) for row in db.execute("SELECT definition FROM skills")]
+
+
+# --- Library: contacts, memories, task history and Gemini usage, as shown in the island's library.
+
+def contacts():
+    with database() as db:
+        return [dict(row) for row in db.execute("SELECT app, alias, address FROM contacts ORDER BY alias, app")]
+
+
+def forget_contact(app, alias):
+    with database() as db:
+        db.execute("DELETE FROM contacts WHERE app=? AND alias=?", (app, alias.casefold()))
+
+
+def add_memory(note):
+    note = note.strip()
+    if not 1 <= len(note) <= 400:
+        raise ValueError("A memory note can be up to 400 characters.")
+    with database() as db:
+        if db.execute("SELECT count(*) FROM memories").fetchone()[0] >= 50:
+            raise ValueError("Memory is full. Delete an old note first.")
+        db.execute("INSERT OR IGNORE INTO memories(note) VALUES (?)", (note,))
+
+
+def forget_memory(ident):
+    with database() as db:
+        db.execute("DELETE FROM memories WHERE id=?", (ident,))
+
+
+def task_history(query="", limit=400):
+    """Recorded actions grouped into tasks (one per request in a row), newest first."""
+    with database() as db:
+        rows = [dict(row) for row in db.execute(
+            "SELECT id, request, result, details, created FROM action_history ORDER BY id DESC LIMIT ?", (limit,))]
+    tasks = []
+    for row in rows:
+        details = json.loads(row["details"] or "{}")
+        failed = isinstance(details, dict) and details.get("ok") is False
+        if tasks and tasks[-1]["request"] == row["request"]:
+            task = tasks[-1]
+            task["steps"].insert(0, row["result"])
+            task["failed"] = task["failed"] or failed
+            task["started"] = row["created"] or task["started"]
+        else:
+            tasks.append({"id": row["id"], "request": row["request"], "steps": [row["result"]],
+                          "failed": failed, "started": row["created"]})
+    want = query.casefold().strip()
+    if want:
+        tasks = [t for t in tasks if want in (t["request"] + " " + " ".join(t["steps"])).casefold()]
+    return tasks
+
+
+def count_request(day, slot, limited=""):
+    with database() as db:
+        db.execute("INSERT OR IGNORE INTO gemini_usage(day, slot) VALUES (?,?)", (day, slot))
+        if limited:
+            db.execute("""UPDATE gemini_usage SET limited = CASE WHEN instr(limited, ?) THEN limited
+                ELSE trim(limited || ' ' || ?) END WHERE day=? AND slot=?""", (limited, limited, day, slot))
+        else:
+            db.execute("UPDATE gemini_usage SET requests = requests + 1 WHERE day=? AND slot=?", (day, slot))
+
+
+def usage(day):
+    with database() as db:
+        return {row["slot"]: {"requests": row["requests"], "limited": row["limited"].split()}
+                for row in db.execute("SELECT * FROM gemini_usage WHERE day=?", (day,))}
+

@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
 import agent
+import library
 import skills
 import messaging
 import discord_dm
@@ -305,7 +306,7 @@ class Handler(SimpleHTTPRequestHandler):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if self.headers.get("Origin") != origin or self.headers.get("Host") != origin[7:]:
             return self.send_error(403)
-        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve") or self.headers.get_content_type() != "application/json":
+        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve", "/library") or self.headers.get_content_type() != "application/json":
             return self.send_error(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -322,6 +323,18 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_error(503)
                 self.send_response(204)
                 self.end_headers()
+                return
+            if self.path == "/library":
+                try:
+                    code, result = library.handle(payload)
+                except sqlite3.Error:
+                    code, result = 503, {"message": "Jarvis couldn't open its local database."}
+                body = json.dumps(result).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if self.path == "/approve":
                 ok = isinstance(payload.get("id"), str) and agent.decide(payload["id"], payload.get("decision"))
