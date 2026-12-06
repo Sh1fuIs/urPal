@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 import agent
 import answer_memory
+import autopilot
 
 # Google doesn't tell apps how much free quota is left, so the bar is Jarvis's own count of requests
 # against a typical free-tier daily budget. The free quota resets at midnight Pacific time.
@@ -286,6 +287,10 @@ def handle(payload):
             return 200, quota()
         if action == "history":
             return 200, {"tasks": answer_memory.task_history(text("query", 200))}
+        if action == "autopilot":
+            return 200, autopilot.state(force=payload.get("scan") is True)
+        if action == "autopilot_trust":
+            return 200, autopilot.set_trust(text("id", 40), payload.get("on") is True)
         if action == "set_key":
             return 200, {"message": save_key(text("slot", 10), text("key", 200))}
         if action == "test_key":
@@ -293,14 +298,13 @@ def handle(payload):
             state = check_key(key) if key else "missing"
             return 200, {"state": state}
         if action == "add_contact":
-            app, alias, address = text("app", 20), text("alias", 60).strip(), text("address", 320).strip()
-            if app not in ("whatsapp", "gmail") or not alias or not address:
-                raise ValueError("Give the contact a name and a number or email.")
-            if app == "whatsapp" and not agent.whatsapp_phone(address):
-                raise ValueError("Use the full number with country code, like +91 98765 43210.")
-            if app == "gmail" and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
-                raise ValueError("That email address doesn't look right.")
-            answer_memory.remember_contact(app, alias, agent.whatsapp_phone(address) if app == "whatsapp" else address)
+            found, alias = agent.contact_app(text("app", 40)), " ".join(text("alias", 60).split())
+            if not found or not alias:
+                raise ValueError("Give the contact a name, an app and a number, email or username.")
+            checked = agent.contact_address(found[0], text("address", 320))
+            if isinstance(checked, str):
+                raise ValueError(checked)
+            answer_memory.remember_contact(found[0], alias, checked[0])
             return 200, {"contacts": answer_memory.contacts()}
         if action == "delete_contact":
             answer_memory.forget_contact(text("app", 20), text("alias", 60))

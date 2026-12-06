@@ -3,7 +3,7 @@
 import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
 import { TaskCard } from './task-card'
-import { ArrowUp, Play, Send, X } from 'lucide-react'
+import { ArrowUp, Play, Send, UserPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -54,11 +54,13 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
         <div className="mt-3 flex gap-2">
           <button type="button" disabled={sending || !armed} onClick={() => void choose('run')}
             className="flex items-center gap-1.5 rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-50">
-            {MESSAGE_ACTIONS.has(approval.action) ? <Send aria-hidden="true" className="size-3.5" /> : <Play aria-hidden="true" className="size-3.5" />} {approval.confirm}
+            {MESSAGE_ACTIONS.has(approval.action) ? <Send aria-hidden="true" className="size-3.5" />
+              : approval.action === 'contact' ? <UserPlus aria-hidden="true" className="size-3.5" />
+              : <Play aria-hidden="true" className="size-3.5" />} {approval.confirm}
           </button>
           <button type="button" disabled={sending} onClick={() => void choose('cancel')}
             className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-50">
-            Cancel
+            {approval.action === 'contact' ? 'Not now' : 'Cancel'}
           </button>
         </div>
       )}

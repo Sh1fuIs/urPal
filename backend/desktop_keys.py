@@ -194,11 +194,19 @@ def press_in(match, keys, wait=8.0, expect_text=None):
         time.sleep(0.4)
     hwnd = found[0]
     name = title(hwnd)
-    if not focus(hwnd):
-        return False, f"Windows wouldn't bring {name} to the front."
-    time.sleep(0.25)
-    if expect_text is not None and not same_text(focused_text(), expect_text):
-        return False, f"The message box in {name} doesn't hold the approved message."
+    # An app that was just opened may still be loading the draft (Autopilot doesn't wait for a click),
+    # so keep checking the box for a few seconds before giving up.
+    check_until = max(deadline, time.time() + 6)
+    while True:
+        if not focus(hwnd):
+            return False, f"Windows wouldn't bring {name} to the front."
+        time.sleep(0.25)
+        if expect_text is None or same_text(focused_text(), expect_text):
+            break
+        if time.time() > check_until:
+            return False, f"The message box in {name} doesn't hold the approved message."
+        time.sleep(0.6)
+        name = title(hwnd) or name
     if user32.GetForegroundWindow() != hwnd:  # the user switched away: don't press into another app
         return False, f"{name} lost focus."
     tap(*keys)

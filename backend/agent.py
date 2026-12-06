@@ -24,6 +24,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 import answer_memory
+import autopilot
 import desktop_apps
 import library
 import desktop_keys
@@ -49,6 +50,8 @@ TASK = threading.local()
 # refused, Jarvis searches the web itself until this time (seconds since the epoch).
 GROUNDING_OFF_UNTIL = [0.0]
 BUSY_UNTIL = {}  # model -> time until which it's skipped after a quota error
+OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) is skipped
+FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
 
 SYSTEM = """You are Jarvis, a personal assistant that gets real things done on the user's Windows PC.
 Today is {today}. The user is signed in to Windows as "{user}" and their home folder is {home}.
@@ -106,7 +109,12 @@ Tools:
   unless the user explicitly asked for exactly that. Never read or print files named api_key*.txt.
 - Messages: when the user asks to send, use send_whatsapp or send_gmail. They show the user a Send card
   and only send if the user clicks Send. When the user asks for a draft, use draft_whatsapp or draft_gmail.
-  Use find_contact for saved contacts; if you can't find an address or number, ask the user.
+- People, in any app (WhatsApp, Gmail, Discord, Telegram, Instagram...): call find_contact first. If the
+  person isn't saved, look for them in the app once: its search box, then one look_at_window. If they
+  still aren't there, stop searching and call ask_user for their number, email or username. Never keep
+  scrolling or retrying a search that found nothing.
+- When you learn a person's number, email or username that wasn't saved (the user told you, or you found
+  it in an app), call save_contact once so the user can save it for next time. The user decides on a card.
   Say a message was sent only if the tool returned sent: true; otherwise say it wasn't and why.
 - Anything that can't be undone (sending, posting, buying, deleting) must go through a tool that asks the
   user first: send_whatsapp, send_gmail, change_files, run_powershell or run_python. Never use a workaround.
@@ -144,8 +152,15 @@ TOOLS = [
     tool("show_youtube_results", "Open YouTube search results on the user's screen. Only when the user wants to browse YouTube results.", query=string("Search terms.")),
     tool("youtube_latest_video", "Read-only: find the newest upload of a YouTube channel. Returns title and link.",
          creator=string("Channel name or exact @handle.")),
-    tool("find_contact", "Read-only: look up a saved contact address for gmail or whatsapp.",
-         app=string("gmail or whatsapp"), name=string("Contact name.")),
+    tool("find_contact", "Read-only: look up saved contacts by name, for any app. Returns each match's app and "
+         "address (phone number, email or username). Leave app empty to search every app.",
+         app=string("App id, e.g. whatsapp, gmail, discord, telegram, instagram; or empty for all."),
+         name=string("The person's name as the user said it, e.g. Dad or Sam.")),
+    tool("save_contact", "Offer to save a person as a contact: shows the user a Save card and saves only if they "
+         "click Save. Use it once after you learn a number, email or username that wasn't saved.",
+         app=string("App id, e.g. whatsapp, gmail, discord, telegram."),
+         name=string("What the user calls them, e.g. Dad."),
+         address=string("WhatsApp: number with country code. Gmail: email. Other apps: their username or chat name.")),
     tool("draft_gmail", "Open a Gmail draft for the user to review and send.",
          to=string("Email address."), subject=string("Subject line."), body=string("Message text.")),
     tool("send_gmail", "Send an email: opens it in Gmail, shows the user a Send card, and sends only if they click Send.",
@@ -242,18 +257,34 @@ def gemini(body, emit, quiet=False):
     available = [m for m in models() if BUSY_UNTIL.get(m, 0) < now] or models()
     for model in available:
         for current in keys:
+            if BUSY_UNTIL.get(model, 0) > time.time() and model != available[-1]:
+                break  # overloaded a moment ago: go straight to the next model
+            fallback = model != available[-1]
             for attempt in range(2):
                 request = Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     data=json.dumps(body).encode(),
                     headers={"Content-Type": "application/json", "x-goog-api-key": current})
                 try:
-                    with urlopen(request, timeout=90) as response:
+                    with urlopen(request, timeout=FALLBACK_WAIT if fallback else 90) as response:
                         data = json.load(response)
                     library.count_request(current)
                     return data
-                except HTTPError as error:
+                except (TimeoutError, URLError) as error:
+                    if not isinstance(error, HTTPError):
+                        timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+                        if not (timed_out and fallback):
+                            raise
+                        # The model took the request but didn't answer in time: it's swamped, for every key.
+                        last = error
+                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
+                        break
                     last = error
+                    if error.code in (500, 502, 503, 504) and fallback:
+                        # Overloaded or erroring: the whole model is busy for every key, so don't wait on a retry.
+                        # Use the next model for the next couple of minutes instead.
+                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
+                        break
                     if error.code in (500, 502, 503, 504) and attempt == 0:
                         time.sleep(random.uniform(1, 2))
                         continue
@@ -387,13 +418,20 @@ def open_app(name, emit, prompt):
     return {"ok": True, "opened": pick["Name"]}
 
 
-def ask_approval(action, title, detail, explanation, emit, confirm="Run", **extra):
-    """Show a card in the island and wait for the user's click. True only if they approved."""
+def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, **extra):
+    """Show a card in the island and wait for the user's click. True only if they approved.
+    For an app the user put on Autopilot, it's approved straight away and noted in task history."""
     # Cancel means no: within the same task, don't come back with the same kind of request.
     kind = "code" if action in ("powershell", "python") else action
     declined = getattr(TASK, "declined", None)
     if declined is not None and kind in declined:
         return False
+    app = app or autopilot.approval_app(action)
+    if autopilot.is_trusted(app):
+        emit("status", label=f"Autopilot · {app[1]}")
+        answer_memory.record_action(getattr(TASK, "prompt", ""), f"Autopilot ran: {title}"[:120],
+                                    {"autopilot": True, "app": app[0], "label": app[1]})
+        return True
     ident = uuid.uuid4().hex
     entry = {"event": threading.Event(), "decision": None}
     with LOCK:
@@ -573,7 +611,8 @@ def type_in_window(query, text, new_document, emit, prompt):
     emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
     result = desktop_apps.type_into(hwnd, text, new_document)
     if result["ok"]:
-        answer_memory.record_action(prompt, "Typed into " + result["window"][:80], {"characters": len(text)})
+        answer_memory.record_action(prompt, "Typed into " + result["window"][:80],
+                                    {"characters": len(text), "program": desktop_keys.program(hwnd)})
     return result
 
 
@@ -586,11 +625,12 @@ def press_keys(query, keys_text, explanation, emit, prompt):
     if error:
         return error
     shown = ", ".join("+".join(combo) for combo in combos)
-    window = desktop_keys.title(hwnd)
-    if not ask_approval("keys", "Press keys in " + window[:60], shown, explanation, emit, confirm="Press"):
+    window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    if not ask_approval("keys", "Press keys in " + window[:60], shown, explanation, emit, confirm="Press",
+                        app=autopilot.from_window(window, exe)):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
     result = desktop_apps.press(hwnd, combos)
-    answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "ok": result["ok"]})
+    answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "program": exe, "ok": result["ok"]})
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
@@ -619,12 +659,12 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     hwnd, error = target_window(query, emit)
     if error:
         return error
-    window = desktop_keys.title(hwnd)
+    window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
     if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                        f"Click {target}?", emit, confirm="Click"):
+                        f"Click {target}?", emit, confirm="Click", app=autopilot.from_window(window, exe)):
         return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     result = desktop_apps.click(hwnd, x, y, double)
-    answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "ok": result["ok"]})
+    answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "program": exe, "ok": result["ok"]})
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
@@ -720,8 +760,9 @@ def dispatch(name, args, emit, prompt):
             title, link, channel, _ = youtube_video.latest_upload(text("creator", 100))
             return {"ok": True, "title": title, "link": link, "channel": channel}
         if name == "find_contact":
-            address = answer_memory.contact(text("app", 20).casefold(), text("name", 100))
-            return {"ok": bool(address), "address": address} if address else {"ok": False, "error": "No saved contact."}
+            return find_contact(text("app", 40), text("name", 100))
+        if name == "save_contact":
+            return save_contact(text("app", 40), text("name", 100), text("address", 320), emit, prompt)
         if name in ("draft_gmail", "draft_whatsapp") and wants_send(prompt):
             other = "send_gmail" if name == "draft_gmail" else "send_whatsapp"
             return {"ok": False, "error": f"The user asked to send, not to draft. Use {other}: it shows the user "
@@ -825,6 +866,76 @@ def self_check(prompt, turns, reply, emit):
     return ""
 
 
+SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows"}
+SEARCH_NUDGE, SEARCH_STOP = 7, 12
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def contact_app(app):
+    """The app id contacts are kept under: WhatsApp's app and web versions are one, and so on."""
+    found = autopilot.canon(app)
+    return found if found else None
+
+
+def contact_address(ident, address):
+    """(address to store, address to show) or an error string."""
+    address = address.strip()
+    if ident == "whatsapp":
+        phone = whatsapp_phone(address)
+        return (phone, "+" + phone) if phone else "Use the full number with country code, like +91 98765 43210."
+    if ident == "gmail":
+        return (address, address) if EMAIL.fullmatch(address) else "That email address doesn't look right."
+    return (address, address) if 1 <= len(address) <= 120 else "Give their username or chat name."
+
+
+def find_contact(app, name):
+    wanted = contact_app(app) if app.strip() else None
+    matches = answer_memory.find_contacts(name, wanted[0] if wanted else "")
+    if not matches:
+        return {"ok": False, "error": f"No saved contact called {name}. Look in the app once, or ask the user. "
+                "If you then learn their number, email or username, offer save_contact."}
+    return {"ok": True, "contacts": matches}
+
+
+def save_contact(app, name, address, emit, prompt):
+    found = contact_app(app)
+    name = " ".join(name.split())[:60]
+    if not found or not name:
+        return {"ok": False, "error": "Give the app and the person's name."}
+    ident, label = found
+    checked = contact_address(ident, address)
+    if isinstance(checked, str):
+        return {"ok": False, "error": checked}
+    stored, shown = checked
+    before = answer_memory.contact(ident, name)
+    if before == stored:
+        return {"ok": True, "saved": True, "note": "Already saved."}
+    explanation = f"Save {name} so next time you can just say \u201cmessage {name}\u201d?"
+    if before:
+        explanation += f" This replaces the {label} contact saved for {name}."
+    if not ask_approval("contact", f"Save {name} in {label}", shown, explanation, emit, confirm="Save"):
+        return {"ok": True, "saved": False, "note": "The user chose not to save this contact. Don't offer again."}
+    answer_memory.remember_contact(ident, name, stored)
+    answer_memory.record_action(prompt, f"Saved {name} as a {label} contact", {"contact": True})
+    return {"ok": True, "saved": True}
+
+
+def unsaved_contact(tool_name, args, result):
+    """A nudge to offer save_contact after messaging someone who isn't saved yet."""
+    if not result.get("ok"):
+        return ""
+    if tool_name in ("send_whatsapp", "draft_whatsapp", "open_whatsapp_chat"):
+        ident, address = "whatsapp", whatsapp_phone(str(args.get("phone", "")))
+    elif tool_name in ("send_gmail", "draft_gmail"):
+        ident, address = "gmail", str(args.get("to", "")).strip()
+    else:
+        return ""
+    if not address or answer_memory.has_contact(ident, address):
+        return ""
+    return ("This number or address isn't saved as a contact. If you know who it is (the user named them), "
+            "call save_contact once so they can save it.")
+
+
 def remember(prompt, reply):
     with LOCK:
         HISTORY.append((prompt, reply))
@@ -859,6 +970,7 @@ def saved_context():
 
 def run(prompt, emit):
     TASK.declined = set()
+    TASK.prompt = prompt
     home = Path.home()
     system = SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"),
                            user=os.environ.get("USERNAME", "user"), home=home) + saved_context()
@@ -869,7 +981,7 @@ def run(prompt, emit):
         contents.append({"role": "user", "parts": [{"text": request}]})
         contents.append({"role": "model", "parts": [{"text": reply}]})
     contents.append({"role": "user", "parts": [{"text": prompt}]})
-    start, reviews = len(contents) - 1, 0
+    start, reviews, searching = len(contents) - 1, 0, 0
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
@@ -885,7 +997,7 @@ def run(prompt, emit):
         if not calls:
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
-            elif said and reviews < 2 and len(contents) > start + 2 and not TASK.declined:
+            elif said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
                 # (After a cancel the check would count the missing result as a mistake and push a retry.)
                 problems = self_check(prompt, contents[start:], said, emit)
                 if problems:
@@ -907,6 +1019,19 @@ def run(prompt, emit):
                               label="Answer needed", completed=False)
             emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app") or "")[:80])
             result = dispatch(name, args, emit, prompt)
+            # Searching a screen for something that isn't there must end in a question, not go on forever.
+            searching = searching + 1 if name in SEARCH_TOOLS else 0
+            if searching >= SEARCH_STOP:
+                return finish(prompt, "I looked through the app several times and couldn't find what I needed, so I "
+                              "stopped instead of searching forever. Tell me the exact name, number, email or "
+                              "username and I'll carry on.", emit, label="Answer needed", completed=False)
+            if searching >= SEARCH_NUDGE:
+                result["search_limit"] = (f"You've spent {searching} screen steps in a row. If you're looking for "
+                    "someone or something and still haven't found it, stop now and call ask_user for the exact "
+                    "name, number, email or username. Only keep going if you're clearly making progress.")
+            hint = unsaved_contact(name, args, result)
+            if hint:
+                result["contact_hint"] = hint
             image = result.pop("_png", None)
             if image:
                 images.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode()}})

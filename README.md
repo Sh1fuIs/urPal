@@ -81,8 +81,9 @@ Download the **Windows x64 ZIP** from Releases and extract all of it. Paste your
 Open the island and click the **library icon** at its top left. The island grows into a bigger panel with tabs down the side:
 
 - **Home:** the chat you already know.
-- **Connections:** check your Gemini key (it shows only the last 4 characters), change it or add a backup key, see which apps Jarvis can use (WhatsApp, Gmail in your browser), and save **contacts** ("Mum" → her number) and **memories** (short notes like "I prefer short replies"). Jarvis uses both in every task.
+- **Connections:** check your Gemini key (it shows only the last 4 characters), change it or add a backup key, see which apps Jarvis can use (WhatsApp, Gmail in your browser), and save **contacts** for any app ("Mum" → her WhatsApp number, "Dexter" → his Discord username) and **memories** (short notes like "I prefer short replies"). Jarvis uses both in every task, and when it learns someone new it offers a **Save contact** card.
 - **Task history:** search everything Jarvis did, grouped by day, with what went fine and what had a problem. Click **Run again** on any task.
+- **Autopilot:** every app Jarvis has worked in, read from your task history, one card per app (WhatsApp's app and web.whatsapp.com are one card). Click **Trust** on an app and Jarvis stops showing approval cards there: it runs your request straight through. The list rescans every hour, or click **Run app scan**. Actions done on Autopilot get a green **Autopilot** tag in Task history, and **Stop trusting** turns it off. System folders and key files stay off-limits either way.
 - **Gemini today:** a bar at the bottom shows how many requests Jarvis has made today, when the free quota resets, and which models hit their daily limit. Google doesn't share the exact remaining quota, so the bar counts against a typical ~250 a day.
 
 <div align="center">
@@ -113,7 +114,7 @@ Press **Esc** to close the library, and Esc again to close the island.
 | "Save it" | shows a **Press** card for Ctrl+S, and presses it in the right window when you click |
 | "Open my WhatsApp chat with +91… and email me a summary of it" | opens the chat directly, scrolls to read it, tells you what's there, then shows a **Send** card for the email |
 
-Nothing is ever sent without your click. Before pressing Send, Jarvis checks that the message box holds exactly the message you approved. It only says "sent" once it can see the message went: the WhatsApp box is empty, or the Gmail compose page has closed. If anything looks off, it leaves the draft for you.
+Nothing is ever sent without your click, unless you put that app on **Autopilot**. Before pressing Send, Jarvis checks that the message box holds exactly the message you approved. It only says "sent" once it can see the message went: the WhatsApp box is empty, or the Gmail compose page has closed. If anything looks off, it leaves the draft for you.
 
 The same goes for any app: after typing into a window, Jarvis reads the text back (or takes a screenshot and looks at it) and only says it worked once it has checked. If it couldn't check, it tells you. Before it answers, Jarvis also checks its own work against your request (did it do every part, the way you asked, and is what it wrote accurate?) and fixes what it missed.
 
@@ -130,6 +131,8 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - **Anything that can't be undone shows an approval card** in the island first. Sending a message shows a **Send** card, and running a PowerShell command or Python script shows a **Run** card (2-minute limit). Cancel leaves everything as it was.
 - **File changes slide up as a sheet** listing every file Jarvis wants to create, edit or delete. For an edit you can open the **Old** and **New** versions, with the changed lines marked. Nothing changes until you click **Apply**; edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and Jarvis never touches system folders, programs or key files.
 - Text from web pages and command output is treated as information, never as instructions.
+- Looking for someone in an app? Jarvis checks your saved contacts first, searches the app once, and if they aren't there it asks you instead of searching forever.
+- If Gemini 3.5 Flash is overloaded or doesn't answer within 30 seconds, Jarvis switches to Flash-Lite for a couple of minutes, so a busy Google server doesn't stall your task.
 - Gemini's built-in Google Search isn't available on every free key. When it isn't, Jarvis searches the web itself (DuckDuckGo) and reads the top pages.
 
 The original, more restricted planner is kept on the [`classic`](https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/tree/classic) branch and in release v0.1.3.

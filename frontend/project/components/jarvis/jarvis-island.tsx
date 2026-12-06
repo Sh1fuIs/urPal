@@ -10,7 +10,7 @@ import { AnimatedGreeting } from './animated-greeting'
 import { GlanceView, useGlance } from './glance'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { IslandPanel } from './island-panel'
-import { ConnectionsPage, HistoryPage, LibrarySidebar, useQuota, type LibraryTab } from './library'
+import { AutopilotPage, ConnectionsPage, HistoryPage, LibrarySidebar, useQuota, type LibraryTab } from './library'
 import { StatusOrb } from './status-orb'
 import { TaskOrbit, type OrbitState } from './task-orbit'
 
@@ -166,7 +166,7 @@ export function JarvisIsland() {
   // While idle and closed, the island cycles through weather, battery and Gemini quota.
   const glance = !isOpen && introPhase === 'complete' && status === 'idle' && glanceItems.length
     ? glanceItems[phraseIndex % glanceItems.length] : null
-  const titles: Record<LibraryTab, string> = { home: 'Home', connections: 'Connections', history: 'Task history' }
+  const titles: Record<LibraryTab, string> = { home: 'Home', connections: 'Connections', history: 'Task history', autopilot: 'Autopilot' }
 
   const home = (
     <IslandPanel
@@ -262,6 +262,7 @@ export function JarvisIsland() {
                       <h2 className="mb-3 text-xl font-extrabold">{titles[tab]}</h2>
                       {tab === 'connections'
                         ? <ConnectionsPage onChanged={() => setRefresh(n => n + 1)} />
+                        : tab === 'autopilot' ? <AutopilotPage />
                         : <HistoryPage refreshKey={`${refresh}-${status}`} onRunAgain={request => void submitTask(request)}
                             onClear={async () => { window.clearTimeout(revealTimer.current); await clearHistory(); setRefresh(n => n + 1) }} />}
                     </div>

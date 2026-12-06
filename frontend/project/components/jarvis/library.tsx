@@ -1,12 +1,12 @@
 import {
-  Brain, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlugZap, Plus, RotateCcw,
-  CloudSun, Download, RefreshCw, Search, Trash2, Users, type LucideIcon,
+  AtSign, Brain, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlaneTakeoff, PlugZap, RotateCcw,
+  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Trash2, Users, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { library, type Connections as ConnectionsData, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
+import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
 
-export type LibraryTab = 'home' | 'connections' | 'history'
+export type LibraryTab = 'home' | 'connections' | 'history' | 'autopilot'
 
 const ACCENT = '#a5adff'
 const card = 'rounded-2xl border-[1.5px] border-white/12 bg-[#16161f]'
@@ -17,6 +17,7 @@ const TABS: { id: LibraryTab; title: string; subtitle: string; icon: LucideIcon;
   { id: 'home', title: 'Home', subtitle: 'Chat with Jarvis', icon: Home, color: '#a5adff' },
   { id: 'connections', title: 'Connections', subtitle: 'Keys, apps, people', icon: PlugZap, color: '#5eead4' },
   { id: 'history', title: 'Task history', subtitle: 'What Jarvis did', icon: History, color: '#ffc46b' },
+  { id: 'autopilot', title: 'Autopilot', subtitle: 'Apps you trust', icon: PlaneTakeoff, color: '#6ee7a8' },
 ]
 
 /** The big tab cards and the Gemini quota card on the library's left side. */
@@ -40,10 +41,6 @@ export function LibrarySidebar({ tab, onTab, quota }: { tab: LibraryTab; onTab: 
           </button>
         )
       })}
-      <div className="flex items-center gap-3 rounded-[20px] border-[1.5px] border-dashed border-white/12 p-3 opacity-55">
-        <span className="grid size-10 place-items-center rounded-xl border-[1.5px] border-dashed border-white/20"><Plus className="size-5" aria-hidden="true" /></span>
-        <span><span className="block text-[16px] font-extrabold">More soon</span><span className="block text-xs font-semibold text-white/65">New tabs are coming</span></span>
-      </div>
       <div className="flex-1" />
       <QuotaCard quota={quota} />
     </nav>
@@ -286,10 +283,28 @@ function KeysSection({ data, onSaved }: { data: ConnectionsData; onSaved: () => 
   )
 }
 
+const CONTACT_APPS: Record<string, { name: string; color: string; icon: LucideIcon; placeholder: string; field: string }> = {
+  whatsapp: { name: 'WhatsApp', color: '#4ade80', icon: MessageCircle, placeholder: '+91 98765 43210', field: 'Phone number' },
+  gmail: { name: 'Email', color: '#f87171', icon: Mail, placeholder: 'sam@example.com', field: 'Email address' },
+  discord: { name: 'Discord', color: '#a5adff', icon: AtSign, placeholder: 'username', field: 'Username' },
+  telegram: { name: 'Telegram', color: '#7dd3fc', icon: Send, placeholder: '@username or +91 98765 43210', field: 'Username or number' },
+  instagram: { name: 'Instagram', color: '#f9a8d4', icon: AtSign, placeholder: '@username', field: 'Username' },
+}
+
+function contactApp(app: string) {
+  return CONTACT_APPS[app] ?? { name: app.replace(/-/g, ' '), color: '#5eead4', icon: Users, placeholder: 'username or chat name', field: 'Username' }
+}
+
+function ContactIcon({ app }: { app: string }) {
+  const info = contactApp(app)
+  const Icon = info.icon
+  return <Icon className="size-4 shrink-0" style={{ color: info.color }} aria-label={info.name} />
+}
+
 function ContactsSection({ data, onChange }: { data: ConnectionsData; onChange: (contacts: ConnectionsData['contacts']) => void }) {
   const [adding, setAdding] = useState(false)
   const [alias, setAlias] = useState('')
-  const [app, setApp] = useState<'whatsapp' | 'gmail'>('whatsapp')
+  const [app, setApp] = useState('whatsapp')
   const [address, setAddress] = useState('')
   const [error, setError] = useState('')
 
@@ -315,25 +330,25 @@ function ContactsSection({ data, onChange }: { data: ConnectionsData; onChange: 
       {adding && (
         <form onSubmit={event => void add(event)} className="mb-2.5 flex flex-wrap gap-2">
           <input value={alias} onChange={event => setAlias(event.target.value)} className={cn(field, 'w-28')} placeholder="Sam" aria-label="Contact name" />
-          <select value={app} onChange={event => setApp(event.target.value as 'whatsapp' | 'gmail')} className={field} aria-label="App">
-            <option value="whatsapp">WhatsApp</option>
-            <option value="gmail">Email</option>
+          <select value={app} onChange={event => setApp(event.target.value)} className={field} aria-label="App">
+            {Object.entries(CONTACT_APPS).map(([id, info]) => <option key={id} value={id}>{info.name}</option>)}
           </select>
           <input value={address} onChange={event => setAddress(event.target.value)} className={cn(field, 'flex-1')}
-            placeholder={app === 'whatsapp' ? '+91 98765 43210' : 'sam@example.com'} aria-label={app === 'whatsapp' ? 'Phone number' : 'Email address'} />
+            placeholder={contactApp(app).placeholder} aria-label={contactApp(app).field} />
           <button type="submit" disabled={!alias.trim() || !address.trim()} className="rounded-full bg-[#5eead4] px-4 text-sm font-extrabold text-[#06201c] disabled:opacity-40">Save</button>
           {error && <p className="w-full text-xs font-semibold text-rose-300">{error}</p>}
         </form>
       )}
       {data.contacts.length === 0 ? (
-        <p className="text-sm font-semibold text-white/65">Save people once, then just say &ldquo;message Sam&rdquo; or &ldquo;email Mom&rdquo;.</p>
+        <p className="text-sm font-semibold text-white/65">Save people once, in any app, then just say &ldquo;message Sam&rdquo; or &ldquo;email Mom&rdquo;. Jarvis also offers to save people it finds.</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {data.contacts.map(contact => (
             <li key={`${contact.app}-${contact.alias}`} className="flex items-center gap-2 text-sm font-semibold">
-              {contact.app === 'whatsapp' ? <MessageCircle className="size-4 text-[#4ade80]" aria-label="WhatsApp" /> : <Mail className="size-4 text-[#f87171]" aria-label="Email" />}
+              <ContactIcon app={contact.app} />
               <span className="font-extrabold capitalize">{contact.alias}</span>
               <span className="flex-1 truncate text-white/65">{contact.app === 'whatsapp' ? `+${contact.address}` : contact.address}</span>
+              <span className="shrink-0 text-[11px] font-bold text-white/45">{contactApp(contact.app).name}</span>
               <button type="button" onClick={() => void remove(contact)} className="rounded-full p-1.5 text-white/60 hover:bg-white/10 hover:text-white" aria-label={`Delete ${contact.alias}`}><Trash2 className="size-3.5" aria-hidden="true" /></button>
             </li>
           ))}
@@ -464,7 +479,10 @@ export function HistoryPage({ onRunAgain, onClear, refreshKey }: { onRunAgain: (
               <div className="flex items-start gap-2.5">
                 <span className={cn('mt-1.5 size-2.5 shrink-0 rounded-full', task.failed ? 'bg-[#ffc46b]' : 'bg-[#6ee7a8]')} aria-label={task.failed ? 'Had a problem' : 'Went fine'} />
                 <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-[14px] font-extrabold">{task.request}</p>
+                  <p className="line-clamp-2 text-[14px] font-extrabold">
+                    {task.autopilot && <span className="mr-1.5 inline-flex -translate-y-px items-center gap-1 rounded-full bg-[#6ee7a8]/15 px-2 py-0.5 align-middle text-[11px] font-extrabold text-[#6ee7a8]"><PlaneTakeoff className="size-3" aria-hidden="true" />Autopilot</span>}
+                    {task.request}
+                  </p>
                   <p className="mt-0.5 line-clamp-2 text-xs font-semibold text-white/65">{task.steps.join(' · ')}</p>
                 </div>
                 {task.started && <span className="shrink-0 text-xs font-semibold text-white/55">{new Date(task.started * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>}
@@ -476,6 +494,154 @@ export function HistoryPage({ onRunAgain, onClear, refreshKey }: { onRunAgain: (
           ))}
         </div>
       ))}
+    </div>
+  )
+}
+
+const GREEN = '#6ee7a8'
+const APP_COLORS = ['#a5adff', '#5eead4', '#ffc46b', '#f9a8d4', '#93c5fd', '#fca5a5', '#c4b5fd', '#fdba74']
+
+function appColor(id: string) {
+  let hash = 0
+  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+  return APP_COLORS[hash % APP_COLORS.length]
+}
+
+function minutes(seconds: number) {
+  const m = Math.max(0, Math.round(seconds / 60))
+  return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.round(m / 60)} h`
+}
+
+/** Apps from task history, one card each. Trusted apps run without approval cards. */
+export function AutopilotPage() {
+  const [data, setData] = useState<AutopilotState | null>(null)
+  const [scanning, setScanning] = useState(false)
+  const [asking, setAsking] = useState('')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [now, setNow] = useState(() => Date.now() / 1000)
+
+  const load = useCallback(async (scan = false) => {
+    setError('')
+    if (scan) setScanning(true)
+    try {
+      const [state] = await Promise.all([
+        library<AutopilotState>('autopilot', { scan }),
+        // Keep the scan screen up long enough to read.
+        new Promise(resolve => window.setTimeout(resolve, scan ? 900 : 700)),
+      ])
+      setData(state)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setScanning(false)
+      setNow(Date.now() / 1000)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  // The hourly scan: once the next scan is due, asking again makes the backend rescan.
+  useEffect(() => {
+    if (data && !scanning && now >= data.next) void load()
+  }, [data, now, scanning, load])
+
+  async function trust(id: string, on: boolean) {
+    setBusy(id)
+    setError('')
+    try {
+      setData(await library<AutopilotState>('autopilot_trust', { id, on }))
+      setAsking('')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const apps = data?.apps ?? []
+  const onCount = apps.filter(app => app.trusted).length
+  const loading = !data || scanning
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className={cn(card, 'relative overflow-hidden p-3.5')}>
+        <div className="pointer-events-none absolute -top-16 -right-10 size-44 rounded-full opacity-25 blur-3xl" style={{ background: GREEN }} />
+        <div className="relative flex items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl" style={{ background: `${GREEN}26`, color: GREEN }}>
+            <PlaneTakeoff className="size-5" strokeWidth={2.4} aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[15px] font-extrabold">{!data ? 'Your apps' : onCount ? `${onCount} app${onCount === 1 ? '' : 's'} on autopilot` : 'Nothing on autopilot yet'}</p>
+            <p className="text-xs font-semibold text-white/65">
+              {data && !scanning ? `Last scan ${minutes(now - data.scanned)} ago · next in ${minutes(data.next - now)}` : 'Reading your task history…'}
+            </p>
+          </div>
+          <button type="button" className={cn(chip, 'flex items-center gap-1.5')} onClick={() => void load(true)} disabled={loading}>
+            <RefreshCw className={cn('size-3.5', scanning && 'animate-spin')} aria-hidden="true" /> Run app scan
+          </button>
+        </div>
+        <p className="relative mt-2.5 flex items-start gap-1.5 text-xs font-semibold text-white/65">
+          <ShieldCheck className="mt-px size-3.5 shrink-0" style={{ color: GREEN }} aria-hidden="true" />
+          In a trusted app Jarvis runs your request without approval cards. System folders and your key files stay off-limits.
+        </p>
+      </div>
+
+      {error && <p className="text-sm font-semibold text-rose-300">{error}</p>}
+
+      <div className="relative">
+        {loading && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-2xl bg-[#0b0b10]/40 backdrop-blur-[2px]" role="status">
+            <LoaderCircle className="size-6 animate-spin" style={{ color: GREEN }} aria-hidden="true" />
+            <p className="text-sm font-extrabold">{data ? 'Scanning your task history…' : 'Loading your apps from your task history…'}</p>
+          </div>
+        )}
+        <div className={cn('grid grid-cols-2 gap-2.5 transition-[filter,opacity] duration-300', loading && 'pointer-events-none opacity-60 blur-[6px]')} aria-hidden={loading}>
+          {(data ? apps : Array<AutopilotApp | null>(6).fill(null)).map((app, index) => {
+            if (!app) return (
+              <div key={index} className={cn(card, 'h-[118px] animate-pulse p-3')}>
+                <div className="flex items-center gap-2.5"><span className="size-9 rounded-xl bg-white/10" /><span className="h-3 w-20 rounded bg-white/10" /></div>
+                <div className="mt-6 h-7 rounded-full bg-white/[0.06]" />
+              </div>
+            )
+            const color = appColor(app.id)
+            const confirm = asking === app.id
+            return (
+              <div key={app.id} className={cn(card, 'flex flex-col gap-2.5 p-3 transition-colors duration-200', app.trusted && 'border-[#6ee7a8]/70 bg-[#13201b] shadow-[0_0_18px_-6px_#6ee7a8]')}>
+                <div className="flex items-center gap-2.5">
+                  <span className="grid size-9 shrink-0 place-items-center rounded-xl text-[15px] font-extrabold" style={{ background: `${color}26`, color }}>{app.label.slice(0, 1).toUpperCase()}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] font-extrabold">{app.label}</p>
+                    <p className="truncate text-[11px] font-semibold text-white/60">{app.kind} · {app.tasks} task{app.tasks === 1 ? '' : 's'}</p>
+                  </div>
+                  {app.trusted && <span className="flex shrink-0 items-center gap-1 rounded-full bg-[#6ee7a8]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#6ee7a8]"><PlaneTakeoff className="size-3" aria-hidden="true" />On</span>}
+                </div>
+                {confirm ? (
+                  <div className="flex flex-col gap-1.5">
+                    <p className="text-[11px] font-semibold text-white/75">Jarvis will act in {app.label} without asking.</p>
+                    <div className="flex gap-1.5">
+                      <button type="button" disabled={busy === app.id} onClick={() => void trust(app.id, true)}
+                        className="flex-1 rounded-full bg-[#6ee7a8] px-3 py-1 text-[13px] font-extrabold text-[#08140e] hover:brightness-110 disabled:opacity-50">Trust it</button>
+                      <button type="button" className={chip} onClick={() => setAsking('')}>Cancel</button>
+                    </div>
+                  </div>
+                ) : app.trusted ? (
+                  <button type="button" disabled={busy === app.id} onClick={() => void trust(app.id, false)} className={cn(chip, 'w-full')}>Stop trusting</button>
+                ) : (
+                  <button type="button" onClick={() => setAsking(app.id)}
+                    className="w-full rounded-full border-[1.5px] border-[#6ee7a8]/60 px-3 py-1 text-[13px] font-extrabold text-[#6ee7a8] hover:bg-[#6ee7a8]/10">Trust</button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        {data && !scanning && apps.length === 0 && (
+          <p className="text-sm font-semibold text-white/65">No apps yet. Apps show up here once Jarvis has done tasks in them.</p>
+        )}
+      </div>
     </div>
   )
 }

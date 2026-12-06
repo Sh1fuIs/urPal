@@ -2,7 +2,7 @@
 export type Quota = { requests: number; estimate: number; resets: string; limited: string[]; backup_ready: boolean }
 export type KeyInfo = { set: boolean; ends: string }
 export type AppInfo = { id: string; name: string; ok: boolean; detail: string }
-export type Contact = { app: 'whatsapp' | 'gmail'; alias: string; address: string }
+export type Contact = { app: string; alias: string; address: string }
 export type Memory = { id: number; note: string }
 export type Connections = { keys: { main: KeyInfo; backup: KeyInfo }; apps: AppInfo[]; contacts: Contact[]; memories: Memory[]; settings: { weather: boolean; updates: boolean } }
 export type UpdateInfo = { current: string; enabled: boolean; latest?: string; newer?: boolean }
@@ -10,7 +10,9 @@ export type WeatherKind = 'clear' | 'partly' | 'cloudy' | 'fog' | 'rain' | 'snow
 export type Weather = { temp: number; kind: WeatherKind; text: string; place: string }
 export type Battery = { percent: number; plugged: boolean; charging: boolean }
 export type Glance = { weather: Weather | null; battery: Battery | null; quota: Quota }
-export type PastTask = { id: number; request: string; steps: string[]; failed: boolean; started: number | null }
+export type PastTask = { id: number; request: string; steps: string[]; failed: boolean; autopilot?: boolean; started: number | null }
+export type AutopilotApp = { id: string; label: string; kind: string; tasks: number; last: number; trusted: boolean }
+export type AutopilotState = { apps: AutopilotApp[]; scanned: number; next: number }
 
 export async function library<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
   const response = await fetch('/library', {

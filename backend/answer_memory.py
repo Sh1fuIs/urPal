@@ -198,6 +198,25 @@ def contacts():
         return [dict(row) for row in db.execute("SELECT app, alias, address FROM contacts ORDER BY alias, app")]
 
 
+def find_contacts(name, app=""):
+    """Saved contacts matching a name, best first: exact name, then a name that contains it. One app first."""
+    want = " ".join(str(name).casefold().split())
+    if not want:
+        return []
+    with database() as db:
+        rows = [dict(row) for row in db.execute("SELECT app, alias, address FROM contacts")]
+    exact = [r for r in rows if r["alias"] == want]
+    close = [r for r in rows if r["alias"] != want and (want in r["alias"] or r["alias"] in want.split())]
+    found = exact + close
+    found.sort(key=lambda r: (r["alias"] != want, bool(app) and r["app"] != app))
+    return found[:10]
+
+
+def has_contact(app, address):
+    with database() as db:
+        return db.execute("SELECT 1 FROM contacts WHERE app=? AND address=?", (app, address)).fetchone() is not None
+
+
 def forget_contact(app, alias):
     with database() as db:
         db.execute("DELETE FROM contacts WHERE app=? AND alias=?", (app, alias.casefold()))
@@ -227,14 +246,16 @@ def task_history(query="", limit=400):
     for row in rows:
         details = json.loads(row["details"] or "{}")
         failed = isinstance(details, dict) and details.get("ok") is False
+        auto = isinstance(details, dict) and details.get("autopilot") is True
         if tasks and tasks[-1]["request"] == row["request"]:
             task = tasks[-1]
             task["steps"].insert(0, row["result"])
             task["failed"] = task["failed"] or failed
+            task["autopilot"] = task["autopilot"] or auto
             task["started"] = row["created"] or task["started"]
         else:
             tasks.append({"id": row["id"], "request": row["request"], "steps": [row["result"]],
-                          "failed": failed, "started": row["created"]})
+                          "failed": failed, "autopilot": auto, "started": row["created"]})
     want = query.casefold().strip()
     if want:
         tasks = [t for t in tasks if want in (t["request"] + " " + " ".join(t["steps"])).casefold()]
