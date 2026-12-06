@@ -91,7 +91,15 @@ static class Setup {
         StopJarvis();
         if (Directory.Exists(InstallDir)) {
             report("Removing the old version…", 10);
-            Retry(() => Directory.Delete(InstallDir, true));
+            // Empty the folder rather than delete it: an app Jarvis opened may still be using it as its
+            // working folder, which stops the folder itself (but not its files) from being deleted.
+            Retry(() => {
+                foreach (string file in Directory.GetFiles(InstallDir)) {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    File.Delete(file);
+                }
+                foreach (string folder in Directory.GetDirectories(InstallDir)) Directory.Delete(folder, true);
+            });
         }
         report("Copying Jarvis…", 15);
         Directory.CreateDirectory(InstallDir);
