@@ -15,7 +15,7 @@ All you need is a free Gemini API key.
 ![No install](https://img.shields.io/badge/Setup-unzip%20%26%20run-0b1120?style=flat-square)
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-0b1120?style=flat-square)](LICENSE)
 
-<img src="docs/island.png" width="520" alt="Jarvis island floating at the top of the screen">
+<img src="docs/island.png" width="520" alt="The Jarvis island at the top of the screen, showing the weather while idle">
 
 </div>
 
@@ -24,13 +24,23 @@ All you need is a free Gemini API key.
 - **Always there, never in the way.** Jarvis lives as a small "island" at the top of your screen, above every window. No taskbar button and no big window: just hover or click when you need it.
 - **Just one key.** No accounts, no subscriptions and no Python install. Unzip, paste your Gemini key, double-click.
 - **Research → plan → act.** Jarvis searches the web for what it needs, plans the steps and carries them out, checking each result and adapting when something fails.
-- **Does real work on your PC.** Beyond opening sites and apps, Jarvis can write a PowerShell command or Python script for anything else: files, folders, system info, automation.
-- **You stay in control.** Anything that can't be undone, like sending a message or running a command, appears as a card in the island. Nothing happens until you click **Send** or **Run**.
+- **Does real work on your PC.** Beyond opening sites and apps, Jarvis can create, edit and delete files, and write a PowerShell command or Python script for anything else: folders, system info, automation.
+- **You stay in control.** Anything that can't be undone, like sending a message, running a command or changing files, waits for you in the island. Nothing happens until you click **Send**, **Run** or **Apply**.
 - **Asks when unsure.** If research can't settle something, Jarvis asks one short question and carries on with your answer.
 - **Private by default.** Your history and settings stay on your PC.
 
 <div align="center">
-<img src="docs/island-open.png" width="520" alt="Jarvis panel open with a request typed in">
+<img src="docs/home-task.png" width="460" alt="Jarvis Home: a request, a task card with every step ticked off, and the reply">
+</div>
+
+## See every file change before it happens
+
+When Jarvis wants to create, edit or delete files, a sheet slides up in the island listing every one. Open **Old** and **New** on an edit to see exactly which lines change. Nothing happens until you click **Apply**: edited files are backed up first and deleted files go to the Recycle Bin.
+
+<div align="center">
+<img src="docs/file-sheet.png" width="640" alt="The file-change sheet: one file to edit, one to delete and one to create, with Cancel and Apply">
+<br><br>
+<img src="docs/file-diff.png" width="640" alt="The New version of notes.txt with the changed lines marked">
 </div>
 
 ## Get started in 3 steps
@@ -57,6 +67,10 @@ Open the island and click the **library icon** at its top left. The island grows
 - **Connections:** check your Gemini key (it shows only the last 4 characters), change it or add a backup key, see which apps Jarvis can use (WhatsApp, Gmail in your browser), and save **contacts** ("Mum" → her number) and **memories** (short notes like "I prefer short replies"). Jarvis uses both in every task.
 - **Task history:** search everything Jarvis did, grouped by day, with what went fine and what had a problem. Click **Run again** on any task.
 - **Gemini today:** a bar at the bottom shows how many requests Jarvis has made today, when the free quota resets, and which models hit their daily limit. Google doesn't share the exact remaining quota, so the bar counts against a typical ~250 a day.
+
+<div align="center">
+<img src="docs/library.png" width="640" alt="The library's Connections page: Gemini keys, apps, the idle island switch and updates">
+</div>
 
 Press **Esc** to close the library, and Esc again to close the island.
 
