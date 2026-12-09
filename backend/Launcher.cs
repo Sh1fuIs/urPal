@@ -126,6 +126,11 @@ class Jarvis {
                         // The page reports the island's box (and any open dialog's); the window takes exactly that shape.
                         view.CoreWebView2.WebMessageReceived += (sender, message) => {
                             string text = message.TryGetWebMessageAsString() ?? "";
+                            // The red close button: quits urPal, but only when urPal's own page asks.
+                            if (text == "quit") {
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) window.Close();
+                                return;
+                            }
                             using (var path = new GraphicsPath()) {
                                 foreach (string item in text.Split(';')) {
                                     string[] part = item.Split(',');

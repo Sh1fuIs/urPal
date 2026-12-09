@@ -15,6 +15,7 @@ import { KeyCheckup } from './key-checkup'
 import { AutopilotPage, HistoryPage, QuotaCard, SettingsPage, SettingsParts, useQuota, type SettingsPart } from './library'
 import { LibraryGrid, TILES, type TileId } from './library-grid'
 import { PAL, PalEyes, type Mood } from './pal-eyes'
+import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
 
@@ -231,14 +232,27 @@ export function JarvisIsland() {
     else openIsland()
   }
 
+  // The red close button: on the open island's header, and sliding out of the closed island on hover.
+  const [hovered, setHovered] = useState(false)
+  const [quitting, setQuitting] = useState(false)
+  function quit() {
+    if (quitting) return
+    setQuitting(true)
+    // An open island first shrinks back with the usual app-style close, then urPal quits.
+    if (isOpen) { closeIsland(true); window.setTimeout(quitUrPal, 650) }
+    else window.setTimeout(quitUrPal, 220)
+  }
+
   function handlePointerEnter() {
     isPointerInsideRef.current = true
+    setHovered(true)
     setLastActive(Date.now())
     cancelScheduledClose()
   }
 
   function handlePointerLeave() {
     isPointerInsideRef.current = false
+    setHovered(false)
     scheduleCloseWhenIdle(LEAVE_CLOSE_DELAY_MS)
   }
 
@@ -330,6 +344,7 @@ export function JarvisIsland() {
           </>
         )}
       </button>
+      <QuitButton onQuit={quit} size={16} className="ml-3" />
     </div>
   )
 
@@ -365,7 +380,8 @@ export function JarvisIsland() {
                   animate="shown"
                   exit="gone"
                 >
-                  <div ref={measure} className="grid">
+                  {/* One column that can shrink: a long line of text inside a page is cut short instead of widening the island. */}
+                  <div ref={measure} className="grid grid-cols-[minmax(0,1fr)]">
                     {isOpen ? (
                       <>
                         {/* The page and the check-up card share one grid cell: the island fits whichever is taller,
@@ -385,11 +401,27 @@ export function JarvisIsland() {
                         </AnimatePresence>
                       </>
                     ) : (
-                      <button type="button" aria-expanded={isOpen} aria-controls="jarvis-panel" onClick={handleToggleClick}
-                        className="block outline-none focus-visible:ring-2 focus-visible:ring-[#a5adff]">
-                        <ClosedIsland phase={introPhase} status={status} activity={activity} needsYou={pendingApproval} steps={steps}
-                          startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy} />
-                      </button>
+                      <div className="flex items-center">
+                        <button type="button" aria-expanded={isOpen} aria-controls="jarvis-panel" onClick={handleToggleClick}
+                          className="block outline-none focus-visible:ring-2 focus-visible:ring-[#a5adff]">
+                          <ClosedIsland phase={introPhase} status={status} activity={activity} needsYou={pendingApproval} steps={steps}
+                            startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy} />
+                        </button>
+                        {/* On hover the island grows to the right and the red close button rolls in. */}
+                        <AnimatePresence initial={false}>
+                          {(hovered || quitting) && introPhase === 'complete' && (
+                            <motion.span key="quit" className="flex h-full items-center overflow-hidden"
+                              initial={{ width: 0, opacity: 0 }} animate={{ width: 31, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
+                              transition={MORPH}>
+                              <motion.span className="grid"
+                                initial={{ scale: 0.2, rotate: -120 }} animate={{ scale: 1, rotate: 0 }} exit={{ scale: 0.2, rotate: -120 }}
+                                transition={{ type: 'spring', stiffness: 380, damping: 17, delay: 0.05 }}>
+                                <QuitButton onQuit={quit} size={15} />
+                              </motion.span>
+                            </motion.span>
+                          )}
+                        </AnimatePresence>
+                      </div>
                     )}
                   </div>
                 </motion.div>

@@ -541,7 +541,7 @@ function TaskRow({ task, index, onRunAgain }: { task: PastTask; index: number; o
           )}
           {task.failed && <span className="shrink-0 font-semibold" style={{ color: PROBLEM }}>Had a problem</span>}
           {(task.autopilot || task.failed) && <span className="shrink-0 text-white/25">·</span>}
-          <span className="truncate">{task.steps.join('  →  ')}</span>
+          <span className="min-w-0 truncate">{task.steps.join('  →  ')}</span>
         </p>
       </div>
       <div className="relative flex h-8 w-[104px] shrink-0 items-center justify-end">

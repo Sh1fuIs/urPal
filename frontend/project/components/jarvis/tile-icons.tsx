@@ -379,7 +379,8 @@ export function TabGlyph({ name, className }: { name: 'home' | 'history' | 'libr
   return (
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
       {name === 'home' && <path d="M12 3.2 2.8 11a1 1 0 0 0 1.3 1.5l.9-.8V19a2 2 0 0 0 2 2h3v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3a2 2 0 0 0 2-2v-7.3l.9.8a1 1 0 0 0 1.3-1.5Z" />}
-      {name === 'history' && <path d="M5.2 4h13.6a2 2 0 0 1 1.9 1.4l2.2 7V18a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.6l2.2-7A2 2 0 0 1 5.2 4Zm.1 2-1.9 6H8a1 1 0 0 1 1 .8 3 3 0 0 0 6 0 1 1 0 0 1 1-.8h4.6l-1.9-6Z" />}
+      {/* The tray is drawn almost edge to edge, so it's scaled to 86% about the centre to match the other glyphs' size. */}
+      {name === 'history' && <path transform="matrix(0.86 0 0 0.86 1.68 1.68)" d="M5.2 4h13.6a2 2 0 0 1 1.9 1.4l2.2 7V18a2 2 0 0 1-2 2H3.1a2 2 0 0 1-2-2v-5.6l2.2-7A2 2 0 0 1 5.2 4Zm.1 2-1.9 6H8a1 1 0 0 1 1 .8 3 3 0 0 0 6 0 1 1 0 0 1 1-.8h4.6l-1.9-6Z" />}
       {name === 'library' && <path d="M4 3h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm10 0h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM4 13h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Zm10 0h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" />}
       {name === 'autopilot' && <path d="M21.4 2.6a1 1 0 0 0-1.1-.2L2.7 9.6a1 1 0 0 0 0 1.9l6.6 2.4 2.4 6.6a1 1 0 0 0 1.9 0l7.2-17.6a1 1 0 0 0-.2-1.1Zm-10 10L7 11l9.6-4.3Z" />}
       {name === 'settings' && <path fillRule="evenodd" d="M10.3 2h3.4l.5 2.6a7.6 7.6 0 0 1 1.9 1.1l2.5-.9 1.7 3-2 1.7a7.7 7.7 0 0 1 0 2.2l2 1.7-1.7 3-2.5-.9a7.6 7.6 0 0 1-1.9 1.1L13.7 22h-3.4l-.5-2.6a7.6 7.6 0 0 1-1.9-1.1l-2.5.9-1.7-3 2-1.7a7.7 7.7 0 0 1 0-2.2l-2-1.7 1.7-3 2.5.9a7.6 7.6 0 0 1 1.9-1.1ZM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z" />}
