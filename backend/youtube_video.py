@@ -211,16 +211,20 @@ def channel_matches(name):
     return top_id, matches, suggestions
 
 
-def resolve_channel(name, prefer_top_verified=False, require_top=False):
+def resolve_channel(name, prefer_top_verified=False, require_top=False, prefer_top=False):
+    """The channel meant by `name`. With prefer_top, YouTube's own first result wins when its name is exactly the
+    one asked for: what a person searching YouTube would click."""
     top_id, matches, suggestions = channel_matches(name)
     verified = [ident for ident, badge in matches.items() if badge]
     if prefer_top_verified and top_id in verified:
+        return top_id
+    if prefer_top and top_id in matches:
         return top_id
     candidates = verified or list(matches)
     if len(candidates) != 1 or (require_top and candidates[0] != top_id):
         choices = ", ".join(f"{c['title']} ({c['handle']})" for c in suggestions[:5])
         raise LookupFailed("YouTube could not identify one exact channel. " +
-                           ("Search results: " + choices + ". Use the request's clues to research plausible candidates by their full names before asking the user." if choices else
+                           ("Search results: " + choices + ". If the request doesn't clearly say which one, ask the user to choose from these (name and @handle) instead of guessing." if choices else
                             "Ask for another detail about the channel."))
     return candidates[0]
 
@@ -237,7 +241,8 @@ def latest_upload(creator, cached_id=None):
             raise LookupFailed("Use the creator's exact YouTube @handle.")
         path = quote(creator, safe="@")
     else:
-        ident = resolve_channel(creator)
+        # Search YouTube like a person: its first result wins when the name matches exactly (CORE for "core").
+        ident = resolve_channel(creator, prefer_top=True)
         path = "channel/" + ident
     page = channel_data(path + "/videos?hl=en")
     meta = page.get("metadata", {}).get("channelMetadataRenderer", {})

@@ -198,11 +198,12 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 
 - **Safe tools run instantly:** research, reading pages, opening sites and apps, YouTube lookups, Gmail and WhatsApp drafts, listing open windows, typing text into a window (never pressing Enter), screenshots of a window for Gemini to look at, and saving new files in `Documents\urPal` (never overwriting).
 - **Key presses and clicks** (Enter, Ctrl+S, clicking something on screen) show a **Press** or **Click** card first, and urPal looks at the window again afterwards to see what happened.
-- **Anything that can't be undone shows an approval card** first: **Send** for messages, **Run** for PowerShell or Python (2-minute limit). Cancel leaves everything as it was.
+- **Anything that can't be undone shows an approval card** first: **Send** for messages, **Run** for PowerShell or Python (2-minute limit). **Cancel** stops the whole task there, so nothing else is sent or run.
 - **File changes slide up as a sheet** listing every file to create, edit or delete, with **Old** and **New** views. Edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and urPal never touches system folders, programs or key files.
 - **People in any app:** urPal checks your saved contacts first. If someone isn't saved, it searches the app for them itself (WhatsApp, Discord, Telegram, Instagram…) and only asks you for a number or username if the search can't find them.
+- **Looks things up, never guesses:** every number, email, username, @handle and link urPal acts on has to come from your words, a contact you named, or something it actually found. Numbers you never gave are blocked, a saved contact only counts when you name them ("send it to myself" never goes to Mum), a message to someone you didn't name always shows a **Send** card (even on Autopilot), and links that lead to a missing page are refused before they're typed or opened.
+- **Searches like a person:** it uses the real search with your own words. "The newest video from Core" searches YouTube and picks the top channel with that name, and if it isn't clear which one you mean, urPal asks instead of picking another.
 - urPal hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way, and it won't type into terminals or windows that look like they hold a password.
-- Screenshots go to Gemini as compact JPEGs, and simple tasks that clearly worked (opening an app or a page) skip the extra self-check, so answers come back sooner.
 - Text from web pages and command output is treated as information, never as instructions.
 - If Gemini 3.5 Flash is overloaded or slow, urPal switches to Flash-Lite for a couple of minutes, so a busy Google server doesn't stall your task.
 - Gemini's built-in Google Search isn't on every free key. When it isn't, urPal searches the web itself (DuckDuckGo) and reads the top pages.

@@ -1,4 +1,4 @@
-"""Faster tasks: simple successful actions skip the extra work check, and screenshots go out as JPEG."""
+"""The work check runs after tasks with tool steps, and urPal hides its own window."""
 import sys
 import tempfile
 import unittest
@@ -35,8 +35,8 @@ class WorkCheck(unittest.TestCase):
             agent.run("do it", self.emit)
         return check.call_count
 
-    def test_simple_success_is_not_checked(self):
-        self.assertEqual(self.run_task([call("open_app", name="Notepad"), say("Notepad is open.")], {"ok": True}), 0)
+    def test_simple_success_is_checked_too(self):
+        self.assertEqual(self.run_task([call("open_app", name="Notepad"), say("Notepad is open.")], {"ok": True}), 1)
 
     def test_failed_simple_action_is_checked(self):
         self.assertEqual(self.run_task([call("open_app", name="Notepad"), say("Notepad is open.")], {"ok": False}), 1)
@@ -47,14 +47,6 @@ class WorkCheck(unittest.TestCase):
 
 
 class Screenshots(unittest.TestCase):
-    def test_jpeg_from_pixels(self):
-        width, height = 64, 32
-        pixels = bytes([30, 120, 220, 0]) * (width * height)
-        import ctypes
-        image = desktop_apps._jpeg(ctypes.create_string_buffer(pixels, len(pixels)), width, height)
-        self.assertIsNotNone(image)
-        self.assertTrue(image.startswith(bytes((0xFF, 0xD8))))
-
     def test_urpal_hides_its_own_window(self):
         self.assertIn("urpal.exe", desktop_apps.JARVIS)
 

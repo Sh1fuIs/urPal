@@ -49,8 +49,17 @@ class Jarvis {
     // edge of the screen, so its top corners are square and only its bottom corners are round.
     const string IslandScript = @"document.addEventListener('DOMContentLoaded', function () {
   var style = document.createElement('style');
-  style.textContent = 'html,body,main{background:transparent!important}';
+  // The island is pinned to the top of the screen: the page must never scroll, or the island slides off it.
+  style.textContent = 'html,body,main{background:transparent!important}' +
+    'html,body{overflow:hidden!important;overscroll-behavior:none!important}';
   document.head.appendChild(style);
+  function pin() {
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    var root = document.scrollingElement || document.documentElement;
+    if (root.scrollTop || root.scrollLeft) { root.scrollTop = 0; root.scrollLeft = 0; }
+    if (document.body.scrollTop || document.body.scrollLeft) { document.body.scrollTop = 0; document.body.scrollLeft = 0; }
+  }
+  window.addEventListener('scroll', pin, true);
   var last = '';
   function box(el) {
     var b = el.getBoundingClientRect(), k = window.devicePixelRatio || 1;
@@ -60,6 +69,7 @@ class Jarvis {
             Math.ceil(b.height * k) + 1, Math.round(radius * k), Math.round(top * k)].join(',');
   }
   function send() {
+    pin();
     var el = document.querySelector('.urpal-region');
     if (!el || !window.chrome || !window.chrome.webview) return;
     var boxes = [box(el)];
