@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 ADDRESS = {
     "discord": re.compile(r"(?<!\w)[0-9]{15,20}(?!\w)"),
-    "gmail": re.compile(r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}"),
+    "gmail": re.compile(r"(?<![\w.+%-])[\w.+%-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}"),
 }
 
 

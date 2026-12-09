@@ -104,7 +104,7 @@ def request_parts(prompt):
 def lookup_clauses(prompt):
     result = []
     for clause in request_parts(prompt):
-        header = clean(re.sub(r'"[^"]*"|“[^”]*”', ' ', clause))
+        header = clean(re.sub(r'"[^"]*"|“[^“”]*”', ' ', clause))
         if re.match(r"^(?:please )?(?:send|text|email|draft|message|dm)\b", header):
             continue
         if RANK.search(header) or re.search(r"\b(?:youtube|yt|video|uploads?)\b", header):

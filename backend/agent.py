@@ -909,7 +909,7 @@ def self_check(prompt, turns, reply, emit):
 
 SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows"}
 SEARCH_NUDGE, SEARCH_STOP = 7, 12
-EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
 
 
 def contact_app(app):
