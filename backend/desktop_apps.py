@@ -3,7 +3,7 @@
 - list_open_windows: what's open, so the right window can be picked.
 - type_into: bring a window to the front, paste text at its cursor, then read it back to confirm.
 - press: press keys or shortcuts in a window that is verified to be in front.
-- screenshot_png: a picture of a window, so Gemini can look at the result itself.
+- screenshot_png: a picture of a window (JPEG, or PNG if Windows can't make one), so Gemini can look at the result itself.
 """
 import contextlib
 import ctypes
@@ -34,7 +34,8 @@ gdi32.GetDIBits.argtypes = [H, H, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void
 gdi32.DeleteObject.argtypes = [H]
 gdi32.DeleteDC.argtypes = [H]
 
-JARVIS = {"e.a.s.y-j.a.r.v.i.s.exe"}
+# urPal's own windows (the old name too, for a copy that is still running from before the rename).
+JARVIS = {"urpal.exe", "e.a.s.y-j.a.r.v.i.s.exe"}
 SKIP_TITLES = {"program manager", "pop-uphost", "windows input experience", "settings"}
 
 keys.VK.update({
@@ -306,7 +307,82 @@ def scroll(hwnd, direction, steps=5, x=500, y=500):
     return _at_mouse(hwnd, x, y, act)
 
 
-def screenshot_png(hwnd, max_width=1600):
+class _Guid(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+    def __init__(self, text):
+        import uuid
+        value = uuid.UUID(text)
+        super().__init__(value.time_low, value.time_mid, value.time_hi_version, (ctypes.c_ubyte * 8)(*value.bytes[8:]))
+
+
+class _Param(ctypes.Structure):
+    _fields_ = [("guid", _Guid), ("count", ctypes.c_ulong), ("kind", ctypes.c_ulong), ("value", ctypes.c_void_p)]
+
+
+class _Params(ctypes.Structure):
+    _fields_ = [("count", ctypes.c_uint), ("param", _Param * 1)]
+
+
+class _Startup(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("callback", ctypes.c_void_p), ("no_thread", ctypes.c_int), ("no_codecs", ctypes.c_int)]
+
+
+_GDIPLUS = []  # [gdiplus dll] once started
+
+
+def _jpeg(pixels, width, height, quality=82):
+    """Encode top-down 32-bit BGRX pixels as a JPEG with Windows' own GDI+. None if that fails."""
+    try:
+        if not _GDIPLUS:
+            gdiplus = ctypes.WinDLL("gdiplus")
+            token = ctypes.c_size_t()
+            if gdiplus.GdiplusStartup(ctypes.byref(token), ctypes.byref(_Startup(1, None, 0, 0)), None) != 0:
+                return None
+            gdiplus.GdipCreateBitmapFromScan0.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            gdiplus.GdipSaveImageToStream.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            gdiplus.GdipDisposeImage.argtypes = [ctypes.c_void_p]
+            _GDIPLUS.append(gdiplus)
+        gdiplus = _GDIPLUS[0]
+        ole32, kernel32 = ctypes.WinDLL("ole32"), ctypes.WinDLL("kernel32")
+        ole32.CreateStreamOnHGlobal.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+        ole32.GetHGlobalFromStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = [ctypes.c_void_p], ctypes.c_size_t
+        kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [ctypes.c_void_p], ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+
+        image, stream, memory = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        if gdiplus.GdipCreateBitmapFromScan0(width, height, width * 4, 0x00022009, pixels, ctypes.byref(image)) != 0:  # 32bppRGB
+            return None
+        try:
+            if ole32.CreateStreamOnHGlobal(None, 1, ctypes.byref(stream)) != 0:
+                return None
+            try:
+                level = ctypes.c_ulong(quality)
+                params = _Params(1, (_Param * 1)(_Param(_Guid("1d5be4b5-fa4a-452d-9cdd-5db35105e7eb"), 1, 4,  # quality, a long
+                                                       ctypes.cast(ctypes.byref(level), ctypes.c_void_p))))
+                jpeg = _Guid("557cf401-1a04-11d3-9a73-0000f81ef32e")
+                if gdiplus.GdipSaveImageToStream(image, stream, ctypes.byref(jpeg), ctypes.byref(params)) != 0:
+                    return None
+                if ole32.GetHGlobalFromStream(stream, ctypes.byref(memory)) != 0:
+                    return None
+                size = kernel32.GlobalSize(memory)
+                start = kernel32.GlobalLock(memory)
+                try:
+                    data = ctypes.string_at(start, size)
+                finally:
+                    kernel32.GlobalUnlock(memory)
+                return data if data.startswith(bytes((0xFF, 0xD8))) else None
+            finally:
+                table = ctypes.cast(stream, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(stream)  # IStream::Release
+        finally:
+            gdiplus.GdipDisposeImage(image)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def screenshot_png(hwnd, max_width=1280):
     """PNG of the window's area of the screen, after bringing it to the front."""
     with jarvis_hidden():
         return _screenshot(hwnd, max_width)
@@ -336,9 +412,13 @@ def _screenshot(hwnd, max_width):
         gdi32.DeleteDC(memory)
         user32.ReleaseDC(None, screen)
 
-    raw = bytearray()
     data = pixels.raw
     blank = data == data[:4] * (len(data) // 4)
+    # A JPEG is several times smaller than a PNG, so it uploads and is read faster; text stays sharp at this quality.
+    jpeg = None if blank else _jpeg(pixels, out_w, out_h)
+    if jpeg:
+        return jpeg, blank
+    raw = bytearray()
     stride = out_w * 4
     for y in range(out_h):
         row = data[y * stride:(y + 1) * stride]

@@ -359,6 +359,19 @@ export function AppIcon({ app, className }: { app: string; className?: string })
       </Frame>
     )
   }
+  if (key.includes('microphone') || key.includes('voice')) {
+    return (
+      <Frame from="#ffb340" to="#e46a0c" className={className}>
+        {p => (
+          <g filter={url(p, 'shadow')}>
+            <rect x="39" y="18" width="22" height="40" rx="11" fill="#fff" />
+            <path d="M29 48 a21 21 0 0 0 42 0" fill="none" stroke="#fff" strokeWidth="6" strokeLinecap="round" />
+            <path d="M50 69 v12 M40 81 h20" stroke="#fff" strokeWidth="6" strokeLinecap="round" />
+          </g>
+        )}
+      </Frame>
+    )
+  }
   if (key.includes('file') || key.includes('explorer') || key.includes('folder')) {
     return (
       <Frame from="#3a8dff" to="#1452c7" className={className} defs={p => <Vertical id={`${p.id}folder`} from="#ffe27a" to="#f3b416" y1={30} y2={78} />}>

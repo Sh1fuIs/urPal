@@ -10,8 +10,8 @@ import agent
 import answer_memory
 
 
-def call(name, **args):
-    return {"candidates": [{"content": {"parts": [{"functionCall": {"name": name, "args": args}}]}}]}
+def call(tool, **args):
+    return {"candidates": [{"content": {"parts": [{"functionCall": {"name": tool, "args": args}}]}}]}
 
 
 class Contacts(unittest.TestCase):
@@ -62,6 +62,33 @@ class Contacts(unittest.TestCase):
         self.assertEqual(dispatch.call_count, agent.SEARCH_STOP)
         done = [d for k, d in self.events if k == "done"][-1]
         self.assertEqual(done["label"], "Answer needed")
+
+    def run_with(self, replies, results):
+        replies, results = iter(replies), iter(results)
+        with patch.object(agent, "gemini", side_effect=lambda *a, **k: next(replies)), \
+             patch.object(agent, "dispatch", side_effect=lambda *a, **k: next(results)) as dispatch:
+            agent.run("message Dexter on discord", self.emit)
+        return [c.args[0] for c in dispatch.call_args_list]
+
+    def test_unsaved_person_is_searched_for_before_asking(self):
+        ask = call("ask_user", question="What is Dexter's Discord username?")
+        tools = self.run_with(
+            [call("find_contact", app="discord", name="Dexter"), ask, call("look_at_window", window="Discord"), ask],
+            [{"ok": False, "error": "No saved contact"}, {"ok": True}])
+        self.assertEqual(tools, ["find_contact", "look_at_window"])  # the first question was turned back
+        done = [d for k, d in self.events if k == "done"][-1]
+        self.assertEqual(done["label"], "Answer needed")  # after searching, asking is fine
+
+    def test_asking_for_a_username_straight_away_is_turned_back_once(self):
+        ask = call("ask_user", question="What's his username?")
+        tools = self.run_with([ask, ask], [])
+        self.assertEqual(tools, [])
+        self.assertEqual(len([d for k, d in self.events if k == "done"]), 1)  # the second ask goes through
+
+    def test_other_questions_are_not_held_back(self):
+        self.assertFalse(agent.asks_before_searching([], "Which file do you mean?"))
+        self.assertTrue(agent.asks_before_searching([("find_contact", False)], "Which Dexter?"))
+        self.assertFalse(agent.asks_before_searching([("find_contact", False), ("look_at_window", True)], "Which Dexter?"))
 
 
 if __name__ == "__main__":

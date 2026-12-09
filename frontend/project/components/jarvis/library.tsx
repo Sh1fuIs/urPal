@@ -1,13 +1,13 @@
-import {
-  AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlaneTakeoff, PlugZap, RotateCcw,
+﻿import {
+  AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, PlaneTakeoff, PlugZap, RotateCcw,
   CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Trash2, Users, X, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { PAL, PalEyes } from './pal-eyes'
-import { AppIcon, PlaneIcon } from './tile-icons'
+import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PlaneIcon, PlugIcon, WeatherIcon } from './tile-icons'
 import { Wordmark } from './wordmark'
 
 export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'contacts' | 'memory'
@@ -78,9 +78,86 @@ function useConnections() {
   return { data, setData, error, load }
 }
 
-/** Settings: Gemini keys, connected apps, the island, updates, contacts and memory notes. */
+const SETTINGS_TILES: { id: SettingsPart; label: string; icon: (props: { className?: string }) => ReactNode }[] = [
+  { id: 'keys', label: 'Gemini keys', icon: KeyIcon },
+  { id: 'apps', label: 'Apps', icon: PlugIcon },
+  { id: 'island', label: 'Weather', icon: WeatherIcon },
+  { id: 'updates', label: 'Updates', icon: BellIcon },
+  { id: 'contacts', label: 'Contacts', icon: PersonIcon },
+  { id: 'memory', label: 'Memory', icon: NotesIcon },
+]
+
+/** The small pill under each settings tile, like Autopilot's ON / Off. */
+function tileStatus(part: SettingsPart, data: ConnectionsData): { text: string; tone: 'good' | 'warn' | 'plain' } {
+  const count = (n: number, word: string) => ({ text: n ? plural(n, word) : 'None yet', tone: 'plain' as const })
+  switch (part) {
+    case 'keys': return data.keys.main.set ? { text: data.keys.backup.set ? '2 keys' : 'Ready', tone: 'good' } : { text: 'Add key', tone: 'warn' }
+    case 'apps': {
+      const ready = data.apps.filter(app => app.ok).length
+      return { text: `${ready} of ${data.apps.length} ready`, tone: ready ? 'good' : 'plain' }
+    }
+    case 'island': return data.settings.weather ? { text: 'ON', tone: 'good' } : { text: 'Off', tone: 'plain' }
+    case 'updates': return data.settings.updates ? { text: 'ON', tone: 'good' } : { text: 'Off', tone: 'plain' }
+    case 'contacts': return count(data.contacts.length, 'contact')
+    case 'memory': return count(data.memories.length, 'note')
+  }
+}
+
+/** Settings, laid out like Autopilot: a summary on top, each setting as an app tile, and the chosen one opening below. */
 export function SettingsPage({ onChanged, onCheckup }: { onChanged: () => void; onCheckup: () => void }) {
-  return <SettingsParts parts={['keys', 'apps', 'island', 'updates', 'contacts', 'memory']} onChanged={onChanged} onCheckup={onCheckup} />
+  const { data, setData, error, load } = useConnections()
+  const [open, setOpen] = useState<SettingsPart>('keys')
+  if (!data) return <p className="p-4 text-sm font-semibold text-white/70">{error || 'Loading…'}</p>
+  const ready = data.apps.filter(app => app.ok).length
+  const summary = [data.keys.main.set ? 'Gemini key ready' : 'No Gemini key yet', `${ready} app${ready === 1 ? '' : 's'} ready`,
+    plural(data.contacts.length, 'contact'), plural(data.memories.length, 'note')].join(' · ')
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-3 px-1">
+        <GearIcon className="size-11 shrink-0 drop-shadow-[0_6px_10px_rgba(0,0,0,.5)]" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[16px] font-semibold">{data.keys.main.set ? 'All set up' : 'Add a Gemini key to start'}</p>
+          <p className="truncate text-xs font-semibold text-white/65">{summary}</p>
+        </div>
+      </div>
+      <p className="flex items-start gap-1.5 px-1 text-[12.5px] font-medium text-white/50">
+        <ShieldCheck className="mt-px size-3.5 shrink-0" style={{ color: GREEN }} aria-hidden="true" />
+        Everything here stays on this PC. Tap a tile to change it.
+      </p>
+
+      <div className="grid grid-cols-6 justify-items-center pt-2" role="tablist" aria-label="Settings">
+        {SETTINGS_TILES.map(tile => {
+          const Icon = tile.icon
+          const status = tileStatus(tile.id, data)
+          const chosen = open === tile.id
+          return (
+            <div key={tile.id} className="flex w-[96px] flex-col items-center gap-2">
+              <button type="button" role="tab" aria-selected={chosen} aria-controls="settings-detail" onClick={() => setOpen(tile.id)}
+                aria-label={`${tile.label}: ${status.text}`} className="group rounded-[18px] focus-visible:outline-2 focus-visible:outline-[#a5adff]">
+                <span className={cn('block size-[60px] rounded-[15px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95',
+                  chosen && 'ring-2 ring-white ring-offset-2 ring-offset-black')}>
+                  <Icon className="size-full" />
+                </span>
+              </button>
+              <span className={cn('w-full truncate text-center text-[13.5px] font-medium', chosen ? 'text-white' : 'text-white/80')}>{tile.label}</span>
+              <span className={cn('rounded-full px-2 py-0.5 text-[10.5px] font-extrabold',
+                status.tone === 'good' ? 'bg-[#6ee7a8]/15 text-[#6ee7a8]' : status.tone === 'warn' ? 'bg-[#ffc46b]/15 text-[#ffc46b]' : 'text-white/45')}>
+                {status.text}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={open} id="settings-detail" role="tabpanel"
+          initial={{ opacity: 0, y: 10, filter: 'blur(4px)' }} animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }} exit={{ opacity: 0, y: -6, filter: 'blur(4px)' }}
+          transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}>
+          <SettingsView part={open} data={data} setData={setData} load={load} onChanged={onChanged} onCheckup={onCheckup} />
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  )
 }
 
 /** One or more settings sections, each also reachable as its own Library tile. */
@@ -89,36 +166,38 @@ export function SettingsParts({ parts, onChanged, onCheckup }: { parts: Settings
   if (!data) return <p className="p-4 text-sm font-semibold text-white/70">{error || 'Loading…'}</p>
   return (
     <div className="flex flex-col gap-3">
-      {parts.map(part => part === 'keys' ? <KeysSection key={part} data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup}
-            onSuggest={on => setData({ ...data, settings: { ...data.settings, checkup: on } })} />
-        : part === 'apps' ? <AppsSection key={part} apps={data.apps} />
-        : part === 'island' ? <IslandSection key={part} weather={data.settings.weather}
-            onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
-        : part === 'updates' ? <UpdatesSection key={part} enabled={data.settings.updates}
-            onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
-        : part === 'contacts' ? <ContactsSection key={part} data={data} onChange={contacts => setData({ ...data, contacts })} />
-        : <MemoriesSection key={part} data={data} onChange={memories => setData({ ...data, memories })} />)}
+      {parts.map(part => <SettingsView key={part} part={part} data={data} setData={setData} load={load} onChanged={onChanged} onCheckup={onCheckup} />)}
     </div>
   )
+}
+
+function SettingsView({ part, data, setData, load, onChanged, onCheckup }: {
+  part: SettingsPart; data: ConnectionsData; setData: (data: ConnectionsData) => void; load: () => void; onChanged: () => void; onCheckup: () => void
+}) {
+  return part === 'keys' ? <KeysSection data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup}
+      onSuggest={on => setData({ ...data, settings: { ...data.settings, checkup: on } })} />
+    : part === 'apps' ? <AppsSection apps={data.apps} />
+    : part === 'island' ? <IslandSection weather={data.settings.weather}
+        onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
+    : part === 'updates' ? <UpdatesSection enabled={data.settings.updates}
+        onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
+    : part === 'contacts' ? <ContactsSection data={data} onChange={contacts => setData({ ...data, contacts })} />
+    : <MemoriesSection data={data} onChange={memories => setData({ ...data, memories })} />
 }
 
 function AppsSection({ apps }: { apps: ConnectionsData['apps'] }) {
   return (
     <div className="grid grid-cols-3 gap-2.5">
-      {apps.map(app => {
-        const Icon = app.id === 'whatsapp' ? MessageCircle : app.id === 'gmail' ? Mail : Mic
-        const color = app.id === 'whatsapp' ? '#4ade80' : app.id === 'gmail' ? '#f87171' : '#ffc46b'
-        return (
-          <div key={app.id} className={cn(card, 'p-3')}>
-            <div className="flex items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-lg" style={{ background: `${color}26`, color }}><Icon className="size-4" strokeWidth={2.4} aria-hidden="true" /></span>
-              <span className="flex-1 font-extrabold">{app.name}</span>
-              <span className={cn('size-2.5 rounded-full', app.ok ? 'bg-[#6ee7a8]' : 'bg-white/25')} aria-label={app.ok ? 'Ready' : 'Not ready'} />
-            </div>
-            <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
-          </div>
-        )
-      })}
+      {apps.map(app => (
+        <div key={app.id} className={cn(card, 'flex flex-col items-center p-3.5 text-center')}>
+          <AppIcon app={app.id} className="size-[52px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)]" />
+          <span className="mt-2 font-extrabold">{app.name}</span>
+          <span className={cn('mt-1 rounded-full px-2 py-0.5 text-[10.5px] font-extrabold', app.ok ? 'bg-[#6ee7a8]/15 text-[#6ee7a8]' : 'text-white/45')}>
+            {app.ok ? 'Ready' : 'Not ready'}
+          </span>
+          <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
+        </div>
+      ))}
     </div>
   )
 }

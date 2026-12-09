@@ -13,6 +13,17 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: System.Reflection.AssemblyProduct("urPal")]
 [assembly: System.Reflection.AssemblyCompany("Sh1fuIs")]
 
+// The island is an overlay, like a notch: a tool window, so it stays out of Alt+Tab and Task View.
+class IslandWindow : Form {
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams settings = base.CreateParams;
+            settings.ExStyle |= 0x80;  // WS_EX_TOOLWINDOW
+            return settings;
+        }
+    }
+}
+
 class Jarvis {
     [StructLayout(LayoutKind.Sequential)]
     struct Margins { public int Left, Right, Top, Bottom; }
@@ -86,7 +97,7 @@ class Jarvis {
             Uri address;
             if (!Uri.TryCreate(server.StandardOutput.ReadLine(), UriKind.Absolute, out address) || address.Host != "127.0.0.1")
                 throw new Exception("urPal could not start its local backend.");
-            using (var window = new Form())
+            using (var window = new IslandWindow())
             using (var view = new WebView2()) {
                 window.Text = "urPal";
                 // Float the island at the top of the screen, above other windows, with no frame.

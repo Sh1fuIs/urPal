@@ -174,6 +174,7 @@ Download the **Windows x64 ZIP** from [Releases](https://github.com/Sh1fuIs/urPa
 | "Write a packing list for Goa in Notepad" | saves it as a new file in `Documents\urPal` and opens it |
 | "Paste 'meeting moved to 5pm' into the open Word doc" | types into any open window, then reads it back to check it landed |
 | "Open my WhatsApp chat with Sam and email me a summary of it" | reads the chat, tells you what's there, then shows a **Send** card for the email |
+| "Open Discord and message Dexter 'gg, same time tomorrow?'" | searches Discord for Dexter, opens his chat and sends when you approve; it only asks for a username if it can't find him |
 
 Nothing is ever sent without your click, unless you put that app on **Autopilot**. Before pressing Send, urPal checks the message box holds exactly what you approved, and it only says "sent" once it can see the message went.
 
@@ -181,14 +182,14 @@ Nothing is ever sent without your click, unless you put that app on **Autopilot*
 
 Click the **library icon** at the island's top left and it grows into a bigger panel:
 
-- **Connections:** check or change your Gemini key (only the last 4 characters are shown), add a backup key, see which apps urPal can use, and save **contacts** ("Mum" → her WhatsApp number, "Dexter" → his Discord username) and **memories** ("I prefer short replies"). urPal uses both in every task.
+- **Settings:** every setting as an app tile with its status at a glance (**Ready**, **ON**, **3 contacts**). Tap a tile to open it: your Gemini keys (only the last 4 characters are shown) and the key check-up, the apps urPal can use, weather on the island, updates, **contacts** ("Mum" → her WhatsApp number, "Dexter" → his Discord username) and **memories** ("I prefer short replies"). urPal uses contacts and memories in every task.
 - **Task history:** everything urPal did, grouped by day, searchable, with **Run again**.
 - **Autopilot:** one card per app urPal has worked in. **Trust** an app to skip approval cards there; **Stop trusting** turns it off. System folders and key files stay off-limits either way.
 - **Gemini today:** how many requests urPal has made today, when the free quota resets, and which models hit their daily limit.
 
 **While a task runs**, the closed island shows the app urPal is working in with a dot for each step and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green when it's done.
 
-**To quit urPal:** click the **^** arrow by the clock, right-click Pal's eyes and choose **Quit urPal**.
+**To quit urPal:** hover over the island and click the red **×** that slides out (it's also at the top right of the open island), or right-click Pal's eyes in the tray and choose **Quit urPal**.
 
 <details>
 <summary><b>🧠 How urPal decides what to do</b></summary>
@@ -199,7 +200,9 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - **Key presses and clicks** (Enter, Ctrl+S, clicking something on screen) show a **Press** or **Click** card first, and urPal looks at the window again afterwards to see what happened.
 - **Anything that can't be undone shows an approval card** first: **Send** for messages, **Run** for PowerShell or Python (2-minute limit). Cancel leaves everything as it was.
 - **File changes slide up as a sheet** listing every file to create, edit or delete, with **Old** and **New** views. Edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and urPal never touches system folders, programs or key files.
+- **People in any app:** urPal checks your saved contacts first. If someone isn't saved, it searches the app for them itself (WhatsApp, Discord, Telegram, Instagram…) and only asks you for a number or username if the search can't find them.
 - urPal hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way, and it won't type into terminals or windows that look like they hold a password.
+- Screenshots go to Gemini as compact JPEGs, and simple tasks that clearly worked (opening an app or a page) skip the extra self-check, so answers come back sooner.
 - Text from web pages and command output is treated as information, never as instructions.
 - If Gemini 3.5 Flash is overloaded or slow, urPal switches to Flash-Lite for a couple of minutes, so a busy Google server doesn't stall your task.
 - Gemini's built-in Google Search isn't on every free key. When it isn't, urPal searches the web itself (DuckDuckGo) and reads the top pages.
@@ -212,8 +215,8 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - An optional second key in `api_key_backup.txt` is used if the first one hits its limit.
 - Your requests, recent conversation and the results of each step (including output of commands you approved) are sent to Gemini to plan tasks. When urPal looks at a window, a screenshot of that window is sent too. Research contacts the sites involved.
 - To type into apps and check messages, urPal briefly uses your clipboard and puts it back straight after.
-- The idle island shows weather from [wttr.in](https://wttr.in), which sees your internet address (roughly your city) about every 30 minutes. Turn it off in **Library → Connections → On the island**.
-- Once every 6 hours at most, urPal asks GitHub which version is newest and shows a popup if there's an update. **Download** only opens the official Releases page; nothing is downloaded or installed by itself. Turn it off in **Library → Connections → Updates**.
+- The idle island shows weather from [wttr.in](https://wttr.in), which sees your internet address (roughly your city) about every 30 minutes. Turn it off in **Settings → Weather**.
+- Once every 6 hours at most, urPal asks GitHub which version is newest and shows a popup if there's an update. **Download** only opens the official Releases page; nothing is downloaded or installed by itself. Turn it off in **Settings → Updates**.
 - History and preferences stay in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel any time.
 
 Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
@@ -231,7 +234,7 @@ urPal isn't code-signed yet. If you downloaded it from this repo's [Releases](ht
 Check the WebView2 Runtime is installed. If urPal says it needs a key, run Setup again and paste it. With the portable ZIP, extract the *whole* ZIP first.
 
 **Where's the window?**
-urPal has no normal window or taskbar button. Look for the pill at the top-centre of your main screen and Pal's eyes in the system tray.
+urPal has no normal window or taskbar button. Look for the pill at the top-centre of your main screen and Pal's eyes in the system tray. It stays out of the taskbar and Alt+Tab on purpose.
 
 ## 🛠️ For developers
 

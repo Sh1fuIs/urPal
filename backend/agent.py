@@ -117,9 +117,11 @@ Tools:
   and only send if the user clicks Send; in an app on Autopilot they send at once, with no card. When the
   result says sent, the message has gone: say it was sent, never ask the user to press Send. When the user asks for a draft, use draft_whatsapp or draft_gmail.
 - People, in any app (WhatsApp, Gmail, Discord, Telegram, Instagram...): call find_contact first. If the
-  person isn't saved, look for them in the app once: its search box, then one look_at_window. If they
-  still aren't there, stop searching and call ask_user for their number, email or username. Never keep
-  scrolling or retrying a search that found nothing.
+  person isn't saved, find them in the app yourself before asking anything: open the app, look_at_window,
+  use its search (the search box, or Ctrl+K in Discord), type their name, look again, and click the chat
+  or person whose name matches. Never ask for a number, email or username before you have searched the
+  app. Call ask_user only if the search shows nobody with that name, or several people you can't tell
+  apart. Never keep scrolling or retrying a search that found nothing.
 - When you learn a person's number, email or username that wasn't saved (the user told you, or you found
   it in an app), call save_contact once so the user can save it for next time. The user decides on a card.
   Say a message was sent only if the tool returned sent: true; otherwise say it wasn't and why.
@@ -907,6 +909,23 @@ def self_check(prompt, turns, reply, emit):
     return ""
 
 
+# Actions whose own result says whether they worked, with nothing written or read for the check to judge.
+SIMPLE_TOOLS = {"open_app", "open_url", "show_google_results", "show_youtube_results", "list_windows",
+                "save_contact", "find_contact"}
+SCREEN_SEARCH = {"look_at_window", "type_in_window", "click_in_window", "scroll_window"}
+
+
+def asks_before_searching(used, question):
+    """True when urPal wants someone's details but hasn't searched an app on screen for them yet: after a
+    saved-contact lookup came up empty, or a question asking for a username, number or email."""
+    missed = [i for i, (name, ok) in enumerate(used) if name == "find_contact" and not ok]
+    wants_details = re.search(r"(?<![a-z])(user ?name|handle|number|phone|e-?mail|address|tag|id)(?![a-z])", question, re.I)
+    if not missed and not wants_details:
+        return False
+    since = used[missed[-1] + 1:] if missed else used
+    return not any(name in SCREEN_SEARCH for name, _ in since)
+
+
 SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows"}
 SEARCH_NUDGE, SEARCH_STOP = 7, 12
 
@@ -939,7 +958,8 @@ def find_contact(app, name):
     wanted = contact_app(app) if app.strip() else None
     matches = answer_memory.find_contacts(name, wanted[0] if wanted else "")
     if not matches:
-        return {"ok": False, "error": f"No saved contact called {name}. Look in the app once, or ask the user. "
+        return {"ok": False, "error": f"No saved contact called {name}. Search for them in the app yourself now "
+                "(open it, use its search box, click the match). Ask the user only if that search doesn't find them. "
                 "If you then learn their number, email or username, offer save_contact."}
     return {"ok": True, "contacts": matches}
 
@@ -1029,6 +1049,8 @@ def run(prompt, emit):
         contents.append({"role": "model", "parts": [{"text": reply}]})
     contents.append({"role": "user", "parts": [{"text": prompt}]})
     start, reviews, searching = len(contents) - 1, 0, 0
+    used = []  # (tool, worked) for every step, so simple tasks can skip the work check
+    held_back = False  # an early question about an unsaved person was turned back once
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
@@ -1044,7 +1066,9 @@ def run(prompt, emit):
         if not calls:
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
-            elif said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
+            elif (said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"})
+                  and not all(name in SIMPLE_TOOLS and ok for name, ok in used)):
+                # (Only simple actions that all worked, like opening an app or a page: nothing to check.)
                 # (After a cancel the check would count the missing result as a mistake and push a retry.)
                 problems = self_check(prompt, contents[start:], said, emit)
                 if problems:
@@ -1061,11 +1085,24 @@ def run(prompt, emit):
         responses, images = [], []
         for call in calls:
             name, args = call.get("name", ""), call.get("args") or {}
+            if name == "ask_user" and not held_back and asks_before_searching(used, str(args.get("question", ""))):
+                # Someone who isn't saved is looked for in the app first, in every app; asking comes after.
+                held_back = True
+                result = {"ok": False, "error": (
+                    "Don't ask yet: this person isn't saved and you haven't searched the app for them. Open the "
+                    "app, use its search (the search box, or Ctrl+K in Discord), type their name and click the "
+                    "match. Call ask_user only if that search doesn't find them.")}
+                response = {"name": name, "response": result}
+                if call.get("id"):
+                    response["id"] = call["id"]
+                responses.append({"functionResponse": response})
+                continue
             if name == "ask_user":
                 return finish(prompt, str(args.get("question", "Can you tell me more?"))[:1000], emit,
                               label="Answer needed", completed=False)
             emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app") or "")[:80])
             result = dispatch(name, args, emit, prompt)
+            used.append((name, isinstance(result, dict) and result.get("ok") is True))
             # Searching a screen for something that isn't there must end in a question, not go on forever.
             searching = searching + 1 if name in SEARCH_TOOLS else 0
             if searching >= SEARCH_STOP:
@@ -1081,7 +1118,8 @@ def run(prompt, emit):
                 result["contact_hint"] = hint
             image = result.pop("_png", None)
             if image:
-                images.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode()}})
+                kind = "image/jpeg" if image.startswith(bytes((0xFF, 0xD8))) else "image/png"
+                images.append({"inlineData": {"mimeType": kind, "data": base64.b64encode(image).decode()}})
             response = {"name": name, "response": result}
             if call.get("id"):
                 response["id"] = call["id"]
