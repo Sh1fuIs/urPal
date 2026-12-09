@@ -40,7 +40,7 @@ def quoted_body(text):
                        text, re.I | re.S)
     if quoted:
         return next(value for value in quoted.groups() if value is not None)
-    match = re.search(r"""(?:saying|message reads|message is|text is)\s*(?:[:,]\s*)?(.+)$""", text, re.I | re.S)
+    match = re.search(r"""(?:saying|message reads|message is|text is)\s*(?:[:,]\s*)?(\S.*)$""", text, re.I | re.S)
     if match:
         value = match[1].strip()
         inner = value[:-1] if value[-1:] in ".,;" else value

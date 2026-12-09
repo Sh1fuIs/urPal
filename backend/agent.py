@@ -909,7 +909,13 @@ def self_check(prompt, turns, reply, emit):
 
 SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows"}
 SEARCH_NUDGE, SEARCH_STOP = 7, 12
-EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
+
+
+def looks_like_email(address):
+    """name@domain.tld: one @, no spaces, and a dotted domain with no empty parts (checked without a regex)."""
+    local, at, domain = address.partition("@")
+    return bool(local and at and "@" not in domain and not any(c.isspace() for c in address)
+                and "." in domain and all(domain.split(".")))
 
 
 def contact_app(app):
@@ -925,7 +931,7 @@ def contact_address(ident, address):
         phone = whatsapp_phone(address)
         return (phone, "+" + phone) if phone else "Use the full number with country code, like +91 98765 43210."
     if ident == "gmail":
-        return (address, address) if EMAIL.fullmatch(address) else "That email address doesn't look right."
+        return (address, address) if looks_like_email(address) else "That email address doesn't look right."
     return (address, address) if 1 <= len(address) <= 120 else "Give their username or chat name."
 
 

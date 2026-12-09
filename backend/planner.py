@@ -430,7 +430,7 @@ def message(data, context):
             alias = names.pop()
     if not isinstance(alias, str):
         raise InvalidPlan("The proposed recipient alias must be text.")
-    name_evidence = messaging.ADDRESS["gmail"].sub(" ", source)
+    name_evidence = " ".join(word for word in source.split() if "@" not in word)  # the text without email addresses
     if alias and not re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", name_evidence, re.I):
         alias = ""
     answer_alias = alias
