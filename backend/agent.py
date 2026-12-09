@@ -33,6 +33,8 @@ import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STEPS = 24
+STEP_NUDGE = 8  # after this many steps (and twice as many), Gemini is reminded to answer with what it has
+COMMAND_STOP = 8  # this many PowerShell or Python commands in a row: stop and answer with what was found
 APPROVAL_TIMEOUT = 600
 COMMAND_TIMEOUT = 120
 OUTPUT_LIMIT = 6000
@@ -79,6 +81,16 @@ E. Do every part of the request. If a part can't be done, say exactly which and 
 F. Cancel on a card means stop. Don't try another way.
 G. Before you reply, check that what you did matches the request: the right person, the right item, the
    right link. Only say something worked if a tool result confirmed it.
+H. Know your limits: urPal can't attach or upload files, sign in for the user, or download things unless the
+   user asked to download them. If a request needs something no tool can do, say so in one sentence and offer
+   the closest thing (send the link instead of the file). Never try to work around a missing tool by clicking
+   around a page.
+I. A question ("can you...", "are you unable to...", "why did...") gets an answer, not actions, unless the user
+   also asked you to do something.
+J. Use as few steps as the job needs, then answer. For "what is X" or "tell me about X", check the basics once
+   (its name, publisher and where it's installed), research it on the web, and answer. Never unpack, decompile or
+   dig through an app's files, and never install or download a tool (npx, pip, winget...) just to look at
+   something, unless the user asked for exactly that.
 
 How you work:
 1. Understand the goal, including slang and typos.
@@ -538,8 +550,34 @@ DECLINED = ("The user cancelled this {}. That's their choice: don't ask again or
             "Tell them briefly it wasn't run, and carry on only with other parts of the request.")
 
 
+# Commands that download or install something, run code from the internet, delete, or change system settings.
+# These always show a Run card, even when PowerShell or Python is on Autopilot: Autopilot is for everyday reads.
+RISKY_COMMAND = re.compile(r"""(?ix)
+    (?<![\w.-])(
+      npx | npm \s+ (i|install|exec|x|add) | pnpm \s+ (dlx|add|i|install|exec) | yarn \s+ (add|dlx) | bunx
+    | pip3? \s+ install | -m \s+ pip | winget | choco | scoop
+    | invoke-webrequest | iwr | invoke-restmethod | irm | curl | wget | start-bitstransfer
+    | downloadfile | downloadstring | webclient | invoke-expression | iex
+    | urlopen | urlretrieve | urllib\.request | requests\.(get|post) | http\.client
+    | remove-item | rm | del | erase | rd | rmdir | clear-content | clear-recyclebin | format-volume
+    | os\.remove | os\.unlink | shutil\.rmtree | rmtree
+    | set-itemproperty | new-itemproperty | remove-itemproperty | reg \s+ (add|delete|import)
+    | set-executionpolicy | set-mppreference | stop-process | taskkill | stop-service | set-service
+    | sc(\.exe)? \s+ (config|delete|stop) | netsh | msiexec | uninstall-\w+ | disable-\w+
+    | shutdown | restart-computer | stop-computer
+    )(?![\w-])""")
+RISKY_NOTE = ("Autopilot is on for this, but this command downloads, installs, deletes or changes settings, "
+              "so urPal asks every time. ")
+
+
+def risky(code):
+    return bool(RISKY_COMMAND.search(code))
+
+
 def run_powershell(command, explanation, emit, prompt):
-    if not ask_approval("powershell", "PowerShell command", command, explanation, emit):
+    danger = risky(command)
+    if not ask_approval("powershell", "PowerShell command", command, (RISKY_NOTE if danger else "") + explanation,
+                        emit, always_ask=danger):
         return {"ok": False, "error": DECLINED.format("command")}
     encoded = base64.b64encode(command.encode("utf-16-le")).decode()
     result = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
@@ -549,7 +587,9 @@ def run_powershell(command, explanation, emit, prompt):
 
 
 def run_python(code, explanation, emit, prompt):
-    if not ask_approval("python", "Python script", code, explanation, emit):
+    danger = risky(code)
+    if not ask_approval("python", "Python script", code, (RISKY_NOTE if danger else "") + explanation, emit,
+                        always_ask=danger):
         return {"ok": False, "error": DECLINED.format("script")}
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as script:
         script.write(code)
@@ -781,6 +821,9 @@ def press_keys(query, keys_text, explanation, emit, prompt):
         return error
     shown = ", ".join("+".join(combo) for combo in combos)
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    stuck = clicking_streak("keys", window)
+    if stuck:
+        return stuck
     # In a WhatsApp chat urPal opened by a number the user never gave, Enter could message a stranger: ask first.
     unsure = getattr(TASK, "unknown_chat", False) and "whatsapp" in exe
     if unsure:
@@ -814,16 +857,110 @@ def scroll_window(query, direction, steps, x, y, emit):
     return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
 
 
+CLICK_LIMIT = 6  # clicks and key presses in one window in a row, with nothing typed or opened in between
+DOWNLOAD_WORDS = re.compile(r"(?<![a-z])(download|install|save (it|this|that|the file)|get the (file|setup|installer))", re.I)
+PARTIAL = (".crdownload", ".part", ".partial", ".tmp", ".download")
+
+
+def downloads_folder():
+    """The user's Downloads folder, wherever they moved it."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        path = ctypes.c_wchar_p()
+        guid = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le  # FOLDERID_Downloads
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.c_char_p(guid), 0, None, ctypes.byref(path)) == 0:
+            folder = Path(path.value)
+            ctypes.windll.ole32.CoTaskMemFree(path)
+            return folder
+    except Exception:
+        pass
+    return Path.home() / "Downloads"
+
+
+def new_downloads(since):
+    """Files that appeared in Downloads after `since` (a time.time())."""
+    try:
+        return [f for f in downloads_folder().iterdir() if f.is_file() and f.stat().st_ctime >= since]
+    except OSError:
+        return []
+
+
+def wants_download(prompt=None):
+    return bool(DOWNLOAD_WORDS.search(prompt if prompt is not None else getattr(TASK, "prompt", "")))
+
+
+def clicking_streak(name, window):
+    """Counts clicks and key presses in the same window in a row. Typing, opening a page or app, or any other real
+    step resets it. Returns an error once it gets too long: Gemini is going round in circles."""
+    streak = getattr(TASK, "streak", ("", 0))
+    count = streak[1] + 1 if streak[0] == window else 1
+    TASK.streak = (window, count)
+    if count > CLICK_LIMIT:
+        return {"ok": False, "error": f"Stopped: that's {CLICK_LIMIT} clicks and key presses in '{window[:60]}' in a "
+                "row without finishing. Don't keep clicking. Tell the user what you were trying to do, what's in the "
+                "way, and what they can do instead. If urPal has no tool for it (attaching or uploading a file, for "
+                "example), say so and offer the closest thing, such as sending the link."}
+    return None
+
+
+def watch_for_download(clicked_at):
+    """After a click: if it started a download the user didn't ask for, say so (finish() bins the file)."""
+    if wants_download():
+        return None
+    for _ in range(4):
+        found = new_downloads(clicked_at)
+        if found:
+            TASK.unwanted_downloads = getattr(TASK, "unwanted_downloads", []) + [clicked_at]
+            return {"ok": False, "error": "That click downloaded a file (" + found[0].name + "), which the user didn't "
+                    "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. urPal can't attach "
+                    "or upload files: to share a file, send its link (copy it from the page with read_page) instead."}
+        time.sleep(0.2)
+    return None
+
+
+def tidy_downloads():
+    """End of a task: send files that urPal's own clicks downloaded by mistake to the Recycle Bin (never anything
+    else in Downloads). Returns a sentence for the reply, or ""."""
+    clicks = getattr(TASK, "unwanted_downloads", [])
+    if not clicks:
+        return ""
+    binned = []
+    for _ in range(40):  # give the browser up to 10 s to finish writing them
+        files = [f for f in new_downloads(min(clicks))
+                 if any(c <= f.stat().st_ctime <= c + 15 for c in clicks)]
+        if files and not any(f.name.lower().endswith(PARTIAL) for f in files):
+            break
+        time.sleep(0.25)
+    for f in files:
+        if not f.name.lower().endswith(PARTIAL):
+            try:
+                file_changes.recycle(str(f))
+                binned.append(f.name)
+            except Exception:
+                pass
+    TASK.unwanted_downloads = []
+    return (" I also downloaded " + ", ".join(binned) + " by mistake, so I moved " +
+            ("it" if len(binned) == 1 else "them") + " to the Recycle Bin.") if binned else ""
+
+
 def click_in_window(query, x, y, target, double, emit, prompt):
     hwnd, error = target_window(query, emit)
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    stuck = clicking_streak("click", window)
+    if stuck:
+        return stuck
     if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
                         f"Click {target}?", emit, confirm="Click", app=autopilot.from_window(window, exe)):
         return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+    clicked_at = time.time()
     result = desktop_apps.click(hwnd, x, y, double)
     answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "program": exe, "ok": result["ok"]})
+    downloaded = watch_for_download(clicked_at) if result.get("ok") and exe in BROWSERS else None
+    if downloaded:
+        return downloaded
     if "whatsapp" in exe and result.get("ok"):
         TASK.unknown_chat = False  # the chat on screen is now one urPal picked itself, by the person's name
     return with_screenshot(hwnd, result) if result["ok"] else result
@@ -899,6 +1036,8 @@ def wants_send(prompt):
 
 def dispatch(name, args, emit, prompt):
     text = lambda key, limit=4000: str(args.get(key, ""))[:limit]
+    if name not in ("click_in_window", "press_keys", "look_at_window", "scroll_window", "list_windows"):
+        TASK.streak = ("", 0)
     try:
         if name == "research":
             emit("status", label="Researching · " + text("question", 120))
@@ -907,6 +1046,11 @@ def dispatch(name, args, emit, prompt):
             emit("status", label="Reading " + (urlsplit(text("url", 2000)).netloc or "page"))
             return read_page(text("url", 2000))
         if name == "open_url":
+            broken = broken_links(text("url", 2000))
+            if broken:
+                return {"ok": False, "error": "Not opened: this page doesn't exist: " + broken[0] + ". Check the "
+                        "spelling (the user may have mistyped it, for example a lowercase l for a capital I) and find "
+                        "the real link with research or read_page, or ask the user."}
             return open_in_browser(text("url", 2000), text("label", 80) or "web page", emit, prompt)
         if name == "open_app":
             return open_app(text("name", 100), emit, prompt)
@@ -1159,7 +1303,24 @@ def cancelled_reply(kinds):
     return "Okay, I stopped there. Nothing was run or changed."
 
 
+def reply_from(contents, prompt, emit):
+    """Ask Gemini, without tools, to answer the request from what the steps so far found."""
+    note = ("Stop using tools now: you've run enough commands for this request. Using only what you've already "
+            "found, answer the user in one to three short plain sentences. If something is still unknown, say so.")
+    try:
+        data = gemini({"contents": contents + [{"role": "user", "parts": [{"text": note}]}],
+                       "generationConfig": {"temperature": 0.2}}, emit)
+        parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        said = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        if said:
+            return said
+    except Exception:
+        pass
+    return "I ran a lot of commands without getting to a clear answer, so I stopped there. Try asking more specifically."
+
+
 def finish(prompt, reply, emit, label="Done", completed=True):
+    reply += tidy_downloads()
     emit("reply", text=reply)
     remember(prompt, reply)
     emit("done", label=label, completed=completed)
@@ -1181,6 +1342,8 @@ def saved_context():
 
 
 def run(prompt, emit):
+    TASK.streak = ("", 0)
+    TASK.unwanted_downloads = []
     TASK.declined = set()
     TASK.unknown_chat = False
     TASK.prompt = prompt
@@ -1197,6 +1360,7 @@ def run(prompt, emit):
     start, reviews, searching = len(contents) - 1, 0, 0
     used = []  # (tool, worked) for every step, so a question can be held back until the app was searched
     held_back = False  # an early question about an unsaved person was turned back once
+    commands = 0  # PowerShell or Python commands in a row
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
@@ -1263,6 +1427,14 @@ def run(prompt, emit):
                 result["search_limit"] = (f"You've spent {searching} screen steps in a row. If you're looking for "
                     "someone or something and still haven't found it, stop now and call ask_user for the exact "
                     "name, number, email or username. Only keep going if you're clearly making progress.")
+            steps = len(used)
+            if steps in (STEP_NUDGE, 2 * STEP_NUDGE) and isinstance(result, dict):
+                result["step_note"] = (f"That's {steps} steps for this request. If you can answer the user or finish "
+                    "with what you have, do it now. Only keep going if a part they asked for is still missing, "
+                    "and never go deeper than they asked.")
+            commands = commands + 1 if name in ("run_powershell", "run_python") else 0
+            if commands >= COMMAND_STOP:
+                return finish(prompt, reply_from(contents, prompt, emit), emit, label="Stopped", completed=False)
             hint = unsaved_contact(name, args, result)
             if hint:
                 result["contact_hint"] = hint

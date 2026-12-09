@@ -22,6 +22,7 @@ except (AttributeError, OSError):
 
 from ctypes import wintypes as w
 H = w.HANDLE
+user32.SetWindowPos.argtypes = [H, H, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
 user32.GetWindowRect.argtypes = [w.HWND, ctypes.c_void_p]
 user32.GetDC.argtypes, user32.GetDC.restype = [w.HWND], H
 user32.ReleaseDC.argtypes = [w.HWND, H]
@@ -261,6 +262,9 @@ def jarvis_hidden():
     finally:
         for hwnd in own:
             user32.ShowWindow(hwnd, 8)      # SW_SHOWNA: show again without taking the focus
+            # Back on top: shown again, the island can land under the window urPal just brought forward.
+            # HWND_TOPMOST, without moving, resizing or taking the focus.
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
 
 def _at_mouse(hwnd, x, y, action):

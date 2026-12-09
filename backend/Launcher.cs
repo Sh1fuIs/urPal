@@ -35,6 +35,19 @@ class Jarvis {
     static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    // True when a visible window that isn't always-on-top sits above `window` (it slipped under one).
+    static bool Covered(IntPtr window) {
+        for (IntPtr above = GetWindow(window, 3); above != IntPtr.Zero; above = GetWindow(above, 3))  // GW_HWNDPREV
+            if (IsWindowVisible(above) && (GetWindowLong(above, -20) & 0x8) == 0) return true;      // not WS_EX_TOPMOST
+        return false;
+    }
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     // Lets the desktop show through wherever the page is see-through (per-pixel transparency), so
@@ -150,7 +163,12 @@ class Jarvis {
                 guard.Interval = 1000;
                 int hiddenFor = 0;
                 guard.Tick += delegate {
-                    if (IsWindowVisible(window.Handle)) { hiddenFor = 0; return; }
+                    if (IsWindowVisible(window.Handle)) {
+                        hiddenFor = 0;
+                        // Keep the island above ordinary windows (HWND_TOPMOST; no move, no resize, no focus).
+                        if (Covered(window.Handle)) SetWindowPos(window.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                        return;
+                    }
                     if (++hiddenFor >= 4) { ShowWindow(window.Handle, 8); hiddenFor = 0; }  // SW_SHOWNA
                 };
                 window.Shown += delegate { guard.Start(); };

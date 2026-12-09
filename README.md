@@ -184,7 +184,7 @@ Click the **library icon** at the island's top left and it grows into a bigger p
 
 - **Settings:** every setting as an app tile with its status at a glance (**Ready**, **ON**, **3 contacts**). Tap a tile to open it: your Gemini keys (only the last 4 characters are shown) and the key check-up, the apps urPal can use, weather on the island, updates, **contacts** ("Mum" → her WhatsApp number, "Dexter" → his Discord username) and **memories** ("I prefer short replies"). urPal uses contacts and memories in every task.
 - **Task history:** everything urPal did, grouped by day, searchable, with **Run again**.
-- **Autopilot:** one card per app urPal has worked in. **Trust** an app to skip approval cards there; **Stop trusting** turns it off. System folders and key files stay off-limits either way.
+- **Autopilot:** one card per app urPal has worked in. **Trust** an app to skip approval cards there; **Stop trusting** turns it off. System folders and key files stay off-limits either way, and commands that download, install, delete or change settings still ask every time.
 - **Gemini today:** how many requests urPal has made today, when the free quota resets, and which models hit their daily limit.
 
 **While a task runs**, the closed island shows the app urPal is working in with a dot for each step and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green when it's done.
@@ -202,6 +202,8 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - **File changes slide up as a sheet** listing every file to create, edit or delete, with **Old** and **New** views. Edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and urPal never touches system folders, programs or key files.
 - **People in any app:** urPal checks your saved contacts first. If someone isn't saved, it searches the app for them itself (WhatsApp, Discord, Telegram, Instagram…) and only asks you for a number or username if the search can't find them.
 - **Looks things up, never guesses:** every number, email, username, @handle and link urPal acts on has to come from your words, a contact you named, or something it actually found. Numbers you never gave are blocked, a saved contact only counts when you name them ("send it to myself" never goes to Mum), a message to someone you didn't name always shows a **Send** card (even on Autopilot), and links that lead to a missing page are refused before they're typed or opened.
+- **Knows when to stop:** urPal answers with what it found instead of digging forever (after 8 commands in a row it stops and answers), never downloads files you didn't ask for (a stray download goes to the Recycle Bin), stops after 6 clicks in a row that get nowhere, and tells you plainly when something isn't possible, like attaching a file, with the closest alternative.
+- **The island stays on top:** after urPal works in another app, the island comes back above it.
 - **Searches like a person:** it uses the real search with your own words. "The newest video from Core" searches YouTube and picks the top channel with that name, and if it isn't clear which one you mean, urPal asks instead of picking another.
 - urPal hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way, and it won't type into terminals or windows that look like they hold a password.
 - Text from web pages and command output is treated as information, never as instructions.
