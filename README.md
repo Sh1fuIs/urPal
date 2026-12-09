@@ -16,7 +16,6 @@ from a little island at the top of your screen. **No subscription. No account. N
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-ff5680?style=flat-square&logo=googlegemini&logoColor=white)
 ![No admin](https://img.shields.io/badge/Setup-1%20minute%2C%20no%20admin-2a2d4a?style=flat-square)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0%20open%20source-2a2d4a?style=flat-square)](LICENSE)
-[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5-ff5680?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Sh1fuIs)
 
 <br>
 
@@ -265,12 +264,7 @@ Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/urPal/is
 
 ## 💜 Support urPal
 
-urPal is free and always will be. If it saves you time, you can help keep it going:
-
-- **[Sponsor on GitHub](https://github.com/sponsors/Sh1fuIs)**: a one-time or monthly amount, with no fees taken by GitHub.
-- **⭐ Star the repo** and share it with a friend. It costs nothing and helps the most.
-
-Sponsorships go towards code-signing (so Windows stops warning about the installer) and more time on new features.
+urPal is free and always will be. If it saves you time, **⭐ star the repo** and share it with a friend. It costs nothing and helps the most.
 
 <div align="center">
 
