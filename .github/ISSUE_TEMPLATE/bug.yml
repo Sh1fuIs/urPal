@@ -1,0 +1,37 @@
+name: Bug report
+description: urPal did something wrong or got stuck
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Thanks for the report! **Remove your API key and any personal info** (names, numbers, emails, file paths with your username) before posting."
+  - type: textarea
+    id: prompt
+    attributes:
+      label: What did you ask urPal?
+      placeholder: "Open the latest video from the YouTube channel CORE"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: status
+    attributes:
+      label: Last status message in the island
+  - type: input
+    id: version
+    attributes:
+      label: urPal version
+      description: Library → Connections shows it.
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options: [Windows 11, Windows 10]

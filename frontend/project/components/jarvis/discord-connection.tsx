@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Branded } from './wordmark'
 
 export function DiscordConnection({ onConnected }: { onConnected: () => void }) {
   const [expanded, setExpanded] = useState(false)
@@ -24,7 +25,7 @@ export function DiscordConnection({ onConnected }: { onConnected: () => void }) 
         onConnected()
       }
     } catch {
-      setResult('Could not reach Jarvis. Reopen the app and try again.')
+      setResult('Could not reach urPal. Reopen the app and try again.')
     } finally {
       setBusy(false)
     }
@@ -43,7 +44,7 @@ export function DiscordConnection({ onConnected }: { onConnected: () => void }) 
           <button disabled={busy || !token.trim()} className="rounded-full bg-sky-200 px-3 py-2 text-xs font-semibold text-black disabled:opacity-50">Save connection</button>
         </form>
       )}
-      <p role="status">{result}</p>
+      <p role="status"><Branded text={result} /></p>
     </section>
   )
 }

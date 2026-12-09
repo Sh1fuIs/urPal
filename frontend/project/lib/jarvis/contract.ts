@@ -1,5 +1,5 @@
 /*
- * Backend contract shared with the Jarvis backend.
+ * Backend contract shared with the urPal backend.
  *
  * Request:  POST {JARVIS_BACKEND_URL}/chat  with JSON body { "prompt": string }
  * Response: newline-delimited JSON (one JarvisEvent per line), streamed as work progresses.
@@ -17,7 +17,7 @@ export type SkipHelp = {
 }
 
 /**
- * Anything Jarvis won't do without a click: a command or script to run, or a message to send.
+ * Anything urPal won't do without a click: a command or script to run, or a message to send.
  * `title` labels the details (e.g. "PowerShell command", "WhatsApp to +91…"); `confirm` is the button text.
  */
 /** One file on the file-change sheet. `old`/`new` are the texts to show (cut short when `*_cut`). */
@@ -58,6 +58,8 @@ export type JarvisEvent =
   | { type: 'reply'; text: string }
   | { type: 'done'; label?: string; completed?: boolean }
   | { type: 'error'; message: string }
+  /** urPal was slow: suggest a key check-up (see key-checkup.tsx). */
+  | { type: 'checkup'; requests: number }
 
 export type JarvisMessage = {
   approval?: Approval
@@ -67,7 +69,7 @@ export type JarvisMessage = {
   text: string
   /** When it arrived (ms), for the task card's timer. */
   at?: number
-  /** Progress during a task: 'step' is a tool Jarvis used, 'note' any other status line. Shown in the task card. */
+  /** Progress during a task: 'step' is a tool urPal used, 'note' any other status line. Shown in the task card. */
   progress?: 'step' | 'note'
   tool?: string
   target?: string
@@ -77,7 +79,7 @@ export type JarvisMessage = {
 
 export type JarvisStatus = 'idle' | 'working' | 'done' | 'error'
 
-/** One tool Jarvis used during the current task, shown as a dot around the collapsed island's app icon. */
+/** One tool urPal used during the current task, shown as a dot around the collapsed island's app icon. */
 export type TaskStep = { tool: string; target: string }
 
 

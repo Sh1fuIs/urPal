@@ -1,0 +1,15 @@
+name: Idea
+description: Something you'd love urPal to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like urPal to do?
+      placeholder: "When I say 'focus mode', close Discord and mute notifications"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help you?

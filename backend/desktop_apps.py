@@ -150,7 +150,7 @@ def type_into(hwnd, text, new_document=False):
     if seen is None:
         image, blank = screenshot_png(hwnd)
         result.update(ok=True, verified=False, _png=image, note=(
-            "Pasted, but this app doesn't let Jarvis read its text back. Check the attached screenshot "
+            "Pasted, but this app doesn't let urPal read its text back. Check the attached screenshot "
             "before telling the user it worked." if not blank else
             "Pasted, but this app hides its content, so it couldn't be checked. Tell the user to check it."))
     elif tidy(text) in tidy(seen):
@@ -249,7 +249,7 @@ def screen_point(hwnd, x, y):
 
 @contextlib.contextmanager
 def jarvis_hidden():
-    """Hide Jarvis's own windows for a moment so they don't cover what's being looked at or clicked."""
+    """Hide urPal's own windows for a moment so they don't cover what's being looked at or clicked."""
     own = keys.windows(lambda t, p: p in JARVIS)
     for hwnd in own:
         user32.ShowWindow(hwnd, 0)          # SW_HIDE

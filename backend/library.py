@@ -4,12 +4,15 @@ Keys never leave this module: the page only ever sees the last four characters.
 """
 import ctypes
 import json
+import os
+import sqlite3
 import datetime
 import re
 import threading
 import time
 import webbrowser
 import winreg
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -18,10 +21,28 @@ import agent
 import answer_memory
 import autopilot
 
-# Google doesn't tell apps how much free quota is left, so the bar is Jarvis's own count of requests
+# Google doesn't tell apps how much free quota is left, so the bar is urPal's own count of requests
 # against a typical free-tier daily budget. The free quota resets at midnight Pacific time.
 DAILY_ESTIMATE = 250
 KEY_FILES = {"main": "api_key.txt", "backup": "api_key_backup.txt"}
+CHECKUP_EVERY = 6 * 3600  # urPal suggests a key check-up at most this often
+CHECKUP_WAIT = 20  # seconds each model gets to answer a real-sized step during a check-up
+# How a check-up ranks what it found: answering models first (best score first), unusable ones last.
+CHECKUP_RANK = {"ok": 0, "slow": 1, "busy": 2, "quota": 3, "unavailable": 4, "key": 5, "offline": 5}
+# Lite models answer quicker but are weaker at long, many-step tasks. In a check-up they count as this many
+# seconds slower, so a full Flash model wins a small difference and a Lite model only wins when it's clearly faster.
+LITE_HANDICAP = 3.0
+
+
+def checkup_score(result):
+    """Lower is better: the seconds a model took to answer, plus the handicap if it's a Lite model."""
+    return result["seconds"] + (LITE_HANDICAP if "lite" in result["model"] else 0)
+
+
+def checkup_order(results):
+    """Best first: answering models by score, then too slow, busy, out of quota and not offered, in the
+    built-in order within each group."""
+    return sorted(results, key=lambda r: (CHECKUP_RANK[r["state"]], checkup_score(r) if r["state"] == "ok" else 0))
 
 
 def pacific_offset(utc):
@@ -66,6 +87,87 @@ def quota():
             "backup_ready": bool(agent.read_key(KEY_FILES["backup"]))}
 
 
+def suggest_checkup(emit):
+    """After a slow reply: offer a key check-up, at most once every few hours, unless the user said don't."""
+    if os.environ.get("JARVIS_MODEL"):
+        return
+    try:
+        if answer_memory.setting("checkup", "on") != "on":
+            return
+        if time.time() - float(answer_memory.setting("checkup_offered", "0") or 0) < CHECKUP_EVERY:
+            return
+        answer_memory.set_setting("checkup_offered", str(time.time()))
+    except (sqlite3.Error, ValueError):
+        return
+    emit("checkup", requests=len(agent.CANDIDATES))
+
+
+def checkup_request():
+    """What a check-up sends: one real urPal step (its instructions, every tool, a short question), so the times
+    match real use; a tiny "OK" says little about how a model copes with that. No names, paths or memories."""
+    system = agent.SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"), user="user",
+                                 home="C:\\Users\\user")
+    return {"systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": "What is 2+2?"}]}],
+            "tools": [{"functionDeclarations": agent.TOOLS}], "generationConfig": {"temperature": 0.2}}
+
+
+def checkup():
+    """Sends one real-sized step (see checkup_request) to every Gemini model with the main key, at the same time,
+    and puts the models in order of speed and capability (see checkup_score): the best is used first from then
+    on. Costs one request per model."""
+    key = agent.read_key(KEY_FILES["main"])
+    if not key:
+        raise ValueError(agent.NO_KEY)
+    body = json.dumps(checkup_request()).encode()
+
+    def probe(model):
+        started = time.time()
+        request = Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urlopen(request, timeout=CHECKUP_WAIT) as response:
+                response.read()
+        except HTTPError as error:
+            daily = False
+            if error.code == 429:
+                try:
+                    daily = b"PerDay" in error.read()
+                except OSError:
+                    pass
+            state = {429: "quota", 400: "unavailable", 404: "unavailable", 401: "key", 403: "key"}.get(error.code, "busy")
+            return {"model": model, "state": state, "seconds": None, "daily": daily}
+        except (TimeoutError, URLError, OSError) as error:
+            timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+            return {"model": model, "state": "slow" if timed_out else "offline", "seconds": None}
+        count_request(key)
+        return {"model": model, "state": "ok", "seconds": round(time.time() - started, 1)}
+
+    with ThreadPoolExecutor(max_workers=len(agent.CANDIDATES)) as pool:
+        results = list(pool.map(probe, agent.CANDIDATES))
+    if all(r["state"] == "offline" for r in results):
+        raise ValueError("Couldn't reach Google. Check your internet and try again.")
+    if all(r["state"] in ("key", "offline") for r in results):
+        raise ValueError("Google didn't accept your key. Add it again in Settings, Keys.")
+    results = checkup_order(results)
+    now = time.time()
+    for r in results:
+        skip = {"slow": agent.OVERLOAD_SKIP, "busy": agent.OVERLOAD_SKIP, "unavailable": 1800,
+                "quota": 1800 if r.get("daily") else 120}.get(r["state"])
+        if skip:
+            agent.BUSY_UNTIL[r["model"]] = now + skip
+        else:
+            agent.BUSY_UNTIL.pop(r["model"], None)
+    answered = [r for r in results if r["state"] == "ok"]
+    chosen = answered[0]["model"] if answered else ""
+    fastest = min(answered, key=lambda r: r["seconds"])["model"] if answered else ""
+    if chosen:
+        answer_memory.set_setting("model_order", json.dumps([r["model"] for r in results]))
+    answer_memory.set_setting("checkup_offered", str(now))
+    return {"results": [{k: r[k] for k in ("model", "state", "seconds")} for r in results],
+            "chosen": chosen, "fastest": fastest, "handicap": LITE_HANDICAP}
+
+
 def masked(name):
     key = agent.read_key(name)
     return {"set": bool(key), "ends": key[-4:] if len(key) >= 12 else ""}
@@ -104,7 +206,7 @@ def save_key(slot, key):
     path = key_path(slot)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(key, encoding="utf-8")
-    return ("Main" if slot == "main" else "Backup") + " key saved. Jarvis uses it from the next request."
+    return ("Main" if slot == "main" else "Backup") + " key saved. urPal uses it from the next request."
 
 
 def key_path(slot):
@@ -143,7 +245,7 @@ def connections():
         "keys": {"main": masked(KEY_FILES["main"]), "backup": masked(KEY_FILES["backup"])},
         "apps": [
             {"id": "whatsapp", "name": "WhatsApp", "ok": registered("whatsapp"),
-             "detail": "App installed" if registered("whatsapp") else "Not installed · Jarvis uses WhatsApp Web"},
+             "detail": "App installed" if registered("whatsapp") else "Not installed · urPal uses WhatsApp Web"},
             {"id": "gmail", "name": "Gmail", "ok": bool(browser),
              "detail": f"Opens in {browser}" if browser else "No default browser found"},
             {"id": "microphone", "name": "Microphone", "ok": False, "detail": "Coming with voice"},
@@ -151,7 +253,8 @@ def connections():
         "contacts": answer_memory.contacts(),
         "memories": answer_memory.memories(),
         "settings": {"weather": answer_memory.setting("weather", "on") == "on",
-                     "updates": answer_memory.setting("updates", "on") == "on"},
+                     "updates": answer_memory.setting("updates", "on") == "on",
+                     "checkup": answer_memory.setting("checkup", "on") == "on"},
     }
 
 
@@ -215,8 +318,8 @@ def weather():
 
 # Update check: only asks GitHub which version is newest. Nothing is downloaded or run, and the link to the
 # Releases page is fixed here, never taken from GitHub's answer.
-RELEASES_API = "https://api.github.com/repos/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest"
-RELEASES_PAGE = "https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S/releases/latest"
+RELEASES_API = "https://api.github.com/repos/Sh1fuIs/urPal/releases/latest"
+RELEASES_PAGE = "https://github.com/Sh1fuIs/urPal/releases/latest"
 UPDATE_TTL = 6 * 60 * 60
 update_cache = {"at": 0.0, "latest": None}
 update_lock = threading.Lock()
@@ -246,7 +349,7 @@ def update_check(force=False):
             update_cache["at"] = time.time()
             try:
                 request = Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
-                                                         "User-Agent": "E.A.S.Y-J.A.R.V.I.S-update-check"})
+                                                         "User-Agent": "urPal-update-check"})
                 with urlopen(request, timeout=6) as response:
                     update_cache["latest"] = parse_version(json.loads(response.read(1_000_000))["tag_name"])
             except Exception:  # offline, rate-limited or an unexpected answer: just no popup this time
@@ -261,6 +364,26 @@ def update_check(force=False):
 def glance():
     """What the closed island cycles through: weather, battery and Gemini quota."""
     return {"weather": weather(), "battery": battery(), "quota": quota()}
+
+
+def tiles():
+    """The library's tile layout: [{"id": ..., "hidden": bool}, ...] in the order the user arranged them."""
+    try:
+        saved = json.loads(answer_memory.setting("tiles", "[]"))
+    except ValueError:
+        return []
+    return saved if isinstance(saved, list) else []
+
+
+def set_tiles(value):
+    if not isinstance(value, list):
+        raise ValueError("Tiles must be a list.")
+    clean = []
+    for item in value[:40]:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and re.fullmatch(r"[a-z_]{1,24}", item["id"]):
+            clean.append({"id": item["id"], "hidden": item.get("hidden") is True})
+    answer_memory.set_setting("tiles", json.dumps(clean))
+    return clean
 
 
 def handle(payload):
@@ -283,10 +406,22 @@ def handle(payload):
             return 200, {"opened": True}
         if action == "glance":
             return 200, glance()
+        if action == "tiles":
+            return 200, {"tiles": tiles()}
+        if action == "set_tiles":
+            return 200, {"tiles": set_tiles(payload.get("tiles"))}
         if action == "quota":
             return 200, quota()
+        if action == "checkup_info":
+            return 200, {"on": answer_memory.setting("checkup", "on") == "on", "requests": len(agent.CANDIDATES),
+                         "models": agent.models(), "wait": CHECKUP_WAIT}
+        if action == "checkup":
+            return 200, checkup()
+        if action == "set_checkup":
+            answer_memory.set_setting("checkup", "on" if payload.get("on") is True else "off")
+            return 200, {"on": payload.get("on") is True}
         if action == "history":
-            return 200, {"tasks": answer_memory.task_history(text("query", 200))}
+            return 200, {"tasks": answer_memory.task_history(text("query", 200), app_of=autopilot.from_action)}
         if action == "autopilot":
             return 200, autopilot.state(force=payload.get("scan") is True)
         if action == "autopilot_trust":

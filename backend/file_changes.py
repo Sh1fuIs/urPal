@@ -28,7 +28,7 @@ PROGRAMS = (".exe", ".dll", ".sys", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".j
 
 
 class Refused(Exception):
-    """A change Jarvis won't make; the message says why, for Gemini and the user."""
+    """A change urPal won't make; the message says why, for Gemini and the user."""
 
 
 def resolve(raw, app_root):
@@ -44,12 +44,12 @@ def resolve(raw, app_root):
                Path(os.environ.get("ProgramData", r"C:\ProgramData")), HOME / "AppData", DATA, Path(app_root)]
     for folder in blocked:
         if path == folder.resolve() or folder.resolve() in path.parents:
-            raise Refused(f"{path} is in a system or app folder. Jarvis only changes your own files.")
+            raise Refused(f"{path} is in a system or app folder. urPal only changes your own files.")
     system_drive = Path(os.environ.get("SystemDrive", "C:") + "\\").resolve()
     if path.anchor.casefold() == str(system_drive).casefold() and HOME.resolve() not in path.parents:
-        raise Refused(f"{path} is outside your user folder. Jarvis only changes your own files.")
+        raise Refused(f"{path} is outside your user folder. urPal only changes your own files.")
     if PRIVATE.search(path.name):
-        raise Refused(f"{path.name} looks like a key or password file, so Jarvis won't touch it.")
+        raise Refused(f"{path.name} looks like a key or password file, so urPal won't touch it.")
     return path
 
 
@@ -99,7 +99,7 @@ def plan(changes, app_root):
                 "place": place(path.parent)}
         if action in ("create", "edit"):
             if path.suffix.casefold() in PROGRAMS:
-                raise Refused(f"{path.name} is a program or script file. Jarvis only writes documents and text.")
+                raise Refused(f"{path.name} is a program or script file. urPal only writes documents and text.")
             content = str(change.get("content", ""))
             if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
                 raise Refused(f"The new {path.name} is too big (over 1 MB).")
@@ -115,7 +115,7 @@ def plan(changes, app_root):
             current = read_text(path)
             if action == "edit":
                 if current is None:
-                    raise Refused(f"{path.name} isn't a plain text file, so Jarvis can't edit it.")
+                    raise Refused(f"{path.name} isn't a plain text file, so urPal can't edit it.")
                 old, bom, newline = current
                 new = content.replace("\r\n", "\n")
                 if newline == "\r\n":

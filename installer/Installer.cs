@@ -1,10 +1,13 @@
-// Setup and uninstaller for E.A.S.Y-J.A.R.V.I.S.
+// Setup and uninstaller for urPal.
 //
 // Built twice from this file (see installer/build.ps1):
-//   uninstall.exe  - no payload: removes Jarvis.
-//   Setup.exe      - embeds the app as "payload.zip" and uninstall.exe, and installs for the current
-//                    user only (no admin): %LOCALAPPDATA%\Programs\E.A.S.Y-J.A.R.V.I.S
-// The Gemini key is saved in %LOCALAPPDATA%\Jarvis, so updates and reinstalls keep it.
+//   uninstall.exe  - no payload: removes urPal.
+//   urPal-Setup.exe - embeds the app as "payload.zip" and uninstall.exe, and installs for the current
+//                    user only (no admin): %LOCALAPPDATA%\Programs\urPal
+// On Windows the app is plain "urPal" (Start menu, Apps list, file names), so it's easy to search for;
+// the ur~Pal wordmark with its wave is only drawn inside the app and this setup window.
+// The Gemini key, history and settings stay in %LOCALAPPDATA%\Jarvis (the name from before the rename),
+// so updates and reinstalls keep them.
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -16,27 +19,37 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("urPal Setup")]
+[assembly: AssemblyProduct("urPal")]
+[assembly: AssemblyCompany("Sh1fuIs")]
+[assembly: AssemblyVersion("0.7.0.0")]
+
 static class Setup {
-    public const string Name = "E.A.S.Y-J.A.R.V.I.S";
-    public const string Version = "0.6.0";
-    public const string Exe = "E.A.S.Y-J.A.R.V.I.S.exe";
+    public const string Name = "urPal";
+    public const string Version = "0.7.0";
+    public const string Exe = "urPal.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    // Installs from before the rename: moved over (and cleaned up) by the next install.
+    const string OldName = "E.A.S.Y-J.A.R.V.I.S";
 
-    public static readonly string InstallDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
+    static readonly string Programs = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+    public static readonly string InstallDir = Path.Combine(Programs, Name);
+    static readonly string OldInstallDir = Path.Combine(Programs, OldName);
     public static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jarvis");
     public static readonly string KeyFile = Path.Combine(DataDir, "api_key.txt");
-    static readonly string Shortcut = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk");
+    static readonly string StartMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+    static readonly string Shortcut = Path.Combine(StartMenu, Name + ".lnk");
+    static readonly string OldShortcut = Path.Combine(StartMenu, OldName + ".lnk");
 
     public static Stream Resource(string name) {
         return Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
     }
 
     public static Icon Logo() {
-        using (var stream = Resource("jarvis.ico"))
+        using (var stream = Resource("urpal.ico"))
             return stream != null ? new Icon(stream) : SystemIcons.Application;
     }
 
@@ -59,20 +72,23 @@ static class Setup {
 
     // ---------- install ----------
 
-    public static void StopJarvis() {
-        string dir = InstallDir.TrimEnd('\\') + "\\";
-        foreach (var process in Process.GetProcesses()) {
-            try {
-                string path = process.MainModule.FileName;
-                if (path.StartsWith(dir, StringComparison.OrdinalIgnoreCase) &&
-                    !path.EndsWith("uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
-                    process.Kill();
-                    process.WaitForExit(5000);
+    /// Closes urPal (and a copy installed under the old name) so its files can be replaced.
+    public static void StopApp() {
+        foreach (string folder in new[] { InstallDir, OldInstallDir }) {
+            string dir = folder.TrimEnd('\\') + "\\";
+            foreach (var process in Process.GetProcesses()) {
+                try {
+                    string path = process.MainModule.FileName;
+                    if (path.StartsWith(dir, StringComparison.OrdinalIgnoreCase) &&
+                        !path.EndsWith("uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
+                        process.Kill();
+                        process.WaitForExit(5000);
+                    }
+                } catch (Exception) {
+                    // other users' or protected processes: not ours
+                } finally {
+                    process.Dispose();
                 }
-            } catch (Exception) {
-                // other users' or protected processes: not ours
-            } finally {
-                process.Dispose();
             }
         }
     }
@@ -86,28 +102,32 @@ static class Setup {
         }
     }
 
+    /// Empties a folder rather than deleting it: an app urPal opened may still be using it as its working
+    /// folder, which stops the folder itself (but not its files) from being deleted.
+    static void Empty(string dir) {
+        Retry(() => {
+            foreach (string file in Directory.GetFiles(dir)) {
+                File.SetAttributes(file, FileAttributes.Normal);
+                File.Delete(file);
+            }
+            foreach (string folder in Directory.GetDirectories(dir)) Directory.Delete(folder, true);
+        });
+    }
+
     public static void Install(string key, bool startWithWindows, Action<string, int> report) {
-        report("Closing Jarvis if it's running…", 4);
-        StopJarvis();
+        report("Closing urPal if it's running…", 4);
+        StopApp();
         if (Directory.Exists(InstallDir)) {
             report("Removing the old version…", 10);
-            // Empty the folder rather than delete it: an app Jarvis opened may still be using it as its
-            // working folder, which stops the folder itself (but not its files) from being deleted.
-            Retry(() => {
-                foreach (string file in Directory.GetFiles(InstallDir)) {
-                    File.SetAttributes(file, FileAttributes.Normal);
-                    File.Delete(file);
-                }
-                foreach (string folder in Directory.GetDirectories(InstallDir)) Directory.Delete(folder, true);
-            });
+            Empty(InstallDir);
         }
-        report("Copying Jarvis…", 15);
+        report("Copying urPal…", 15);
         Directory.CreateDirectory(InstallDir);
         using (var zip = new ZipArchive(Resource("payload.zip"), ZipArchiveMode.Read)) {
             string root = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
             int done = 0, total = Math.Max(1, zip.Entries.Count);
             foreach (var entry in zip.Entries) {
-                if (++done % 8 == 0) report("Copying Jarvis…", 15 + 70 * done / total);
+                if (++done % 8 == 0) report("Copying urPal…", 15 + 70 * done / total);
                 string target = Path.GetFullPath(Path.Combine(InstallDir, entry.FullName.Replace('/', '\\')));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     continue;                                   // never write outside the install folder
@@ -124,12 +144,15 @@ static class Setup {
             uninstaller.CopyTo(file);
 
         if (!string.IsNullOrEmpty(key)) {
-            report("Saving your key…", 90);
+            report("Saving your key…", 88);
             Directory.CreateDirectory(DataDir);
             File.WriteAllText(KeyFile, key);
         }
 
-        report("Adding Jarvis to the Start menu…", 95);
+        report("Tidying up the old name…", 91);
+        RemoveOldName();
+
+        report("Adding urPal to the Start menu…", 95);
         string exe = Path.Combine(InstallDir, Exe);
         MakeShortcut(Shortcut, exe);
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey)) {
@@ -142,12 +165,31 @@ static class Setup {
             entry.SetValue("Publisher", "Sh1fuIs");
             entry.SetValue("DisplayIcon", exe);
             entry.SetValue("InstallLocation", InstallDir);
-            entry.SetValue("URLInfoAbout", "https://github.com/Sh1fuIs/E.A.S.Y-J.A.R.V.I.S");
+            entry.SetValue("URLInfoAbout", "https://github.com/Sh1fuIs/urPal");
             entry.SetValue("UninstallString", "\"" + Path.Combine(InstallDir, "uninstall.exe") + "\" /uninstall");
             entry.SetValue("NoModify", 1, RegistryValueKind.DWord);
             entry.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             entry.SetValue("EstimatedSize", (int)(FolderSize(InstallDir) / 1024), RegistryValueKind.DWord);
         }
+    }
+
+    /// Takes away what an install from before the rename left: its Start menu shortcut, its entry in
+    /// Windows' app list, its start-with-Windows entry and its program folder. Keys, history and
+    /// settings are shared (DataDir) and stay. Best effort: a file Windows keeps locked is left behind
+    /// rather than failing the install.
+    static void RemoveOldName() {
+        try { if (File.Exists(OldShortcut)) File.Delete(OldShortcut); } catch (Exception) { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + OldName, false); } catch (Exception) { }
+        try {
+            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                if (run != null) run.DeleteValue(OldName, false);
+        } catch (Exception) { }
+        try {
+            if (Directory.Exists(OldInstallDir)) {
+                Empty(OldInstallDir);
+                Directory.Delete(OldInstallDir, false);
+            }
+        } catch (Exception) { }
     }
 
     static long FolderSize(string dir) {
@@ -174,10 +216,10 @@ static class Setup {
             return;
         var everything = MessageBox.Show(
             "Also delete your saved Gemini key, chat history and settings?\n\n" +
-            "Choose No to keep them for next time you install Jarvis.",
+            "Choose No to keep them for next time you install urPal.",
             Name + " uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         // Windows can't delete a running program, so finish from a copy in the temp folder.
-        string copy = Path.Combine(Path.GetTempPath(), "jarvis-uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
+        string copy = Path.Combine(Path.GetTempPath(), "urpal-uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
         File.Copy(Assembly.GetExecutingAssembly().Location, copy);
         Process.Start(new ProcessStartInfo(copy, "/remove \"" + InstallDir + "\" " + (everything ? "all" : "keep")) {
             UseShellExecute = false
@@ -186,17 +228,18 @@ static class Setup {
 
     static void Remove(bool everything) {
         try {
-            StopJarvis();
+            StopApp();
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 if (run != null) run.DeleteValue(Name, false);
             Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
             if (File.Exists(Shortcut)) File.Delete(Shortcut);
             if (Directory.Exists(InstallDir)) Retry(() => Directory.Delete(InstallDir, true));
+            RemoveOldName();
             if (everything && Directory.Exists(DataDir)) Retry(() => Directory.Delete(DataDir, true));
             MessageBox.Show(Name + " was removed." + (everything ? "" : "\nYour key and history are kept for next time."),
                             Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
         } catch (Exception e) {
-            MessageBox.Show("Jarvis couldn't be fully removed: " + e.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("urPal couldn't be fully removed: " + e.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

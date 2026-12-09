@@ -56,7 +56,7 @@ def connect(token):
 
 
 def help_text():
-    return {"reason": "Jarvis sends direct messages through a connected Discord bot.",
+    return {"reason": "urPal sends direct messages through a connected Discord bot.",
             "next": "Discord DM USER_ID: your message", "fix": {"kind": "connection", "id": "discord_dm", "label": "Connect Discord bot"},
             "support": "Replace USER_ID with the recipient’s numeric Discord ID. In Discord, enable Developer Mode under Advanced settings, then right-click the recipient and choose Copy User ID."}
 

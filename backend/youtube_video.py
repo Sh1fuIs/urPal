@@ -72,11 +72,11 @@ def requested_window(text):
         if count:
             windows.append(window)
     if len(windows) > 1 or excluded and (not windows or windows[0] in excluded):
-        raise LookupFailed("This video lookup contains multiple time ranges. Jarvis needs a separate lookup for each range.")
+        raise LookupFailed("This video lookup contains multiple time ranges. urPal needs a separate lookup for each range.")
     if GAINED.search(text) and (windows != ["any"]):
-        raise LookupFailed("YouTube search reports lifetime views for each upload. Jarvis has no source for views gained within that period.")
+        raise LookupFailed("YouTube search reports lifetime views for each upload. urPal has no source for views gained within that period.")
     if UNSUPPORTED_DATE.search(remaining):
-        raise LookupFailed("Jarvis cannot verify that date range with the available YouTube filters.")
+        raise LookupFailed("urPal cannot verify that date range with the available YouTube filters.")
     return windows[0] if windows else "any"
 
 
@@ -120,7 +120,7 @@ def bind_clause(clauses, options):
         matches = [clause for clause in clauses if source.strip().rstrip(".!?") in clause]
         if len(matches) == 1:
             return matches[0]
-    raise LookupFailed("Jarvis could not match the proposed video lookup to one instruction in your request.")
+    raise LookupFailed("urPal could not match the proposed video lookup to one instruction in your request.")
 
 
 def check_scope(options, source):
@@ -279,7 +279,7 @@ def chart_leader(page):
             views = cells.get("views", "").strip()
             if cells.get("position", "").strip() == "1" and name and re.fullmatch(r"[\d,]+", views):
                 return name, views + " views on the chart", watch_link(row[1])
-    raise LookupFailed("Jarvis could not verify the number-one entry on the worldwide all-time chart.")
+    raise LookupFailed("urPal could not verify the number-one entry on the worldwide all-time chart.")
 
 
 def verify_filters(data, options):
@@ -295,7 +295,7 @@ def verify_filters(data, options):
     if (selected.get("Upload date") != ({window} if window else set())
             or selected.get("Type") != {"Videos"}
             or options["sort"] == "views" and not ({"Popularity", "View count"} & selected.get("Prioritize", set()))):
-        raise LookupFailed("YouTube did not confirm the requested filters. Jarvis stopped the lookup.")
+        raise LookupFailed("YouTube did not confirm the requested filters. urPal stopped the lookup.")
 
 
 def view_label(metadata):

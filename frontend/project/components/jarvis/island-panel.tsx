@@ -3,22 +3,28 @@
 import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
 import { TaskCard } from './task-card'
+import { GlanceCard, type GlanceItem } from './glance'
+import { lookFor } from '@/lib/jarvis/steps'
 import { ArrowUp, Play, Send, UserPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
+import { Branded, Wordmark } from './wordmark'
 
 type IslandPanelProps = {
   messages: JarvisMessage[]
   isWorking: boolean
-  onClearHistory: () => Promise<void>
   onSend: (text: string, questionId?: string) => void
   onComposerFocusChange: (isFocused: boolean) => void
   onDecide: (id: string, decision: 'run' | 'cancel') => Promise<void>
   /** The file-change sheet opened or closed. */
   onSheetChange?: (open: boolean) => void
+  /** Weather, battery and Gemini quota, shown as glass cards while nothing is running. */
+  glance: GlanceItem[]
 }
+
+const IDEAS = ['Message Mom on WhatsApp', 'Tidy my Downloads folder', "What's the weather this week?"]
 
 const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed out · nothing was done' } as const
 const CODE_ACTIONS = new Set(['powershell', 'python', 'keys'])
@@ -41,30 +47,43 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
     setSending(false)
   }
   return (
-    <div className="w-full rounded-2xl bg-white/[0.07] p-3 ring-1 ring-sky-300/25">
-      <p className="text-[15px] leading-snug text-white">{approval.explanation}</p>
-      <p className="mt-2 text-[11px] font-semibold tracking-wide text-sky-200/80 uppercase">
-        {approval.title}
+    <div className="glass w-full p-4">
+      <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-white/60 uppercase">
+        <AppBadge action={approval.action} />{approval.title}
       </p>
-      <pre className={cn('mt-1 max-h-40 overflow-auto rounded-xl bg-black/60 px-3 py-2 whitespace-pre-wrap text-sky-100',
+      <p className="mt-2 text-[14px] leading-snug text-white">{approval.explanation}</p>
+      <pre className={cn('mt-2 max-h-40 overflow-auto rounded-xl bg-black/50 px-3 py-2 whitespace-pre-wrap text-white/90',
         isCode ? 'font-mono text-xs leading-relaxed' : 'font-sans text-sm leading-snug')}>{approval.detail}</pre>
       {decided ? (
         <p className={cn('mt-2 text-xs', decided === 'run' ? 'text-emerald-300' : 'text-white/55')}>{DECISION_LABEL[decided]}</p>
       ) : (
         <div className="mt-3 flex gap-2">
           <button type="button" disabled={sending || !armed} onClick={() => void choose('run')}
-            className="flex items-center gap-1.5 rounded-full bg-sky-300 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-sky-200 disabled:opacity-50">
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#a5adff] px-4 py-2 text-sm font-extrabold text-[#11132a] hover:bg-[#c4c9ff] disabled:opacity-50">
             {MESSAGE_ACTIONS.has(approval.action) ? <Send aria-hidden="true" className="size-3.5" />
               : approval.action === 'contact' ? <UserPlus aria-hidden="true" className="size-3.5" />
               : <Play aria-hidden="true" className="size-3.5" />} {approval.confirm}
           </button>
           <button type="button" disabled={sending} onClick={() => void choose('cancel')}
-            className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-50">
+            className="flex-1 rounded-full bg-white/10 px-4 py-2 text-sm font-bold text-white hover:bg-white/20 disabled:opacity-50">
             {approval.action === 'contact' ? 'Not now' : 'Cancel'}
           </button>
         </div>
       )}
     </div>
+  )
+}
+
+const BADGE_TOOL: Record<string, string> = { whatsapp: 'whatsapp', gmail: 'gmail', powershell: 'run_powershell', python: 'run_python', keys: 'press_keys', contact: 'find_contact' }
+
+/** The app an approval is about, as a small coloured square. */
+function AppBadge({ action }: { action: string }) {
+  const look = lookFor({ tool: BADGE_TOOL[action] ?? action, target: '' })
+  const Icon = look.icon
+  return (
+    <span className="grid size-[18px] shrink-0 place-items-center rounded-md" style={{ background: look.color }}>
+      <Icon className="size-3 text-black/80" strokeWidth={2.6} aria-hidden="true" />
+    </span>
   )
 }
 
@@ -99,12 +118,12 @@ function groupTasks(messages: JarvisMessage[], isWorking: boolean): ChatItem[] {
 }
 
 const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
-  user: 'self-end bg-white text-black',
-  jarvis: 'self-start bg-white/10 text-white',
-  error: 'self-start bg-rose-500/20 text-rose-200',
+  user: 'self-end rounded-[18px] bg-white/[0.12] px-3.5 py-2 text-white',
+  jarvis: 'self-start px-1 text-white/90',
+  error: 'self-start px-1 text-rose-300',
 }
 
-export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onComposerFocusChange, onDecide, onSheetChange }: IslandPanelProps) {
+export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange, onDecide, onSheetChange, glance }: IslandPanelProps) {
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -124,6 +143,8 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
   }, [messages, isWorking, onComposerFocusChange])
 
   const transcriptRef = useRef<HTMLDivElement>(null)
+  // A message or command waiting for a click sits beside the checklist, like a card you can't miss.
+  const pending = messages.find(message => message.approval && !message.approval.decision && message.approval.action !== 'files')
 
   // A file-change approval slides up as a sheet as soon as it arrives. Closing it leaves it waiting:
   // "Review changes" in the task card brings it back.
@@ -157,11 +178,11 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
             <p
               key={message.id}
               className={cn(
-                'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-snug wrap-break-word whitespace-pre-line',
+                'max-w-[85%] text-[15.5px] leading-snug wrap-break-word whitespace-pre-line',
                 BUBBLE_STYLE_BY_ROLE[message.role],
               )}
             >
-              {message.text}
+              <Branded text={message.text} />
               {message.help?.fix?.kind === 'create_tool' ? (
                 <button type="button" disabled={isWorking}
                   className="mt-2 block rounded-full bg-sky-200 px-3 py-1.5 font-semibold text-zinc-950 hover:bg-sky-100 disabled:opacity-50"
@@ -191,28 +212,42 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
       initial={{ opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0, transition: { duration: 0.25, delay: 0.08 } }}
       exit={{ opacity: 0, y: -6, transition: { duration: 0.12 } }}
-      className={cn('relative flex flex-col gap-3 px-4 pb-4', sheet && 'min-h-[400px]')}
+      className={cn('relative flex flex-col gap-4 px-6 pb-6', sheet && 'min-h-[400px]')}
     >
-      <button type="button" disabled={isWorking}
-        className="self-end rounded-full px-3 py-1 text-xs text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline-sky-300 disabled:opacity-40"
-        onClick={() => {
-          if (window.confirm('Clear remembered tasks, chat, and pending follow-ups on this PC?')) {
-            void onClearHistory()
-          }
-        }}>
-        Clear task history
-      </button>
-      <div ref={transcriptRef} aria-live="polite" className="flex max-h-96 flex-col gap-2.5 overflow-y-auto">
-        {messages.length === 0 ? (
-          <p className="px-1 py-2 text-[15px] text-white/60">Ask Jarvis anything. It can research the web and get things done on your PC.</p>
-        ) : (
-          groupTasks(messages, isWorking).map(item => item.kind === 'task' ? (
-            <TaskCard key={item.key} entries={item.entries} start={item.start} end={item.end} failed={item.failed}
-              running={isWorking && item.end === undefined}
-              renderApproval={message => message.approval?.action === 'files'
-                ? <FileApprovalCard message={message} onReview={() => setSheetId(message.approval!.id)} />
-                : <ApprovalCard message={message} onDecide={onDecide} />} />
-          ) : bubble(item.message))
+      {!isWorking && !pending && (
+        <>
+          {glance.length > 0 && (
+            <div className="flex items-center gap-10 px-1">{glance.map(item => <GlanceCard key={item.kind} item={item} />)}</div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {IDEAS.map(idea => (
+              <button key={idea} type="button" onClick={() => { setDraft(idea); inputRef.current?.focus() }}
+                className="rounded-full bg-white/[0.09] px-3.5 py-1.5 text-[13px] font-medium text-white/80 transition-colors hover:bg-white/[0.16] hover:text-white">{idea}</button>
+            ))}
+          </div>
+        </>
+      )}
+      <div ref={transcriptRef} aria-live="polite" className={cn('flex flex-col gap-2.5 overflow-y-auto sheet-scroll', isWorking || pending ? 'max-h-[400px]' : 'max-h-56')}>
+        {messages.length === 0 ? null : (
+          groupTasks(messages, isWorking).map(item => {
+            if (item.kind !== 'task') return bubble(item.message)
+            const card = (
+              <TaskCard key={item.key} entries={item.entries} start={item.start} end={item.end} failed={item.failed}
+                running={isWorking && item.end === undefined}
+                renderApproval={message => message === pending ? null : message.approval?.action === 'files'
+                  ? <FileApprovalCard message={message} onReview={() => setSheetId(message.approval!.id)} />
+                  : <ApprovalCard message={message} onDecide={onDecide} />} />
+            )
+            if (!pending || !item.entries.includes(pending)) return card
+            // The waiting card lines up with the bottom of the checklist, beside the newest step (the one it's
+            // about), which is where the chat scrolls to; at the top it scrolled out of sight on long tasks.
+            return (
+              <div key={item.key} className="grid grid-cols-[minmax(0,1fr)_250px] items-end gap-3">
+                {card}
+                <ApprovalCard message={pending} onDecide={onDecide} />
+              </div>
+            )
+          })
         )}
       </div>
 
@@ -246,26 +281,33 @@ export function IslandPanel({ messages, isWorking, onSend, onClearHistory, onCom
 
       <form
         onSubmit={handleSubmit}
-        className={cn('flex', 'items-center gap-2 rounded-full bg-white/10 py-1.5 pr-1.5 pl-5 ring-1 ring-white/10 transition-shadow focus-within:ring-2 focus-within:ring-sky-400')}
+        className="flex items-center gap-2 rounded-full bg-[#1c1e23] py-1.5 pr-1.5 pl-5 shadow-[inset_0_1px_0_rgba(255,255,255,.08)] transition-colors focus-within:bg-[#24272d]"
       >
         <label htmlFor="jarvis-prompt" className="sr-only">
-          Message Jarvis
+          Message urPal
         </label>
-        <input
-          ref={inputRef} id="jarvis-prompt"
-          value={draft}
-          onChange={event => setDraft(event.target.value)}
-          onFocus={() => onComposerFocusChange(true)}
-          onBlur={() => onComposerFocusChange(false)}
-          placeholder="Ask Jarvis…"
-          autoComplete="off"
-          className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-white outline-none placeholder:text-white/40"
-        />
+        <div className="relative min-w-0 flex-1">
+          {/* Drawn instead of a placeholder, so the name keeps its wave. */}
+          {!draft && (
+            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 flex items-center truncate text-[15.5px] text-white/45">
+              Ask&nbsp;<Wordmark />&nbsp;to do anything on your PC…
+            </span>
+          )}
+          <input
+            ref={inputRef} id="jarvis-prompt"
+            value={draft}
+            onChange={event => setDraft(event.target.value)}
+            onFocus={() => onComposerFocusChange(true)}
+            onBlur={() => onComposerFocusChange(false)}
+            autoComplete="off"
+            className="relative w-full bg-transparent py-2 text-[15.5px] text-white outline-none"
+          />
+        </div>
         <button
           type="submit"
           aria-label="Send message"
           disabled={isWorking || draft.trim() === ''}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 active:scale-95 disabled:opacity-30 disabled:hover:scale-100"
+          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#a5adff] text-[#11132a] transition-transform hover:scale-105 active:scale-95 disabled:opacity-30 disabled:hover:scale-100"
         >
           <ArrowUp aria-hidden="true" className="size-4" />
         </button>

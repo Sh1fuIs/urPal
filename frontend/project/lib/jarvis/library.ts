@@ -4,13 +4,17 @@ export type KeyInfo = { set: boolean; ends: string }
 export type AppInfo = { id: string; name: string; ok: boolean; detail: string }
 export type Contact = { app: string; alias: string; address: string }
 export type Memory = { id: number; note: string }
-export type Connections = { keys: { main: KeyInfo; backup: KeyInfo }; apps: AppInfo[]; contacts: Contact[]; memories: Memory[]; settings: { weather: boolean; updates: boolean } }
+export type Connections = { keys: { main: KeyInfo; backup: KeyInfo }; apps: AppInfo[]; contacts: Contact[]; memories: Memory[]; settings: { weather: boolean; updates: boolean; checkup: boolean } }
+export type CheckupState = 'ok' | 'slow' | 'busy' | 'quota' | 'unavailable' | 'key' | 'offline'
+export type CheckupInfo = { on: boolean; requests: number; models: string[]; wait: number }
+/** `chosen` goes first: the best mix of speed and capability (a Lite model counts as `handicap` seconds slower). */
+export type CheckupResult = { results: { model: string; state: CheckupState; seconds: number | null }[]; chosen: string; fastest: string; handicap: number }
 export type UpdateInfo = { current: string; enabled: boolean; latest?: string; newer?: boolean }
 export type WeatherKind = 'clear' | 'partly' | 'cloudy' | 'fog' | 'rain' | 'snow' | 'thunder'
 export type Weather = { temp: number; kind: WeatherKind; text: string; place: string }
 export type Battery = { percent: number; plugged: boolean; charging: boolean }
 export type Glance = { weather: Weather | null; battery: Battery | null; quota: Quota }
-export type PastTask = { id: number; request: string; steps: string[]; failed: boolean; autopilot?: boolean; started: number | null }
+export type PastTask = { id: number; request: string; steps: string[]; failed: boolean; autopilot?: boolean; started: number | null; apps?: { id: string; label: string }[] }
 export type AutopilotApp = { id: string; label: string; kind: string; tasks: number; last: number; trusted: boolean }
 export type AutopilotState = { apps: AutopilotApp[]; scanned: number; next: number }
 
@@ -20,7 +24,7 @@ export async function library<T>(action: string, fields: Record<string, unknown>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...fields }),
   })
-  const data = await response.json().catch(() => ({ message: 'Jarvis sent an unreadable answer.' }))
+  const data = await response.json().catch(() => ({ message: 'urPal sent an unreadable answer.' }))
   if (!response.ok) throw new Error(data.message || 'Something went wrong. Try again.')
   return data as T
 }

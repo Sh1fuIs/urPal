@@ -5,7 +5,7 @@ import { stepLabel } from './steps'
 
 const DONE_VISIBLE_MS = 2400
 const ERROR_VISIBLE_MS = 4000
-const CONNECTION_ERROR_TEXT = "Couldn't reach Jarvis. Check that the backend is running."
+const CONNECTION_ERROR_TEXT = "Couldn't reach urPal. Check that the backend is running."
 // Status lines a tool sends about itself; they replace its step's generic text ("Researching" → "Researching · …").
 const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking at|Researching|Reading|Checking the newest upload|Running PowerShell|Running Python|Changing files)/
 
@@ -18,6 +18,8 @@ export function useJarvis() {
   const [steps, setSteps] = useState<TaskStep[]>([])
   const [startedAt, setStartedAt] = useState(0)
   const [finishedAt, setFinishedAt] = useState(0)
+  // urPal was slow during a task and suggests a key check-up; the island shows it once the task is over.
+  const [checkupOffered, setCheckupOffered] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
   const resetTimerRef = useRef<number | undefined>(undefined)
 
@@ -105,6 +107,8 @@ export function useJarvis() {
             } else {
               appendMessage('jarvis', event.label, undefined, { progress: 'note' })
             }
+          } else if (event.type === 'checkup') {
+            setCheckupOffered(true)
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
           } else if (event.type === 'done') {
@@ -158,20 +162,25 @@ export function useJarvis() {
     }
   }
 
+  /** Sends Run or Cancel for an approval card; true once urPal has the choice. */
   const decide = useCallback(async (id: string, decision: 'run' | 'cancel') => {
     try {
       const response = await fetch('/approve', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision }),
       })
       if (!response.ok) throw new Error()
+      return true
     } catch {
-      appendMessage('error', 'Jarvis could not receive your choice. Please try again.')
+      appendMessage('error', 'urPal could not receive your choice. Please try again.')
+      return false
     }
   }, [appendMessage])
 
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
-  return { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt }
+  const clearCheckupOffer = useCallback(() => setCheckupOffered(false), [])
+
+  return { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer }
 }
 
 

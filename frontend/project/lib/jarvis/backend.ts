@@ -2,7 +2,7 @@ import { JARVIS_BACKEND_URL } from './config'
 import type { JarvisEvent } from './contract'
 
 async function* readEventLines(response: Response): AsyncGenerator<JarvisEvent> {
-  if (!response.body) throw new Error('Jarvis sent an empty response.')
+  if (!response.body) throw new Error('urPal sent an empty response.')
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffered = ''
@@ -31,7 +31,7 @@ export async function* sendPrompt(prompt: string, signal: AbortSignal, questionI
     body: JSON.stringify(questionId ? { id: questionId, answer: prompt } : { prompt }),
     signal,
   })
-  if (!response.ok) throw new Error(`Jarvis responded with ${response.status}.`)
+  if (!response.ok) throw new Error(`urPal responded with ${response.status}.`)
 
   yield* readEventLines(response)
 }
