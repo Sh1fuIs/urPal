@@ -3,6 +3,7 @@ import { motion } from 'motion/react'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import type { Approval, FileChange, JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
+import { Wordmark } from './wordmark'
 
 type Side = 'old' | 'new'
 type Decide = (id: string, decision: 'run' | 'cancel') => Promise<void>
@@ -28,7 +29,7 @@ function counts(changes: FileChange[]) {
 }
 
 /**
- * The file changes Jarvis wants to make, as a sheet that slides up over the Home chat (like an iPhone
+ * The file changes urPal wants to make, as a sheet that slides up over the Home chat (like an iPhone
  * purchase sheet). Every file is listed; edits show Old / New, and any file with text can be opened.
  */
 export function FileSheet({ approval, onDecide, onClose }: { approval: Approval; onDecide: Decide; onClose: () => void }) {
@@ -71,7 +72,7 @@ export function FileSheet({ approval, onDecide, onClose }: { approval: Approval;
               className="grid size-9 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#a5adff]">
               <X className="size-[18px]" strokeWidth={2.6} aria-hidden="true" />
             </button>
-            <span className="text-[17px] font-extrabold">Jarvis</span>
+            <Wordmark className="text-[17px] font-extrabold" />
             <span className="size-9" aria-hidden="true" />
           </div>
           <div className="sheet-scroll flex min-h-0 flex-1 flex-col items-center overflow-y-auto pt-3 text-center">

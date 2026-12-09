@@ -209,3 +209,148 @@
 @keyframes glance-twinkle { 0%, 100% { transform: scale(0.8) rotate(0deg); opacity: 0.75; } 50% { transform: scale(1.1) rotate(25deg); opacity: 1; } }
 @keyframes glance-ring { from { stroke-dashoffset: var(--glance-ring); } }
 @media (prefers-reduced-motion: reduce) { .glance, .glance * { animation: none !important; } }
+
+/* ---------- urPal ---------- */
+/* The island hangs from the top edge of the screen: square top, round bottom (see Launcher.cs). */
+.jarvis-shell { border-radius: 0 0 20px 20px; }
+.jarvis-shell[data-open="true"] { border-radius: 0 0 30px 30px; }
+.jarvis-shell::after {
+  content: ""; position: absolute; inset: auto 0 0 0; height: 46px; pointer-events: none; border-radius: inherit;
+  background: linear-gradient(180deg, transparent, rgb(255 255 255 / 0.05));
+}
+.jarvis-shell[data-page="home"] { --panel-width: min(600px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-page="library"] { --panel-width: min(600px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-page="other"] { --panel-width: min(640px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-sheet="true"] { --panel-width: min(800px, calc(100vw - 1.5rem)); }
+.urpal-page { max-height: min(520px, calc(100dvh - 200px)); }
+
+.glass {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.085), rgb(255 255 255 / 0.03));
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 18px;
+}
+.glass-seg {
+  background: rgb(40 48 56 / 0.62);
+  border: 1px solid rgb(255 255 255 / 0.14);
+  backdrop-filter: blur(14px);
+}
+
+/* Pal eyes */
+.pal-eyes { display: inline-flex; gap: 6px; flex: none; transition: transform .35s cubic-bezier(.3, 1.3, .5, 1); --c: #a5adff; }
+.pal-eyes[data-size="lg"] { gap: 7px; }
+.pal-eye { position: relative; width: 7px; height: 9px; border-radius: 4px; background: var(--c); box-shadow: 0 0 8px var(--c);
+  transition: width .3s, height .3s, border-radius .3s, background .3s, box-shadow .3s, transform .3s, opacity .3s; }
+.pal-eyes[data-size="lg"] .pal-eye { width: 8px; height: 11px; }
+.pal-eyes[data-mood="rest"] .pal-eye { animation: pal-blink 4.2s infinite; }
+.pal-eyes[data-mood="look-r"] { transform: translateX(3px); }
+.pal-eyes[data-mood="look-l"] { transform: translateX(-3px); }
+.pal-eyes[data-mood="look-l"] .pal-eye, .pal-eyes[data-mood="look-r"] .pal-eye { animation: pal-blink 5s 1.3s infinite; }
+.pal-eyes[data-mood="look-up"] .pal-eye { transform: translateY(-2px); width: 8px; height: 10px; }
+.pal-eyes[data-mood="think"] .pal-eye { animation: pal-think 1.6s infinite ease-in-out; }
+.pal-eyes[data-mood="think"] .pal-eye:nth-child(2) { animation-delay: .15s; }
+.pal-eyes[data-mood="wide"] .pal-eye { width: 8px; height: 11px; border-radius: 5px; }
+.pal-eyes[data-mood="happy"] .pal-eye { width: 9px; height: 6px; background: none; box-shadow: none; border: 2.5px solid var(--c); border-bottom: none; border-radius: 8px 8px 0 0; }
+.pal-eyes[data-mood="sad"] .pal-eye { height: 4px; border-radius: 2px; }
+.pal-eyes[data-mood="sad"] .pal-eye:first-child { transform: rotate(-14deg); }
+.pal-eyes[data-mood="sad"] .pal-eye:last-child { transform: rotate(14deg); }
+.pal-eyes[data-mood="sleepy"] .pal-eye { height: 2px; border-radius: 2px; box-shadow: none; opacity: .7; }
+.pal-eyes[data-mood="star"] .pal-eye, .pal-eyes[data-mood="dizzy"] .pal-eye { background: none; box-shadow: none; width: 9px; }
+.pal-eyes[data-mood="star"] .pal-eye::before { content: "✦"; position: absolute; inset: -3px -2px; font-size: 12px; line-height: 1; color: var(--c); text-shadow: 0 0 8px var(--c); }
+.pal-eyes[data-mood="dizzy"] .pal-eye::before { content: "×"; position: absolute; inset: -5px -1px; font-size: 15px; font-weight: 900; line-height: 1; color: var(--c); }
+.pal-eyes[data-mood="dizzy"] { animation: pal-wobble 1.2s ease-in-out infinite; }
+@keyframes pal-blink { 0%, 44%, 50%, 100% { height: 9px; } 47% { height: 1.5px; } }
+@keyframes pal-think { 0%, 100% { transform: translate(-2px, -1px); } 50% { transform: translate(2px, -2px); } }
+@keyframes pal-wobble { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+@keyframes pal-shimmer { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes tile-wiggle { 0%, 100% { transform: rotate(-1.6deg); } 50% { transform: rotate(1.6deg); } }
+.tile-wiggle { animation: tile-wiggle .32s ease-in-out infinite; }
+.tile-wiggle:nth-child(2n) { animation-delay: -.16s; }
+@media (prefers-reduced-motion: reduce) { .pal-eyes, .pal-eye, .tile-wiggle { animation: none !important; } }
+
+/* Notch shape: the island's top corners curve outward into the screen edge (transparent window, see Launcher.cs). */
+.urpal-region { --sh: 12px; padding: 0 var(--sh); border-radius: 0 0 22px 22px; }
+.urpal-region[data-open="true"] { --sh: 18px; border-radius: 0 0 32px 32px; }
+.urpal-shoulder { position: absolute; top: 0; width: var(--sh); height: var(--sh); pointer-events: none; z-index: 1; }
+.urpal-shoulder-left { left: 0; background: radial-gradient(circle at 0 100%, transparent calc(var(--sh) - 0.6px), #000 var(--sh)); }
+.urpal-shoulder-right { right: 0; background: radial-gradient(circle at 100% 100%, transparent calc(var(--sh) - 0.6px), #000 var(--sh)); }
+/* Solid black at the top, turning to smoky glass at the bottom with a light rim, like the reference. */
+.jarvis-shell { background: #000; box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.10); }
+.jarvis-shell[data-open="true"] {
+  background: linear-gradient(180deg, #000 0%, #000 55%, rgb(10 12 16 / 0.80) 100%);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.22), inset 1px 0 0 rgb(255 255 255 / 0.05), inset -1px 0 0 rgb(255 255 255 / 0.05);
+}
+.jarvis-shell::after { background: linear-gradient(180deg, transparent, rgb(255 255 255 / 0.035)); }
+/* The floating tab bar: two small frosted pills. */
+.urpal-pill {
+  border: 1px solid rgb(255 255 255 / 0.20);
+  background: linear-gradient(180deg, rgb(170 180 190 / 0.30), rgb(110 120 130 / 0.24));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 8px 20px -8px rgb(0 0 0 / 0.55);
+}
+/* Without a real blur, keep the glass readable over busy windows: darker and more solid. */
+.urpal-pill { background: linear-gradient(180deg, rgb(58 64 72 / 0.86), rgb(36 40 46 / 0.86)); border-color: rgb(255 255 255 / 0.16); }
+.jarvis-shell[data-open="true"] { background: linear-gradient(180deg, #000 0%, #000 60%, rgb(8 10 14 / 0.90) 100%); }
+
+/* ---------- Reference look: bigger, rounder, clear glass ---------- */
+.urpal-region, .urpal-pill, .update-popup {
+  font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.jarvis-shell[data-open="true"] { border-radius: 0 0 38px 38px; }
+.urpal-region[data-open="true"] { --sh: 20px; border-radius: 0 0 38px 38px; }
+.jarvis-shell[data-page="home"] { --panel-width: min(660px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-page="library"] { --panel-width: min(720px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-page="other"] { --panel-width: min(680px, calc(100vw - 1.5rem)); }
+.jarvis-shell[data-sheet="true"] { --panel-width: min(800px, calc(100vw - 1.5rem)); }
+/* Clear glass, no screen capture: the window is truly see-through (Launcher.cs), so the lower part of the
+   island and the pills are partly transparent and the live desktop shows through. The rim, the bevel glow
+   and the colour fringe are drawn here. */
+.jarvis-shell[data-open="true"] {
+  background: linear-gradient(180deg, #000 0%, #000 62%, rgb(0 0 0 / 0.9) 78%, rgb(6 8 11 / 0.8) 100%);
+  box-shadow: none;
+}
+.jarvis-shell[data-open="true"]::after {
+  inset: 0; height: auto; padding: 1.5px; border-radius: inherit;
+  background: linear-gradient(180deg, transparent 42%, rgb(255 255 255 / 0.2) 72%, rgb(255 255 255 / 0.78) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.jarvis-shell[data-open="true"]::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow:
+    inset 0 -18px 22px -18px rgb(255 255 255 / 0.3),
+    inset 3px -2.5px 0 -1px rgb(255 86 128 / 0.55),
+    inset -3px -2.5px 0 -1px rgb(86 176 255 / 0.55);
+  -webkit-mask: linear-gradient(180deg, transparent 40%, #000 88%);
+  mask: linear-gradient(180deg, transparent 40%, #000 88%);
+}
+.urpal-pill {
+  border: 0;
+  background: linear-gradient(180deg, rgb(34 38 44 / 0.86), rgb(18 20 24 / 0.9));
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.13),
+    inset 0 1px 0 rgb(255 255 255 / 0.38),
+    inset 0 -1px 0 rgb(255 255 255 / 0.14),
+    inset 3px 0 5px -3px rgb(255 110 150 / 0.4),
+    inset -3px 0 5px -3px rgb(110 180 255 / 0.4),
+    0 10px 24px -10px rgb(0 0 0 / 0.6);
+}
+/* Panels inside the island: no outlines, just a soft lift. */
+.glass { background: rgb(255 255 255 / 0.075); border: 0; border-radius: 22px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07); }
+
+/* Size changes are sprung in JS (jarvis-island.tsx); only the corners ease here. */
+.jarvis-shell { transition: border-radius 450ms cubic-bezier(.2, .8, .2, 1); }
+.urpal-region { transition: border-radius 450ms cubic-bezier(.2, .8, .2, 1); }
+
+/* The wave in ur~Pal: about as tall as a lowercase letter, sitting where a tilde would (wordmark.tsx). */
+.urpal-tilde { display: inline-block; width: 0.82em; height: 0.42em; margin: 0 0.03em; vertical-align: 0.17em; overflow: visible; }
+/* The key check-up card floats over the blurred page, edged like the tab pills. */
+.checkup-card {
+  background: linear-gradient(180deg, rgb(40 44 52 / 0.92), rgb(20 22 27 / 0.95));
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.12),
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    inset 3px 0 6px -3px rgb(255 110 150 / 0.35),
+    inset -3px 0 6px -3px rgb(110 180 255 / 0.35),
+    0 24px 60px -16px rgb(0 0 0 / 0.8);
+}

@@ -1,4 +1,4 @@
-"""Jarvis agent: research the web, plan, then act with tools until the goal is reached.
+"""urPal agent: research the web, plan, then act with tools until the goal is reached.
 
 Gemini drives the loop with function calling. Safe tools (opening sites and apps, searches,
 drafts, read-only lookups) run straight away. PowerShell and Python run only after the user
@@ -47,13 +47,18 @@ LOCK = threading.Lock()
 # Per task (each request runs on its own thread): which kinds of approval the user has turned down.
 TASK = threading.local()
 # Gemini's built-in Google Search needs quota that many free keys don't have. After it is
-# refused, Jarvis searches the web itself until this time (seconds since the epoch).
+# refused, urPal searches the web itself until this time (seconds since the epoch).
 GROUNDING_OFF_UNTIL = [0.0]
-BUSY_UNTIL = {}  # model -> time until which it's skipped after a quota error
-OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) is skipped
+BUSY_UNTIL = {}  # model -> time until which it's tried last (busy, out of quota or not answering)
+OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) goes to the back
 FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
+TOTAL_WAIT = 120  # seconds one call may spend across every model before giving up
+BUSY_NOTICE = 4  # seconds of trying before the user is told Gemini is busy
+CHECKUP_SLOW = 10  # a reply slower than this, or one that had to skip a model, suggests a key check-up
+CANDIDATES = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash",
+              "gemini-flash-latest", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
 
-SYSTEM = """You are Jarvis, a personal assistant that gets real things done on the user's Windows PC.
+SYSTEM = """You are urPal, a personal assistant that gets real things done on the user's Windows PC.
 Today is {today}. The user is signed in to Windows as "{user}" and their home folder is {home}.
 
 How you work:
@@ -73,7 +78,8 @@ How you work:
 Tools:
 - Prefer the safe tools: research, read_page, open_url, open_app, show_google_results, show_youtube_results,
   youtube_latest_video, find_contact, draft_gmail, draft_whatsapp. They run immediately.
-- send_whatsapp and send_gmail wait for the user's Send click.
+- send_whatsapp and send_gmail wait for the user's Send click, except in an app the user put on Autopilot,
+  where they send at once. Their result says whether the message went ("sent"): go by that.
   If research gives only search results, read the most promising pages with read_page before acting.
 - Get to the right place directly: a link or deep link (open_whatsapp_chat, open_url, open_app) beats
   navigating by hand. Never press keys or click blind: look_at_window first, act on what you can see,
@@ -84,8 +90,8 @@ Tools:
   saw the start. Copy names, numbers and links exactly; say when something is hard to read.
 - When the user asks you to check, read or analyse something, put what you actually found (what the
   messages or page say, the key points) in your reply, then do the follow-up they asked for.
-- Do exactly the action the user asked for: "send" means send_gmail or send_whatsapp (the user still
-  confirms on the card), "draft" means draft. Write messages and emails with real substance from what
+- Do exactly the action the user asked for: "send" means send_gmail or send_whatsapp (the user confirms
+  on the card, unless the app is on Autopilot), "draft" means draft. Write messages and emails with real substance from what
   you found; if what you found is too thin to be useful, tell the user instead of padding it out.
 - Phone numbers: if the user names the country, add its calling code (India 91, US 1, UK 44).
 - Working in apps: to write new text into a document, prefer create_file (it saves a new file and opens
@@ -94,21 +100,22 @@ Tools:
   For shortcuts or Enter use press_keys, and to click something you can see use click_in_window
   (the user approves both). Use look_at_window to see a window, and scroll_window to read more of it.
 - Never simulate typing, key presses, clicks or pastes with run_powershell or run_python (SendKeys,
-  keybd_event, pyautogui and so on): Jarvis's own window has the focus, so they go nowhere.
+  keybd_event, pyautogui and so on): urPal's own window has the focus, so they go nowhere.
 - Only say you did something in an app if a tool confirmed it (verified: true) or you saw it with
   look_at_window. If a check fails, say so plainly instead of claiming success.
 - Files: to create, edit or delete files at a specific place, use change_files, never run_powershell or
   run_python. Put all the changes for one job in one call: the user sees every file on one sheet (old and
   new for edits) and approves once. For an edit, read the file first (run_powershell Get-Content after
   approval, or ask) and give its complete new text. Edited files are backed up and deleted files go to the
-  Recycle Bin; tell the user so. create_file is still the quick way to write a new note in Documents\\Jarvis.
+  Recycle Bin; tell the user so. create_file is still the quick way to write a new note in Documents\\urPal.
 - run_powershell and run_python are for everything else (reading files, folders, system info, settings,
   automation). Each one waits for the user to click Run, so give a plain-language explanation and
   the smallest command that does the job. Show results in your reply when the user asked for information.
 - Never delete data, change security settings, disable protections, or download and run software
   unless the user explicitly asked for exactly that. Never read or print files named api_key*.txt.
 - Messages: when the user asks to send, use send_whatsapp or send_gmail. They show the user a Send card
-  and only send if the user clicks Send. When the user asks for a draft, use draft_whatsapp or draft_gmail.
+  and only send if the user clicks Send; in an app on Autopilot they send at once, with no card. When the
+  result says sent, the message has gone: say it was sent, never ask the user to press Send. When the user asks for a draft, use draft_whatsapp or draft_gmail.
 - People, in any app (WhatsApp, Gmail, Discord, Telegram, Instagram...): call find_contact first. If the
   person isn't saved, look for them in the app once: its search box, then one look_at_window. If they
   still aren't there, stop searching and call ask_user for their number, email or username. Never keep
@@ -163,12 +170,14 @@ TOOLS = [
          address=string("WhatsApp: number with country code. Gmail: email. Other apps: their username or chat name.")),
     tool("draft_gmail", "Open a Gmail draft for the user to review and send.",
          to=string("Email address."), subject=string("Subject line."), body=string("Message text.")),
-    tool("send_gmail", "Send an email: opens it in Gmail, shows the user a Send card, and sends only if they click Send.",
+    tool("send_gmail", "Send an email: opens it in Gmail, shows the user a Send card, and sends only if they click Send "
+         "(or at once if Gmail is on Autopilot). The result says whether it was sent.",
          to=string("Email address."), subject=string("Subject line."), body=string("Message text.")),
     tool("draft_whatsapp", "Open a WhatsApp chat with the message typed in, for the user to review and send.",
          phone=string("International number with country code, digits only, e.g. 919876543210."),
          text=string("Message text.")),
-    tool("send_whatsapp", "Send a WhatsApp message: opens it in WhatsApp, shows the user a Send card, and sends only if they click Send.",
+    tool("send_whatsapp", "Send a WhatsApp message: opens it in WhatsApp, shows the user a Send card, and sends only if "
+         "they click Send (or at once if WhatsApp is on Autopilot). The result says whether it was sent.",
          phone=string("International number with country code, digits only, e.g. 919876543210."),
          text=string("Message text.")),
     {"name": "list_windows", "description": "Read-only: list the app windows open on the PC (title and app), front-most first.",
@@ -201,7 +210,7 @@ TOOLS = [
          "double": {"type": "boolean", "description": "Double-click instead."}}}},
     tool("open_whatsapp_chat", "Open a WhatsApp chat with a phone number directly in the WhatsApp app, without typing anything.",
          phone=string("International number with country code, digits only, e.g. 919876543210.")),
-    tool("create_file", "Create a new text file in Documents\\Jarvis (never overwrites) and open it.",
+    tool("create_file", "Create a new text file in Documents\\urPal (never overwrites) and open it.",
          name=string("File name with extension, e.g. shopping-list.txt or notes.md."),
          content=string("The full text of the file."),
          open_with=string("notepad, or default for the usual app for that file type.")),
@@ -227,7 +236,7 @@ TOOLS = [
 
 
 DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis"
-NO_KEY = ("Jarvis needs your Gemini API key. Run the Jarvis installer again to add it, "
+NO_KEY = ("urPal needs your Gemini API key. Run the urPal installer again to add it, "
           "or paste it into backend/api_key.txt.")
 
 
@@ -242,66 +251,91 @@ def read_key(name):
 
 
 def models():
+    """Gemini models in order of preference: the order the last key check-up measured (fastest first),
+    then any it didn't know about. Each model has its own load and its own free quota, so when Google
+    is overloaded one of them usually still answers in a couple of seconds."""
     chosen = os.environ.get("JARVIS_MODEL")
-    return [chosen] if chosen else ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
-
+    if chosen:
+        return [chosen]
+    try:
+        saved = json.loads(answer_memory.setting("model_order", "[]"))
+    except Exception:  # a damaged setting must never stop urPal
+        saved = []
+    first = [m for m in saved if m in CANDIDATES] if isinstance(saved, list) else []
+    return first + [m for m in CANDIDATES if m not in first]
 
 def gemini(body, emit, quiet=False):
-    """Call Gemini, falling back to the backup key and the next model on overload or quota errors."""
+    """Call Gemini. An overloaded model usually says so within a second: move straight on to the next
+    one instead of waiting on it or retrying it. Out of quota: try the backup key, then the next model."""
     key = read_key("api_key.txt")
     if not key:
         raise ValueError(NO_KEY)
     keys = [key] + [k for k in [read_key("api_key_backup.txt")] if k and k != key]
-    last = None
-    now = time.time()
-    available = [m for m in models() if BUSY_UNTIL.get(m, 0) < now] or models()
-    for model in available:
+    started, last, told, retried = time.time(), None, quiet, False
+    # Models that were busy a moment ago are tried last rather than not at all.
+    order = sorted(models(), key=lambda m: BUSY_UNTIL.get(m, 0) > started)
+    for index, model in enumerate(order):
+        final = index == len(order) - 1
         for current in keys:
-            if BUSY_UNTIL.get(model, 0) > time.time() and model != available[-1]:
-                break  # overloaded a moment ago: go straight to the next model
-            fallback = model != available[-1]
+            next_key = False
             for attempt in range(2):
+                left = TOTAL_WAIT - (time.time() - started)
+                if left <= 1:
+                    break
                 request = Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     data=json.dumps(body).encode(),
                     headers={"Content-Type": "application/json", "x-goog-api-key": current})
+                sent = time.time()
                 try:
-                    with urlopen(request, timeout=FALLBACK_WAIT if fallback else 90) as response:
+                    with urlopen(request, timeout=min(90 if final else FALLBACK_WAIT, left)) as response:
                         data = json.load(response)
                     library.count_request(current)
+                    if model != order[0] or time.time() - started > CHECKUP_SLOW:
+                        library.suggest_checkup(emit)
                     return data
-                except (TimeoutError, URLError) as error:
-                    if not isinstance(error, HTTPError):
-                        timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
-                        if not (timed_out and fallback):
-                            raise
-                        # The model took the request but didn't answer in time: it's swamped, for every key.
-                        last = error
-                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
-                        break
+                except HTTPError as error:
                     last = error
-                    if error.code in (500, 502, 503, 504) and fallback:
-                        # Overloaded or erroring: the whole model is busy for every key, so don't wait on a retry.
-                        # Use the next model for the next couple of minutes instead.
-                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
-                        break
-                    if error.code in (500, 502, 503, 504) and attempt == 0:
-                        time.sleep(random.uniform(1, 2))
-                        continue
                     if error.code == 429:
                         try:
                             daily = b"PerDay" in error.read()
                         except OSError:
                             daily = False
-                        # A daily limit lasts until the reset; a per-minute one clears quickly.
+                        # A daily limit lasts until the reset; a per-minute one clears quickly. Quota
+                        # belongs to the key, so the backup key may still have some for this model.
                         BUSY_UNTIL[model] = time.time() + (1800 if daily else 120)
                         if daily:
                             library.count_request(current, model)
-                    if error.code in (429, 500, 502, 503, 504):
+                        next_key = True
+                        break
+                    if error.code in (500, 502, 503, 504):
+                        # Overloaded or erroring: busy for every key. Only when no model is left, and
+                        # Google said so at once, is it worth one more try after a short pause.
+                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
+                        if final and attempt == 0 and not retried and time.time() - sent < 3:
+                            retried = True
+                            time.sleep(random.uniform(1, 2))
+                            continue
+                        break
+                    if error.code == 404 and not final:
+                        BUSY_UNTIL[model] = time.time() + 1800  # not offered to this key
                         break
                     raise
-            if not quiet:
-                emit("status", label="Gemini is busy · Trying again")
+                except (TimeoutError, URLError) as error:
+                    timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+                    if not timed_out:
+                        raise
+                    # The model took the request but didn't answer in time: it's swamped, for every key.
+                    last = error
+                    BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
+                    break
+            if not next_key:
+                break  # busy for every key, or out of time: next model
+        if TOTAL_WAIT - (time.time() - started) <= 1:
+            break
+        if not told and not final and time.time() - started > BUSY_NOTICE:
+            told = True
+            emit("status", label="Gemini is busy · Trying again")
     raise last
 
 
@@ -320,7 +354,7 @@ def read_page(url, limit=OUTPUT_LIMIT):
         kind = response.headers.get_content_type()
         raw = response.read(2_000_000).decode(response.headers.get_content_charset() or "utf-8", "replace")
     if kind not in ("text/html", "text/plain", "application/xhtml+xml", "application/json"):
-        return {"ok": False, "error": f"This page is {kind}, which Jarvis can't read as text."}
+        return {"ok": False, "error": f"This page is {kind}, which urPal can't read as text."}
     title = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw)
     text = clean_html(raw) if "html" in kind else raw
     return {"ok": True, "url": url, "title": clean_html(title.group(1)) if title else "",
@@ -508,7 +542,7 @@ def is_whatsapp(window_title, exe):
 
 
 def is_gmail(window_title, exe):
-    """Only the full-page Gmail compose tab (the one Jarvis opened) when it is the browser's active tab."""
+    """Only the full-page Gmail compose tab (the one urPal opened) when it is the browser's active tab."""
     name = window_title.casefold()
     return exe in BROWSERS and name.startswith("compose mail") and "gmail" in name
 
@@ -528,6 +562,13 @@ def open_whatsapp(phone, text, emit, prompt):
 def whatsapp_phone(raw):
     phone = "".join(c for c in raw if c.isdigit())
     return phone if 7 <= len(phone) <= 15 else ""
+
+
+def sent_note(where, app, action):
+    """What Gemini hears after a message went: it's finished, and why there was no card if Autopilot sent it."""
+    auto = autopilot.is_trusted(autopilot.approval_app(action))
+    return (f"Sent {where}. " + (f"{app} is on Autopilot, so it went at once with no Send card. " if auto else "")
+            + "It's done: tell the user it was sent. Don't ask them to press Send or click a card.")
 
 
 def send_whatsapp(phone, text, emit, prompt):
@@ -553,7 +594,7 @@ def send_whatsapp(phone, text, emit, prompt):
         return {"ok": False, "sent": False, "error": "Pressed Enter but the message is still in the box, so it "
                 "probably wasn't sent. The user should check WhatsApp and press Send."}
     answer_memory.record_action(prompt, "Sent a WhatsApp message", {"phone": phone})
-    return {"ok": True, "sent": True, "note": "Sent in WhatsApp (the message box is now empty)."}
+    return {"ok": True, "sent": True, "note": sent_note("in WhatsApp (the message box is now empty)", "WhatsApp", "whatsapp")}
 
 
 def gmail_compose(to, subject, body):
@@ -570,7 +611,7 @@ def send_gmail(to, subject, body, emit, prompt):
         return {"ok": True, "sent": False, "note": "The user chose not to send. The draft stays open in Gmail."}
     emit("status", label="Sending in Gmail")
     # Ctrl+Enter is Gmail's own Send shortcut in the compose window.
-    # Only if the focused box is the email body Jarvis wrote; Ctrl+Enter works from there.
+    # Only if the focused box is the email body urPal wrote; Ctrl+Enter works from there.
     pressed, detail = desktop_keys.press_in(is_gmail, ("ctrl", "enter"), wait=3, expect_text=body)
     if not pressed:
         return {"ok": False, "sent": False, "error": f"Didn't send: {detail} The draft is still open "
@@ -580,12 +621,12 @@ def send_gmail(to, subject, body, emit, prompt):
         return {"ok": False, "sent": False, "error": "Pressed Send but the compose page is still open, so the "
                 "email probably wasn't sent. The user should check Gmail and press Send."}
     answer_memory.record_action(prompt, "Sent an email", {"to": to})
-    return {"ok": True, "sent": True, "note": "Sent from Gmail (the compose page closed)."}
+    return {"ok": True, "sent": True, "note": sent_note("from Gmail (the compose page closed)", "Gmail", "gmail")}
 
 
 PRIVATE_TITLE = re.compile(r"(?i)api[_ -]?key|gemini_key|password|\.env\b")
 FAKE_INPUT = re.compile(r"(?i)sendkeys|sendwait|keybd_event|sendinput|pyautogui|pynput|mouse_event|wscript\.shell.*appactivate")
-NO_FAKE_INPUT = ("Simulated typing, keys and clicks from a script go to Jarvis's own window, not the app. "
+NO_FAKE_INPUT = ("Simulated typing, keys and clicks from a script go to urPal's own window, not the app. "
                  "Use type_in_window or press_keys instead.")
 
 
@@ -598,7 +639,7 @@ def target_window(query, emit):
                       "open_windows": desktop_apps.list_open_windows()}
     found = desktop_apps.describe(hwnd)
     if PRIVATE_TITLE.search(found["title"]):
-        return None, {"ok": False, "error": "That window looks like it holds a key or password, so Jarvis won't touch it."}
+        return None, {"ok": False, "error": "That window looks like it holds a key or password, so urPal won't touch it."}
     return hwnd, None
 
 
@@ -696,8 +737,8 @@ def create_file(name, content, open_with, emit, prompt):
     if "." not in stem:
         stem += ".txt"
     if PRIVATE_TITLE.search(stem) or stem.casefold().endswith((".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk")):
-        return {"ok": False, "error": "Jarvis only creates documents here, not programs or key files."}
-    folder = Path.home() / "Documents" / "Jarvis"
+        return {"ok": False, "error": "urPal only creates documents here, not programs or key files."}
+    folder = Path.home() / "Documents" / "urPal"
     folder.mkdir(parents=True, exist_ok=True)
     path, base, ext, n = folder / stem, Path(stem).stem, Path(stem).suffix, 2
     while path.exists():

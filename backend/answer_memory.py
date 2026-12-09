@@ -1,4 +1,4 @@
-"""Local question and answer history for the Jarvis planner."""
+"""Local question and answer history for the urPal planner."""
 from contextlib import contextmanager, closing
 import json
 import os
@@ -115,12 +115,12 @@ def manage(tool, prompt):
         if tool["state"] == "remember":
             note = tool.get("note")
             if not isinstance(note, str) or not 1 <= len(note.strip()) <= 400 or note.strip() not in prompt:
-                raise ValueError("Jarvis needs the exact fact you want remembered, up to 400 characters.")
+                raise ValueError("urPal needs the exact fact you want remembered, up to 400 characters.")
             note = note.strip()
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM memories WHERE note=?", (note,)).fetchone():
                 if db.execute("SELECT count(*) FROM memories").fetchone()[0] >= 50:
-                    raise ValueError("Memory is full. Ask Jarvis to forget an old note first.")
+                    raise ValueError("Memory is full. Ask urPal to forget an old note first.")
                 db.execute("INSERT INTO memories(note) VALUES (?)", (note,))
             return "Saved to memory: " + note
         if tool["state"] in ("recall", "forget"):
@@ -237,8 +237,9 @@ def forget_memory(ident):
         db.execute("DELETE FROM memories WHERE id=?", (ident,))
 
 
-def task_history(query="", limit=400):
-    """Recorded actions grouped into tasks (one per request in a row), newest first."""
+def task_history(query="", limit=400, app_of=None):
+    """Recorded actions grouped into tasks (one per request in a row), newest first. app_of(result, details) names
+    the app an action was in, as (id, label, ...) or None; each task lists its apps in order, for their icons."""
     with database() as db:
         rows = [dict(row) for row in db.execute(
             "SELECT id, request, result, details, created FROM action_history ORDER BY id DESC LIMIT ?", (limit,))]
@@ -247,15 +248,19 @@ def task_history(query="", limit=400):
         details = json.loads(row["details"] or "{}")
         failed = isinstance(details, dict) and details.get("ok") is False
         auto = isinstance(details, dict) and details.get("autopilot") is True
+        found = app_of(row["result"], details) if app_of else None
+        app = {"id": found[0], "label": found[1]} if found else None
         if tasks and tasks[-1]["request"] == row["request"]:
             task = tasks[-1]
             task["steps"].insert(0, row["result"])
             task["failed"] = task["failed"] or failed
             task["autopilot"] = task["autopilot"] or auto
             task["started"] = row["created"] or task["started"]
+            if app:  # rows come newest first, so earlier apps go in front
+                task["apps"] = [app] + [a for a in task["apps"] if a["id"] != app["id"]]
         else:
             tasks.append({"id": row["id"], "request": row["request"], "steps": [row["result"]],
-                          "failed": failed, "autopilot": auto, "started": row["created"]})
+                          "failed": failed, "autopilot": auto, "started": row["created"], "apps": [app] if app else []})
     want = query.casefold().strip()
     if want:
         tasks = [t for t in tasks if want in (t["request"] + " " + " ".join(t["steps"])).casefold()]

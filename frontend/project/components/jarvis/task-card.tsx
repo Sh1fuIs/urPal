@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { lookFor } from '@/lib/jarvis/steps'
 import { cn } from '@/lib/utils'
+import { Branded } from './wordmark'
 
 type Row = {
   key: number
@@ -21,7 +22,7 @@ type Row = {
   narration?: boolean
 }
 
-/** One task's progress in the Home chat: a timeline of the apps Jarvis used, ticked off as it goes. */
+/** One task's progress in the Home chat: a timeline of the apps urPal used, ticked off as it goes. */
 export function TaskCard({ entries, start, end, running, failed, renderApproval }: {
   entries: JarvisMessage[]
   start: number
@@ -41,11 +42,11 @@ export function TaskCard({ entries, start, end, running, failed, renderApproval 
     : failed ? [TriangleAlert, '#ffc46b', `Stopped after ${elapsed}`] : [CircleCheck, '#6ee7a8', `Done in ${elapsed}`]
 
   return (
-    <section className="w-full rounded-2xl bg-white/[0.06] p-3 ring-1 ring-white/10" aria-label="Task progress">
+    <section className="w-full px-1" aria-label="Task progress">
       <div className="flex items-center gap-2">
         <HeadIcon className={cn('size-[18px] shrink-0', running && 'animate-spin')} style={{ color: headColor }} strokeWidth={2.5} aria-hidden="true" />
-        <span className="text-[15px] font-extrabold text-white">{title}</span>
-        <span className="text-sm font-semibold text-white/60 tabular-nums">
+        <span className="text-[16px] font-semibold text-white">{title}</span>
+        <span className="text-[14px] font-medium text-white/50 tabular-nums">
           {running ? `· ${elapsed}` : `· ${count} ${count === 1 ? 'step' : 'steps'}`}
         </span>
         <button type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}
@@ -57,24 +58,24 @@ export function TaskCard({ entries, start, end, running, failed, renderApproval 
 
       <div className={cn('grid transition-[grid-template-rows] duration-300 ease-out', open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}>
         <div className="overflow-hidden" inert={!open}>
-          <ol className="relative mt-2.5 flex flex-col gap-2">
-            {rows.length > 1 && <span className="absolute top-3 bottom-3 left-[11.5px] w-px bg-white/12" aria-hidden="true" />}
+          <ol className="relative mt-3 flex flex-col gap-2.5">
+            {rows.length > 1 && <span className="absolute top-3.5 bottom-3.5 left-[13.5px] w-px bg-white/10" aria-hidden="true" />}
             {rows.map(row => {
               const isCurrent = running && row.key === current
               const Icon = row.icon
               return (
                 <li key={row.key} className="relative flex items-start gap-2.5 animate-in fade-in slide-in-from-bottom-1 duration-300">
-                  <span className="z-10 grid size-6 shrink-0 place-items-center rounded-lg"
-                    style={{ background: '#16161f', boxShadow: `inset 0 0 0 24px ${row.color}2e`, color: row.color }}>
-                    <Icon className="size-3.5" strokeWidth={2.6} aria-hidden="true" />
+                  <span className="z-10 grid size-7 shrink-0 place-items-center rounded-[9px]"
+                    style={{ background: `linear-gradient(160deg, ${row.color}, ${row.color}99)`, color: '#0b0c10', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.35), 0 3px 8px -3px rgba(0,0,0,.7)' }}>
+                    <Icon className="size-4" strokeWidth={2.5} aria-hidden="true" />
                   </span>
                   <div className="min-w-0 flex-1">
                     {row.kind !== 'approval' && (
-                      <div className="flex min-h-6 items-center gap-2">
-                        <span className={cn('min-w-0 flex-1 text-[14px] leading-snug',
-                          row.narration ? 'line-clamp-2 font-medium' : 'font-semibold',
-                          isCurrent ? 'text-white' : 'text-white/75')}>
-                          {row.kind === 'retry' ? retryText(row.count ?? 1, isCurrent) : row.text}{isCurrent && '…'}
+                      <div className="flex min-h-7 items-center gap-2">
+                        <span className={cn('min-w-0 flex-1 text-[15px] leading-snug',
+                          row.narration ? 'line-clamp-2 font-normal' : 'font-medium',
+                          isCurrent ? 'text-white' : 'text-white/70')}>
+                          <Branded text={row.kind === 'retry' ? retryText(row.count ?? 1, isCurrent) : row.text} />{isCurrent && '…'}
                         </span>
                         <RowState row={row} isCurrent={isCurrent} />
                       </div>
@@ -111,7 +112,7 @@ function retryText(count: number, live: boolean) {
   return count > 1 ? `Gemini was busy · retried ${count}×` : 'Gemini was busy · retried'
 }
 
-/** Turns a task's raw updates into rows: one per tool, retries merged, Jarvis's internal checks summarised. */
+/** Turns a task's raw updates into rows: one per tool, retries merged, urPal's internal checks summarised. */
 function buildRows(entries: JarvisMessage[], running: boolean) {
   const rows: Row[] = []
   let retry: Row | null = null

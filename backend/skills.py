@@ -1,4 +1,4 @@
-"""Persist previously proposed Jarvis workflows when their approval arrives."""
+"""Persist previously proposed urPal workflows when their approval arrives."""
 import hashlib
 import json
 

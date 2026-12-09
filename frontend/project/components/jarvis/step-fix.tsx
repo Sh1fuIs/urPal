@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { SkipHelp } from '@/lib/jarvis/contract'
 import { DiscordConnection } from './discord-connection'
+import { Branded } from './wordmark'
 
 type Props = {
   help: SkipHelp
@@ -28,7 +29,7 @@ export function StepFix({ help, isWorking, onAnswer, onEdit }: Props) {
       })
       setFeedback(response.ok ? 'Settings opened. Review access there.' : 'Windows could not open these settings.')
     } catch {
-      setFeedback('Jarvis could not open Settings.')
+      setFeedback('urPal could not open Settings.')
     } finally {
       setOpening(false)
     }
@@ -67,7 +68,7 @@ export function StepFix({ help, isWorking, onAnswer, onEdit }: Props) {
         <button type="button" disabled={isWorking} className={button}
           onClick={() => fix.requestId && onAnswer(fix.requestId, 'Send')}>Send Discord message</button>
       )}
-      {feedback && <p role="status">{feedback}</p>}
+      {feedback && <p role="status"><Branded text={feedback} /></p>}
       {!fix && <button type="button" className={button} onClick={() => onEdit()}>Edit request</button>}
     </div>
   )

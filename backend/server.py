@@ -2,9 +2,7 @@ import json
 import os
 import socket
 import re
-import random
 import sys
-import time
 
 import webbrowser
 from functools import partial
@@ -12,7 +10,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
@@ -41,76 +38,13 @@ SETTINGS = {
 }
 
 def gemini(instruction, context, emit):
-    key = agent.read_key("api_key.txt")
-    if not key:
-        raise ValueError(agent.NO_KEY)
-    backup = agent.read_key("api_key_backup.txt")
     body = {"systemInstruction": {"parts": [{"text": instruction}]},
             "contents": [{"parts": [{"text": json.dumps(context, ensure_ascii=False)}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1,
                                  "responseJsonSchema": (planner.direct_schema(context) if instruction == planner.DIRECT
                                                         else planner.response_schema(instruction == planner.COLLECT, context))}}
-    models = [os.environ["JARVIS_MODEL"]] if os.environ.get("JARVIS_MODEL") else [
-        "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
-    data = None
-    for index, model in enumerate(models):
-        request = Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                          data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": key})
-        using_backup = False
-        for attempt in range(3):
-            try:
-                with urlopen(request, timeout=45) as response:
-                    data = json.load(response)
-                break
-            except HTTPError as error:
-                if error.code in (502, 503, 504) and backup and backup != key and not using_backup:
-                    delay = random.uniform(1, 2)
-                    using_backup = True
-                    request.add_header("x-goog-api-key", backup)
-                    emit("status", label=f"{model} returned HTTP {error.code} · Retrying with the backup key")
-                    time.sleep(delay)
-                    continue
-                if error.code == 429:
-                    try:
-                        detail = json.loads(error.read(16384)).get("error", {}).get("details", [])
-                    except (ValueError, AttributeError):
-                        detail = []
-                    quotas = [v.get("quotaId", "") for d in detail for v in d.get("violations", [])]
-                    daily = any("perday" in q.lower() for q in quotas)
-                    wait = next((d.get("retryDelay", "") for d in detail if d.get("retryDelay")), "")
-                    seconds = float(wait[:-1]) if isinstance(wait, str) and re.fullmatch(r"\d+(?:\.\d+)?s", wait) else 0
-                    if not daily and attempt == 0 and 0 < seconds <= 60:
-                        emit("status", label=f"Google rate limit · Retrying in {int(seconds) + 1} seconds")
-                        time.sleep(seconds + 0.2)
-                        continue
-                    if daily:
-                        raise ValueError("The daily Gemini API quota is exhausted. Jarvis paused this request.") from None
-                    raise
-                if error.code in (502, 503, 504) and index == len(models) - 1 and attempt == int(using_backup):
-                    retry = error.headers.get("Retry-After", "3")
-                    seconds = int(retry) if retry.isdigit() else 3
-                    if seconds <= 30:
-                        emit("status", label=f"Google is temporarily unavailable · Retrying in {seconds} seconds")
-                        time.sleep(seconds)
-                        continue
-                if error.code not in (503, 502, 504, 404) or index + 1 == len(models):
-                    raise
-                emit("status", label=f"Gemini returned HTTP {error.code}. Trying {models[index + 1]}.")
-                break
-            except (TimeoutError, URLError) as error:
-                if isinstance(error, URLError) and not isinstance(error.reason, TimeoutError):
-                    raise
-                if backup and backup != key and not using_backup:
-                    using_backup = True
-                    request.add_header("x-goog-api-key", backup)
-                    emit("status", label=f"{model} timed out · Trying the backup key")
-                    continue
-                if index + 1 == len(models):
-                    raise TimeoutError(f"{model} did not respond in time.") from None
-                emit("status", label=f"{model} timed out · Trying {models[index + 1]}")
-                break
-        if data is not None:
-            break
+    # The same models and fast fallback as the agent (see agent.gemini).
+    data = agent.gemini(body, emit)
     parts = data["candidates"][0]["content"]["parts"]
     reply = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
     if instruction in (planner.DIRECT, planner.PLAN) and isinstance(reply, dict) and reply.get("state") in ("execute", "lookup"):
@@ -328,7 +262,7 @@ class Handler(SimpleHTTPRequestHandler):
                 try:
                     code, result = library.handle(payload)
                 except sqlite3.Error:
-                    code, result = 503, {"message": "Jarvis couldn't open its local database."}
+                    code, result = 503, {"message": "urPal couldn't open its local database."}
                 body = json.dumps(result).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -399,7 +333,7 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 agent.run(prompt, emit)
         except sqlite3.Error:
-            emit("error", message="Jarvis could not access the local answer database. Check disk space and folder access.")
+            emit("error", message="urPal could not access the local answer database. Check disk space and folder access.")
         except HTTPError as error:
             detail = {503: "Google is temporarily unavailable. Try again shortly.", 429: "Check your Gemini quota or retry later.", 403: "Check API key permissions.", 400: "Check your Gemini API key.", 404: "The requested model is unavailable."}.get(error.code, "Please try again.")
             emit("error", message=f"Gemini returned HTTP {error.code}. {detail}")

@@ -135,3 +135,46 @@ function QuotaRing({ left }: { left: number }) {
     </>
   )
 }
+
+/** The colour Pal's eyes take while glancing at an item. */
+export function glanceColor(item: GlanceItem) {
+  if (item.kind === 'weather') return '#ffd166'
+  if (item.kind === 'battery') {
+    const { battery } = item
+    return battery.charging || battery.percent > 50 ? '#6ee7a8' : battery.percent > 20 ? '#facc15' : '#f87171'
+  }
+  return '#a5adff'
+}
+
+/** A glass card on Home: the same weather, battery and Gemini glances, bigger. */
+export function GlanceCard({ item }: { item: GlanceItem }) {
+  let icon: ReactNode, value: string, detail: string, title: string
+  if (item.kind === 'weather') {
+    icon = <WeatherIcon weather={item.weather} />
+    value = `${item.weather.temp}°`
+    detail = item.weather.text
+    title = item.weather.place ? `Weather near ${item.weather.place}` : 'Weather'
+  } else if (item.kind === 'battery') {
+    const { battery } = item
+    icon = <BatteryIcon battery={battery} />
+    value = `${battery.percent}%`
+    detail = battery.charging ? 'Charging' : battery.plugged ? 'Plugged in' : battery.percent <= 20 ? 'Battery low' : 'Battery'
+    title = 'Battery'
+  } else {
+    const { quota } = item
+    const left = Math.max(0, Math.round(100 * (1 - quota.requests / Math.max(1, quota.estimate))))
+    icon = <QuotaRing left={left} />
+    value = `${left}%`
+    detail = 'Gemini left today'
+    title = `About ${quota.requests} of ~${quota.estimate} free requests used today · resets ${quota.resets}`
+  }
+  return (
+    <div className="glance flex min-w-0 items-center gap-3" title={title}>
+      <span className="relative grid h-7 w-8 shrink-0 scale-125 place-items-center" aria-hidden="true">{icon}</span>
+      <span className="min-w-0">
+        <span className="block text-[22px] leading-none font-semibold tabular-nums">{value}</span>
+        <span className="mt-1 block truncate text-[12.5px] font-medium text-white/50">{detail}</span>
+      </span>
+    </div>
+  )
+}

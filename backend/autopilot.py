@@ -1,6 +1,6 @@
-"""Autopilot: apps the user trusts, where Jarvis acts without showing approval cards.
+"""Autopilot: apps the user trusts, where urPal acts without showing approval cards.
 
-The app list comes from task history (what Jarvis has actually worked in), with the web and desktop
+The app list comes from task history (what urPal has actually worked in), with the web and desktop
 versions of an app merged into one card. It's rebuilt at most once an hour, or when the user asks.
 """
 import json

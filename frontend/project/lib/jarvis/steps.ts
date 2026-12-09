@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import type { TaskStep } from './contract'
 
-/** How each tool looks wherever Jarvis shows its steps: the collapsed island's orbit and the Home task card. */
+/** How each tool looks wherever urPal shows its steps: the collapsed island's orbit and the Home task card. */
 export type AppLook = { icon: LucideIcon; color: string; label: (target: string) => string }
 
 export const LOOKS: Record<string, AppLook> = {

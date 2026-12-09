@@ -1,53 +1,23 @@
 import {
-  AtSign, Brain, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlaneTakeoff, PlugZap, RotateCcw,
-  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Trash2, Users, type LucideIcon,
+  AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, Mic, PlaneTakeoff, PlugZap, RotateCcw,
+  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Trash2, Users, X, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
+import { motion } from 'motion/react'
+import { PAL, PalEyes } from './pal-eyes'
+import { AppIcon, PlaneIcon } from './tile-icons'
+import { Wordmark } from './wordmark'
 
-export type LibraryTab = 'home' | 'connections' | 'history' | 'autopilot'
+export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'contacts' | 'memory'
 
 const ACCENT = '#a5adff'
-const card = 'rounded-2xl border-[1.5px] border-white/12 bg-[#16161f]'
-const chip = 'rounded-full border-[1.5px] border-white/15 px-3 py-1 text-[13px] font-bold text-white hover:bg-white/10 disabled:opacity-40'
-const field = 'min-w-0 rounded-xl border-[1.5px] border-white/15 bg-black/40 px-3 py-2 text-sm font-semibold text-white outline-none placeholder:text-white/40 focus:border-[#a5adff]'
+const card = 'glass'
+const chip = 'rounded-full bg-white/[0.12] px-3.5 py-1 text-[13px] font-bold text-white hover:bg-white/10 disabled:opacity-40'
+const field = 'min-w-0 rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2 text-sm font-semibold text-white outline-none placeholder:text-white/40 focus:border-[#a5adff]'
 
-const TABS: { id: LibraryTab; title: string; subtitle: string; icon: LucideIcon; color: string }[] = [
-  { id: 'home', title: 'Home', subtitle: 'Chat with Jarvis', icon: Home, color: '#a5adff' },
-  { id: 'connections', title: 'Connections', subtitle: 'Keys, apps, people', icon: PlugZap, color: '#5eead4' },
-  { id: 'history', title: 'Task history', subtitle: 'What Jarvis did', icon: History, color: '#ffc46b' },
-  { id: 'autopilot', title: 'Autopilot', subtitle: 'Apps you trust', icon: PlaneTakeoff, color: '#6ee7a8' },
-]
-
-/** The big tab cards and the Gemini quota card on the library's left side. */
-export function LibrarySidebar({ tab, onTab, quota }: { tab: LibraryTab; onTab: (tab: LibraryTab) => void; quota: Quota | null }) {
-  return (
-    <nav aria-label="Library" className="flex h-full w-[232px] shrink-0 flex-col gap-2.5 border-r border-white/10 bg-[#08080c] p-3">
-      {TABS.map(item => {
-        const Icon = item.icon
-        const active = item.id === tab
-        return (
-          <button key={item.id} type="button" onClick={() => onTab(item.id)} aria-current={active ? 'page' : undefined}
-            className={cn('flex items-center gap-3 rounded-[20px] border-[1.5px] p-3 text-left transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#a5adff]',
-              active ? 'border-[#a5adff] bg-[#232650]' : 'border-white/12 bg-[#16161f] hover:border-white/25')}>
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl" style={{ background: `${item.color}26`, color: item.color }}>
-              <Icon className="size-5" strokeWidth={2.4} aria-hidden="true" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[16px] font-extrabold text-white">{item.title}</span>
-              <span className="block truncate text-xs font-semibold text-white/65">{item.subtitle}</span>
-            </span>
-          </button>
-        )
-      })}
-      <div className="flex-1" />
-      <QuotaCard quota={quota} />
-    </nav>
-  )
-}
-
-function QuotaCard({ quota }: { quota: Quota | null }) {
+export function QuotaCard({ quota }: { quota: Quota | null }) {
   const share = quota ? Math.min(100, Math.round((quota.requests / quota.estimate) * 100)) : 0
   const color = share >= 90 ? '#f87171' : share >= 70 ? '#ffc46b' : ACCENT
   return (
@@ -98,40 +68,57 @@ function Section({ icon: Icon, color, title, aside, children }: { icon: LucideIc
   )
 }
 
-/** Gemini keys, the apps Jarvis works with, saved contacts and memory notes. */
-export function ConnectionsPage({ onChanged }: { onChanged: () => void }) {
+function useConnections() {
   const [data, setData] = useState<ConnectionsData | null>(null)
   const [error, setError] = useState('')
   const load = useCallback(() => {
     library<{ connections: ConnectionsData }>('info').then(d => setData(d.connections)).catch(e => setError(e.message))
   }, [])
   useEffect(load, [load])
+  return { data, setData, error, load }
+}
+
+/** Settings: Gemini keys, connected apps, the island, updates, contacts and memory notes. */
+export function SettingsPage({ onChanged, onCheckup }: { onChanged: () => void; onCheckup: () => void }) {
+  return <SettingsParts parts={['keys', 'apps', 'island', 'updates', 'contacts', 'memory']} onChanged={onChanged} onCheckup={onCheckup} />
+}
+
+/** One or more settings sections, each also reachable as its own Library tile. */
+export function SettingsParts({ parts, onChanged, onCheckup }: { parts: SettingsPart[]; onChanged: () => void; onCheckup: () => void }) {
+  const { data, setData, error, load } = useConnections()
   if (!data) return <p className="p-4 text-sm font-semibold text-white/70">{error || 'Loading…'}</p>
   return (
     <div className="flex flex-col gap-3">
-      <KeysSection data={data} onSaved={() => { load(); onChanged() }} />
-      <div className="grid grid-cols-3 gap-2.5">
-        {data.apps.map(app => {
-          const Icon = app.id === 'whatsapp' ? MessageCircle : app.id === 'gmail' ? Mail : Mic
-          const color = app.id === 'whatsapp' ? '#4ade80' : app.id === 'gmail' ? '#f87171' : '#ffc46b'
-          return (
-            <div key={app.id} className={cn(card, 'p-3')}>
-              <div className="flex items-center gap-2">
-                <span className="grid size-8 place-items-center rounded-lg" style={{ background: `${color}26`, color }}><Icon className="size-4" strokeWidth={2.4} aria-hidden="true" /></span>
-                <span className="flex-1 font-extrabold">{app.name}</span>
-                <span className={cn('size-2.5 rounded-full', app.ok ? 'bg-[#6ee7a8]' : 'bg-white/25')} aria-label={app.ok ? 'Ready' : 'Not ready'} />
-              </div>
-              <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
+      {parts.map(part => part === 'keys' ? <KeysSection key={part} data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup}
+            onSuggest={on => setData({ ...data, settings: { ...data.settings, checkup: on } })} />
+        : part === 'apps' ? <AppsSection key={part} apps={data.apps} />
+        : part === 'island' ? <IslandSection key={part} weather={data.settings.weather}
+            onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
+        : part === 'updates' ? <UpdatesSection key={part} enabled={data.settings.updates}
+            onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
+        : part === 'contacts' ? <ContactsSection key={part} data={data} onChange={contacts => setData({ ...data, contacts })} />
+        : <MemoriesSection key={part} data={data} onChange={memories => setData({ ...data, memories })} />)}
+    </div>
+  )
+}
+
+function AppsSection({ apps }: { apps: ConnectionsData['apps'] }) {
+  return (
+    <div className="grid grid-cols-3 gap-2.5">
+      {apps.map(app => {
+        const Icon = app.id === 'whatsapp' ? MessageCircle : app.id === 'gmail' ? Mail : Mic
+        const color = app.id === 'whatsapp' ? '#4ade80' : app.id === 'gmail' ? '#f87171' : '#ffc46b'
+        return (
+          <div key={app.id} className={cn(card, 'p-3')}>
+            <div className="flex items-center gap-2">
+              <span className="grid size-8 place-items-center rounded-lg" style={{ background: `${color}26`, color }}><Icon className="size-4" strokeWidth={2.4} aria-hidden="true" /></span>
+              <span className="flex-1 font-extrabold">{app.name}</span>
+              <span className={cn('size-2.5 rounded-full', app.ok ? 'bg-[#6ee7a8]' : 'bg-white/25')} aria-label={app.ok ? 'Ready' : 'Not ready'} />
             </div>
-          )
-        })}
-      </div>
-      <IslandSection weather={data.settings.weather}
-        onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
-      <UpdatesSection enabled={data.settings.updates}
-        onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
-      <ContactsSection data={data} onChange={contacts => setData({ ...data, contacts })} />
-      <MemoriesSection data={data} onChange={memories => setData({ ...data, memories })} />
+            <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -198,7 +185,7 @@ function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (
       </div>
       <div className="mt-2 flex items-center gap-3">
         <p className="flex-1 text-xs font-semibold text-white/65">
-          Check GitHub for a new version when Jarvis starts. It only asks which version is newest; nothing is
+          Check GitHub for a new version when <Wordmark /> starts. It only asks which version is newest; nothing is
           downloaded or installed without you.
         </p>
         <button type="button" role="switch" aria-checked={enabled} aria-label="Check for updates" onClick={() => void toggle()}
@@ -211,7 +198,10 @@ function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (
   )
 }
 
-function KeysSection({ data, onSaved }: { data: ConnectionsData; onSaved: () => void }) {
+function KeysSection({ data, onSaved, onCheckup, onSuggest }: {
+  data: ConnectionsData; onSaved: () => void; onCheckup: () => void; onSuggest: (on: boolean) => void
+}) {
+  const suggest = data.settings.checkup
   const [editing, setEditing] = useState<'main' | 'backup' | null>(null)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
@@ -246,6 +236,13 @@ function KeysSection({ data, onSaved }: { data: ConnectionsData; onSaved: () => 
     }
   }
 
+  async function toggleSuggest() {
+    try {
+      await library('set_checkup', { on: !suggest })
+      onSuggest(!suggest)
+    } catch { /* the switch stays as it was */ }
+  }
+
   async function removeBackup() {
     if (!window.confirm('Remove the backup key from this PC?')) return
     await library('set_key', { slot: 'backup', key: '' }).catch(() => {})
@@ -278,6 +275,21 @@ function KeysSection({ data, onSaved }: { data: ConnectionsData; onSaved: () => 
         )}
         {note && <p className="text-xs font-semibold text-white/75">{note}</p>}
         <p className="text-xs font-semibold text-white/50">Keys stay on this PC. Only the last four characters are shown.</p>
+        <div className="mt-1.5 flex items-center gap-3 border-t border-white/10 pt-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">Key check-up</p>
+            <p className="mt-0.5 text-xs font-semibold text-white/65">
+              Times every Gemini model on your key with one real-sized step each, and puts the best mix of fast and capable first. Suggested
+              when <Wordmark /> is slow, at most every 6 hours.
+            </p>
+          </div>
+          <button type="button" className={chip} onClick={onCheckup}>Run</button>
+          <button type="button" role="switch" aria-checked={suggest} aria-label="Suggest a key check-up when urPal is slow" onClick={() => void toggleSuggest()}
+            className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+              suggest ? 'bg-[#a5adff]' : 'bg-white/20')}>
+            <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', suggest ? 'translate-x-5.5' : 'translate-x-0.5')} />
+          </button>
+        </div>
       </div>
     </Section>
   )
@@ -340,7 +352,7 @@ function ContactsSection({ data, onChange }: { data: ConnectionsData; onChange: 
         </form>
       )}
       {data.contacts.length === 0 ? (
-        <p className="text-sm font-semibold text-white/65">Save people once, in any app, then just say &ldquo;message Sam&rdquo; or &ldquo;email Mom&rdquo;. Jarvis also offers to save people it finds.</p>
+        <p className="text-sm font-semibold text-white/65">Save people once, in any app, then just say &ldquo;message Sam&rdquo; or &ldquo;email Mom&rdquo;. <Wordmark /> also offers to save people it finds.</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {data.contacts.map(contact => (
@@ -380,7 +392,7 @@ function MemoriesSection({ data, onChange }: { data: ConnectionsData; onChange: 
 
   return (
     <Section icon={Brain} color="#f0abfc" title="Memories">
-      <p className="mb-2 text-xs font-semibold text-white/60">Jarvis reads these notes before every task.</p>
+      <p className="mb-2 text-xs font-semibold text-white/60"><Wordmark /> reads these notes before every task.</p>
       {data.memories.length > 0 && (
         <ul className="mb-2.5 flex flex-col gap-1.5">
           {data.memories.map(memory => (
@@ -411,6 +423,138 @@ function dayLabel(started: number | null) {
   return date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })
 }
 
+const FINE = '#6ee7a8'
+const PROBLEM = '#ffc46b'
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** A task's app icon, with a small badge for how it went. Pal stands in when no app was used (research, chat). */
+function TaskIcon({ task }: { task: PastTask }) {
+  const [first, second] = task.apps ?? []
+  return (
+    <span className="relative block size-10 shrink-0">
+      {first ? (
+        <span className="block size-10 drop-shadow-[0_4px_8px_rgba(0,0,0,.45)]"><AppIcon app={`${first.id} ${first.label}`} className="size-full" /></span>
+      ) : (
+        <span className="grid size-10 place-items-center rounded-[11px] bg-gradient-to-b from-[#2c3263] to-[#161a38] shadow-[inset_0_1px_0_rgba(255,255,255,.12)]">
+          <PalEyes mood={task.failed ? 'sad' : 'rest'} color={task.failed ? PROBLEM : PAL.accent} />
+        </span>
+      )}
+      {second && (
+        <span className="absolute -top-1.5 -right-1.5 block size-[18px] rounded-[6px] ring-2 ring-[#15161c]" title={`Also ${second.label}`}>
+          <AppIcon app={`${second.id} ${second.label}`} className="size-full" />
+        </span>
+      )}
+      <span className="absolute -right-1 -bottom-1 grid size-[17px] place-items-center rounded-full text-[10px] font-black text-[#0b0f0c] ring-2 ring-[#15161c]"
+        style={{ background: task.failed ? PROBLEM : FINE }}>
+        {task.failed ? '!' : <Check className="size-2.5" strokeWidth={4} aria-hidden="true" />}
+      </span>
+    </span>
+  )
+}
+
+/** Tasks per day for the last week, as small bars: how they went, stacked. */
+function WeekBars({ tasks }: { tasks: PastTask[] }) {
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(); date.setHours(0, 0, 0, 0); date.setDate(date.getDate() - (6 - index))
+    const key = date.toDateString()
+    const done = tasks.filter(task => task.started && new Date(task.started * 1000).toDateString() === key)
+    const problems = done.filter(task => task.failed).length
+    return { key, letter: date.toLocaleDateString(undefined, { weekday: 'narrow' }), name: date.toLocaleDateString(undefined, { weekday: 'long' }),
+      fine: done.length - problems, problems, today: index === 6 }
+  })
+  const most = Math.max(1, ...days.map(day => day.fine + day.problems))
+  return (
+    <div className="flex shrink-0 flex-col items-end">
+      <p className="mb-2 text-[11.5px] font-semibold text-white/45">Last 7 days</p>
+      <div className="flex items-end gap-2">
+        {days.map((day, index) => {
+          const total = day.fine + day.problems
+          return (
+            <div key={day.key} className="flex flex-col items-center gap-1.5" title={`${day.name}: ${plural(total, 'task')}${day.problems ? `, ${day.problems} with a problem` : ''}`}>
+              <div className="flex h-[62px] w-[14px] flex-col justify-end overflow-hidden rounded-full bg-white/[0.06]">
+                <motion.div className="flex w-full flex-col" initial={{ height: 0 }} animate={{ height: `${(total / most) * 100}%` }}
+                  transition={{ type: 'spring', visualDuration: 0.6, bounce: 0.15, delay: 0.05 * index }}>
+                  {day.problems > 0 && <span className="w-full" style={{ flex: day.problems, background: PROBLEM }} />}
+                  {day.fine > 0 && <span className="w-full" style={{ flex: day.fine, background: day.today ? ACCENT : `${ACCENT}b3` }} />}
+                </motion.div>
+              </div>
+              <span className={cn('text-[11px] font-semibold', day.today ? 'text-white' : 'text-white/40')}>{day.letter}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** The top of the page: how many tasks, how they went, the last week and the apps used most. */
+function HistorySummary({ tasks }: { tasks: PastTask[] }) {
+  const problems = tasks.filter(task => task.failed).length
+  const counts = new Map<string, { id: string; label: string; count: number }>()
+  for (const task of tasks) {
+    for (const app of task.apps ?? []) {
+      const seen = counts.get(app.id)
+      counts.set(app.id, { ...app, count: (seen?.count ?? 0) + 1 })
+    }
+  }
+  const top = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, 4)
+  return (
+    <div className="glass flex items-start gap-6 p-4">
+      <div className="min-w-0 flex-1">
+        <p className="flex items-baseline gap-2">
+          <span className="text-[34px] leading-none font-semibold tracking-tight">{tasks.length}</span>
+          <span className="text-[15px] font-semibold text-white/70">{tasks.length === 1 ? 'task' : 'tasks'}</span>
+        </p>
+        <p className="mt-2 flex flex-wrap gap-x-3.5 gap-y-1 text-[12.5px] font-medium text-white/65">
+          <span className="flex items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: FINE }} />{tasks.length - problems} went fine</span>
+          {problems > 0 && <span className="flex items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: PROBLEM }} />{problems} had a problem</span>}
+        </p>
+        {top.length > 0 && (
+          <div className="mt-3.5 flex flex-wrap gap-1.5" aria-label="Apps used most">
+            {top.map(app => (
+              <span key={app.id} className="flex items-center gap-1.5 rounded-full bg-white/[0.07] py-1 pr-2.5 pl-1">
+                <AppIcon app={`${app.id} ${app.label}`} className="size-5" />
+                <span className="text-[12px] font-semibold">{app.label}</span>
+                <span className="text-[12px] font-medium text-white/45">{app.count}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <WeekBars tasks={tasks} />
+    </div>
+  )
+}
+
+/** One past task: its app, what was asked, what was done, when, and Run again on hover. */
+function TaskRow({ task, index, onRunAgain }: { task: PastTask; index: number; onRunAgain: (request: string) => void }) {
+  const time = task.started ? new Date(task.started * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''
+  return (
+    <motion.li className="group relative flex items-center gap-3.5 px-4 py-3 transition-colors hover:bg-white/[0.045]"
+      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1], delay: Math.min(index, 8) * 0.03 }}>
+      <TaskIcon task={task} />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[14.5px] font-semibold text-white" title={task.request}>{task.request}</p>
+        <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-white/50" title={task.steps.join(' → ')}>
+          {task.autopilot && (
+            <span className="flex shrink-0 items-center gap-1 font-semibold" style={{ color: FINE }}><PlaneTakeoff className="size-3" aria-hidden="true" />Autopilot</span>
+          )}
+          {task.failed && <span className="shrink-0 font-semibold" style={{ color: PROBLEM }}>Had a problem</span>}
+          {(task.autopilot || task.failed) && <span className="shrink-0 text-white/25">·</span>}
+          <span className="truncate">{task.steps.join('  →  ')}</span>
+        </p>
+      </div>
+      <div className="relative flex h-8 w-[104px] shrink-0 items-center justify-end">
+        <span className="text-[12px] font-medium text-white/45 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">{time}</span>
+        <button type="button" onClick={() => onRunAgain(task.request)} aria-label={`Run again: ${task.request}`}
+          className="absolute right-0 flex items-center gap-1.5 rounded-full bg-white/[0.13] px-3 py-1.5 text-[12px] font-bold text-white opacity-0 transition-[opacity,transform] duration-150 group-hover:opacity-100 hover:bg-white/[0.2] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-[#a5adff] active:scale-95">
+          <RotateCcw className="size-3.5" aria-hidden="true" /> Run again
+        </button>
+      </div>
+    </motion.li>
+  )
+}
+
 /** Past tasks from this PC, searchable, with Run again. */
 export function HistoryPage({ onRunAgain, onClear, refreshKey }: { onRunAgain: (request: string) => void; onClear: () => Promise<void> | void; refreshKey: unknown }) {
   const [tasks, setTasks] = useState<PastTask[] | null>(null)
@@ -439,73 +583,82 @@ export function HistoryPage({ onRunAgain, onClear, refreshKey }: { onRunAgain: (
     if (last && last[0] === label) last[1].push(task)
     else groups.push([label, [task]])
   }
-  const issues = (tasks ?? []).filter(task => task.failed).length
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
-        <label className={cn(card, 'flex flex-1 items-center gap-2 rounded-full px-3.5 py-2')}>
-          <Search className="size-4 text-white/60" aria-hidden="true" />
+        <label className="glass flex flex-1 items-center gap-2.5 rounded-full px-4 py-2.5 focus-within:shadow-[inset_0_0_0_1px_#a5adff]">
+          <Search className="size-4 text-white/55" aria-hidden="true" />
           <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search your tasks"
-            className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-white outline-none placeholder:text-white/45" aria-label="Search your tasks" />
+            className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-white/40" aria-label="Search your tasks" />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} aria-label="Clear the search" className="grid size-5 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25">
+              <X className="size-3" strokeWidth={3} aria-hidden="true" />
+            </button>
+          )}
         </label>
         {confirming ? (
-          <>
-            <button type="button" className={cn(chip, 'border-rose-400/60 text-rose-200')} onClick={() => void clear()}>Clear all</button>
+          <span className="flex items-center gap-1.5">
+            <span className="px-1 text-[12.5px] font-semibold text-white/70">Clear everything?</span>
+            <button type="button" className={cn(chip, 'bg-rose-500/25 text-rose-100 hover:bg-rose-500/35')} onClick={() => void clear()}>Clear all</button>
             <button type="button" className={chip} onClick={() => setConfirming(false)}>Keep</button>
-          </>
+          </span>
         ) : (
-          <button type="button" className={chip} onClick={() => setConfirming(true)} disabled={!tasks?.length}>Clear</button>
+          <button type="button" className={cn(chip, 'flex items-center gap-1.5 py-2')} onClick={() => setConfirming(true)} disabled={!tasks?.length}>
+            <Trash2 className="size-3.5" aria-hidden="true" /> Clear
+          </button>
         )}
       </div>
-      {tasks && tasks.length > 0 && !query && (
-        <div className="grid grid-cols-3 gap-2.5">
-          {[[tasks.length, 'Tasks', ACCENT], [tasks.length - issues, 'Went fine', '#6ee7a8'], [issues, 'Had a problem', '#ffc46b']].map(([value, label, color]) => (
-            <div key={label as string} className={cn(card, 'p-3')}>
-              <div className="text-2xl font-extrabold" style={{ color: color as string }}>{value}</div>
-              <div className="text-xs font-semibold text-white/65">{label}</div>
+
+      {tasks && tasks.length > 0 && !query && <HistorySummary tasks={tasks} />}
+      {query && tasks && tasks.length > 0 && (
+        <p className="-mb-1 px-1 text-[12.5px] font-semibold text-white/55">{plural(tasks.length, 'task')} match “{query}”</p>
+      )}
+      {error && <p className="text-sm font-semibold text-rose-300">{error}</p>}
+
+      {!tasks && !error && (
+        <div className="glass flex flex-col divide-y divide-white/[0.06] overflow-hidden" role="status" aria-label="Loading your tasks">
+          {[0, 1, 2].map(row => (
+            <div key={row} className="flex animate-pulse items-center gap-3.5 px-4 py-3">
+              <span className="size-10 rounded-[11px] bg-white/10" />
+              <span className="flex flex-1 flex-col gap-2"><span className="h-3 w-1/2 rounded bg-white/10" /><span className="h-2.5 w-1/3 rounded bg-white/[0.07]" /></span>
             </div>
           ))}
         </div>
       )}
-      {error && <p className="text-sm font-semibold text-rose-300">{error}</p>}
-      {!tasks && !error && <p className="flex items-center gap-2 text-sm font-semibold text-white/70"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> Loading…</p>}
-      {tasks && tasks.length === 0 && <p className="text-sm font-semibold text-white/65">{query ? 'No tasks match that.' : 'Tasks Jarvis does show up here.'}</p>}
-      {groups.map(([label, items]) => (
-        <div key={label} className="flex flex-col gap-2">
-          <h3 className="px-1 text-xs font-extrabold tracking-wide text-white/55 uppercase">{label}</h3>
-          {items.map(task => (
-            <div key={task.id} className={cn(card, 'p-3')}>
-              <div className="flex items-start gap-2.5">
-                <span className={cn('mt-1.5 size-2.5 shrink-0 rounded-full', task.failed ? 'bg-[#ffc46b]' : 'bg-[#6ee7a8]')} aria-label={task.failed ? 'Had a problem' : 'Went fine'} />
-                <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-[14px] font-extrabold">
-                    {task.autopilot && <span className="mr-1.5 inline-flex -translate-y-px items-center gap-1 rounded-full bg-[#6ee7a8]/15 px-2 py-0.5 align-middle text-[11px] font-extrabold text-[#6ee7a8]"><PlaneTakeoff className="size-3" aria-hidden="true" />Autopilot</span>}
-                    {task.request}
-                  </p>
-                  <p className="mt-0.5 line-clamp-2 text-xs font-semibold text-white/65">{task.steps.join(' · ')}</p>
-                </div>
-                {task.started && <span className="shrink-0 text-xs font-semibold text-white/55">{new Date(task.started * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>}
-                <button type="button" onClick={() => onRunAgain(task.request)} className="shrink-0 rounded-full p-1.5 text-white/70 hover:bg-white/10 hover:text-white" aria-label={`Run again: ${task.request}`} title="Run again">
-                  <RotateCcw className="size-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          ))}
+
+      {tasks && tasks.length === 0 && (
+        <div className="flex flex-col items-center gap-3 py-10 text-center">
+          <span className="grid size-16 place-items-center rounded-[20px] bg-gradient-to-b from-[#2c3263] to-[#161a38] shadow-[inset_0_1px_0_rgba(255,255,255,.12)]">
+            <PalEyes mood={query ? 'look-l' : 'rest'} size="lg" />
+          </span>
+          {query ? (
+            <p className="text-[14px] font-semibold text-white/70">No tasks match “{query}”.</p>
+          ) : (
+            <>
+              <p className="text-[16px] font-semibold">No tasks yet</p>
+              <p className="max-w-[320px] text-[13px] font-medium text-white/55">Everything <Wordmark /> does for you shows up here, so you can find it or run it again.</p>
+            </>
+          )}
         </div>
+      )}
+
+      {groups.map(([label, items]) => (
+        <section key={label} className="flex flex-col gap-2">
+          <h3 className="flex items-baseline gap-2 px-1">
+            <span className="text-[13.5px] font-semibold text-white/90">{label}</span>
+            <span className="text-[12px] font-medium text-white/40">{plural(items.length, 'task')}</span>
+          </h3>
+          <ul className="glass flex flex-col divide-y divide-white/[0.06] overflow-hidden">
+            {items.map((task, index) => <TaskRow key={task.id} task={task} index={index} onRunAgain={onRunAgain} />)}
+          </ul>
+        </section>
       ))}
     </div>
   )
 }
 
 const GREEN = '#6ee7a8'
-const APP_COLORS = ['#a5adff', '#5eead4', '#ffc46b', '#f9a8d4', '#93c5fd', '#fca5a5', '#c4b5fd', '#fdba74']
-
-function appColor(id: string) {
-  let hash = 0
-  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-  return APP_COLORS[hash % APP_COLORS.length]
-}
 
 function minutes(seconds: number) {
   const m = Math.max(0, Math.round(seconds / 60))
@@ -568,14 +721,11 @@ export function AutopilotPage() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className={cn(card, 'relative overflow-hidden p-3.5')}>
-        <div className="pointer-events-none absolute -top-16 -right-10 size-44 rounded-full opacity-25 blur-3xl" style={{ background: GREEN }} />
+      <div className="relative px-1">
         <div className="relative flex items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl" style={{ background: `${GREEN}26`, color: GREEN }}>
-            <PlaneTakeoff className="size-5" strokeWidth={2.4} aria-hidden="true" />
-          </span>
+          <PlaneIcon className="size-11 shrink-0 drop-shadow-[0_6px_10px_rgba(0,0,0,.5)]" />
           <div className="min-w-0 flex-1">
-            <p className="text-[15px] font-extrabold">{!data ? 'Your apps' : onCount ? `${onCount} app${onCount === 1 ? '' : 's'} on autopilot` : 'Nothing on autopilot yet'}</p>
+            <p className="text-[16px] font-semibold">{!data ? 'Your apps' : onCount ? `${onCount} app${onCount === 1 ? '' : 's'} on autopilot` : 'Nothing on autopilot yet'}</p>
             <p className="text-xs font-semibold text-white/65">
               {data && !scanning ? `Last scan ${minutes(now - data.scanned)} ago · next in ${minutes(data.next - now)}` : 'Reading your task history…'}
             </p>
@@ -584,9 +734,9 @@ export function AutopilotPage() {
             <RefreshCw className={cn('size-3.5', scanning && 'animate-spin')} aria-hidden="true" /> Run app scan
           </button>
         </div>
-        <p className="relative mt-2.5 flex items-start gap-1.5 text-xs font-semibold text-white/65">
+        <p className="relative mt-3 flex items-start gap-1.5 text-[12.5px] font-medium text-white/50">
           <ShieldCheck className="mt-px size-3.5 shrink-0" style={{ color: GREEN }} aria-hidden="true" />
-          In a trusted app Jarvis runs your request without approval cards. System folders and your key files stay off-limits.
+          Tap an app below to put it on Autopilot: <Wordmark /> then works there without approval cards. System folders and key files stay off-limits.
         </p>
       </div>
 
@@ -599,47 +749,58 @@ export function AutopilotPage() {
             <p className="text-sm font-extrabold">{data ? 'Scanning your task history…' : 'Loading your apps from your task history…'}</p>
           </div>
         )}
-        <div className={cn('grid grid-cols-2 gap-2.5 transition-[filter,opacity] duration-300', loading && 'pointer-events-none opacity-60 blur-[6px]')} aria-hidden={loading}>
-          {(data ? apps : Array<AutopilotApp | null>(6).fill(null)).map((app, index) => {
+        <div className={cn('grid grid-cols-5 justify-items-center gap-y-5 pt-2 transition-[filter,opacity] duration-300', loading && 'pointer-events-none opacity-60 blur-[6px]')} aria-hidden={loading}>
+          {(data ? apps : Array<AutopilotApp | null>(5).fill(null)).map((app, index) => {
             if (!app) return (
-              <div key={index} className={cn(card, 'h-[118px] animate-pulse p-3')}>
-                <div className="flex items-center gap-2.5"><span className="size-9 rounded-xl bg-white/10" /><span className="h-3 w-20 rounded bg-white/10" /></div>
-                <div className="mt-6 h-7 rounded-full bg-white/[0.06]" />
+              <div key={index} className="flex w-[84px] animate-pulse flex-col items-center gap-2">
+                <span className="size-[54px] rounded-[15px] bg-white/10" /><span className="h-2.5 w-14 rounded bg-white/10" />
               </div>
             )
-            const color = appColor(app.id)
-            const confirm = asking === app.id
+            const open = asking === app.id
             return (
-              <div key={app.id} className={cn(card, 'flex flex-col gap-2.5 p-3 transition-colors duration-200', app.trusted && 'border-[#6ee7a8]/70 bg-[#13201b] shadow-[0_0_18px_-6px_#6ee7a8]')}>
-                <div className="flex items-center gap-2.5">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-xl text-[15px] font-extrabold" style={{ background: `${color}26`, color }}>{app.label.slice(0, 1).toUpperCase()}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-extrabold">{app.label}</p>
-                    <p className="truncate text-[11px] font-semibold text-white/60">{app.kind} · {app.tasks} task{app.tasks === 1 ? '' : 's'}</p>
-                  </div>
-                  {app.trusted && <span className="flex shrink-0 items-center gap-1 rounded-full bg-[#6ee7a8]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#6ee7a8]"><PlaneTakeoff className="size-3" aria-hidden="true" />On</span>}
-                </div>
-                {confirm ? (
-                  <div className="flex flex-col gap-1.5">
-                    <p className="text-[11px] font-semibold text-white/75">Jarvis will act in {app.label} without asking.</p>
-                    <div className="flex gap-1.5">
-                      <button type="button" disabled={busy === app.id} onClick={() => void trust(app.id, true)}
-                        className="flex-1 rounded-full bg-[#6ee7a8] px-3 py-1 text-[13px] font-extrabold text-[#08140e] hover:brightness-110 disabled:opacity-50">Trust it</button>
-                      <button type="button" className={chip} onClick={() => setAsking('')}>Cancel</button>
-                    </div>
-                  </div>
-                ) : app.trusted ? (
-                  <button type="button" disabled={busy === app.id} onClick={() => void trust(app.id, false)} className={cn(chip, 'w-full')}>Stop trusting</button>
+              <div key={app.id} className="flex w-[104px] flex-col items-center gap-2">
+                <button type="button" onClick={() => setAsking(open ? '' : app.id)} aria-expanded={open}
+                  aria-label={`${app.label}: ${app.trusted ? 'on Autopilot' : 'not trusted'}`}
+                  title={`${app.kind} · ${app.tasks} task${app.tasks === 1 ? '' : 's'}`}
+                  className="group relative rounded-[18px] focus-visible:outline-2 focus-visible:outline-[#a5adff]">
+                  <span className={cn('block size-[64px] rounded-[15px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)] transition-transform group-hover:scale-105 group-active:scale-95',
+                    app.trusted && 'ring-2 ring-[#6ee7a8] ring-offset-2 ring-offset-black', open && 'ring-2 ring-white ring-offset-2 ring-offset-black')}>
+                    <AppIcon app={app.id + ' ' + app.label} className="size-full" />
+                  </span>
+                  {app.trusted && (
+                    <span className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-[#6ee7a8] text-[#08140e] shadow">
+                      <PlaneTakeoff className="size-3" strokeWidth={2.6} aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+                <span className="w-full truncate text-center text-[14px] font-medium text-white">{app.label}</span>
+                {open ? (
+                  <span className="flex flex-col items-center gap-1 animate-in fade-in zoom-in-95 duration-150">
+                  <span className="text-[10.5px] font-extrabold" style={{ color: app.trusted ? '#f87171' : '#22c55e' }}>{app.trusted ? 'Stop Autopilot?' : 'Autopilot?'}</span>
+                  <span className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => setAsking('')} aria-label="Cancel"
+                      className="grid size-7 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25">
+                      <X className="size-3.5" strokeWidth={2.8} aria-hidden="true" />
+                    </button>
+                    <button type="button" disabled={busy === app.id} onClick={() => void trust(app.id, !app.trusted)}
+                      aria-label={app.trusted ? `Stop trusting ${app.label}` : `Trust ${app.label}`}
+                      className={cn('grid size-7 place-items-center rounded-full text-white hover:brightness-110 disabled:opacity-50',
+                        app.trusted ? 'bg-[#f87171]' : 'bg-[#22c55e]')}>
+                      {app.trusted ? <Ban className="size-3.5" strokeWidth={2.8} aria-hidden="true" /> : <Check className="size-4" strokeWidth={3} aria-hidden="true" />}
+                    </button>
+                  </span>
+                  </span>
                 ) : (
-                  <button type="button" onClick={() => setAsking(app.id)}
-                    className="w-full rounded-full border-[1.5px] border-[#6ee7a8]/60 px-3 py-1 text-[13px] font-extrabold text-[#6ee7a8] hover:bg-[#6ee7a8]/10">Trust</button>
+                  <span className={cn('rounded-full px-2 py-0.5 text-[10.5px] font-extrabold', app.trusted ? 'bg-[#6ee7a8]/15 text-[#6ee7a8]' : 'text-white/45')}>
+                    {app.trusted ? 'ON' : 'Off'}
+                  </span>
                 )}
               </div>
             )
           })}
         </div>
         {data && !scanning && apps.length === 0 && (
-          <p className="text-sm font-semibold text-white/65">No apps yet. Apps show up here once Jarvis has done tasks in them.</p>
+          <p className="text-sm font-semibold text-white/65">No apps yet. Apps show up here once <Wordmark /> has done tasks in them.</p>
         )}
       </div>
     </div>

@@ -2,8 +2,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'E.A.S.Y-J.A.R.V.I.S',
-  description: 'A Windows desktop assistant powered by your Gemini API key.',
+  title: 'ur~Pal',
+  description: 'urPal: a free computer-use assistant for your Windows laptop, powered by your own Gemini key.',
   generator: 'v0.app',
   icons: {
     icon: [

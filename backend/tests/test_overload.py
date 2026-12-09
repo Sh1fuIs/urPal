@@ -1,7 +1,9 @@
-"""A busy model (overloaded, erroring, or not answering) is skipped for a couple of minutes, not waited on."""
+"""A busy model (overloaded, erroring, out of quota or not answering) is left for the next one at once,
+not waited on or retried, and goes to the back of the line for a couple of minutes."""
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,35 +11,59 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent
+import answer_memory
+
+FIRST, SECOND = agent.CANDIDATES[0], agent.CANDIDATES[1]
+
+
+def model_of(request):
+    return request.full_url.split("/models/")[1].split(":")[0]
+
+
+def answer():
+    return io.BytesIO(json.dumps({"candidates": []}).encode())
+
+
+def overloaded(url):
+    return HTTPError(url, 503, "overloaded", {}, io.BytesIO(b"{}"))
 
 
 class Overload(unittest.TestCase):
     def setUp(self):
-        self.called, self.waits = [], []
+        self.called, self.waits, self.statuses = [], [], []
         self.enterContext(patch.dict(agent.BUSY_UNTIL, clear=True))
+        # A fresh settings database: no saved model order, so models() is the built-in list.
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(answer_memory, "DATABASE", Path(folder) / "answers.sqlite3"))
+        self.suggest = self.enterContext(patch.object(agent.library, "suggest_checkup"))
+        self.enterContext(patch.dict(agent.os.environ, {"JARVIS_MODEL": ""}))
         self.enterContext(patch.object(agent, "read_key", side_effect=lambda name: "k1" if name == "api_key.txt" else "k2"))
         self.enterContext(patch.object(agent.library, "count_request"))
         self.enterContext(patch.object(agent.time, "sleep"))
 
-    def run_with(self, failure):
+    def call(self, fake):
         def fake_urlopen(request, timeout):
-            model = request.full_url.split("/models/")[1].split(":")[0]
-            self.called.append(model)
+            self.called.append(model_of(request))
             self.waits.append(timeout)
-            if model == "gemini-3.5-flash":
-                raise failure(request.full_url)
-            return io.BytesIO(json.dumps({"candidates": []}).encode())
+            return fake(request)
         with patch.object(agent, "urlopen", side_effect=fake_urlopen):
-            agent.gemini({}, lambda *a, **k: None)
-            first = list(self.called)
-            self.called.clear()
-            agent.gemini({}, lambda *a, **k: None)
-        # One try on the busy model (no retry, no second key), then the next model; next time it's skipped.
-        self.assertEqual(first, ["gemini-3.5-flash", "gemini-3.1-flash-lite"])
-        self.assertEqual(self.called, ["gemini-3.1-flash-lite"])
+            return agent.gemini({}, lambda kind, **k: self.statuses.append(k.get("label")))
+
+    def run_with(self, failure):
+        def fake(request):
+            if model_of(request) == FIRST:
+                raise failure(request.full_url)
+            return answer()
+        self.call(fake)
+        first = list(self.called)
+        self.called.clear()
+        self.call(fake)
+        # One try on the busy model (no retry, no second key), then the next model; next time it waits its turn.
+        self.assertEqual(first, [FIRST, SECOND])
+        self.assertEqual(self.called, [SECOND])
 
     def test_overloaded(self):
-        self.run_with(lambda url: HTTPError(url, 503, "overloaded", {}, io.BytesIO(b"{}")))
+        self.run_with(overloaded)
 
     def test_server_error(self):
         self.run_with(lambda url: HTTPError(url, 500, "internal", {}, io.BytesIO(b"{}")))
@@ -46,17 +72,70 @@ class Overload(unittest.TestCase):
         self.run_with(lambda url: TimeoutError("The read operation timed out"))
         self.assertEqual(self.waits[0], agent.FALLBACK_WAIT)
 
+    def test_busy_models_are_tried_last_not_dropped(self):
+        agent.BUSY_UNTIL[FIRST] = agent.time.time() + 60
+        def fake(request):
+            if model_of(request) != FIRST:
+                raise overloaded(request.full_url)
+            return answer()
+        self.call(fake)
+        self.assertEqual(self.called[0], SECOND)
+        self.assertEqual(self.called[-1], FIRST)
+
+    def test_every_model_overloaded(self):
+        def fake(request):
+            raise overloaded(request.full_url)
+        with self.assertRaises(HTTPError):
+            self.call(fake)
+        # Each model once; only the last, which said so at once, gets one more try.
+        self.assertEqual(self.called, agent.models() + agent.models()[-1:])
+        self.assertEqual(self.statuses, [])  # it all took under a few seconds: nothing to tell the user
+
+    def test_tells_the_user_once_when_it_takes_a_while(self):
+        def fake(request):
+            raise overloaded(request.full_url)
+        with patch.object(agent, "BUSY_NOTICE", -1), self.assertRaises(HTTPError):
+            self.call(fake)
+        self.assertEqual(self.statuses, ["Gemini is busy · Trying again"])
+
+    def test_out_of_quota_tries_the_backup_key(self):
+        keys = []
+        def fake(request):
+            keys.append(request.get_header("X-goog-api-key"))
+            if keys[-1] == "k1":
+                raise HTTPError(request.full_url, 429, "quota", {}, io.BytesIO(b"{}"))
+            return answer()
+        self.call(fake)
+        self.assertEqual(list(zip(self.called, keys)), [(FIRST, "k1"), (FIRST, "k2")])
+
+    def test_never_waits_more_than_two_minutes(self):
+        clock = [1000.0]
+        def fake(request):
+            clock[0] += self.waits[-1]
+            raise TimeoutError("The read operation timed out")
+        with patch.object(agent.time, "time", side_effect=lambda: clock[0]), self.assertRaises(TimeoutError):
+            self.call(fake)
+        self.assertLessEqual(clock[0] - 1000, agent.TOTAL_WAIT)
+        self.assertLess(len(self.called), len(agent.models()))
+
+    def test_a_slow_reply_suggests_a_check_up(self):
+        self.call(lambda request: answer())
+        self.suggest.assert_not_called()  # the first model answered at once
+        def fake(request):
+            if model_of(request) == FIRST:
+                raise overloaded(request.full_url)
+            return answer()
+        agent.BUSY_UNTIL.clear()
+        self.call(fake)
+        self.suggest.assert_called_once()  # it had to skip a model
+
     def test_last_model_gets_the_full_wait(self):
-        waits = {}
-        def fake_urlopen(request, timeout):
-            model = request.full_url.split("/models/")[1].split(":")[0]
-            waits[model] = timeout
-            if model != agent.models()[-1]:
+        def fake(request):
+            if model_of(request) != agent.models()[-1]:
                 raise TimeoutError("The read operation timed out")
-            return io.BytesIO(json.dumps({"candidates": []}).encode())
-        with patch.object(agent, "urlopen", side_effect=fake_urlopen):
-            agent.gemini({}, lambda *a, **k: None)
-        self.assertEqual(list(waits.values()), [agent.FALLBACK_WAIT] * (len(agent.models()) - 1) + [90])
+            return answer()
+        self.call(fake)
+        self.assertEqual(self.waits, [agent.FALLBACK_WAIT] * (len(agent.models()) - 1) + [90])
 
     def test_offline_is_still_an_error(self):
         with patch.object(agent, "urlopen", side_effect=URLError(OSError("no internet"))):

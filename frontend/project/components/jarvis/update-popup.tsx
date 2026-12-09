@@ -2,7 +2,7 @@ import { Download, Sparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { library, type UpdateInfo } from '@/lib/jarvis/library'
 
-/** Asks the backend once per launch whether a newer Jarvis is on GitHub. */
+/** Asks the backend once per launch whether a newer urPal is on GitHub. */
 export function useUpdate() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   useEffect(() => {
@@ -18,8 +18,8 @@ export function UpdatePopup({ update, visible }: { update: UpdateInfo | null; vi
   return (
     // An open <dialog> is part of the island's clickable area (see Launcher.cs).
     <dialog open aria-labelledby="update-title"
-      className="pointer-events-auto fixed top-[76px] left-1/2 m-0 w-[340px] -translate-x-1/2 border-0 bg-transparent p-0 text-white animate-in fade-in slide-in-from-top-2 duration-300">
-      <div className="rounded-[22px] border-[1.5px] border-[#a5adff]/50 bg-black p-4 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.6)]">
+      className="pointer-events-auto fixed top-[58px] left-1/2 m-0 w-[340px] -translate-x-1/2 border-0 bg-transparent p-0 text-white animate-in fade-in slide-in-from-top-2 duration-300">
+      <div className="rounded-[22px] border-[1.5px] border-[#ffd166]/40 bg-black p-4 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.6)]">
         <div className="flex items-start gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#a5adff]/15 text-[#a5adff]">
             <Sparkles className="size-5 animate-[glance-twinkle_2.4s_ease-in-out_infinite]" strokeWidth={2.4} aria-hidden="true" />
