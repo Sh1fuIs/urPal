@@ -31,6 +31,10 @@ class Jarvis {
     static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     // Lets the desktop show through wherever the page is see-through (per-pixel transparency), so
@@ -135,9 +139,23 @@ class Jarvis {
                     tray.Icon = logo != null ? new Icon(logo, SystemInformation.SmallIconSize) : SystemIcons.Application;
                 window.Icon = tray.Icon;
                 tray.ContextMenuStrip = new ContextMenuStrip();
-                tray.ContextMenuStrip.Items.Add("Quit urPal", null, delegate { window.Close(); });
+                bool quitting = false;
+                tray.ContextMenuStrip.Items.Add("Quit urPal", null, delegate { quitting = true; window.Close(); });
+                // Only the tray's Quit and the red close button quit urPal: Alt+F4 meant for another app
+                // (WhatsApp, say) must not close the island. Windows shutting down still closes it.
+                window.FormClosing += (sender, e) => { if (!quitting && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+                // urPal hides its island for a moment while it looks at or clicks another window. If that
+                // step never finishes (the window closed under it), show the island again after a few seconds.
+                var guard = new System.Windows.Forms.Timer();
+                guard.Interval = 1000;
+                int hiddenFor = 0;
+                guard.Tick += delegate {
+                    if (IsWindowVisible(window.Handle)) { hiddenFor = 0; return; }
+                    if (++hiddenFor >= 4) { ShowWindow(window.Handle, 8); hiddenFor = 0; }  // SW_SHOWNA
+                };
+                window.Shown += delegate { guard.Start(); };
                 tray.Visible = true;
-                window.FormClosed += delegate { tray.Visible = false; tray.Dispose(); };
+                window.FormClosed += delegate { guard.Stop(); tray.Visible = false; tray.Dispose(); };
                 window.Load += delegate { Glass(window.Handle); };
                 window.Shown += async delegate {
                     try {
@@ -149,7 +167,7 @@ class Jarvis {
                             string text = message.TryGetWebMessageAsString() ?? "";
                             // The red close button: quits urPal, but only when urPal's own page asks.
                             if (text == "quit") {
-                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) window.Close();
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) { quitting = true; window.Close(); }
                                 return;
                             }
                             using (var path = new GraphicsPath()) {

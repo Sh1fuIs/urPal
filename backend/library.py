@@ -26,6 +26,7 @@ import autopilot
 DAILY_ESTIMATE = 250
 KEY_FILES = {"main": "api_key.txt", "backup": "api_key_backup.txt"}
 CHECKUP_EVERY = 6 * 3600  # urPal suggests a key check-up at most this often
+CHECKUP_AT_START = 6 * 3600  # on start, urPal runs a check-up by itself if the last one is older than this
 CHECKUP_WAIT = 20  # seconds each model gets to answer a real-sized step during a check-up
 # How a check-up ranks what it found: answering models first (best score first), unusable ones last.
 CHECKUP_RANK = {"ok": 0, "slow": 1, "busy": 2, "quota": 3, "unavailable": 4, "key": 5, "offline": 5}
@@ -102,6 +103,21 @@ def suggest_checkup(emit):
     emit("checkup", requests=len(agent.CANDIDATES))
 
 
+def startup_checkup():
+    """Runs when urPal starts: a quiet key check-up, so the first task already uses the fastest model that's
+    answering on this PC. Skipped if one ran recently, there's no key yet, or the user turned check-ups off."""
+    if os.environ.get("JARVIS_MODEL") or not agent.read_key(KEY_FILES["main"]):
+        return None
+    try:
+        if answer_memory.setting("checkup", "on") != "on":
+            return None
+        if time.time() - float(answer_memory.setting("checkup_at", "0") or 0) < CHECKUP_AT_START:
+            return None
+        return checkup()
+    except Exception:  # never let a failed check-up stop urPal from starting
+        return None
+
+
 def checkup_request():
     """What a check-up sends: one real urPal step (its instructions, every tool, a short question), so the times
     match real use; a tiny "OK" says little about how a model copes with that. No names, paths or memories."""
@@ -164,6 +180,7 @@ def checkup():
     if chosen:
         answer_memory.set_setting("model_order", json.dumps([r["model"] for r in results]))
     answer_memory.set_setting("checkup_offered", str(now))
+    answer_memory.set_setting("checkup_at", str(now))
     return {"results": [{k: r[k] for k in ("model", "state", "seconds")} for r in results],
             "chosen": chosen, "fastest": fastest, "handicap": LITE_HANDICAP}
 

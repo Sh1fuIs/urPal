@@ -115,7 +115,7 @@ Search your task history by day, see what went fine and what didn't, and **Run a
 <td valign="top">
 
 **🩺 Gemini check-up**<br>
-Slow day at Google? The check-up tests your key and switches to the fastest Gemini model that's working right now.
+Slow day at Google? The check-up tests your key and switches to the fastest Gemini model that's working right now. urPal also runs it quietly by itself when it starts (at most every 6 hours), so even your first task on a new PC uses the fastest model.
 <img src="docs/media/checkup.gif" alt="The key check-up testing Gemini models and picking the fastest one">
 
 </td>
@@ -189,7 +189,7 @@ Click the **library icon** at the island's top left and it grows into a bigger p
 
 **While a task runs**, the closed island shows the app urPal is working in with a dot for each step and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green when it's done.
 
-**To quit urPal:** hover over the island and click the red **×** that slides out (it's also at the top right of the open island), or right-click Pal's eyes in the tray and choose **Quit urPal**.
+**To quit urPal:** hover over the island and click the red **×** that slides out (it's also at the top right of the open island), or right-click Pal's eyes in the tray and choose **Quit urPal**. Alt+F4 won't close it by accident.
 
 <details>
 <summary><b>🧠 How urPal decides what to do</b></summary>

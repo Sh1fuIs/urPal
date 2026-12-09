@@ -3,6 +3,7 @@ import os
 import socket
 import re
 import sys
+import threading
 
 import webbrowser
 from functools import partial
@@ -359,6 +360,7 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(frontend))) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(url, flush=True)
+        threading.Thread(target=library.startup_checkup, daemon=True).start()
         server.serve_forever()
 
 
