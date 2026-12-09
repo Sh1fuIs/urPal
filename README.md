@@ -15,7 +15,8 @@ from a little island at the top of your screen. **No subscription. No account. N
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-56b0ff?style=flat-square&logo=windows&logoColor=white)
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-ff5680?style=flat-square&logo=googlegemini&logoColor=white)
 ![No admin](https://img.shields.io/badge/Setup-1%20minute%2C%20no%20admin-2a2d4a?style=flat-square)
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-2a2d4a?style=flat-square)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0%20open%20source-2a2d4a?style=flat-square)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%99%A5-ff5680?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Sh1fuIs)
 
 <br>
 
@@ -262,6 +263,15 @@ The WebView2 DLLs ship with the release, which also includes third-party notices
 
 Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/urPal/issues/new/choose) with your prompt, what you expected and the last status message. Please remove personal info and API keys first. Want to send code? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## 💜 Support urPal
+
+urPal is free and always will be. If it saves you time, you can help keep it going:
+
+- **[Sponsor on GitHub](https://github.com/sponsors/Sh1fuIs)**: a one-time or monthly amount, with no fees taken by GitHub.
+- **⭐ Star the repo** and share it with a friend. It costs nothing and helps the most.
+
+Sponsorships go towards code-signing (so Windows stops warning about the installer) and more time on new features.
+
 <div align="center">
 
 ### ⭐ If urPal helps you, a star helps other people find it.
@@ -270,14 +280,14 @@ Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/urPal/is
 
 ## 📄 License
 
-urPal is **source-available** under the [PolyForm Noncommercial License 1.0.0](LICENSE). In plain words (the license text is what counts):
+urPal is **open source** under the [GNU General Public License v3.0](LICENSE) (GPL-3.0). Copyright (c) 2026 Saharsh Mahendra. In plain words (the license text is what counts):
 
-- ✅ Read the code, run urPal, and change it for your own personal, non-commercial use.
-- ✅ Share it, or your changed version, for free, as long as the license and the copyright notice come with it.
-- ❌ Don't sell it, charge for it, or use it in a business or paid product.
+- ✅ Use urPal for anything, read the code, and change it.
+- ✅ Share it, or your changed version, as long as you share it under the GPL-3.0 too, with the full source code, this license and the copyright notice, and you say what you changed.
+- ❌ You can't turn it, or a changed version, into a closed-source app. Anyone who gets a copy from you gets the source and the same freedoms.
 
-**Commercial use:** want to use urPal at work or build it into something you sell? [Open an issue](https://github.com/Sh1fuIs/urPal/issues) and ask for a commercial license.
+**Want a different license?** If you want to build urPal into a closed-source product, [open an issue](https://github.com/Sh1fuIs/urPal/issues) and ask about a commercial license.
 
 **Name and logo:** the license covers the code only. Don't use the name "urPal", "ur~Pal", "E.A.S.Y-J.A.R.V.I.S" or Pal's eyes logo for your own copy or in a way that suggests it's the official app or that I made or endorse it.
 
-urPal was called E.A.S.Y-J.A.R.V.I.S until version 0.6.0. Versions 0.4.0 and earlier were released under the MIT License, and copies of those versions keep it. Bundled third-party components keep their own licenses.
+urPal was called E.A.S.Y-J.A.R.V.I.S until version 0.6.0. Versions 0.4.0 and earlier were released under the MIT License, and versions 0.5.0 to 0.8.3 under the PolyForm Noncommercial License 1.0.0. Copies of those versions keep their license. Bundled third-party components keep their own licenses.
