@@ -36,16 +36,16 @@ def numbers(text):
 
 
 def quoted_body(text):
-    quoted = re.search(r'(?:saying|message reads|message is|text is)\s*[: ,]?\s*(?:"([^"]*)"|“([^”]*)”)',
+    quoted = re.search(r'(?:saying|message reads|message is|text is)\s*(?:[:,]\s*)?(?:"([^"]*)"|“([^“”]*)”)',
                        text, re.I | re.S)
     if quoted:
         return next(value for value in quoted.groups() if value is not None)
-    match = re.search(r"""(?:saying|message reads|message is|text is)\s*[: ,]?\s*(.+)$""", text, re.I | re.S)
+    match = re.search(r"""(?:saying|message reads|message is|text is)\s*(?:[:,]\s*)?(.+)$""", text, re.I | re.S)
     if match:
         value = match[1].strip()
-        quoted = re.fullmatch(r'["“](.*)["”][.,;]?', value, re.S)
-        return quoted[1] if quoted else value
-    quotes = re.findall(r'"([^"]+)"|“([^”]+)”', text)
+        inner = value[:-1] if value[-1:] in ".,;" else value
+        return inner[1:-1] if len(inner) >= 2 and inner[0] in '"“' and inner[-1] in '"”' else value
+    quotes = re.findall(r'"([^"]+)"|“([^“”]+)”', text)
     return next((left or right for left, right in quotes), "") if len(quotes) == 1 else ""
 
 

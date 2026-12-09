@@ -3,6 +3,7 @@ Captures browser launches and uses an isolated answer store. No messages are del
 Run directly with the Jarvis Python runtime.
 """
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -156,7 +157,7 @@ class LivePrompts(unittest.TestCase):
     def test_13_reference_before_answer(self):
         self.ask("Look up how a vacuum flask limits heat transfer and give me a one-sentence explanation with a source.")
         replies = [e["text"] for e in self.events if e["type"] == "reply"]
-        self.assertTrue(any("wikipedia.org" in text for text in replies), self.events)
+        self.assertTrue(any(re.search(r"https?://[a-z-]+\.wikipedia\.org/", text) for text in replies), self.events)
         self.assertTrue(any("heat" in text.lower() for text in replies), self.events)
         self.browser.assert_not_called()
 
