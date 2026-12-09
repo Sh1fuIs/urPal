@@ -28,6 +28,7 @@ import autopilot
 import desktop_apps
 import library
 import desktop_keys
+import documents
 import file_changes
 import youtube_video
 
@@ -91,6 +92,10 @@ J. Use as few steps as the job needs, then answer. For "what is X" or "tell me a
    (its name, publisher and where it's installed), research it on the web, and answer. Never unpack, decompile or
    dig through an app's files, and never install or download a tool (npx, pip, winget...) just to look at
    something, unless the user asked for exactly that.
+K. Report only what you saw. Opening a page or app shows it to the user, not to you: before you say or write
+   anything about what's on it, look at it (look_at_window, scroll_window) or read it (read_page). The user is
+   signed in to their sites, so never claim a page needs a login, is empty or has no data unless you saw that.
+   If you couldn't see something, say "I couldn't check X" instead of guessing.
 
 How you work:
 1. Understand the goal, including slang and typos.
@@ -249,8 +254,11 @@ TOOLS = [
          "double": {"type": "boolean", "description": "Double-click instead."}}}},
     tool("open_whatsapp_chat", "Open a WhatsApp chat with a phone number directly in the WhatsApp app, without typing anything.",
          phone=string("International number with country code, digits only, e.g. 919876543210.")),
-    tool("create_file", "Create a new text file in Documents\\urPal (never overwrites) and open it.",
-         name=string("File name with extension, e.g. shopping-list.txt or notes.md."),
+    tool("create_file", "Create a new file in Documents\\urPal (never overwrites) and open it: a text file "
+         "(.txt, .md, .csv, .html...) or a real Word document (.docx). For Word, write the content as text with "
+         "# headings, - bullets and **bold**; it's turned into proper Word formatting. Spreadsheets: use .csv "
+         "(opens in Excel). urPal can't make .xlsx, .pptx or .pdf files.",
+         name=string("File name with extension, e.g. shopping-list.txt, notes.md or report.docx."),
          content=string("The full text of the file."),
          open_with=string("notepad, or default for the usual app for that file type.")),
     {"name": "change_files", "description": "Create, edit or delete files after the user approves the exact changes "
@@ -462,7 +470,8 @@ def open_in_browser(url, label, emit, prompt):
     if not webbrowser.open_new_tab(url):
         return {"ok": False, "error": "Windows could not open the browser."}
     answer_memory.record_action(prompt, f"Opened {label}", {"url": url})
-    return {"ok": True, "opened": url}
+    opened(label, url)
+    return {"ok": True, "opened": url, "note": SEEN_NOTE}
 
 
 def start_apps():
@@ -488,7 +497,69 @@ def open_app(name, emit, prompt):
     emit("status", label=f"Opening {pick['Name']}")
     subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
     answer_memory.record_action(prompt, f"Opened {pick['Name']}", {"app": pick["Name"]})
-    return {"ok": True, "opened": pick["Name"]}
+    opened(pick["Name"], "")
+    return {"ok": True, "opened": pick["Name"], "note": SEEN_NOTE}
+
+
+# ---- Look before reporting ----------------------------------------------------------------------------------
+# Opening a page or app shows the user something, not Gemini. Until a page is read or its window is looked at,
+# anything said about it (numbers, "needs a login", "empty") would be a guess, so reports about it are held back.
+
+SEEN_NOTE = ("Opened for the user. You can't see it yet: opening shows you nothing. Before you say or write "
+             "anything about what's on it (numbers, status, whether it needs a login), look_at_window and "
+             "scroll_window to read it as the user sees it (signed in), or read_page for a public page. The browser "
+             "shows only the newest tab, so open pages one at a time and look at each before opening the next.")
+REPORT_WORDS = re.compile(r"(?i)\b(see|seen|check|checks|look|looks|read|tell me|what|how many|how much|stats?|"
+                          r"statistics|analytics|report|summar\w*|compare|find out|views?|likes?|followers?|"
+                          r"count|numbers?|status|progress|word|doc|document|note|list)\b")
+BROWSER_TITLES = re.compile(r"(?i)(chrome|edge|firefox|brave|opera|vivaldi|arc)\s*$")
+UNSEEN_PUSHBACKS = 2   # after this many holds, let the work through (it must then say what it couldn't see)
+
+
+def opened(label, url):
+    """Note something the user can see but Gemini hasn't looked at yet."""
+    host = urlsplit(url).netloc.casefold().removeprefix("www.")
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", (label + " " + host.split(".")[0]).casefold())
+             if w not in ("page", "the", "and", "app", "profile", "open", "draft", "studio", "listing", "article")}
+    unseen = getattr(TASK, "unseen", None)
+    if unseen is not None:
+        unseen.append({"label": label, "host": host, "words": words})
+
+
+def mark_seen(title="", url=""):
+    """A page was read or a window looked at: it's no longer unseen."""
+    unseen = getattr(TASK, "unseen", None)
+    if not unseen:
+        return
+    if url:
+        host = urlsplit(url).netloc.casefold().removeprefix("www.")
+        TASK.unseen = [item for item in unseen if not item["host"] or item["host"] != host]
+        return
+    title = title.casefold()
+    matched = [item for item in unseen if any(word in title for word in item["words"])]
+    if not matched and BROWSER_TITLES.search(title):
+        web = [item for item in unseen if item["host"]]
+        matched = web[-1:]  # the browser shows the newest tab
+    TASK.unseen = [item for item in unseen if item not in matched]
+
+
+def wants_report(prompt):
+    """The request asks for what's on something (see, check, stats, a report...), not just to open it."""
+    return bool(REPORT_WORDS.search(prompt))
+
+
+def unseen_hold(prompt):
+    """An error that holds back a report or reply about pages and apps nobody has looked at, or None."""
+    unseen = getattr(TASK, "unseen", None)
+    if not unseen or not wants_report(prompt) or getattr(TASK, "holds", 0) >= UNSEEN_PUSHBACKS:
+        return None
+    TASK.holds = getattr(TASK, "holds", 0) + 1
+    names = ", ".join(item["label"] for item in unseen[:10])
+    return ("Not yet: you opened " + names + " but haven't looked at " + ("it" if len(unseen) == 1 else "them")
+            + ", so anything about " + ("it" if len(unseen) == 1 else "them") + " would be a guess. For each one: "
+            "bring it to the front (open it again or switch to its tab), look_at_window, scroll_window if there's "
+            "more, and use only what you actually saw. The user is signed in, so never say a page needs a login "
+            "unless the screenshot shows a sign-in page. If you really can't see one, say so plainly.")
 
 
 def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
@@ -998,10 +1069,18 @@ def create_file(name, content, open_with, emit, prompt):
     folder = Path.home() / "Documents" / "urPal"
     folder.mkdir(parents=True, exist_ok=True)
     path, base, ext, n = folder / stem, Path(stem).stem, Path(stem).suffix, 2
+    try:
+        documents.check(stem)
+    except documents.Unsupported as unsupported:
+        return {"ok": False, "error": str(unsupported)}
     while path.exists():
         path, n = folder / f"{base} ({n}){ext}", n + 1
-    path.write_text(content, encoding="utf-8")
-    if path.read_text(encoding="utf-8") != content:
+    documents.write(path, content)
+    try:
+        saved = documents.read_back(path) == documents.as_saved(stem, content)
+    except Exception:
+        saved = False
+    if not saved:
         return {"ok": False, "error": "The file didn't save correctly."}
     emit("status", label="Opening " + path.name)
     if open_with.casefold().strip() == "default":
@@ -1044,7 +1123,14 @@ def dispatch(name, args, emit, prompt):
             return research(text("question", 1000), emit)
         if name == "read_page":
             emit("status", label="Reading " + (urlsplit(text("url", 2000)).netloc or "page"))
-            return read_page(text("url", 2000))
+            result = read_page(text("url", 2000))
+            if result.get("ok"):
+                mark_seen(url=text("url", 2000))
+            return result
+        if name in ("create_file", "change_files", "draft_gmail", "send_gmail", "draft_whatsapp", "send_whatsapp"):
+            hold = unseen_hold(prompt)
+            if hold:
+                return {"ok": False, "error": hold}
         if name == "open_url":
             broken = broken_links(text("url", 2000))
             if broken:
@@ -1118,7 +1204,10 @@ def dispatch(name, args, emit, prompt):
         if name == "press_keys":
             return press_keys(text("window", 200), text("keys", 200), text("explanation", 500), emit, prompt)
         if name == "look_at_window":
-            return look_at_window(text("window", 200), emit)
+            result = look_at_window(text("window", 200), emit)
+            if result.get("ok") and result.get("_png"):
+                mark_seen(title=result.get("window", ""))
+            return result
         if name == "scroll_window":
             direction = "up" if text("direction", 10).casefold() == "up" else "down"
             return scroll_window(text("window", 200), direction, int(args.get("steps") or 8),
@@ -1145,7 +1234,9 @@ CHECK_SYSTEM = """You check an assistant's work before it reports back to the us
 request, every tool call and result, and the reply the assistant wants to give. Find real problems only:
 - A part of the request wasn't done, or a different action was used than asked (opened a draft when
   the user said send, or the reverse).
-- The reply claims something no tool result or screenshot confirms.
+- The reply claims something no tool result or screenshot confirms. Opening a page or app is not seeing
+  it: anything said about a page (numbers, "needs a login", "not visible", "empty") needs a screenshot or
+  page text of that page in the work.
 - Something was read from a screen without reading enough (one screenshot of a chat, no scrolling),
   yet the reply or a message draws conclusions about all of it.
 - A message, email or note written for the user is thin, vague or padded, misquotes what was found,
@@ -1347,6 +1438,8 @@ def run(prompt, emit):
     TASK.declined = set()
     TASK.unknown_chat = False
     TASK.prompt = prompt
+    TASK.unseen = []
+    TASK.holds = 0
     home = Path.home()
     system = SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"),
                            user=os.environ.get("USERNAME", "user"), home=home) + saved_context()
@@ -1374,6 +1467,11 @@ def run(prompt, emit):
         said = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought")).strip()
         said = re.sub(r"^_?thought(\s*\n|\s*$)", "", said).strip()  # some models leak a "thought" label
         if not calls:
+            hold = unseen_hold(prompt) if said else None
+            if hold:
+                emit("status", label="Looking at what it opened before answering")
+                contents.append({"role": "user", "parts": [{"text": hold}]})
+                continue
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
             elif said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"}):

@@ -14,6 +14,8 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+import documents
+
 HOME = Path.home()
 DATA = Path(os.environ.get("LOCALAPPDATA", HOME)) / "Jarvis"
 BACKUPS = DATA / "backups"
@@ -104,6 +106,10 @@ def plan(changes, app_root):
             if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
                 raise Refused(f"The new {path.name} is too big (over 1 MB).")
         if action == "create":
+            try:
+                documents.check(path.name)
+            except documents.Unsupported as unsupported:
+                raise Refused(str(unsupported))
             if path.exists():
                 raise Refused(f"{path} already exists. Use edit to change it.")
             item.update(new=content, size=len(content.encode("utf-8")))
@@ -195,8 +201,7 @@ def apply(planned):
                 if path.exists():
                     raise OSError("A file with that name appeared since you approved, so it was left alone.")
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with open(path, "x", encoding="utf-8", newline="") as file:
-                    file.write(item["new"])
+                documents.write(path, item["new"])
             else:
                 if not path.is_file() or fingerprint(path) != item["fingerprint"]:
                     raise OSError("The file changed since you approved, so it was left alone.")

@@ -22,11 +22,11 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
-[assembly: AssemblyVersion("0.8.4.0")]
+[assembly: AssemblyVersion("0.8.5.0")]
 
 static class Setup {
     public const string Name = "urPal";
-    public const string Version = "0.8.4";
+    public const string Version = "0.8.5";
     public const string Exe = "urPal.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
