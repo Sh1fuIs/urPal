@@ -16,7 +16,6 @@ from a little island at the top of your screen. **No subscription. No account. N
 ![Gemini](https://img.shields.io/badge/Powered%20by-Gemini-ff5680?style=flat-square&logo=googlegemini&logoColor=white)
 ![No admin](https://img.shields.io/badge/Setup-1%20minute%2C%20no%20admin-2a2d4a?style=flat-square)
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-2a2d4a?style=flat-square)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Sh1fuIs/urPal?style=flat-square&color=2a2d4a)](https://github.com/Sh1fuIs/urPal/stargazers)
 
 <br>
 
