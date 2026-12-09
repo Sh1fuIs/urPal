@@ -26,6 +26,13 @@ export const LOOKS: Record<string, AppLook> = {
   create_file: { icon: FileText, color: '#5eead4', label: () => 'Writing a file' },
   change_files: { icon: Files, color: '#ffc46b', label: () => 'Changing files' },
   find_contact: { icon: Contact, color: '#a5adff', label: () => 'Finding a contact' },
+  chrome_open: { icon: Globe, color: '#60a5fa', label: target => `Opening ${target || 'a page'} in urPal's tabs` },
+  chrome_read: { icon: Eye, color: '#60a5fa', label: () => 'Reading the page in Chrome' },
+  chrome_click: { icon: MousePointerClick, color: '#60a5fa', label: target => `Clicking ${target || 'on the page'}` },
+  chrome_type: { icon: Keyboard, color: '#60a5fa', label: () => 'Typing on the page' },
+  chrome_tabs: { icon: AppWindow, color: '#60a5fa', label: () => 'Checking Chrome tabs' },
+  chrome_close: { icon: AppWindow, color: '#60a5fa', label: () => 'Closing a tab' },
+  chrome_show: { icon: Eye, color: '#60a5fa', label: () => 'Showing you the page' },
 }
 export const THINKING: AppLook = { icon: Sparkles, color: '#a5adff', label: () => 'Thinking' }
 

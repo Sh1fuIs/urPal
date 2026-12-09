@@ -172,5 +172,68 @@ class LooksBeforeReporting(unittest.TestCase):
         self.assertEqual(reply, "Your X post has 1 like.")
 
 
+class SignedOutReads(unittest.TestCase):
+    """read_page isn't signed in: a sign-in wall or empty app shell is not a look at the user's page."""
+    def setUp(self):
+        agent.TASK.unseen, agent.TASK.holds = [], 0
+
+    def test_sign_in_walls_and_app_shells_are_spotted(self):
+        long_public = "Open source assistant for Windows. " * 60
+        self.assertTrue(agent.signed_out_view("https://www.linkedin.com/authwall?trk=x", "LinkedIn", long_public))
+        self.assertTrue(agent.signed_out_view("https://x.com/i/flow/login", "X", long_public))
+        self.assertTrue(agent.signed_out_view("https://x.com/home", "X", "JavaScript is not available."))
+        self.assertTrue(agent.signed_out_view("https://site.com/a", "Sign in", "Sign in to continue " * 20))
+        self.assertFalse(agent.signed_out_view("https://github.com/Sh1fuIs/urPal", "urPal", long_public))
+        self.assertFalse(agent.signed_out_view("https://example.com/joinery-guide", "Joinery", long_public))
+
+    def test_a_sign_in_wall_does_not_count_as_seeing_the_page(self):
+        agent.opened("LinkedIn post", "https://www.linkedin.com/feed/")
+        wall = {"ok": True, "url": "u", "title": "LinkedIn", "text": "", "signed_out": agent.SIGNED_OUT_NOTE}
+        with patch.object(agent, "read_page", return_value=wall):
+            result = agent.dispatch("read_page", {"url": "https://www.linkedin.com/feed/"}, lambda *a, **k: None, "x")
+        self.assertIn("user IS signed in", result["signed_out"])
+        self.assertEqual([i["label"] for i in agent.TASK.unseen], ["LinkedIn post"])
+
+    def test_a_refused_fetch_points_to_the_browser(self):
+        refused = agent.HTTPError("https://alternativeto.net/", 403, "Forbidden", {}, None)
+        with patch.object(agent, "urlopen", side_effect=refused):
+            result = agent.read_page("https://alternativeto.net/software/urpal/")
+        self.assertFalse(result["ok"])
+        self.assertIn("look_at_window", result["error"])
+
+
+class StandaloneReplies(unittest.TestCase):
+    """The user reads only the final reply, so it can't lean on a draft they never saw."""
+    def test_draft_references_are_spotted(self):
+        self.assertTrue(agent.leans_on_draft("The other statistics provided for LinkedIn remain accurate."))
+        self.assertTrue(agent.leans_on_draft("I apologize for the previous error."))
+        self.assertFalse(agent.leans_on_draft("GitHub: 2 stars, 0 forks. LinkedIn post: 340 impressions."))
+
+    def test_diff_headers_never_reach_the_user(self):
+        self.assertEqual(agent.clean_reply("@@ -0,0 +1 @@\nGitHub has 2 stars."), "GitHub has 2 stars.")
+
+    def test_a_reply_leaning_on_a_bounced_draft_is_sent_back(self):
+        steps = [call("read_page", url="https://github.com/a"), say("LinkedIn: 3 likes."),
+                 say("GitHub has 2 stars. The other statistics remain accurate."),
+                 say("GitHub: 2 stars. LinkedIn: 3 likes.")]
+        events, bodies = [], []
+
+        def fake_gemini(body, emit, quiet=False):
+            bodies.append(body)
+            return steps[len(bodies) - 1]
+        checks = iter(["GitHub wasn't checked.", ""])
+        with patch.object(agent, "gemini", side_effect=fake_gemini), \
+             patch.object(agent, "self_check", side_effect=lambda *a: next(checks)), \
+             patch.object(agent, "read_page", return_value={"ok": True, "text": "2 stars"}), \
+             patch.object(agent, "HISTORY", []), \
+             patch.object(agent, "saved_context", return_value=""), patch.object(agent, "remember"):
+            agent.run("check stats on the sites", lambda kind, **k: events.append((kind, k)))
+        reply = [k["text"] for kind, k in events if kind == "reply"][-1]
+        self.assertEqual(reply, "GitHub: 2 stars. LinkedIn: 3 likes.")
+        texts = [p.get("text", "") for turn in bodies[-1]["contents"] for p in turn.get("parts", [])]
+        leaning = texts.index("GitHub has 2 stars. The other statistics remain accurate.")
+        self.assertEqual(texts[leaning + 1], agent.STANDALONE)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -185,19 +185,85 @@ function SettingsView({ part, data, setData, load, onChanged, onCheckup }: {
     : <MemoriesSection data={data} onChange={memories => setData({ ...data, memories })} />
 }
 
-function AppsSection({ apps }: { apps: ConnectionsData['apps'] }) {
+/** A bit of text to paste somewhere else, with a Copy button. */
+function CopyText({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch { /* the text is still there to select */ }
+  }
   return (
-    <div className="grid grid-cols-3 gap-2.5">
-      {apps.map(app => (
-        <div key={app.id} className={cn(card, 'flex flex-col items-center p-3.5 text-center')}>
-          <AppIcon app={app.id} className="size-[52px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)]" />
-          <span className="mt-2 font-extrabold">{app.name}</span>
-          <span className={cn('mt-1 rounded-full px-2 py-0.5 text-[10.5px] font-extrabold', app.ok ? 'bg-[#6ee7a8]/15 text-[#6ee7a8]' : 'text-white/45')}>
-            {app.ok ? 'Ready' : 'Not ready'}
-          </span>
-          <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
+    <span className="mt-1 flex items-center gap-2">
+      <code className="min-w-0 flex-1 select-all break-all rounded-lg bg-white/[0.08] px-2 py-1 text-xs text-white">{text}</code>
+      <button type="button" className={chip} onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+    </span>
+  )
+}
+
+function AppsSection({ apps: initial }: { apps: ConnectionsData['apps'] }) {
+  const [apps, setApps] = useState(initial)
+  const [setup, setSetup] = useState<{ folder?: string; error?: string } | null>(null)
+  const chromeReady = apps.find(app => app.id === 'chrome')?.ok ?? false
+
+  // While the Chrome steps are showing, check every few seconds so the tile turns Ready by itself.
+  useEffect(() => {
+    if (!setup || chromeReady) return
+    const timer = setInterval(() => {
+      library<{ connections: ConnectionsData }>('info').then(d => setApps(d.connections.apps)).catch(() => {})
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [setup, chromeReady])
+
+  async function connectChrome() {
+    try {
+      setSetup(await library<{ ok: boolean; folder?: string; error?: string }>('connect_chrome'))
+    } catch (e) {
+      setSetup({ error: e instanceof Error ? e.message : 'Something went wrong.' })
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-4 gap-2.5">
+        {apps.map(app => (
+          <div key={app.id} className={cn(card, 'flex flex-col items-center p-3.5 text-center')}>
+            <AppIcon app={app.id} className="size-[52px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)]" />
+            <span className="mt-2 font-extrabold">{app.name}</span>
+            <span className={cn('mt-1 rounded-full px-2 py-0.5 text-[10.5px] font-extrabold', app.ok ? 'bg-[#6ee7a8]/15 text-[#6ee7a8]' : 'text-white/45')}>
+              {app.ok ? 'Ready' : 'Not ready'}
+            </span>
+            <p className="mt-1.5 text-xs font-semibold text-white/65">{app.detail}</p>
+            {app.id === 'chrome' && !app.ok && (
+              <button type="button" className={cn(chip, 'mt-2')} onClick={connectChrome}>Set up</button>
+            )}
+          </div>
+        ))}
+      </div>
+      {setup && !chromeReady && (
+        <div ref={el => el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+          className={cn(card, 'p-3.5 text-[13px] font-semibold text-white/80')}>
+          {setup.error || !setup.folder ? <p>{setup.error || 'Something went wrong.'}</p> : (
+            <>
+              <p className="mb-2 font-extrabold text-white">Connect Chrome</p>
+              <ol className="flex list-decimal flex-col gap-2 pl-5">
+                <li>
+                  In Chrome, open a new tab and go to <CopyText text="chrome://extensions" />
+                </li>
+                <li>Turn on <b>Developer mode</b> (top right of that page).</li>
+                <li>
+                  Click <b>Load unpacked</b>, paste this folder into the folder box and click <b>Select Folder</b>:
+                  <CopyText text={setup.folder} />
+                </li>
+                <li>That&apos;s it: the Chrome tile here turns Ready on its own.</li>
+              </ol>
+              <p className="mt-2 text-xs text-white/55">urPal then works in its own &ldquo;urPal&rdquo; tab group in the background, signed in as you, and leaves your tabs alone. It talks only to urPal on this PC.</p>
+            </>
+          )}
         </div>
-      ))}
+      )}
     </div>
   )
 }

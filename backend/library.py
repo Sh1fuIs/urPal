@@ -3,6 +3,7 @@
 Keys never leave this module: the page only ever sees the last four characters.
 """
 import ctypes
+import subprocess
 import json
 import os
 import sqlite3
@@ -14,10 +15,12 @@ import webbrowser
 import winreg
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import agent
+import chrome_bridge
 import answer_memory
 import autopilot
 
@@ -256,6 +259,17 @@ def default_browser():
     return next((label for name, label in names.items() if name in program), "your browser")
 
 
+EXTENSION = Path(__file__).resolve().parents[1] / "extension"
+
+
+def connect_chrome():
+    """Where the extension is, for Chrome's Load unpacked. (Chrome won't let other programs open its Extensions page,
+    so the island shows the address for the user to paste.)"""
+    if not (EXTENSION / "manifest.json").exists():
+        return {"ok": False, "error": "The extension folder is missing. Reinstall urPal."}
+    return {"ok": True, "folder": str(EXTENSION)}
+
+
 def connections():
     browser = default_browser()
     return {
@@ -265,6 +279,9 @@ def connections():
              "detail": "App installed" if registered("whatsapp") else "Not installed · urPal uses WhatsApp Web"},
             {"id": "gmail", "name": "Gmail", "ok": bool(browser),
              "detail": f"Opens in {browser}" if browser else "No default browser found"},
+            {"id": "chrome", "name": "Chrome", "ok": chrome_bridge.connected(),
+             "detail": "Connected · urPal browses in its own background tabs" if chrome_bridge.connected()
+             else "Not connected · urPal uses screenshots instead"},
             {"id": "microphone", "name": "Microphone", "ok": False, "detail": "Coming with voice"},
         ],
         "contacts": answer_memory.contacts(),
@@ -418,6 +435,8 @@ def handle(payload):
         if action == "set_updates":
             answer_memory.set_setting("updates", "on" if payload.get("on") is True else "off")
             return 200, {"updates": payload.get("on") is True}
+        if action == "connect_chrome":
+            return 200, connect_chrome()
         if action == "open_releases":
             webbrowser.open(RELEASES_PAGE)
             return 200, {"opened": True}

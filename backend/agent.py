@@ -25,6 +25,7 @@ from urllib.request import Request, urlopen
 
 import answer_memory
 import autopilot
+import chrome_bridge
 import desktop_apps
 import library
 import desktop_keys
@@ -56,6 +57,7 @@ BUSY_UNTIL = {}  # model -> time until which it's tried last (busy, out of quota
 OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) goes to the back
 FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
 TOTAL_WAIT = 120  # seconds one call may spend across every model before giving up
+EXTRA_WAIT = 12  # seconds an optional call (checking a finished reply) may take: the answer never waits on it
 BUSY_NOTICE = 4  # seconds of trying before the user is told Gemini is busy
 CHECKUP_SLOW = 10  # a reply slower than this, or one that had to skip a model, suggests a key check-up
 CANDIDATES = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash",
@@ -80,6 +82,11 @@ D. Keep each person and thing with its own details: never give one person's numb
    someone else. "Me" or "myself" means the user (see Messages).
 E. Do every part of the request. If a part can't be done, say exactly which and why.
 F. Cancel on a card means stop. Don't try another way.
+   For the user's own things ("my sites", "our repo", "my posts"), use the links and names they gave you: this chat,
+   what they asked you to remember, files you saved for them in Documents\\urPal (read them with read_files). Never swap in a similarly named
+   project from a web search. If you can't find one of them, say which and do the rest.
+   When you can't find something, don't keep searching: say you couldn't find it, move on to the next part, and
+   answer with everything you did find.
 G. Before you reply, check that what you did matches the request: the right person, the right item, the
    right link. Only say something worked if a tool result confirmed it.
 H. Know your limits: urPal can't attach or upload files, sign in for the user, or download things unless the
@@ -95,7 +102,9 @@ J. Use as few steps as the job needs, then answer. For "what is X" or "tell me a
 K. Report only what you saw. Opening a page or app shows it to the user, not to you: before you say or write
    anything about what's on it, look at it (look_at_window, scroll_window) or read it (read_page). The user is
    signed in to their sites, so never claim a page needs a login, is empty or has no data unless you saw that.
-   If you couldn't see something, say "I couldn't check X" instead of guessing.
+   If you couldn't see something, say "I couldn't check X" instead of guessing. The user reads only your final
+   reply, never your drafts: put every finding in it, and never point to an earlier answer ("the other numbers
+   remain accurate", "the previous error").
 
 How you work:
 1. Understand the goal, including slang and typos.
@@ -108,7 +117,7 @@ How you work:
    Write plain text only: no Markdown, asterisks or headings.
 
 Tools:
-- Prefer the safe tools: research, read_page, open_url, open_app, show_google_results, show_youtube_results,
+- Prefer the safe tools: research, read_page, read_files, open_url, open_app, show_google_results, show_youtube_results,
   youtube_latest_video, find_contact, draft_gmail, draft_whatsapp. They run immediately.
 - send_whatsapp and send_gmail wait for the user's Send click, except in an app the user put on Autopilot,
   where they send at once. Their result says whether the message went ("sent"): go by that.
@@ -245,7 +254,7 @@ TOOLS = [
          "steps": {"type": "integer", "description": "Wheel steps, 1-30 (about 3 lines each). Default 8."},
          "x": {"type": "integer", "description": "Where to scroll, 0-1000 across the screenshot (e.g. over the chat). Default 500."},
          "y": {"type": "integer", "description": "Where to scroll, 0-1000 down the screenshot. Default 500."}}}},
-    {"name": "click_in_window", "description": "Click something you saw in look_at_window, after the user approves. Returns a new screenshot.",
+    {"name": "click_in_window", "description": "Click something you saw in look_at_window. Ordinary clicks (tabs, menus, links, buttons that only show something) happen at once; a click that sends, posts, deletes, buys or installs asks the user first. Name the target honestly. Returns a new screenshot.",
      "parameters": {"type": "object", "required": ["window", "x", "y", "target"], "properties": {
          "window": string("Part of the window title or app name."),
          "x": {"type": "integer", "description": "0 (left) to 1000 (right) across the latest screenshot."},
@@ -254,6 +263,10 @@ TOOLS = [
          "double": {"type": "boolean", "description": "Double-click instead."}}}},
     tool("open_whatsapp_chat", "Open a WhatsApp chat with a phone number directly in the WhatsApp app, without typing anything.",
          phone=string("International number with country code, digits only, e.g. 919876543210.")),
+    tool("read_files", "Read-only, no approval needed: list a folder or read a text or Word file of the user's "
+         "(Documents, Desktop, Downloads, files urPal saved in Documents\\urPal...). Use this, not run_powershell, to "
+         "look at files. It can't read system folders, app data, or key and password files.",
+         path=string("A folder or file, e.g. Documents\\urPal, Desktop or Documents\\urPal\\notes.txt.")),
     tool("create_file", "Create a new file in Documents\\urPal (never overwrites) and open it: a text file "
          "(.txt, .md, .csv, .html...) or a real Word document (.docx). For Word, write the content as text with "
          "# headings, - bullets and **bold**; it's turned into proper Word formatting. Spreadsheets: use .csv "
@@ -279,6 +292,35 @@ TOOLS = [
          explanation=string("One plain-language sentence: what it does and why.")),
     tool("ask_user", "Ask the user one short question when you can't continue without their answer.",
          question=string("The question.")),
+    tool("chrome_open", "Chrome connected only: open a page in urPal's own Chrome tab group, in the background (the "
+         "user's tabs and screen aren't touched), signed in as the user. Returns the page text and the things on it "
+         "you can click or type into, each with a ref.",
+         url=string("Full http(s) URL."), label=string("Short name of the page, shown to the user.")),
+    tool("chrome_read", "Chrome connected only: read a Chrome tab again (after it changed, or a tab of the user's from "
+         "chrome_tabs): its text and elements with refs.", tab={"type": "integer", "description": "Tab id."}),
+    {"name": "chrome_click", "description": "Chrome connected only: click an element in one of urPal's Chrome tabs by its "
+     "ref. Ordinary clicks happen at once; a click that sends, posts, deletes or buys asks the user first. Returns the "
+     "page after the click.",
+     "parameters": {"type": "object", "required": ["tab", "ref", "target"], "properties": {
+         "tab": {"type": "integer", "description": "Tab id."},
+         "ref": string("The element's ref from the latest page snapshot, e.g. e12."),
+         "target": string("What you're clicking, as the page names it.")}}},
+    {"name": "chrome_type", "description": "Chrome connected only: type into a field in one of urPal's Chrome tabs, "
+     "replacing what's there. enter=true presses Enter after (a search box; anywhere else Enter may send, so it asks "
+     "the user first). Never for passwords.",
+     "parameters": {"type": "object", "required": ["tab", "ref", "text"], "properties": {
+         "tab": {"type": "integer", "description": "Tab id."},
+         "ref": string("The field's ref from the latest page snapshot."),
+         "text": string("The text to type."),
+         "enter": {"type": "boolean", "description": "Press Enter after typing."}}}},
+    {"name": "chrome_tabs", "description": "Chrome connected only: list urPal's Chrome tabs, or with all=true every "
+     "tab the user has open (to read one they mean with chrome_read).",
+     "parameters": {"type": "object", "properties": {"all": {"type": "boolean", "description": "Include the user's tabs."}}}},
+    tool("chrome_show", "Chrome connected only: bring one of urPal's tabs to the front for the user. Use it when they "
+         "asked to see a page (\"show me\", \"open ... so I can see\") and the tab now shows it; then finish.",
+         tab={"type": "integer", "description": "Tab id."}),
+    tool("chrome_close", "Chrome connected only: close one of urPal's Chrome tabs when you're done with it.",
+         tab={"type": "integer", "description": "Tab id."}),
 ]
 
 
@@ -311,7 +353,7 @@ def models():
     first = [m for m in saved if m in CANDIDATES] if isinstance(saved, list) else []
     return first + [m for m in CANDIDATES if m not in first]
 
-def gemini(body, emit, quiet=False):
+def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
     """Call Gemini. An overloaded model usually says so within a second: move straight on to the next
     one instead of waiting on it or retrying it. Out of quota: try the backup key, then the next model."""
     key = read_key("api_key.txt")
@@ -326,7 +368,7 @@ def gemini(body, emit, quiet=False):
         for current in keys:
             next_key = False
             for attempt in range(2):
-                left = TOTAL_WAIT - (time.time() - started)
+                left = budget - (time.time() - started)
                 if left <= 1:
                     break
                 request = Request(
@@ -378,7 +420,7 @@ def gemini(body, emit, quiet=False):
                     break
             if not next_key:
                 break  # busy for every key, or out of time: next model
-        if TOTAL_WAIT - (time.time() - started) <= 1:
+        if budget - (time.time() - started) <= 1:
             break
         if not told and not final and time.time() - started > BUSY_NOTICE:
             told = True
@@ -397,15 +439,47 @@ def read_page(url, limit=OUTPUT_LIMIT):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return {"ok": False, "error": "Only http and https pages can be read."}
-    with urlopen(Request(url, headers=BROWSER), timeout=20) as response:
-        kind = response.headers.get_content_type()
-        raw = response.read(2_000_000).decode(response.headers.get_content_charset() or "utf-8", "replace")
+    try:
+        with urlopen(Request(url, headers=BROWSER), timeout=20) as response:
+            kind = response.headers.get_content_type()
+            landed = response.geturl() or url
+            raw = response.read(2_000_000).decode(response.headers.get_content_charset() or "utf-8", "replace")
+    except HTTPError as error:
+        if error.code in (401, 403, 429, 451, 999):  # sites that turn away signed-out fetches (LinkedIn uses 999)
+            return {"ok": False, "error": f"The site turned away urPal's signed-out fetch (HTTP {error.code}). That "
+                    "says nothing about the page: the user is signed in, so open it in the browser and "
+                    "look_at_window. Don't report it as blocked or needing a login."}
+        raise
     if kind not in ("text/html", "text/plain", "application/xhtml+xml", "application/json"):
         return {"ok": False, "error": f"This page is {kind}, which urPal can't read as text."}
     title = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw)
+    title = clean_html(title.group(1)) if title else ""
     text = clean_html(raw) if "html" in kind else raw
-    return {"ok": True, "url": url, "title": clean_html(title.group(1)) if title else "",
-            "text": text[:limit] + ("…" if len(text) > limit else "")}
+    result = {"ok": True, "url": url, "title": title, "text": text[:limit] + ("…" if len(text) > limit else ""),
+              "note": READ_NOTE}
+    if signed_out_view(landed, title, text):
+        result["signed_out"] = SIGNED_OUT_NOTE
+    return result
+
+
+# read_page fetches without the user's sign-in. Public text is fine; the user's own numbers aren't there.
+READ_NOTE = ("Read as a signed-out visitor: public text only. The user's own numbers (stats, analytics, views, "
+             "notifications, inbox, drafts) are only in their signed-in browser: for those, open the page and "
+             "look_at_window.")
+SIGNED_OUT_NOTE = ("This fetch got a sign-in page or an empty app shell, because read_page isn't signed in. It "
+                   "says nothing about the page itself, and the user IS signed in. Don't report it as needing a "
+                   "login: open the page in the browser and look_at_window to see it as the user does.")
+SIGN_IN_PATH = re.compile(r"(?i)/(log-?in|sign-?in|sign-?up|authwall|auth|session|join|uas/login|i/flow/login|accounts/login)(/|$)")
+SIGN_IN_TEXT = re.compile(r"(?i)\b(log ?in|sign ?in|sign ?up|join now|create (an )?account|enable javascript|"
+                          r"javascript is (not available|disabled)|continue with google)\b")
+
+
+def signed_out_view(landed, title, text):
+    """The fetch landed on a sign-in wall or an app that shows nothing without JavaScript."""
+    if SIGN_IN_PATH.search(urlsplit(landed).path):
+        return True
+    words = len(text.split())
+    return words < 40 or (words < 400 and bool(SIGN_IN_TEXT.search(title + " " + text[:3000])))
 
 
 def web_results(query, limit=6):
@@ -466,6 +540,12 @@ def open_in_browser(url, label, emit, prompt):
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return {"ok": False, "error": "Only http and https links can be opened."}
+    waiting = [item["label"] for item in getattr(TASK, "unseen", None) or [] if item["host"]]
+    if waiting and wants_report(getattr(TASK, "prompt", "") or "") and getattr(TASK, "open_holds", 0) < OPEN_HOLDS:
+        TASK.open_holds = getattr(TASK, "open_holds", 0) + 1
+        return {"ok": False, "error": f"Look at {waiting[-1]} first: it's the tab on screen now. look_at_window (and "
+                "scroll_window if there's more), note what you see, then open this page. One page at a time means "
+                "each one comes to the front by itself, with no tab clicking."}
     emit("status", label=f"Opening {label}")
     if not webbrowser.open_new_tab(url):
         return {"ok": False, "error": "Windows could not open the browser."}
@@ -514,6 +594,7 @@ REPORT_WORDS = re.compile(r"(?i)\b(see|seen|check|checks|look|looks|read|tell me
                           r"count|numbers?|status|progress|word|doc|document|note|list)\b")
 BROWSER_TITLES = re.compile(r"(?i)(chrome|edge|firefox|brave|opera|vivaldi|arc)\s*$")
 UNSEEN_PUSHBACKS = 2   # after this many holds, let the work through (it must then say what it couldn't see)
+OPEN_HOLDS = 6         # pages held back until the one before was looked at, per request
 
 
 def opened(label, url):
@@ -559,7 +640,27 @@ def unseen_hold(prompt):
             + ", so anything about " + ("it" if len(unseen) == 1 else "them") + " would be a guess. For each one: "
             "bring it to the front (open it again or switch to its tab), look_at_window, scroll_window if there's "
             "more, and use only what you actually saw. The user is signed in, so never say a page needs a login "
-            "unless the screenshot shows a sign-in page. If you really can't see one, say so plainly.")
+            "unless the screenshot shows a sign-in page. If you really can't see one, say so plainly. " + STANDALONE)
+
+
+# The user never sees a reply that was held back, so the next one can't lean on it.
+STANDALONE = ("The user hasn't seen the reply you drafted: your next reply replaces it, so write it complete on its "
+              "own, with every finding in it, and don't mention an earlier answer, draft or error.")
+DRAFT_REFERENCE = re.compile(r"(?i)(previous (error|mistake|answer|reply|response|report)|(remain|still) (accurate|"
+                             r"correct|valid)|as (i )?(mentioned|said|stated|noted)( (earlier|before|above))?|"
+                             r"(other|remaining) (stats|statistics|numbers|figures|details|results) "
+                             r"(i )?(provided|given|mentioned|shared|reported))")
+
+
+def leans_on_draft(reply):
+    """The reply points at an answer the user never saw instead of saying it."""
+    return bool(DRAFT_REFERENCE.search(reply))
+
+
+def clean_reply(reply):
+    """Strip things that aren't for the user: diff hunk headers and stray thought labels."""
+    reply = re.sub(r"(?m)^\s*@@ [-+0-9, ]+ @@.*\n?", "", reply)
+    return reply.strip() or "Done."
 
 
 def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
@@ -1015,6 +1116,220 @@ def tidy_downloads():
             ("it" if len(binned) == 1 else "them") + " to the Recycle Bin.") if binned else ""
 
 
+# Clicking to switch tabs, open menus or scroll through a page is ordinary and needs no card. A click that can't
+# be taken back (sending, posting, deleting, paying, installing, accepting) still asks the user first.
+RISKY_CLICK = re.compile(r"(?i)\b(send|sent|post|publish|tweet|reply|submit|delete|remove|trash|erase|discard|"
+                         r"unsubscribe|buy|purchase|pay|checkout|order|subscribe|donate|transfer|install|"
+                         r"uninstall|download|accept|agree|allow|grant|confirm|sign ?out|log ?out|block|report|"
+                         r"share|upload|save changes|apply|reset|format)\b")
+
+
+# ---- Reading the user's files ----------------------------------------------------------------------------------
+# Looking at a file changes nothing, so it needs no card, unlike a command. The same guards as file changes apply
+# (only the user's own files, never system or app folders or key files), plus credential folders.
+
+SECRET_PLACES = re.compile(r"(?i)^\.(ssh|aws|azure|gnupg|kube|docker|git-credentials)$|\.(pem|key|pfx|p12|kdbx|ovpn)$|"
+                           r"^id_(rsa|ed25519|ecdsa|dsa)|cookies|login data|credentials")
+READ_LIMIT = 60_000
+
+
+def read_files(raw):
+    home = file_changes.HOME.resolve()
+    try:
+        path = file_changes.resolve(raw, ROOT)
+    except file_changes.Refused as refused:
+        given = Path(os.path.expandvars(os.path.expanduser(str(raw).strip().strip('"'))) or ".")
+        if (given if given.is_absolute() else home / given).resolve() != home:  # the home folder itself may be listed
+            return {"ok": False, "error": str(refused).replace("changes", "reads")}
+        path = home
+    if any(SECRET_PLACES.search(part) for part in path.parts):
+        return {"ok": False, "error": f"{path.name} holds keys or sign-in details, so urPal won't read it."}
+    if path.is_dir():
+        entries = []
+        for item in sorted(path.iterdir(), key=lambda i: (not i.is_dir(), i.name.casefold()))[:200]:
+            if item.name.startswith(".") or SECRET_PLACES.search(item.name):
+                continue
+            try:
+                info = item.stat()
+            except OSError:
+                continue
+            entries.append({"name": item.name, "folder": item.is_dir(), "size": None if item.is_dir() else info.st_size,
+                            "modified": datetime.datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d %H:%M")})
+        return {"ok": True, "folder": str(path), "entries": entries}
+    if not path.is_file():
+        return {"ok": False, "error": f"{path} doesn't exist. List its folder to see what's there."}
+    try:
+        if path.suffix.casefold() == ".docx":
+            content = documents.docx_text(path)
+        else:
+            found = file_changes.read_text(path)
+            if found is None:
+                return {"ok": False, "error": f"{path.name} isn't a text file urPal can read (or it's over 1 MB)."}
+            content = found[0]
+    except Exception as error:
+        return {"ok": False, "error": f"Couldn't read {path.name}: {error}"}
+    return {"ok": True, "file": str(path), "text": content[:READ_LIMIT] + ("…" if len(content) > READ_LIMIT else "")}
+
+
+# ---- urPal's own Chrome tabs (the extension) -----------------------------------------------------------------
+# With the urPal extension connected, web work happens in urPal's own tab group, in the background and signed in as
+# the user: pages are read as text, and elements are clicked or typed into by ref, not by screen position.
+
+CHROME_OFF = ("urPal's Chrome extension isn't connected, so use open_url with look_at_window instead. The user can "
+              "connect it in Settings > Apps > Chrome for faster browsing in the background.")
+PAGE_TEXT = 15000
+SEARCH_FIELD = re.compile(r"(?i)search|find|query|filter|look ?up|\bq\b")
+
+
+def chrome_page(result):
+    """A page snapshot, trimmed for Gemini. Remembers each ref's label so risky clicks can be caught."""
+    if not isinstance(result, dict) or not result.get("ok") or "text" not in result:
+        return result
+    refs = getattr(TASK, "chrome_refs", None)
+    elements = result.get("elements") or []
+    TASK.chrome_last = result.get("tab")
+    if refs is not None:
+        refs[result.get("tab")] = {"title": result.get("title", ""), "elements": {e.get("ref"): e for e in elements}}
+    text = result.get("text") or ""
+    return {"ok": True, "tab": result.get("tab"), "title": result.get("title", ""), "url": result.get("url", ""),
+            "text": text[:PAGE_TEXT] + ("…" if len(text) > PAGE_TEXT or result.get("truncated") else ""),
+            "elements": "\n".join(f'{e.get("ref")} {e.get("kind", "")} "{e.get("label", "")}"'
+                                  + (f' -> {e["href"]}' if e.get("href") else "") for e in elements[:250]),
+            "note": "This is the page as the user sees it, signed in, in urPal's own background tab. Refs are for "
+                    "chrome_click and chrome_type and change when the page does: use the latest snapshot's."
+                    + (SHOW_NOTE if wants_to_see(getattr(TASK, "prompt", "")) else "")}
+
+
+SHOW_NOTE = (" The user asked to SEE this: as soon as this tab shows what they asked for, call chrome_show with it and "
+             "finish in a sentence. Don't keep reading or clicking.")
+
+
+def wants_to_see(prompt):
+    return bool(SHOW_USER.search(prompt or ""))
+
+
+def show_result_page(prompt):
+    """A request to see something ends with urPal's page in front of the user, even if Gemini forgot chrome_show."""
+    tab = getattr(TASK, "chrome_last", None)
+    if tab is None or getattr(TASK, "chrome_shown", False) or not wants_to_see(prompt):
+        return
+    try:
+        if chrome_bridge.connected() and chrome_bridge.call("show", timeout=10, tab=tab).get("ok"):
+            TASK.chrome_shown = True
+    except Exception:
+        pass
+
+
+def chrome_tool(name, args, emit, prompt):
+    if not chrome_bridge.connected():
+        return {"ok": False, "error": CHROME_OFF}
+    tab = args.get("tab")
+    try:
+        if name == "chrome_open":
+            url, label = str(args.get("url") or "")[:2000], str(args.get("label") or "web page")[:80]
+            broken = broken_links(url)
+            if broken:
+                return {"ok": False, "error": "Not opened: this page doesn't exist: " + broken[0] + ". Find the real "
+                        "link or ask the user."}
+            emit("status", label=f"Opening {label} in urPal's Chrome tabs")
+            result = chrome_bridge.call("open", url=url)
+            if result.get("ok"):
+                answer_memory.record_action(prompt, f"Opened {label} in urPal's Chrome tabs", {"url": url})
+                mark_seen(url=url)
+            return chrome_page(result)
+        if name == "chrome_read":
+            emit("status", label="Reading the page in Chrome")
+            result = chrome_bridge.call("read", tab=tab)
+            if result.get("ok"):
+                mark_seen(url=result.get("url", ""))
+            return chrome_page(result)
+        if name == "chrome_tabs":
+            return chrome_bridge.call("tabs", all=bool(args.get("all")))
+        if name == "chrome_close":
+            return chrome_bridge.call("close", tab=tab)
+        if name == "chrome_show":
+            emit("status", label="Showing the page")
+            result = chrome_bridge.call("show", timeout=10, tab=tab)
+            if isinstance(result, dict) and result.get("ok"):
+                TASK.chrome_shown = True
+                answer_memory.record_action(prompt, "Showed a Chrome page", {"tab": tab})
+            return result
+        ref = str(args.get("ref") or "")
+        page = (getattr(TASK, "chrome_refs", None) or {}).get(tab) or {}
+        element = (page.get("elements") or {}).get(ref) or {}
+        label = str(element.get("label") or "")
+        site = autopilot.from_window(page.get("title", "") + " - Google Chrome", "chrome.exe")
+        if name == "chrome_click":
+            target = str(args.get("target") or label)[:80]
+            kind = "link" if real_link(element.get("href"), page.get("url", "")) else element.get("kind", "")
+            if risky_click(label or target, kind) and not ask_approval(
+                    "click", "Click in Chrome", label or target, f"Click {label or target}?", emit, confirm="Click",
+                    app=site):
+                return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+            emit("status", label="Clicking " + (label or target)[:60])
+            result = chrome_bridge.call("click", tab=tab, ref=ref)
+            answer_memory.record_action(prompt, "Clicked " + (label or target)[:60] + " in Chrome",
+                                        {"page": page.get("title", ""), "ok": bool(result.get("ok"))})
+            return chrome_page(result)
+        if name == "chrome_type":
+            typed, enter = str(args.get("text") or "")[:5000], bool(args.get("enter"))
+            broken = broken_links(typed)
+            if broken:
+                return {"ok": False, "error": "Not typed: these links lead to a page that doesn't exist: "
+                        + ", ".join(broken) + ". Find the current link and copy it exactly."}
+            if enter and not SEARCH_FIELD.search(label) and not ask_approval(
+                    "click", "Press Enter in Chrome", label or "a field", f"Type and press Enter (this may send it)?\n\n"
+                    + typed[:400], emit, confirm="Send", app=site):
+                return {"ok": False, "error": "The user did not approve pressing Enter. Don't retry it; explain or ask."}
+            emit("status", label="Typing in Chrome")
+            result = chrome_bridge.call("type", tab=tab, ref=ref, text=typed, enter=enter)
+            return chrome_page(result)
+    except chrome_bridge.NotConnected:
+        return {"ok": False, "error": CHROME_OFF}
+    return {"ok": False, "error": f"Unknown tool {name}."}
+
+
+SHOW_USER = re.compile(r"(?i)\b(show me|so (that )?i can|let me|for me to|i want to (see|watch|look|read)|"
+                       r"i'?ll (check|look|see|read)|play|watch|listen|stream)\b")
+
+
+def reads_in_background(prompt):
+    """A page opened for a request that checks or reports on it goes to urPal's own Chrome tabs when they're
+    connected: signed in, in the background, read as text. Pages the user wants to see or play open in front."""
+    return chrome_bridge.connected() and wants_report(prompt) and not SHOW_USER.search(prompt)
+
+
+def chrome_status():
+    """The line in the system prompt that says whether urPal's Chrome tabs are available this time."""
+    if chrome_bridge.connected():
+        return ("\n\nChrome is connected. Do web work in urPal's own Chrome tabs: chrome_open, then chrome_read, "
+                "chrome_click and chrome_type. They run in the background, signed in as the user, and give you the "
+                "real page text, so prefer them over open_url, read_page and look_at_window for any page (the user's "
+                "stats, posts, dashboards, inbox, forms). Use open_url only to show the user a page. Close your tabs "
+                "with chrome_close when you're done.")
+    return "\n\nChrome isn't connected: the chrome_* tools won't work, so use open_url and look_at_window."
+
+
+def real_link(href, page_url):
+    """A link to another page (just navigation), not a "#" or javascript: link that a site uses as a button."""
+    href = str(href or "")
+    if not href or href.casefold().startswith("javascript:"):
+        return False
+    return href.split("#")[0] != str(page_url or "").split("#")[0]
+
+
+RISKY_WORDS = 4  # a button's action is in its first few words; later words describe things ("We post new videos")
+
+
+def risky_click(target, kind=""):
+    """The thing clicked says it does something that can't be undone. A link only goes to another page, so it never
+    is; for a button, only the start of its name counts, so a card that merely mentions "post" isn't a Post button."""
+    if str(kind or "").casefold() in ("a", "link"):
+        return False
+    lead = " ".join(str(target or "").split()[:RISKY_WORDS])
+    return bool(RISKY_CLICK.search(lead))
+
+
 def click_in_window(query, x, y, target, double, emit, prompt):
     hwnd, error = target_window(query, emit)
     if error:
@@ -1023,8 +1338,9 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     stuck = clicking_streak("click", window)
     if stuck:
         return stuck
-    if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                        f"Click {target}?", emit, confirm="Click", app=autopilot.from_window(window, exe)):
+    if risky_click(target) and not ask_approval(
+            "click", ("Double-click" if double else "Click") + " in " + window[:60], target, f"Click {target}?",
+            emit, confirm="Click", app=autopilot.from_window(window, exe)):
         return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     clicked_at = time.time()
     result = desktop_apps.click(hwnd, x, y, double)
@@ -1124,9 +1440,14 @@ def dispatch(name, args, emit, prompt):
         if name == "read_page":
             emit("status", label="Reading " + (urlsplit(text("url", 2000)).netloc or "page"))
             result = read_page(text("url", 2000))
-            if result.get("ok"):
+            if result.get("ok") and not result.get("signed_out"):
                 mark_seen(url=text("url", 2000))
             return result
+        if name.startswith("chrome_"):
+            return chrome_tool(name, args, emit, prompt)
+        if name == "read_files":
+            emit("status", label="Reading " + text("path", 300)[-60:])
+            return read_files(text("path", 1000))
         if name in ("create_file", "change_files", "draft_gmail", "send_gmail", "draft_whatsapp", "send_whatsapp"):
             hold = unseen_hold(prompt)
             if hold:
@@ -1137,6 +1458,12 @@ def dispatch(name, args, emit, prompt):
                 return {"ok": False, "error": "Not opened: this page doesn't exist: " + broken[0] + ". Check the "
                         "spelling (the user may have mistyped it, for example a lowercase l for a capital I) and find "
                         "the real link with research or read_page, or ask the user."}
+            if reads_in_background(prompt):
+                result = chrome_tool("chrome_open", {"url": text("url", 2000), "label": text("label", 80)}, emit, prompt)
+                if isinstance(result, dict) and result.get("ok"):
+                    result["note"] = ("Opened in urPal's own background Chrome tab, signed in, because this request is "
+                                      "to check or report, not to show the user a page. Read it from this text.")
+                    return result
             return open_in_browser(text("url", 2000), text("label", 80) or "web page", emit, prompt)
         if name == "open_app":
             return open_app(text("name", 100), emit, prompt)
@@ -1242,6 +1569,8 @@ request, every tool call and result, and the reply the assistant wants to give. 
 - A message, email or note written for the user is thin, vague or padded, misquotes what was found,
   or has obvious typos in names, links or numbers.
 - The reply doesn't tell the user what was found when they asked to check, read or analyse something.
+- The reply points to something the user never saw instead of stating it ("the other statistics remain
+  accurate", "as I said", "the previous error"): the user sees only this reply.
 Answer with JSON only: {"ok": true} or {"ok": false, "problems": "short list of what to fix"}."""
 
 
@@ -1274,7 +1603,7 @@ def self_check(prompt, turns, reply, emit):
                           ("\n\nThe latest screenshot is attached." if images else "")}] + images}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
     try:
-        data = gemini(body, emit, quiet=True)
+        data = gemini(body, emit, quiet=True, budget=EXTRA_WAIT)
         parts = data["candidates"][0]["content"]["parts"]
         verdict = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
     except Exception:
@@ -1298,8 +1627,32 @@ def asks_before_searching(used, question):
     return not any(name in SCREEN_SEARCH for name, _ in since)
 
 
-SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows"}
+SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows",
+                "chrome_read", "chrome_click", "chrome_type", "chrome_tabs"}
 SEARCH_NUDGE, SEARCH_STOP = 7, 12
+MOVE_ON = ("If something you're looking for isn't there, don't keep searching: note that you couldn't find it, move "
+           "on to the next part, and answer with what you did find.")
+MOVE_ON_STOP = ("Stop using tools now: you've spent many steps on screen. Using only what you actually saw, answer the "
+                "user: give every finding, and for each part you couldn't find or see, say so in a few words.")
+PERSON_TASK = re.compile(r"(?i)\b(message|msg|text|dm|chat|whatsapp|discord|email|e-mail|mail|call|contact|send|"
+                         r"reply|invite)\b")
+
+
+def looking_for_person(used, prompt):
+    """The screen search is for someone (to message, call or email), not for things to read."""
+    return any(name == "find_contact" for name, _ in used) or bool(PERSON_TASK.search(prompt))
+
+
+def answered(call, response):
+    """A function response for a call, as Gemini expects it."""
+    reply = {"name": call.get("name", ""), "response": response}
+    if call.get("id"):
+        reply["id"] = call["id"]
+    return {"functionResponse": reply}
+
+
+def strip_png(result):
+    return {k: v for k, v in result.items() if k != "_png"} if isinstance(result, dict) else {"result": result}
 
 
 def looks_like_email(address):
@@ -1394,10 +1747,11 @@ def cancelled_reply(kinds):
     return "Okay, I stopped there. Nothing was run or changed."
 
 
-def reply_from(contents, prompt, emit):
+def reply_from(contents, prompt, emit, note=None):
     """Ask Gemini, without tools, to answer the request from what the steps so far found."""
-    note = ("Stop using tools now: you've run enough commands for this request. Using only what you've already "
-            "found, answer the user in one to three short plain sentences. If something is still unknown, say so.")
+    note = note or ("Stop using tools now: you've run enough commands for this request. Using only what you've "
+                    "already found, answer the user in one to three short plain sentences. If something is still "
+                    "unknown, say so.")
     try:
         data = gemini({"contents": contents + [{"role": "user", "parts": [{"text": note}]}],
                        "generationConfig": {"temperature": 0.2}}, emit)
@@ -1411,7 +1765,8 @@ def reply_from(contents, prompt, emit):
 
 
 def finish(prompt, reply, emit, label="Done", completed=True):
-    reply += tidy_downloads()
+    show_result_page(prompt)
+    reply = clean_reply(reply) + tidy_downloads()
     emit("reply", text=reply)
     remember(prompt, reply)
     emit("done", label=label, completed=completed)
@@ -1440,9 +1795,11 @@ def run(prompt, emit):
     TASK.prompt = prompt
     TASK.unseen = []
     TASK.holds = 0
+    TASK.open_holds = 0
+    TASK.chrome_refs, TASK.chrome_last, TASK.chrome_shown = {}, None, False
     home = Path.home()
     system = SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"),
-                           user=os.environ.get("USERNAME", "user"), home=home) + saved_context()
+                           user=os.environ.get("USERNAME", "user"), home=home) + saved_context() + chrome_status()
     contents = []
     with LOCK:
         past = list(HISTORY)
@@ -1453,6 +1810,7 @@ def run(prompt, emit):
     start, reviews, searching = len(contents) - 1, 0, 0
     used = []  # (tool, worked) for every step, so a question can be held back until the app was searched
     held_back = False  # an early question about an unsaved person was turned back once
+    standalone_asked = False  # a reply leaning on a draft the user never saw was sent back once
     commands = 0  # PowerShell or Python commands in a row
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
@@ -1472,10 +1830,16 @@ def run(prompt, emit):
                 emit("status", label="Looking at what it opened before answering")
                 contents.append({"role": "user", "parts": [{"text": hold}]})
                 continue
+            if said and (reviews or TASK.holds) and not standalone_asked and leans_on_draft(said):
+                standalone_asked = True
+                emit("status", label="Writing the full answer")
+                contents.append({"role": "user", "parts": [{"text": STANDALONE}]})
+                continue
             if not said and candidate.get("finishReason") not in (None, "STOP"):
                 said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
             elif said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
                 # (After a cancel the check would count the missing result as a mistake and push a retry.)
+                emit("status", label="Checking its answer")
                 problems = self_check(prompt, contents[start:], said, emit)
                 if problems:
                     reviews += 1
@@ -1483,7 +1847,7 @@ def run(prompt, emit):
                     contents.append({"role": "user", "parts": [{"text": (
                         "Before you finish, a check of your work found problems:\n" + problems + "\nFix them with "
                         "your tools if you can. Don't redo steps that already worked. If you can't fix something, "
-                        "say so honestly in your reply.")}]})
+                        "say so honestly in your reply. " + STANDALONE)}]})
                     continue
             return finish(prompt, said or "Done.", emit)
         if len(said) > 3:
@@ -1506,7 +1870,8 @@ def run(prompt, emit):
             if name == "ask_user":
                 return finish(prompt, str(args.get("question", "Can you tell me more?"))[:1000], emit,
                               label="Answer needed", completed=False)
-            emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app") or "")[:80])
+            emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app")
+                                                  or args.get("label") or args.get("target") or "")[:80])
             cancelled_before = set(TASK.declined)
             result = dispatch(name, args, emit, prompt)
             # Cancel on a card means stop: no asking for numbers, no other way round. (Saying "not now" to
@@ -1517,14 +1882,20 @@ def run(prompt, emit):
             used.append((name, isinstance(result, dict) and result.get("ok") is True))
             # Searching a screen for something that isn't there must end in a question, not go on forever.
             searching = searching + 1 if name in SEARCH_TOOLS else 0
+            person = looking_for_person(used, prompt)
             if searching >= SEARCH_STOP:
-                return finish(prompt, "I looked through the app several times and couldn't find what I needed, so I "
-                              "stopped instead of searching forever. Tell me the exact name, number, email or "
-                              "username and I'll carry on.", emit, label="Answer needed", completed=False)
+                if person:
+                    return finish(prompt, "I looked through the app several times and couldn't find who I needed, so "
+                                  "I stopped instead of searching forever. Tell me their exact name, number, email or "
+                                  "username and I'll carry on.", emit, label="Answer needed", completed=False)
+                done = responses + [answered(call, strip_png(result))] + [
+                    answered(rest, {"skipped": "urPal stopped here"}) for rest in calls[len(responses) + 1:]]
+                return finish(prompt, reply_from(contents + [{"role": "user", "parts": done}], prompt, emit,
+                                                 MOVE_ON_STOP), emit)
             if searching >= SEARCH_NUDGE:
-                result["search_limit"] = (f"You've spent {searching} screen steps in a row. If you're looking for "
-                    "someone or something and still haven't found it, stop now and call ask_user for the exact "
-                    "name, number, email or username. Only keep going if you're clearly making progress.")
+                result["search_limit"] = (f"You've spent {searching} screen steps in a row. " + (
+                    "If you still haven't found this person, stop now and call ask_user for the exact name, number, "
+                    "email or username." if person else MOVE_ON))
             steps = len(used)
             if steps in (STEP_NUDGE, 2 * STEP_NUDGE) and isinstance(result, dict):
                 result["step_note"] = (f"That's {steps} steps for this request. If you can answer the user or finish "

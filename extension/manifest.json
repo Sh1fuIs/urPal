@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "urPal for Chrome",
+  "version": "1.2.0",
+  "description": "Lets urPal read and work on web pages in its own tab group, in the background, signed in as you.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnsUezpPUwtkOboOVt48SmV/tRClendiaJeIr8qrPu3mr1yYc5qoo6geKy6EU1wcpkCqTvdBWnQqXWHoYhOZoFLR7hs+G5Ips13uRoKWQXJHqJ2Dz1ru4Txwl/XUHELf/ymrr3VFz3YN5frTEPSbSh70tQYKgLq5DTwy4T+mcz0x7UF08tkYXv8kf5eczlZtg2xbMDVDi1kqFhpvlt3DT3cUQLfbLT4633vg5CJmX0tUpwiVXQkYCCsIrRjlNd1RQF6ixsG8bDD6ZsWo3Nf3VlOP2G372xj+MlBLvzcE+NNQQGnL0tFfADxjCS8Sfu/q0NnvPtkaGPKpRi94Wdn3F4QIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "tabGroups", "scripting", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "urPal for Chrome", "default_icon": "icon.png"},
+  "icons": {"16": "icon.png", "48": "icon.png", "128": "icon.png"}
+}

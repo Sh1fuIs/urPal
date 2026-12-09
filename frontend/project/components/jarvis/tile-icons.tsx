@@ -275,6 +275,22 @@ export function AppIcon({ app, className }: { app: string; className?: string })
       </Frame>
     )
   }
+  if (key === 'chrome') {
+    // A browser window with urPal's tab group, not Chrome's own logo.
+    return (
+      <Frame from="#7c8bff" to="#4338ca" className={className}>
+        {p => (
+          <g filter={url(p, 'shadow')}>
+            <rect x="18" y="24" width="64" height="52" rx="9" fill="#fff" />
+            <rect x="18" y="24" width="64" height="13" rx="6" fill="#dfe2ff" />
+            <rect x="24" y="28" width="16" height="6" rx="3" fill="#8b5cf6" />
+            <rect x="43" y="28" width="12" height="6" rx="3" fill="#b9bdf5" />
+            <path d="M30 50 h40 M30 58 h32 M30 66 h22" stroke="#7c8bff" strokeWidth="4" strokeLinecap="round" />
+          </g>
+        )}
+      </Frame>
+    )
+  }
   if (key.includes('youtube')) {
     return (
       <Frame from="#ffffff" to="#e9e9ec" className={className}>

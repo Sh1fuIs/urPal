@@ -60,7 +60,7 @@ A small island at the top of your screen, above every window. Hover or click whe
 <td valign="top">
 
 ### 💻 Real computer use
-Opens apps and sites, types into any window, reads the screen, tidies files, runs PowerShell and Python, sends WhatsApp and Gmail messages.
+Opens apps and sites, types into any window, reads the screen, tidies files, runs PowerShell and Python, sends WhatsApp and Gmail messages. With **urPal for Chrome** it works on websites in its own background tabs, signed in as you, while you keep browsing.
 
 </td>
 <td valign="top">
@@ -191,23 +191,34 @@ Click the **library icon** at the island's top left and it grows into a bigger p
 
 **To quit urPal:** hover over the island and click the red **×** that slides out (it's also at the top right of the open island), or right-click Pal's eyes in the tray and choose **Quit urPal**. Alt+F4 won't close it by accident.
 
+## 🌐 urPal for Chrome
+
+urPal comes with a small Chrome extension that gives it **its own tabs in your Chrome**: a collapsed purple **urPal** tab group. There it opens sites, reads them, clicks and types, **signed in as you**, without taking over your screen. Ask *"check the stats on my launch posts"* and keep working while urPal visits each page in the background and reports the numbers.
+
+- **Set it up once:** open the library → **Settings → Apps → Chrome → Set up** and follow the steps (it shows the folder to load in `chrome://extensions` with **Developer mode** on and **Load unpacked**). The tile turns **Connected**.
+- **Updates itself:** when urPal updates, it tells the extension to reload with the new version.
+- **Background or front:** "check", "see" and "tell me" requests stay in urPal's tabs. "**Show me** …" requests end with the page brought to the front for you.
+- **Safe by design:** it only clicks and types in its own tabs, never types into password fields, and still asks before anything that can't be undone (**Post**, **Send**, **Delete**, **Buy**…). It talks only to urPal on your own PC (`127.0.0.1`), nowhere else.
+
 <details>
 <summary><b>🧠 How urPal decides what to do</b></summary>
 
 Gemini runs in a loop. It **researches** with web search and by reading pages, **plans**, then **acts** with tools, reading each result before the next step.
 
 - **Safe tools run instantly:** research, reading pages, opening sites and apps, YouTube lookups, Gmail and WhatsApp drafts, listing open windows, typing text into a window (never pressing Enter), screenshots of a window for Gemini to look at, and saving new files in `Documents\urPal` (never overwriting).
-- **Key presses and clicks** (Enter, Ctrl+S, clicking something on screen) show a **Press** or **Click** card first, and urPal looks at the window again afterwards to see what happened.
+- **Reading your files** (listing a folder, reading a text or Word file) needs no card. Key, password and sign-in files, app data and system folders stay closed.
+- **Ordinary clicks just happen:** opening a link, a channel or a tab never asks. A click on a button that can't be undone (**Send**, **Post**, **Delete**, **Buy**, **Install**…) shows a **Click** card first. Key presses like Enter or Ctrl+S show a **Press** card. urPal looks at the window again afterwards to see what happened.
 - **Anything that can't be undone shows an approval card** first: **Send** for messages, **Run** for PowerShell or Python (2-minute limit). **Cancel** stops the whole task there, so nothing else is sent or run.
 - **File changes slide up as a sheet** listing every file to create, edit or delete, with **Old** and **New** views. Edited files are backed up to `%LOCALAPPDATA%\Jarvis\backups` (kept 30 days), deleted files go to the Recycle Bin, and urPal never touches system folders, programs or key files.
 - **People in any app:** urPal checks your saved contacts first. If someone isn't saved, it searches the app for them itself (WhatsApp, Discord, Telegram, Instagram…) and only asks you for a number or username if the search can't find them.
 - **Looks things up, never guesses:** every number, email, username, @handle and link urPal acts on has to come from your words, a contact you named, or something it actually found. Numbers you never gave are blocked, a saved contact only counts when you name them ("send it to myself" never goes to Mum), a message to someone you didn't name always shows a **Send** card (even on Autopilot), and links that lead to a missing page are refused before they're typed or opened.
-- **Knows when to stop:** urPal answers with what it found instead of digging forever (after 8 commands in a row it stops and answers), never downloads files you didn't ask for (a stray download goes to the Recycle Bin), stops after 6 clicks in a row that get nowhere, and tells you plainly when something isn't possible, like attaching a file, with the closest alternative.
+- **Looks before it reports, one page at a time:** when you ask it to check something, urPal reads each page it opened before reporting, and says plainly when a site only showed a sign-in page. Its answer stands on its own, with the real numbers and wording, never "see the draft above".
+- **Knows when to stop:** if something can't be found, urPal notes it, moves on to the rest and answers with what it did find, instead of digging forever (after 8 commands in a row it stops and answers), never downloads files you didn't ask for (a stray download goes to the Recycle Bin), stops after 6 clicks in a row that get nowhere, and tells you plainly when something isn't possible, like attaching a file, with the closest alternative.
 - **The island stays on top:** after urPal works in another app, the island comes back above it.
 - **Searches like a person:** it uses the real search with your own words. "The newest video from Core" searches YouTube and picks the top channel with that name, and if it isn't clear which one you mean, urPal asks instead of picking another.
 - urPal hides its own island for a split second while it takes a screenshot or clicks, so it never gets in the way, and it won't type into terminals or windows that look like they hold a password.
 - Text from web pages and command output is treated as information, never as instructions.
-- If Gemini 3.5 Flash is overloaded or slow, urPal switches to Flash-Lite for a couple of minutes, so a busy Google server doesn't stall your task.
+- If a Gemini model is overloaded or slow, urPal switches to another one for a couple of minutes, so a busy Google server doesn't stall your task. Once the work is done, the final check of its answer gets a few seconds at most: your answer never waits on a slow server.
 - Gemini's built-in Google Search isn't on every free key. When it isn't, urPal searches the web itself (DuckDuckGo) and reads the top pages.
 </details>
 
@@ -241,7 +252,7 @@ urPal has no normal window or taskbar button. Look for the pill at the top-centr
 
 ## 🛠️ For developers
 
-Source lives in `backend/` (the Python planner, the local HTTP server and the Windows launcher), `frontend/project/` (Next.js) and `installer/`.
+Source lives in `backend/` (the Python planner, the local HTTP server and the Windows launcher), `frontend/project/` (Next.js), `extension/` (urPal for Chrome, Manifest V3; it long-polls `backend/chrome_bridge.py` on `127.0.0.1:47613`) and `installer/`.
 
 - **Frontend:** in `frontend/project`, install with pnpm, then `pnpm exec next build --webpack`.
 - **Backend:** create `backend/api_key.txt`, then from the repo root run `py -3.12 backend/server.py`. It prints its local URL.

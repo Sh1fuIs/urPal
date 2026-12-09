@@ -51,5 +51,32 @@ class Screenshots(unittest.TestCase):
         self.assertIn("urpal.exe", desktop_apps.JARVIS)
 
 
+class FinishedWorkDoesntWait(unittest.TestCase):
+    """Once the work is done, the answer never waits long on the optional check of it."""
+    def test_the_check_gets_a_short_budget_and_gives_up_quietly(self):
+        budgets = []
+
+        def slow(body, emit, quiet=False, budget=agent.TOTAL_WAIT):
+            budgets.append((quiet, budget))
+            raise TimeoutError("Gemini is out of quota")
+        with patch.object(agent, "gemini", side_effect=slow):
+            self.assertEqual(agent.self_check("show me my stats", [], "Here they are.", lambda *a, **k: None), "")
+        self.assertEqual(budgets, [(True, agent.EXTRA_WAIT)])
+        self.assertLessEqual(agent.EXTRA_WAIT, 15)
+
+    def test_a_budget_stops_the_model_loop(self):
+        tried = []
+
+        def busy(request, timeout):
+            tried.append(timeout)
+            raise TimeoutError()
+        with patch.object(agent, "read_key", return_value="k"), patch.object(agent, "urlopen", side_effect=busy),              patch.object(agent, "models", return_value=["a", "b", "c"]), patch.object(agent.time, "time",
+                                                                                     side_effect=[0, 0, 0, 13, 13, 13, 13]):
+            with self.assertRaises(TimeoutError):
+                agent.gemini({}, lambda *a, **k: None, quiet=True, budget=12)
+        self.assertEqual(len(tried), 1)  # after the first model ran out the budget, no other model was tried
+        self.assertLessEqual(tried[0], 12)
+
+
 if __name__ == "__main__":
     unittest.main()

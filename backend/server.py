@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
 import agent
+import chrome_bridge
 import library
 import skills
 import messaging
@@ -361,6 +362,7 @@ if __name__ == "__main__":
         url = f"http://127.0.0.1:{server.server_port}/"
         print(url, flush=True)
         threading.Thread(target=library.startup_checkup, daemon=True).start()
+        chrome_bridge.start()  # urPal's Chrome extension connects here
         server.serve_forever()
 
 
