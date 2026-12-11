@@ -7,6 +7,7 @@ import { lookFor, THINKING } from '@/lib/jarvis/steps'
 import { GlanceView, glanceColor, type GlanceItem } from './glance'
 import { PAL, PalEyes, type Mood } from './pal-eyes'
 import { Wordmark } from './wordmark'
+import { cn } from '@/lib/utils'
 
 export type ClosedState = {
   phase: 'boot' | 'greeting' | 'complete'
@@ -23,6 +24,8 @@ export type ClosedState = {
   glance: GlanceItem | null
   update: UpdateInfo | null
   sleepy: boolean
+  /** Moved aside to the left edge: only Pal's eyes show, and task news pops out beside them for a moment. */
+  compact?: boolean
 }
 
 function elapsed(from: number, to: number) {
@@ -105,8 +108,21 @@ export function ClosedIsland(state: ClosedState) {
     content = <GlanceView item={state.glance} />
   }
 
+  // On the left edge the island is just Pal's eyes. Task news (a new step, done, needs you) pops out beside them
+  // and tucks back in; idle extras like the weather stay hidden there.
+  const news = !(key === 'rest' || key === 'boot' || key === 'hi' || key === 'update' || key.startsWith('glance'))
+  const [peek, setPeek] = useState('')
+  useEffect(() => {
+    if (!state.compact || !news) { setPeek(''); return }
+    setPeek(key)
+    if (key === 'needs') return
+    const timer = window.setTimeout(() => setPeek(''), key === 'done' ? 4000 : 2600)
+    return () => window.clearTimeout(timer)
+  }, [state.compact, news, key])
+  if (state.compact && peek !== key) content = null
+
   return (
-    <span className="relative flex h-11 items-center gap-4 px-[18px] text-[15px]">
+    <span className={cn('relative flex h-11 items-center gap-4 text-[15px]', state.compact && !content ? 'px-[15px]' : 'px-[18px]')}>
       <PalEyes mood={mood} color={color} />
       <AnimatePresence mode="popLayout" initial={false}>
         {content && (

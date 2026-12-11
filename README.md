@@ -54,7 +54,7 @@ Sending a message, running a command or changing a file waits for **your click**
 <td valign="top">
 
 ### 🏝️ Always there, never in the way
-A small island at the top of your screen, above every window. Hover or click when you need it; it stays out of sight otherwise.
+A small island at the top of your screen, above every window. Hover or click when you need it; it stays out of sight otherwise. When a window's tabs or title bar are under it, it tucks away and only Pal's eyes wait on the left edge; click them and urPal slides out sideways.
 
 </td>
 <td valign="top">
@@ -188,6 +188,10 @@ Click the **library icon** at the island's top left and it grows into a bigger p
 - **Gemini today:** how many requests urPal has made today, when the free quota resets, and which models hit their daily limit.
 
 **While a task runs**, the closed island shows the app urPal is working in with a dot for each step and a timer. It turns amber with **Needs you · tap to review** when a card is waiting, and green when it's done.
+
+**Moving the island:** when a window's tabs or title bar sit under the top of the screen (a maximized Chrome, say), the island tucks away and just **Pal's eyes** wait on the left edge. Task news pops out beside them for a moment; click them and the same panel slides out sideways. It goes back to the top when the top is clear. urPal only reads where windows are, never what's on your screen. **Drag** the island or the eyes to choose: let go near the left edge or the top and it stays there, let go anywhere else and it moves by itself again. **Settings → On the island → Move aside** turns the moving off.
+
+**Not sure what a button does?** Tap the small **ⓘ** beside it (Autopilot, approval cards, keys, contacts, memories, updates, Move aside, Quit) for a short note on what it does and what it can do.
 
 **To quit urPal:** hover over the island and click the red **×** that slides out (it's also at the top right of the open island), or right-click Pal's eyes in the tray and choose **Quit urPal**. Alt+F4 won't close it by accident.
 

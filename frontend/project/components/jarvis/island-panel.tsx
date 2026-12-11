@@ -2,6 +2,7 @@
 
 import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
+import { InfoTip } from './info-tip'
 import { TaskCard } from './task-card'
 import { GlanceCard, type GlanceItem } from './glance'
 import { lookFor } from '@/lib/jarvis/steps'
@@ -49,7 +50,13 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
   return (
     <div className="glass w-full p-4">
       <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-white/60 uppercase">
-        <AppBadge action={approval.action} />{approval.title}
+        <AppBadge action={approval.action} /><span className="min-w-0 flex-1 truncate">{approval.title}</span>
+        {!decided && (
+          <InfoTip title="Approval card">
+            urPal stopped before doing something you should see first. The button runs exactly what is shown here, once; Cancel
+            skips it and urPal carries on without it. Apps you put on Autopilot don&apos;t ask for everyday steps.
+          </InfoTip>
+        )}
       </p>
       <p className="mt-2 text-[14px] leading-snug text-white">{approval.explanation}</p>
       <pre className={cn('mt-2 max-h-40 overflow-auto rounded-xl bg-black/50 px-3 py-2 whitespace-pre-wrap text-white/90',

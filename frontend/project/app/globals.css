@@ -354,3 +354,18 @@
     inset -3px 0 6px -3px rgb(110 180 255 / 0.35),
     0 24px 60px -16px rgb(0 0 0 / 0.8);
 }
+
+/* ---------- Moved aside: Pal's eyes hang from the left edge ----------
+   When an app's window lies under the top of the screen, the closed island tucks away and Pal's eyes slide out
+   of the left edge instead (Launcher.cs watches, jarvis-island.tsx moves it). Clicking them opens the same
+   panel sideways. Its square corners and its shoulders face the left edge. */
+.urpal-region { transition: border-radius 420ms cubic-bezier(.2, .8, .2, 1); }
+.urpal-region[data-side="left"] { padding: var(--sh) 0; border-radius: 0 22px 22px 0; }
+.urpal-region[data-side="left"][data-open="true"] { border-radius: 0 38px 38px 0; }
+.urpal-region[data-side="left"] .jarvis-shell { border-radius: 0 20px 20px 0; }
+.urpal-region[data-side="left"] .jarvis-shell[data-open="true"] { border-radius: 0 38px 38px 0; }
+.urpal-region[data-side="left"] .urpal-shoulder-left { top: 0; left: 0; right: auto;
+  background: radial-gradient(circle at 100% 0, transparent calc(var(--sh) - 0.6px), #000 var(--sh)); }
+.urpal-region[data-side="left"] .urpal-shoulder-right { top: auto; bottom: 0; left: 0; right: auto;
+  background: radial-gradient(circle at 100% 100%, transparent calc(var(--sh) - 0.6px), #000 var(--sh)); }
+@media (prefers-reduced-motion: reduce) { .urpal-region, .urpal-shoulder { transition: none; } }

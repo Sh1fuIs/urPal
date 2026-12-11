@@ -2,7 +2,9 @@
 
 import { ChevronLeft } from 'lucide-react'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { flushSync } from 'react-dom'
+import { MOVE_ASIDE, usePin, usePref, useWantedSide, type Side } from '@/lib/jarvis/launcher'
 import { IDLE_PHRASE_INTERVAL_MS } from '@/lib/jarvis/idle-phrases'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { lookFor, THINKING } from '@/lib/jarvis/steps'
@@ -11,6 +13,7 @@ import { ClosedIsland } from './closed-island'
 import { useGlance } from './glance'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { IslandPanel } from './island-panel'
+import { InfoTip } from './info-tip'
 import { KeyCheckup } from './key-checkup'
 import { AutopilotPage, HistoryPage, QuotaCard, SettingsPage, SettingsParts, useQuota, type SettingsPart } from './library'
 import { LibraryGrid, TILES, type TileId } from './library-grid'
@@ -31,6 +34,9 @@ const SLEEP_AFTER_MS = 10 * 60_000
 const CHECKUP_DELAY_MS = 3_500
 /** After Approve, the card shows "Approved" for this long before the island shrinks back while the task goes on. */
 const APPROVED_HOLD_MS = 700
+/** Moving between the top and the left edge: it tucks into the edge it's on, then slides out of the other one. */
+const TUCK_MS = 220
+const SLIDE_MS = 420
 
 type IntroPhase = 'boot' | 'greeting' | 'complete'
 type Tab = 'home' | 'history' | 'library' | 'autopilot' | 'settings'
@@ -45,6 +51,15 @@ const TAB_GROUPS: { id: Tab; title: string }[][] = [
 const MORPH = { type: 'spring', visualDuration: 0.48, bounce: 0.2 } as const
 const FADE = { duration: 0.26, ease: [0.2, 0.8, 0.2, 1] } as const
 const PAGE_WIDTH = { home: 660, library: 720, other: 680, sheet: 800 }
+/** On the left edge the panel opens like a drawer: full height at once, sliding out to the right (and back in). */
+const DRAWER_OPEN = { width: MORPH, height: { duration: 0 } } as const
+const DRAWER_CLOSE = { width: { type: 'spring', visualDuration: 0.4, bounce: 0.05 }, height: { duration: 0.18, delay: 0.32 } } as const
+/** What shows inside slides in from the left edge instead of growing from the middle. */
+const VIEW_LEFT: Variants = {
+  hidden: { opacity: 0, x: -48, filter: 'blur(6px)' },
+  shown: { opacity: 1, x: 0, filter: 'blur(0px)', transition: { ...FADE, delay: 0.06 } },
+  gone: { opacity: 0, x: -48, filter: 'blur(6px)', transition: { duration: 0.16 } },
+}
 /** Closing after Approve, like closing an app: a slower, softer spring while the page shrinks into the island. */
 const APP_CLOSE = { type: 'spring', visualDuration: 0.6, bounce: 0.1 } as const
 
@@ -227,6 +242,8 @@ export function JarvisIsland() {
   }
 
   function handleToggleClick() {
+    // The click that ends a drag doesn't open the island.
+    if (justDragged.current) { justDragged.current = false; return }
     window.clearTimeout(revealTimer.current)
     if (isOpen) closeIsland()
     else openIsland()
@@ -242,6 +259,115 @@ export function JarvisIsland() {
     if (isOpen) { closeIsland(true); window.setTimeout(quitUrPal, 650) }
     else window.setTimeout(quitUrPal, 220)
   }
+
+  // The island moves to the left side while an app's window lies under the top of the screen, and back when
+  // the top is clear (Launcher.cs watches). It never moves while open, hovered or greeting, so it never slides
+  // out from under the pointer; it moves as soon as it's closed again.
+  const wantedSide = useWantedSide()
+  const [moveAside, setMoveAside] = usePref(MOVE_ASIDE)
+  const [side, setSide] = useState<Side>('top')
+  const mover = useRef<HTMLDivElement>(null)
+  const [pin, setPin] = usePin()
+  const target: Side = pin ?? (moveAside ? wantedSide : 'top')
+  useEffect(() => {
+    if (target === side || isOpen || hovered || introPhase !== 'complete') return
+    const timer = window.setTimeout(() => moveTo(target), 150)
+    return () => window.clearTimeout(timer)
+  }, [target, side, isOpen, hovered, introPhase])
+  const moving = useRef(false)
+  async function moveTo(next: Side) {
+    const element = mover.current
+    if (!element || moving.current) return
+    moving.current = true
+    const root = document.documentElement
+    root.setAttribute('data-urpal-moving', '')
+    const quick = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const into = (where: Side) => where === 'left' ? 'translateX(-110%)' : 'translateY(-110%)'
+    try {
+      // Tuck into the edge it hangs from...
+      const tuck = element.animate([{ transform: 'none', opacity: 1 }, { transform: into(side), opacity: 0 }],
+        { duration: quick ? 0 : TUCK_MS, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' })
+      await tuck.finished
+      flushSync(() => setSide(next))
+      tuck.cancel()
+      // ...and slide out of the other one.
+      await element.animate([{ transform: into(next), opacity: 0 }, { transform: 'none', opacity: 1 }],
+        { duration: quick ? 0 : SLIDE_MS, easing: 'cubic-bezier(.2,.8,.2,1)' }).finished
+    } catch { /* interrupted: it simply shows where it is */ } finally {
+      root.removeAttribute('data-urpal-moving')
+      moving.current = false
+    }
+  }
+
+  // Drag the closed island (or the eyes): let go near the left edge and it stays on the left, near the top and
+  // it stays at the top, anywhere else and it goes back to moving by itself. A short click still opens it.
+  type Drop = Side | 'auto'
+  const drag = useRef<{ x: number; y: number; id: number; moved: boolean } | null>(null)
+  const justDragged = useRef(false)
+  const [dropHint, setDropHint] = useState<Drop | null>(null)
+  function dropZone(x: number, y: number): Drop {
+    if (x < Math.min(180, window.innerWidth * 0.12)) return 'left'
+    if (y < Math.min(140, window.innerHeight * 0.14)) return 'top'
+    return 'auto'
+  }
+  function handleDragStart(event: ReactPointerEvent<HTMLDivElement>) {
+    if (isOpen || event.button !== 0 || moving.current) return
+    if ((event.target as Element).closest('[aria-label="Quit urPal"]')) return  // the red button is just a button
+    drag.current = { x: event.clientX, y: event.clientY, id: event.pointerId, moved: false }
+    // Hold on to the mouse from the press, so even a quick flick off the island still drags it.
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  function handleDragMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const current = drag.current
+    if (!current || current.id !== event.pointerId || !mover.current) return
+    const dx = event.clientX - current.x, dy = event.clientY - current.y
+    if (!current.moved) {
+      if (Math.hypot(dx, dy) < 8) return
+      current.moved = true
+      document.documentElement.setAttribute('data-urpal-moving', '')  // the window's shape follows it every frame
+    }
+    mover.current.style.transform = `translate(${dx}px, ${dy}px)`
+    setDropHint(dropZone(event.clientX, event.clientY))
+  }
+  function handleDragEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    const current = drag.current
+    drag.current = null
+    const element = mover.current
+    if (current && !current.moved) {
+      // A press and release without moving is a click. Holding the mouse sends the click to the island itself,
+      // not the button inside, so open or close it here (and ignore the button's click if it comes too).
+      if (event.type === 'pointerup') { handleToggleClick(); justDragged.current = true; window.setTimeout(() => { justDragged.current = false }, 400) }
+      return
+    }
+    if (!current?.moved || !element) return
+    justDragged.current = true
+    window.setTimeout(() => { justDragged.current = false }, 400)
+    setDropHint(null)
+    const zone = dropZone(event.clientX, event.clientY)
+    const next: Side = zone === 'auto' ? (moveAside ? wantedSide : 'top') : zone
+    // Snap from where it was let go into its place, at the side it now belongs to.
+    const before = element.getBoundingClientRect()
+    element.style.transform = ''
+    flushSync(() => { setPin(zone === 'auto' ? null : zone); setSide(next) })
+    const after = element.getBoundingClientRect()
+    const root = document.documentElement
+    const quick = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    element.animate([{ transform: `translate(${before.left - after.left}px, ${before.top - after.top}px)` }, { transform: 'none' }],
+      { duration: quick ? 0 : 380, easing: 'cubic-bezier(.2,.9,.25,1.1)' })
+      .finished.catch(() => {}).finally(() => root.removeAttribute('data-urpal-moving'))
+  }
+
+  // Just after opening or closing on the left edge, the island moves like a drawer; otherwise (changing page) it springs as usual.
+  const [drawer, setDrawer] = useState(false)
+  const lastOpen = useRef(isOpen)
+  useEffect(() => {
+    if (lastOpen.current === isOpen) return
+    lastOpen.current = isOpen
+    if (side !== 'left') return
+    setDrawer(true)
+    const timer = window.setTimeout(() => setDrawer(false), 750)
+    return () => window.clearTimeout(timer)
+  }, [isOpen, side])
 
   function handlePointerEnter() {
     isPointerInsideRef.current = true
@@ -345,15 +471,24 @@ export function JarvisIsland() {
         )}
       </button>
       <QuitButton onQuit={quit} size={16} className="ml-3" />
+      {page === 'home' && (
+        <InfoTip title="Quit urPal" className="ml-1.5">
+          The red button closes urPal completely, including tasks still running. Start it again from the Start menu.
+          To just hide the island, click outside it instead.
+        </InfoTip>
+      )}
     </div>
   )
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center px-3">
-      <UpdatePopup update={update} visible={!isOpen && introPhase === 'complete' && status === 'idle'} />
-      <div className="flex flex-col items-center" onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
-        {/* The island hangs from the top edge; its shoulders curve into the edge like a notch. */}
-        <div className="urpal-region pointer-events-auto relative" data-open={isOpen}>
+    <div className={cn('pointer-events-none fixed z-50 flex',
+      side === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
+      <UpdatePopup update={update} side={side} visible={!isOpen && introPhase === 'complete' && status === 'idle'} />
+      <div ref={mover} className={cn('relative flex', side === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
+        onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
+        {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
+        <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen} data-side={side}
+          onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />
           <motion.div
@@ -363,19 +498,20 @@ export function JarvisIsland() {
             className="jarvis-shell relative overflow-hidden text-white"
             initial={false}
             animate={size ?? undefined}
-            transition={softClose && !isOpen ? APP_CLOSE : MORPH}
+            transition={side === 'left' && drawer ? (isOpen ? DRAWER_OPEN : DRAWER_CLOSE) : softClose && !isOpen ? APP_CLOSE : MORPH}
           >
             {/* A wide stage centred on the island: what shows sits in its middle, so the island grows and shrinks
                 evenly around it while the old view fades out and the new one fades in. */}
-            <div className="absolute top-0 left-1/2 flex w-[900px] -translate-x-1/2 flex-col items-center">
+            <div className={cn('absolute top-0 flex w-[900px] flex-col',
+              side === 'left' ? 'left-0 items-start' : 'left-1/2 -translate-x-1/2 items-center')}>
               <AnimatePresence mode="popLayout" initial={false} custom={softClose}>
                 <motion.div
                   key={isOpen ? `open-${page}` : 'closed'}
                   id={isOpen ? 'jarvis-panel' : undefined}
                   className="shrink-0"
-                  style={{ width: isOpen ? `min(${openWidth}px, calc(100vw - 1.5rem))` : 'max-content', transformOrigin: 'top center' }}
+                  style={{ width: isOpen ? `min(${openWidth}px, calc(100vw - 1.5rem))` : 'max-content', transformOrigin: side === 'left' ? 'center left' : 'top center' }}
                   custom={softClose}
-                  variants={VIEW}
+                  variants={side === 'left' ? VIEW_LEFT : VIEW}
                   initial="hidden"
                   animate="shown"
                   exit="gone"
@@ -405,7 +541,8 @@ export function JarvisIsland() {
                         <button type="button" aria-expanded={isOpen} aria-controls="jarvis-panel" onClick={handleToggleClick}
                           className="block outline-none focus-visible:ring-2 focus-visible:ring-[#a5adff]">
                           <ClosedIsland phase={introPhase} status={status} activity={activity} needsYou={pendingApproval} steps={steps}
-                            startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy} />
+                            startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy}
+                            compact={side === 'left'} />
                         </button>
                         {/* On hover the island grows to the right and the red close button rolls in. */}
                         <AnimatePresence initial={false}>
@@ -430,15 +567,21 @@ export function JarvisIsland() {
           </motion.div>
         </div>
 
+        {dropHint && (
+          <dialog open aria-live="polite"
+            className="pointer-events-none absolute top-full left-0 m-0 mt-3 rounded-full border border-white/15 bg-black px-3.5 py-1.5 text-[13px] font-semibold whitespace-nowrap text-white">
+            {dropHint === 'left' ? 'Stay on the left' : dropHint === 'top' ? 'Stay at the top' : 'Move by itself'}
+          </dialog>
+        )}
         <AnimatePresence>
           {isOpen && (
-            <motion.div key="tabs" className="mt-4 flex gap-5"
+            <motion.div key="tabs" className={cn('flex gap-5', side === 'left' ? 'ml-4 flex-col' : 'mt-4')}
               initial={{ opacity: 0, filter: 'blur(6px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.14 } }} transition={FADE}>
               {TAB_GROUPS.map((group, index) => (
                 // Each open <dialog> is part of the island's clickable area (see Launcher.cs), so the gap between pills stays click-through.
                 <dialog key={index} open aria-label={index ? 'More pages' : 'urPal pages'}
-                  className="urpal-pill pointer-events-auto relative m-0 flex gap-0.5 rounded-full p-1 text-white">
+                  className={cn('urpal-pill pointer-events-auto relative m-0 flex gap-0.5 rounded-full p-1 text-white', side === 'left' && 'flex-col')}>
                   {group.map(item => {
                     const active = item.id === tab
                     return (

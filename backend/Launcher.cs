@@ -42,6 +42,44 @@ class Jarvis {
     [DllImport("user32.dll")]
     static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 
+    [DllImport("user32.dll")]
+    static extern IntPtr GetTopWindow(IntPtr parent);
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Box { public int Left, Top, Right, Bottom; }
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Box value, int size);
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+    static readonly uint Me = (uint)Process.GetCurrentProcess().Id;
+
+    // True when an app's window (not the desktop, the taskbar or an overlay) is the top one at this point.
+    // Only window boxes and class names are read: nothing on screen is captured.
+    static bool AppWindowAt(int x, int y) {
+        for (IntPtr w = GetTopWindow(IntPtr.Zero); w != IntPtr.Zero; w = GetWindow(w, 2)) {  // GW_HWNDNEXT
+            if (!IsWindowVisible(w) || IsIconic(w)) continue;
+            uint process;
+            GetWindowThreadProcessId(w, out process);
+            if (process == Me) continue;
+            if ((GetWindowLong(w, -20) & (0x20 | 0x80 | 0x08000000)) != 0) continue;  // click-through, tool or no-activate overlays
+            int cloaked;
+            if (DwmGetWindowAttribute(w, 14, out cloaked, 4) == 0 && cloaked != 0) continue;  // DWMWA_CLOAKED: on another desktop
+            Box b;
+            if (DwmGetWindowAttribute(w, 9, out b, 16) != 0) continue;  // DWMWA_EXTENDED_FRAME_BOUNDS
+            if (x < b.Left || x >= b.Right || y < b.Top || y >= b.Bottom) continue;
+            var name = new System.Text.StringBuilder(64);
+            GetClassName(w, name, 64);
+            string kind = name.ToString();
+            return kind != "Progman" && kind != "WorkerW" && kind != "Shell_TrayWnd" && kind != "Shell_SecondaryTrayWnd";
+        }
+        return false;
+    }
+
     // True when a visible window that isn't always-on-top sits above `window` (it slipped under one).
     static bool Covered(IntPtr window) {
         for (IntPtr above = GetWindow(window, 3); above != IntPtr.Zero; above = GetWindow(above, 3))  // GW_HWNDPREV
@@ -64,7 +102,11 @@ class Jarvis {
     // Runs in the page: hides the page background and reports the boxes of the island and of any
     // open dialog (in window pixels) as ""x,y,w,h,radius,topRadius;..."". The island hangs from the top
     // edge of the screen, so its top corners are square and only its bottom corners are round.
-    const string IslandScript = @"document.addEventListener('DOMContentLoaded', function () {
+    const string IslandScript = @"window.__urpalSide = function (side) {
+  window.__urpalWantSide = side;
+  window.dispatchEvent(new CustomEvent('urpal-side', { detail: side }));
+};
+document.addEventListener('DOMContentLoaded', function () {
   var style = document.createElement('style');
   // The island is pinned to the top of the screen: the page must never scroll, or the island slides off it.
   style.textContent = 'html,body,main{background:transparent!important}' +
@@ -81,9 +123,11 @@ class Jarvis {
   function box(el) {
     var b = el.getBoundingClientRect(), k = window.devicePixelRatio || 1;
     var css = getComputedStyle(el);
-    var radius = parseFloat(css.borderBottomLeftRadius) || 0, top = parseFloat(css.borderTopLeftRadius) || 0;
+    // Each corner on its own: at the top the island's top corners are square, on the left side its left ones.
+    var corners = [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius]
+      .map(function (v) { return Math.round((parseFloat(v) || 0) * k); });
     return [Math.floor(b.left * k), Math.floor(b.top * k), Math.ceil(b.width * k) + 1,
-            Math.ceil(b.height * k) + 1, Math.round(radius * k), Math.round(top * k)].join(',');
+            Math.ceil(b.height * k) + 1].concat(corners).join(',');
   }
   function send() {
     pin();
@@ -102,6 +146,16 @@ class Jarvis {
     window.addEventListener('resize', send);
     new MutationObserver(send).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
     setInterval(send, 250);
+    // While the island slides between the top and the left side, its shape follows it every frame.
+    var until = 0, looping = false, root = document.documentElement;
+    function frame() {
+      send();
+      if (root.hasAttribute('data-urpal-moving')) until = Date.now() + 700;
+      if (Date.now() < until) requestAnimationFrame(frame); else looping = false;
+    }
+    new MutationObserver(function () {
+      if (root.hasAttribute('data-urpal-moving') && !looping) { looping = true; until = Date.now() + 700; requestAnimationFrame(frame); }
+    }).observe(root, { attributes: true, attributeFilter: ['data-urpal-moving'] });
     send();
   }
   watch();
@@ -139,9 +193,10 @@ class Jarvis {
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
                 float scale;
                 using (var screenGraphics = Graphics.FromHwnd(IntPtr.Zero)) scale = screenGraphics.DpiX / 96f;
-                // Room for the widest page and the tab bar; clicks outside the island pass through.
-                window.ClientSize = new Size((int)(1000 * scale), (int)(860 * scale));
-                window.Location = new Point(screen.Left + (screen.Width - window.Width) / 2, screen.Top);
+                // The whole work area, so the island can sit at the top or slide to the left side;
+                // clicks outside the island pass through.
+                window.ClientSize = new Size(screen.Width, screen.Height);
+                window.Location = new Point(screen.Left, screen.Top);
                 view.DefaultBackgroundColor = Color.Transparent;
                 view.Dock = DockStyle.Fill;
                 window.Controls.Add(view);
@@ -172,6 +227,25 @@ class Jarvis {
                     if (++hiddenFor >= 4) { ShowWindow(window.Handle, 8); hiddenFor = 0; }  // SW_SHOWNA
                 };
                 window.Shown += delegate { guard.Start(); };
+                // An app's window under the top of the screen (tabs, a title bar): the island moves to the left
+                // side; clear again: back to the top. The page decides when (never while it's open or hovered).
+                var sides = new System.Windows.Forms.Timer();
+                sides.Interval = 300;
+                string sideSent = null, sideSeen = null;
+                int sideSame = 0;
+                sides.Tick += delegate {
+                    if (view.CoreWebView2 == null) return;
+                    Rectangle area = Screen.PrimaryScreen.WorkingArea;
+                    int middle = area.Left + area.Width / 2, probe = area.Top + (int)(10 * scale), reach = (int)(140 * scale);
+                    string want = AppWindowAt(middle - reach, probe) || AppWindowAt(middle, probe) || AppWindowAt(middle + reach, probe) ? "left" : "top";
+                    if (want == sideSeen) sideSame++; else { sideSeen = want; sideSame = 1; }
+                    if (sideSame >= 2 && want != sideSent) {  // the same for 0.6 s: not a window being dragged past
+                        sideSent = want;
+                        view.CoreWebView2.ExecuteScriptAsync("window.__urpalSide && window.__urpalSide('" + want + "')");
+                    }
+                };
+                window.Shown += delegate { sides.Start(); };
+                window.FormClosed += delegate { sides.Stop(); };
                 tray.Visible = true;
                 window.FormClosed += delegate { guard.Stop(); tray.Visible = false; tray.Dispose(); };
                 window.Load += delegate { Glass(window.Handle); };
@@ -191,20 +265,31 @@ class Jarvis {
                             using (var path = new GraphicsPath()) {
                                 foreach (string item in text.Split(';')) {
                                     string[] part = item.Split(',');
-                                    int x, y, w, h, r, t = -1;
-                                    if (part.Length < 5 || part.Length > 6 || (part.Length == 6 && !int.TryParse(part[5], out t)) || !int.TryParse(part[0], out x) || !int.TryParse(part[1], out y) ||
-                                        !int.TryParse(part[2], out w) || !int.TryParse(part[3], out h) || !int.TryParse(part[4], out r) ||
-                                        w <= 0 || h <= 0)
+                                    // x,y,w,h then the corners: top-left, top-right, bottom-right, bottom-left.
+                                    // (Older pages sent one bottom radius and maybe one top radius.)
+                                    int x, y, w, h;
+                                    int[] c = new int[4];
+                                    if (part.Length < 5 || part.Length > 8 || part.Length == 7 || !int.TryParse(part[0], out x) || !int.TryParse(part[1], out y) ||
+                                        !int.TryParse(part[2], out w) || !int.TryParse(part[3], out h) || w <= 0 || h <= 0)
                                         continue;
-                                    int d = Math.Min(2 * r, Math.Min(w, h));
-                                    int dt = t < 0 ? d : Math.Min(2 * t, Math.Min(w, h));
-                                    path.StartFigure();
-                                    if (d <= 0 && dt <= 0) path.AddRectangle(new Rectangle(x, y, w, h));
+                                    bool good = true;
+                                    if (part.Length == 8) { for (int i = 0; i < 4; i++) good &= int.TryParse(part[4 + i], out c[i]); }
                                     else {
-                                        if (dt > 0) path.AddArc(x, y, dt, dt, 180, 90); else path.AddLine(x, y, x, y);
-                                        if (dt > 0) path.AddArc(x + w - dt, y, dt, dt, 270, 90); else path.AddLine(x + w, y, x + w, y);
-                                        if (d > 0) path.AddArc(x + w - d, y + h - d, d, d, 0, 90); else path.AddLine(x + w, y + h, x + w, y + h);
-                                        if (d > 0) path.AddArc(x, y + h - d, d, d, 90, 90); else path.AddLine(x, y + h, x, y + h);
+                                        int r, t;
+                                        good = int.TryParse(part[4], out r);
+                                        if (part.Length == 6) good &= int.TryParse(part[5], out t); else t = r;
+                                        c[0] = c[1] = t; c[2] = c[3] = r;
+                                    }
+                                    if (!good) continue;
+                                    int[] d = new int[4];
+                                    for (int i = 0; i < 4; i++) d[i] = Math.Max(0, Math.Min(2 * c[i], Math.Min(w, h)));
+                                    path.StartFigure();
+                                    if (d[0] + d[1] + d[2] + d[3] == 0) path.AddRectangle(new Rectangle(x, y, w, h));
+                                    else {
+                                        if (d[0] > 0) path.AddArc(x, y, d[0], d[0], 180, 90); else path.AddLine(x, y, x, y);
+                                        if (d[1] > 0) path.AddArc(x + w - d[1], y, d[1], d[1], 270, 90); else path.AddLine(x + w, y, x + w, y);
+                                        if (d[2] > 0) path.AddArc(x + w - d[2], y + h - d[2], d[2], d[2], 0, 90); else path.AddLine(x + w, y + h, x + w, y + h);
+                                        if (d[3] > 0) path.AddArc(x, y + h - d[3], d[3], d[3], 90, 90); else path.AddLine(x, y + h, x, y + h);
                                         path.CloseFigure();
                                     }
                                 }
@@ -216,6 +301,7 @@ class Jarvis {
                             }
                         };
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
+                        view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; };  // tell a reloaded page again
                         view.Source = address;
                     } catch (Exception e) {
                         if (!window.IsDisposed) {

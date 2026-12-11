@@ -9,6 +9,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { PAL, PalEyes } from './pal-eyes'
 import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PlaneIcon, PlugIcon, WeatherIcon } from './tile-icons'
 import { Wordmark } from './wordmark'
+import { InfoTip } from './info-tip'
+import { MOVE_ASIDE, usePin, usePref } from '@/lib/jarvis/launcher'
 
 export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'contacts' | 'memory'
 
@@ -55,12 +57,12 @@ export function useQuota(refreshKey: unknown) {
   return quota
 }
 
-function Section({ icon: Icon, color, title, aside, children }: { icon: LucideIcon; color: string; title: string; aside?: ReactNode; children: ReactNode }) {
+function Section({ icon: Icon, color, title, aside, info, children }: { icon: LucideIcon; color: string; title: string; aside?: ReactNode; info?: ReactNode; children: ReactNode }) {
   return (
     <section className={cn(card, 'p-3.5')}>
       <div className="mb-2.5 flex items-center gap-2.5">
         <span className="grid size-8 place-items-center rounded-lg" style={{ background: `${color}26`, color }}><Icon className="size-4" strokeWidth={2.4} aria-hidden="true" /></span>
-        <h3 className="flex-1 text-[15px] font-extrabold">{title}</h3>
+        <h3 className="flex flex-1 items-center gap-2 text-[15px] font-extrabold">{title}{info && <InfoTip title={title} align="left">{info}</InfoTip>}</h3>
         {aside}
       </div>
       {children}
@@ -280,8 +282,11 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
       setSaving(false)
     }
   }
+  const [moveAside, setMoveAside] = usePref(MOVE_ASIDE)
+  const [pin, setPin] = usePin()
   return (
-    <Section icon={CloudSun} color="#facc15" title="On the island">
+    <Section icon={CloudSun} color="#facc15" title="On the island"
+      info="What the closed island shows while idle, and where it sits. Weather is the only part that goes online.">
       <div className="flex items-center gap-3">
         <p className="flex-1 text-xs font-semibold text-white/65">
           While idle, the island shows weather, battery and Gemini quota in turn. Battery and quota never leave
@@ -291,6 +296,30 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
           className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff] disabled:opacity-50',
             weather ? 'bg-[#a5adff]' : 'bg-white/20')}>
           <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', weather ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+      <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-sm font-bold">
+            Move aside
+            <InfoTip title="Move aside" align="left">
+              When a window&apos;s tabs or title bar are under the island, it slides to the left side so it never covers them, and
+              slides back up when the top is clear. It never moves while open or under your pointer. urPal only reads where windows
+              are, never what&apos;s on your screen. You can also drag the island: let go near the left edge or the top and it stays
+              there; let go anywhere else and it moves by itself again.
+            </InfoTip>
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-white/65">
+            {pin ? `You pinned it ${pin === 'left' ? 'to the left side' : 'at the top'}. Drag it to the middle of the screen, or switch this on, to let it move by itself.`
+              : 'Slide to the left side when a window is under the island.'}
+          </p>
+        </div>
+        {/* Pinned counts as off: switching it on lets the island move by itself again. */}
+        <button type="button" role="switch" aria-checked={moveAside && !pin} aria-label="Move aside"
+          onClick={() => { if (pin) { setPin(null); setMoveAside(true) } else setMoveAside(!moveAside) }}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+            moveAside && !pin ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', moveAside && !pin ? 'translate-x-5.5' : 'translate-x-0.5')} />
         </button>
       </div>
     </Section>
@@ -317,6 +346,7 @@ function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (
       : info.latest ? 'Up to date' : enabled ? "Couldn't check right now" : 'Not checked'
   return (
     <Section icon={Download} color={ACCENT} title="Updates"
+      info="At launch, urPal asks GitHub whether a newer version is out and shows a note under the island. It never installs anything by itself."
       aside={<button type="button" className={chip} disabled={busy} onClick={() => void checkNow()}>
         <RefreshCw className={cn('mr-1 inline size-3.5', busy && 'animate-spin')} aria-hidden="true" />Check now</button>}>
       <div className="flex items-center gap-3">
@@ -397,6 +427,7 @@ function KeysSection({ data, onSaved, onCheckup, onSuggest }: {
   const stateText: Record<string, string> = { checking: 'Checking…', ok: 'Working', invalid: 'Google rejected it', offline: "Couldn't reach Google", missing: 'Not set' }
   return (
     <Section icon={KeyRound} color={ACCENT} title="Gemini keys"
+      info="urPal thinks with Google Gemini using your own free key. The backup key takes over when the main one runs out for the day. Key check-up times each model and puts the fastest first."
       aside={<button type="button" className={chip} onClick={() => void test()} disabled={state === 'checking'}>{state ? stateText[state] : 'Test key'}</button>}>
       <div className="flex flex-col gap-2 text-sm font-semibold">
         {(['main', 'backup'] as const).map(slot => {
@@ -483,6 +514,7 @@ function ContactsSection({ data, onChange }: { data: ConnectionsData; onChange: 
 
   return (
     <Section icon={Users} color="#5eead4" title="Saved contacts"
+      info="People urPal can message for you, with the number or address to use. Each message waits for your Send click, unless that app is on Autopilot."
       aside={<button type="button" className={chip} onClick={() => setAdding(open => !open)}>{adding ? 'Close' : 'Add contact'}</button>}>
       {adding && (
         <form onSubmit={event => void add(event)} className="mb-2.5 flex flex-wrap gap-2">
@@ -536,7 +568,8 @@ function MemoriesSection({ data, onChange }: { data: ConnectionsData; onChange: 
   }
 
   return (
-    <Section icon={Brain} color="#f0abfc" title="Memories">
+    <Section icon={Brain} color="#f0abfc" title="Memories"
+      info="Things you asked urPal to remember. They are added to every request so answers fit you. Delete any you don't want kept.">
       <p className="mb-2 text-xs font-semibold text-white/60"><Wordmark /> reads these notes before every task.</p>
       {data.memories.length > 0 && (
         <ul className="mb-2.5 flex flex-col gap-1.5">
@@ -870,7 +903,15 @@ export function AutopilotPage() {
         <div className="relative flex items-center gap-3">
           <PlaneIcon className="size-11 shrink-0 drop-shadow-[0_6px_10px_rgba(0,0,0,.5)]" />
           <div className="min-w-0 flex-1">
-            <p className="text-[16px] font-semibold">{!data ? 'Your apps' : onCount ? `${onCount} app${onCount === 1 ? '' : 's'} on autopilot` : 'Nothing on autopilot yet'}</p>
+            <p className="flex items-center gap-2 text-[16px] font-semibold">
+              {!data ? 'Your apps' : onCount ? `${onCount} app${onCount === 1 ? '' : 's'} on autopilot` : 'Nothing on autopilot yet'}
+              <InfoTip title="Autopilot" align="left">
+                An app on Autopilot lets urPal work in it without asking you first: no approval cards there. In WhatsApp or Gmail
+                that means messages to saved contacts send at once, with no Send card. Commands that download, install, delete or
+                change settings still ask, and system folders and key files stay off-limits. Run app scan finds the apps you use
+                most from your task history.
+              </InfoTip>
+            </p>
             <p className="text-xs font-semibold text-white/65">
               {data && !scanning ? `Last scan ${minutes(now - data.scanned)} ago · next in ${minutes(data.next - now)}` : 'Reading your task history…'}
             </p>

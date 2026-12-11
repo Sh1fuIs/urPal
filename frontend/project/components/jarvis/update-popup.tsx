@@ -12,13 +12,14 @@ export function useUpdate() {
 }
 
 /** "Version x is available" under the closed island. Download opens the official Releases page in the browser. */
-export function UpdatePopup({ update, visible }: { update: UpdateInfo | null; visible: boolean }) {
+export function UpdatePopup({ update, visible, side = 'top' }: { update: UpdateInfo | null; visible: boolean; side?: 'top' | 'left' }) {
   const [dismissed, setDismissed] = useState(false)
   if (!update?.newer || !update.latest || dismissed || !visible) return null
   return (
     // An open <dialog> is part of the island's clickable area (see Launcher.cs).
     <dialog open aria-labelledby="update-title"
-      className="pointer-events-auto fixed top-[58px] left-1/2 m-0 w-[340px] -translate-x-1/2 border-0 bg-transparent p-0 text-white animate-in fade-in slide-in-from-top-2 duration-300">
+      className={'pointer-events-auto fixed m-0 w-[340px] border-0 bg-transparent p-0 text-white animate-in fade-in duration-300 ' +
+        (side === 'left' ? 'top-[calc(50%+44px)] left-4 slide-in-from-left-2' : 'top-[58px] left-1/2 -translate-x-1/2 slide-in-from-top-2')}>
       <div className="rounded-[22px] border-[1.5px] border-[#ffd166]/40 bg-black p-4 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.6)]">
         <div className="flex items-start gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#a5adff]/15 text-[#a5adff]">
