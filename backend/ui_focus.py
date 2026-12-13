@@ -10,7 +10,7 @@ EDIT, DOCUMENT = 50004, 50030
 # Things a click would set off: never clicked while looking for a text box.
 CONTROLS = {50000, 50002, 50003, 50005, 50011, 50013, 50019, 50031, 50015, 50024}  # button, checkbox, combo box,
 # link, menu item, radio button, tab, split button, slider, tree item
-NAME, VALUE_PATTERN, READ_ONLY = 30005, 30043, 30046
+NAME, VALUE_PATTERN, READ_ONLY, PASSWORD = 30005, 30043, 30046, 30019
 VT_BOOL, VT_BSTR = 11, 8
 
 
@@ -132,3 +132,16 @@ def what_is_at(x, y):
 def focus_in_text_box():
     """True if the keyboard focus is in a text box, False if it isn't, None if Windows can't say."""
     return _ask(lambda auto, out: _method(auto, 8, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(out)))
+
+
+def focus_is_password():
+    """True if the keyboard focus is in a box Windows marks as a password field (any app: Win32, WPF, UWP and
+    browser password inputs all set it), False if not, None if Windows can't say."""
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        return _flag(element, PASSWORD) if element else None
+    except OSError:
+        return None
+    finally:
+        _release(element)

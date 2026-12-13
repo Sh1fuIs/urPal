@@ -6,6 +6,7 @@ clicks Run on the approval card in the island.
 """
 import base64
 import datetime
+import hashlib
 import html
 import http.client
 import json
@@ -1117,6 +1118,8 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
             return with_screenshot(hwnd, clicked, 0.2)
         time.sleep(0.2)
     result = desktop_apps.type_into(hwnd, text, new_document, replace)
+    if result.get("password_field"):
+        return result
     TASK.unchecked_typing = bool(result.get("ok"))
     if result.get("ok"):
         TASK.typed = (getattr(TASK, "typed", None) or []) + [" ".join(text.split())[:2000]]
@@ -1435,6 +1438,8 @@ def chrome_tool(name, args, emit, prompt):
                 return {"ok": False, "error": "The user did not approve pressing Enter. Don't retry it; explain or ask."}
             emit("status", label="Typing in Chrome")
             result = chrome_bridge.call("type", tab=tab, ref=ref, text=typed, enter=enter)
+            if not result.get("ok") and "password field" in str(result.get("error", "")):
+                return {"ok": False, "password_field": True, "error": desktop_apps.PASSWORD_FIELD}
             return chrome_page(result)
     except chrome_bridge.NotConnected:
         return {"ok": False, "error": CHROME_OFF}
@@ -2168,16 +2173,61 @@ LOG = DATA / "logs" / "tasks.log"
 LOG_SIZE = 2_000_000  # the log keeps roughly the last 2 MB; the older half moves to tasks.old.log
 
 
+LOG_LOCK = threading.Lock()
+CHAINED = re.compile(r"^(.*) #([0-9a-f]{12})$")
+
+
+def chain_hash(previous, line):
+    """The short hash each log line ends with: of the line before's hash and this line, so editing, removing or
+    slipping in a line anywhere breaks every hash after it."""
+    return hashlib.sha256((previous + "\n" + line).encode("utf-8")).hexdigest()[:12]
+
+
+def last_hash(path):
+    """The hash on the log's last line, or "" for a new log (or one from before lines were chained)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 8192))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    match = CHAINED.match(tail[-1]) if tail else None
+    return match.group(2) if match else ""
+
+
+def check_log(path=None):
+    """Walks the log's chain of hashes: {"ok": True, "lines": n} if no line was changed, removed or added since it was
+    written, otherwise {"ok": False, "line": number of the first line that doesn't fit}. Lines from before chaining
+    (with no hash) are fine only at the start."""
+    previous, started, count = "", False, 0
+    with open(path or LOG, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            line, count = line.rstrip("\n"), number
+            match = CHAINED.match(line)
+            if not match:
+                if started:
+                    return {"ok": False, "line": number}
+                continue
+            started = True
+            if chain_hash(previous, match.group(1)) != match.group(2):
+                return {"ok": False, "line": number}
+            previous = match.group(2)
+    return {"ok": True, "lines": count}
+
+
 def log_line(text):
     """One line in the task log on this PC: every step, what went wrong and the reply, so a failed task can be
-    looked into afterwards. Long digit runs are masked (phone and card numbers); never raises."""
+    looked into afterwards. Plain text, only ever added to, and each line ends with a hash chained to the line
+    before (check_log finds an edit). Long digit runs are masked (phone and card numbers); never raises."""
     try:
-        LOG.parent.mkdir(parents=True, exist_ok=True)
-        if LOG.exists() and LOG.stat().st_size > LOG_SIZE:
-            LOG.replace(LOG.with_name("tasks.old.log"))
-        text = re.sub(r"\d{8,}", lambda m: m.group()[:2] + "..." + m.group()[-2:], " ".join(str(text).split()))
-        with open(LOG, "a", encoding="utf-8") as f:
-            f.write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S ") + text[:2000] + "\n")
+        with LOG_LOCK:
+            LOG.parent.mkdir(parents=True, exist_ok=True)
+            if LOG.exists() and LOG.stat().st_size > LOG_SIZE:
+                LOG.replace(LOG.with_name("tasks.old.log"))  # the new log starts its own chain
+            text = re.sub(r"\d{8,}", lambda m: m.group()[:2] + "..." + m.group()[-2:], " ".join(str(text).split()))
+            line = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S ") + text[:2000]
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(line + " #" + chain_hash(last_hash(LOG), line) + "\n")
     except Exception:
         pass
 
@@ -2336,6 +2386,8 @@ def _run(prompt, emit):
                               label="Cancelled", completed=False)
             used.append((name, isinstance(result, dict) and result.get("ok") is True))
             shown = {k: (v[:300] if isinstance(v, str) else v) for k, v in args.items()}
+            if isinstance(result, dict) and result.get("password_field") and "text" in shown:
+                shown["text"] = "[not logged: password field]"  # what was meant for a password box never lands here
             outcome = {k: v for k, v in result.items() if k != "_png"} if isinstance(result, dict) else result
             log_line(f"STEP {name} {json.dumps(shown, ensure_ascii=False, default=str)} -> "
                      f"{json.dumps(outcome, ensure_ascii=False, default=str)[:700]}")

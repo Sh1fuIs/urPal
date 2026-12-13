@@ -653,3 +653,92 @@ class Instructions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PasswordsAndLogChain(unittest.TestCase):
+    def test_a_password_box_in_any_app_is_never_typed_into(self):
+        import ui_focus
+        apps = agent.desktop_apps
+        with patch.object(apps, "bring_to_front", return_value=True), \
+             patch.object(apps.keys, "title", return_value="Sign in"), \
+             patch.object(ui_focus, "focus_is_password", return_value=True), \
+             patch.object(apps.keys, "set_clipboard") as clipboard:
+            result = apps.type_into(5, "hunter2")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["password_field"])
+        self.assertIn("never types passwords", result["error"])
+        clipboard.assert_not_called()
+
+    def test_text_meant_for_a_password_box_stays_out_of_the_log(self):
+        import tempfile
+        from pathlib import Path as P
+        folder = P(tempfile.mkdtemp())
+        replies = iter([call("type_in_window", window="Sign in", text="hunter2-secret"), say("It's a password box.")])
+        refused = {"ok": False, "password_field": True, "error": agent.desktop_apps.PASSWORD_FIELD}
+        with patch.object(agent, "LOG", folder / "tasks.log"), \
+             patch.object(agent, "gemini", side_effect=lambda *a, **k: next(replies)), \
+             patch.object(agent, "dispatch", return_value=refused), \
+             patch.object(agent, "HISTORY", []), patch.object(agent, "saved_context", return_value=""), \
+             patch.object(agent, "self_check", return_value=""), patch.object(agent, "remember"):
+            agent.run("sign me in", lambda *a, **k: None)
+        log = (folder / "tasks.log").read_text(encoding="utf-8")
+        self.assertIn("[not logged: password field]", log)
+        self.assertNotIn("hunter2-secret", log)
+
+    def test_chrome_refusing_a_password_field_is_reported_the_same_way(self):
+        agent.TASK.chrome_refs = {3: {"title": "Sign in", "elements": {"e5": {"label": "Password"}}}}
+        with patch.object(agent.chrome_bridge, "connected", return_value=True), \
+             patch.object(agent.chrome_bridge, "call",
+                          return_value={"ok": False, "error": "urPal never types into password fields."}):
+            result = agent.chrome_tool("chrome_type", {"tab": 3, "ref": "e5", "text": "hunter2"},
+                                       lambda *a, **k: None, "sign me in")
+        self.assertEqual(result, {"ok": False, "password_field": True, "error": agent.desktop_apps.PASSWORD_FIELD})
+
+    def write_log(self, folder, lines):
+        with patch.object(agent, "LOG", folder / "tasks.log"):
+            for text in lines:
+                agent.log_line(text)
+        return folder / "tasks.log"
+
+    def test_every_line_is_chained_and_an_untouched_log_checks_out(self):
+        import tempfile
+        from pathlib import Path as P
+        log = self.write_log(P(tempfile.mkdtemp()), ["TASK one", "STEP two", "REPLY three"])
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(agent.CHAINED.match(line) for line in lines))
+        self.assertIn("TASK one", lines[0])  # still plain, readable text
+        self.assertEqual(agent.check_log(log), {"ok": True, "lines": 3})
+
+    def test_an_edited_removed_or_added_line_is_caught(self):
+        import tempfile
+        from pathlib import Path as P
+        log = self.write_log(P(tempfile.mkdtemp()), ["TASK one", "STEP ran Get-Date", "REPLY done"])
+        lines = log.read_text(encoding="utf-8").splitlines()
+        edited = lines[:]
+        edited[1] = edited[1].replace("Get-Date", "Get-Help")
+        log.write_text("\n".join(edited) + "\n", encoding="utf-8")
+        self.assertEqual(agent.check_log(log), {"ok": False, "line": 2})
+        log.write_text("\n".join([lines[0], lines[2]]) + "\n", encoding="utf-8")
+        self.assertEqual(agent.check_log(log), {"ok": False, "line": 2})
+        log.write_text("\n".join([lines[0], "2026-01-01 00:00:00 STEP slipped in", lines[1], lines[2]]) + "\n",
+                       encoding="utf-8")
+        self.assertEqual(agent.check_log(log), {"ok": False, "line": 2})
+
+    def test_an_old_log_from_before_chaining_carries_on(self):
+        import tempfile
+        from pathlib import Path as P
+        folder = P(tempfile.mkdtemp())
+        (folder / "tasks.log").write_text("2026-01-01 00:00:00 TASK from an older urPal\n", encoding="utf-8")
+        log = self.write_log(folder, ["TASK new", "REPLY new"])
+        self.assertEqual(agent.check_log(log), {"ok": True, "lines": 3})
+
+    def test_a_full_log_moves_aside_and_the_new_one_starts_its_own_chain(self):
+        import tempfile
+        from pathlib import Path as P
+        folder = P(tempfile.mkdtemp())
+        with patch.object(agent, "LOG_SIZE", 200):
+            log = self.write_log(folder, ["STEP " + "x" * 150, "STEP " + "y" * 150, "REPLY after"])
+        self.assertTrue((folder / "tasks.old.log").exists())
+        self.assertEqual(agent.check_log(log)["ok"], True)
+        self.assertEqual(agent.check_log(folder / "tasks.old.log")["ok"], True)

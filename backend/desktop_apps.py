@@ -137,6 +137,10 @@ def bring_to_front(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
+PASSWORD_FIELD = ("That box is a password field, so urPal did not type into it. urPal never types passwords: "
+                  "ask the user to type it in themselves, then carry on.")
+
+
 def type_into(hwnd, text, new_document=False, replace=False):
     """Paste text at the cursor in hwnd and confirm it arrived; with replace, in place of what the box holds.
     Returns a result for Gemini."""
@@ -148,8 +152,10 @@ def type_into(hwnd, text, new_document=False, replace=False):
         time.sleep(1.2)
         hwnd = user32.GetForegroundWindow()
         name = keys.title(hwnd)
+    import ui_focus
+    if ui_focus.focus_is_password():  # Windows marks the box as a password field: never typed, never logged
+        return {"ok": False, "password_field": True, "window": name, "error": PASSWORD_FIELD}
     if not new_document:
-        import ui_focus
         if ui_focus.focus_in_text_box() is False:  # (None: Windows can't tell, so paste as before)
             return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
                     "box's x and y so it's clicked first."}
