@@ -120,7 +120,19 @@ function BatteryIcon({ battery }: { battery: Battery }) {
 
 const RING = 2 * Math.PI * 9
 
-function QuotaRing({ left }: { left: number }) {
+/** Gemini requests left today, as a percentage of the day's estimate. */
+export function quotaLeft(quota: Quota) {
+  return Math.max(0, Math.round(100 * (1 - quota.requests / Math.max(1, quota.estimate))))
+}
+
+export function quotaTitle(quota: Quota) {
+  return `About ${quota.requests} of ~${quota.estimate} free requests used today · resets ${quota.resets}`
+}
+
+/** Low enough to say so before a task starts. */
+export const QUOTA_LOW = 15
+
+export function QuotaRing({ left }: { left: number }) {
   const color = left > 30 ? '#a5adff' : left > 10 ? '#facc15' : '#f87171'
   return (
     <>

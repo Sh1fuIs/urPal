@@ -4,11 +4,12 @@ import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
 import { InfoTip } from './info-tip'
 import { TaskCard } from './task-card'
-import { GlanceCard, type GlanceItem } from './glance'
+import { GlanceCard, QUOTA_LOW, QuotaRing, quotaLeft, quotaTitle, type GlanceItem } from './glance'
+import type { Quota } from '@/lib/jarvis/library'
 import { lookFor } from '@/lib/jarvis/steps'
 import { ArrowUp, Play, Send, TriangleAlert, UserPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
 import { Branded, Wordmark } from './wordmark'
@@ -23,7 +24,12 @@ type IslandPanelProps = {
   onSheetChange?: (open: boolean) => void
   /** Weather, battery and Gemini quota, shown as glass cards while nothing is running. */
   glance: GlanceItem[]
+  /** Today's Gemini quota, shown beside the prompt box so it's in view during a conversation. */
+  quota?: Quota | null
 }
+
+/** The prompt box grows with what's typed, up to this many pixels, then scrolls. */
+const PROMPT_MAX = 132
 
 const IDEAS = ['Message Mom on WhatsApp', 'Tidy my Downloads folder', "What's the weather this week?"]
 
@@ -136,9 +142,9 @@ const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
   error: 'self-start px-1 text-rose-300',
 }
 
-export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange, onDecide, onSheetChange, glance }: IslandPanelProps) {
+export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange, onDecide, onSheetChange, glance, quota }: IslandPanelProps) {
   const [draft, setDraft] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [selected, setSelected] = useState<JarvisMessage | null>(null)
   const continueAfter = useRef<number | null>(null)
@@ -186,6 +192,25 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
     onSend(text)
     setDraft('')
   }
+
+  // Enter sends, Shift+Enter starts a new line (as in most chat apps). Not while an IME is composing a word.
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      event.currentTarget.form?.requestSubmit()
+    }
+  }
+
+  useLayoutEffect(() => {
+    const box = inputRef.current
+    if (!box) return
+    box.style.height = 'auto'
+    box.style.height = `${Math.min(box.scrollHeight, PROMPT_MAX)}px`
+  }, [draft])
+  const multiline = draft.includes('\n') || (inputRef.current?.scrollHeight ?? 0) > 44
+
+  const left = quota ? quotaLeft(quota) : null
+  const low = quota && left !== null && left <= QUOTA_LOW
 
   const bubble = (message: JarvisMessage) => (
             <p
@@ -292,9 +317,19 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
         )}
       </dialog>
 
+      {low && quota && (
+        <p role="status" className="mb-2 flex items-start gap-2 px-2 text-[12.5px] font-semibold text-[#facc15]">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            Gemini is running low: about {Math.max(0, quota.estimate - quota.requests)} free requests left today (resets {quota.resets}).{' '}
+            {quota.backup_ready ? 'Your backup key takes over if it runs out.' : 'A long task may stop partway.'}
+          </span>
+        </p>
+      )}
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 rounded-full bg-[#1c1e23] py-1.5 pr-1.5 pl-5 shadow-[inset_0_1px_0_rgba(255,255,255,.08)] transition-colors focus-within:bg-[#24272d]"
+        className={cn('flex items-end gap-2 bg-[#1c1e23] py-1.5 pr-1.5 pl-5 shadow-[inset_0_1px_0_rgba(255,255,255,.08)] transition-colors focus-within:bg-[#24272d]',
+          multiline ? 'rounded-[22px]' : 'rounded-full')}
       >
         <label htmlFor="jarvis-prompt" className="sr-only">
           Message urPal
@@ -302,20 +337,30 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
         <div className="relative min-w-0 flex-1">
           {/* Drawn instead of a placeholder, so the name keeps its wave. */}
           {!draft && (
-            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 flex items-center truncate text-[15.5px] text-white/45">
+            <span aria-hidden="true" className="pointer-events-none absolute top-0 left-0 flex h-[38px] items-center truncate text-[15.5px] text-white/45">
               Ask&nbsp;<Wordmark />&nbsp;to do anything on your PC…
             </span>
           )}
-          <input
+          <textarea
             ref={inputRef} id="jarvis-prompt"
+            rows={1}
             value={draft}
             onChange={event => setDraft(event.target.value)}
+            onKeyDown={handleKeyDown}
             onFocus={() => onComposerFocusChange(true)}
             onBlur={() => onComposerFocusChange(false)}
             autoComplete="off"
-            className="relative w-full bg-transparent py-2 text-[15.5px] text-white outline-none"
+            aria-keyshortcuts="Shift+Enter"
+            className="relative block max-h-[132px] w-full resize-none bg-transparent py-2 text-[15.5px] leading-[22px] text-white outline-none"
           />
         </div>
+        {quota && left !== null && (
+          <span className="glance relative mb-1 flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-full px-1.5"
+            title={`Gemini left today: ${left}%. ${quotaTitle(quota)}`} aria-label={`Gemini left today: ${left}%`}>
+            <span className="relative grid size-[22px] place-items-center" aria-hidden="true"><QuotaRing left={left} /></span>
+            <span className={cn('text-[12.5px] font-bold tabular-nums', low ? 'text-[#facc15]' : 'text-white/55')}>{left}%</span>
+          </span>
+        )}
         <button
           type="submit"
           aria-label="Send message"

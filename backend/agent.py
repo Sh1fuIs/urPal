@@ -33,6 +33,7 @@ import library
 import desktop_keys
 import documents
 import file_changes
+import file_dialog
 import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,8 @@ BUSY_UNTIL = {}  # model -> time until which it's tried last (busy, out of quota
 OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) goes to the back
 FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
 TOTAL_WAIT = 120  # seconds one call may spend across every model before giving up
-EXTRA_WAIT = 12  # seconds an optional call (checking a finished reply) may take: the answer never waits on it
+EXTRA_WAIT = 12  # seconds the check of finished work may take: the answer never waits long on it
+SHORT_TRIES = 3  # a call that short splits its time between at least this many models
 BUSY_NOTICE = 4  # seconds of trying before the user is told Gemini is busy
 CHECKUP_SLOW = 10  # a reply slower than this, or one that had to skip a model, suggests a key check-up
 CANDIDATES = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash",
@@ -91,8 +93,10 @@ F. Cancel on a card means stop. Don't try another way.
    answer with everything you did find.
 G. Before you reply, check that what you did matches the request: the right person, the right item, the
    right link. Only say something worked if a tool result confirmed it.
-H. Know your limits: urPal can't attach or upload files, sign in for the user, or download things unless the
-   user asked to download them. If a request needs something no tool can do, say so in one sentence and offer
+H. Know your limits: urPal can attach the user's files (attach_file, after clicking the attach or upload
+   button), but can't sign in for the user, or download things unless the user asked to download them. When the
+   user asks for a file, photo or video to go with a post or message, it isn't done without it: attach it before
+   posting or sending, and if that fails, ask the user before posting without it. If a request needs something no tool can do, say so in one sentence and offer
    the closest thing (send the link instead of the file). Never try to work around a missing tool by clicking
    around a page.
 I. A question ("can you...", "are you unable to...", "why did...") gets an answer, not actions, unless the user
@@ -294,6 +298,13 @@ TOOLS = [
          "steps": {"type": "integer", "description": "Wheel steps, 1-30 (about 3 lines each). Default 8."},
          "x": {"type": "integer", "description": "Where to scroll, 0-1000 across the screenshot (e.g. over the chat). Default 500."},
          "y": {"type": "integer", "description": "Where to scroll, 0-1000 down the screenshot. Default 500."}}}},
+    tool("attach_file", "Attach or upload one of the user's own files (a video, photo or document) to a post, message "
+         "or form in any app or site. First click its attach, upload, photo or video button with click_in_window, so "
+         "the Windows file window opens (check the screenshot), then call this with the file's full path. urPal "
+         "fills in the file window and presses Open after the user approves on a card. One file per call; for more, "
+         "click the button again and call it again. Never instead of a file the user didn't ask to share.",
+         path=string("The file's full path, e.g. C:\\Users\\me\\Documents\\demo.mp4 (find it with read_files)."),
+         window=string("The window whose attach button you clicked.")),
     {"name": "click_in_window", "description": "Click something you saw in look_at_window. Ordinary clicks (tabs, menus, links, buttons that only show something) happen at once; a click that sends, posts, deletes, buys or installs asks the user first. Name the target honestly. Returns a new screenshot.",
      "parameters": {"type": "object", "required": ["window", "x", "y", "target"], "properties": {
          "window": string("Part of the window title or app name."),
@@ -416,8 +427,12 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
                     data=json.dumps(body).encode(),
                     headers={"Content-Type": "application/json", "x-goog-api-key": current})
                 sent = time.time()
+                # A short call (the check of finished work) shares its time out: one model that stalls must not
+                # use it all up, or the next model, which would answer in a second, never gets asked.
+                shared = budget < FALLBACK_WAIT and not final
+                wait = min(max(budget / SHORT_TRIES, 2) if shared else 90 if final else FALLBACK_WAIT, left)
                 try:
-                    with urlopen(request, timeout=min(90 if final else FALLBACK_WAIT, left)) as response:
+                    with urlopen(request, timeout=wait) as response:
                         data = json.load(response)
                     library.count_request(current)
                     if model != order[0] or time.time() - started > CHECKUP_SLOW:
@@ -465,8 +480,10 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
                             time.sleep(random.uniform(1, 2))
                             continue
                         break
-                    # The model took the request but didn't answer in time: it's swamped, for every key.
-                    BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
+                    # The model took the request but didn't answer in time: it's swamped, for every key. (Not after
+                    # the few seconds a short call gives each model: that only shows it's slow, not swamped.)
+                    if not shared:
+                        BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
                     break
             if not next_key:
                 break  # busy for every key, or out of time: next model
@@ -1005,8 +1022,11 @@ def send_whatsapp(phone, text, emit, prompt):
                    "Send this WhatsApp message? It's typed into the chat in WhatsApp now, so you can also edit it there first."
                    if known else "Check who this is first: you didn't give urPal this number in this request and it isn't a "
                    "saved contact, so it's asking even if WhatsApp is on Autopilot.")
-    if not ask_approval("whatsapp", f"WhatsApp message to +{phone}", text, explanation, emit, confirm="Send",
-                        always_ask=not known or first):
+    stop, warning = final_hold(prompt, f"send this WhatsApp message to +{phone}", ("whatsapp", phone), emit)
+    if stop:
+        return stop
+    if not ask_approval("whatsapp", f"WhatsApp message to +{phone}", text, warning + explanation, emit, confirm="Send",
+                        always_ask=not known or first or bool(warning)):
         return {"ok": True, "sent": False, "note": "The user chose not to send. The draft stays open in WhatsApp."
                 + ("" if known else " This number wasn't one the user gave: don't try it again. Ask who the "
                    "message is for, or search the app for the person and type into their open chat.")}
@@ -1035,12 +1055,15 @@ def send_gmail(to, subject, body, emit, prompt):
         return opened
     known = given_by_user("gmail", to, prompt)
     first = known and first_autopilot_message("gmail", to)
-    if not ask_approval("gmail", f"Email to {to}", f"Subject: {subject}\n\n{body}",
+    stop, warning = final_hold(prompt, f"send this email to {to}", ("gmail", to), emit)
+    if stop:
+        return stop
+    if not ask_approval("gmail", f"Email to {to}", f"Subject: {subject}\n\n{body}", warning + (
                         FIRST_NOTE.format(who=to) if first else
                         "Send this email? It's open in Gmail now, so you can also edit it there first." if known else
                         "Check who this is first: you didn't give urPal this address in this request and it isn't a "
-                        "saved contact, so it's asking even if Gmail is on Autopilot.",
-                        emit, confirm="Send", always_ask=not known or first):
+                        "saved contact, so it's asking even if Gmail is on Autopilot."),
+                        emit, confirm="Send", always_ask=not known or first or bool(warning)):
         return {"ok": True, "sent": False, "note": "The user chose not to send. The draft stays open in Gmail."}
     emit("status", label="Sending in Gmail")
     # Ctrl+Enter is Gmail's own Send shortcut in the compose window.
@@ -1150,8 +1173,14 @@ def press_keys(query, keys_text, explanation, emit, prompt):
     unsure = getattr(TASK, "unknown_chat", False) and "whatsapp" in exe
     if unsure:
         explanation += " Check this chat is the right person: urPal opened it by a number you didn't give."
-    if not ask_approval("keys", "Press keys in " + window[:60], shown, explanation, emit, confirm="Press",
-                        app=autopilot.from_window(window, exe), always_ask=unsure):
+    warning = ""
+    if any(combo[-1] in ("enter", "return") for combo in combos):
+        stop, warning = final_hold(prompt, f"press {shown} in {window[:60]} (this may send it)",
+                                   ("click", window.casefold()), emit)
+        if stop:
+            return stop
+    if not ask_approval("keys", "Press keys in " + window[:60], shown, warning + explanation, emit, confirm="Press",
+                        app=autopilot.from_window(window, exe), always_ask=unsure or bool(warning)):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
     result = desktop_apps.press(hwnd, combos)
     answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "program": exe, "ok": result["ok"]})
@@ -1226,8 +1255,8 @@ def clicking_streak(name, window):
     if count > CLICK_LIMIT:
         return {"ok": False, "error": f"Stopped: that's {CLICK_LIMIT} clicks and key presses in '{window[:60]}' in a "
                 "row without finishing. Don't keep clicking. Tell the user what you were trying to do, what's in the "
-                "way, and what they can do instead. If urPal has no tool for it (attaching or uploading a file, for "
-                "example), say so and offer the closest thing, such as sending the link."}
+                "way, and what they can do instead. If you're trying to attach a file, click the attach or upload "
+                "button once and use attach_file. If urPal has no tool for it, say so and offer the closest thing."}
     return None
 
 
@@ -1240,8 +1269,8 @@ def watch_for_download(clicked_at):
         if found:
             TASK.unwanted_downloads = getattr(TASK, "unwanted_downloads", []) + [clicked_at]
             return {"ok": False, "error": "That click downloaded a file (" + found[0].name + "), which the user didn't "
-                    "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. urPal can't attach "
-                    "or upload files: to share a file, send its link (copy it from the page with read_page) instead."}
+                    "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. To attach one of "
+                    "the user's files, click the attach or upload button, then use attach_file."}
         time.sleep(0.2)
     return None
 
@@ -1324,6 +1353,45 @@ def read_files(raw):
     except Exception as error:
         return {"ok": False, "error": f"Couldn't read {path.name}: {error}"}
     return {"ok": True, "file": str(path), "text": content[:READ_LIMIT] + ("…" if len(content) > READ_LIMIT else "")}
+
+
+# ---- Attaching the user's files -------------------------------------------------------------------------------
+# An attached file leaves the PC, so every attach shows a card, even for an app on Autopilot. The same guards as
+# reading apply: only the user's own files, never key files, sign-in details or urPal's or Windows' folders.
+
+def readable_size(size):
+    return f"{size / 1_048_576:.1f} MB" if size >= 1_048_576 else f"{max(1, round(size / 1024))} KB"
+
+
+def attach_file(raw, window, emit, prompt):
+    try:
+        path = file_changes.resolve(raw, ROOT)
+    except file_changes.Refused as refused:
+        return {"ok": False, "error": str(refused).replace("changes", "attachments")}
+    if any(SECRET_PLACES.search(part) for part in path.parts) or path.name.casefold().startswith("api_key"):
+        return {"ok": False, "error": f"{path.name} holds keys or sign-in details, so urPal won't attach it."}
+    if not path.is_file():
+        return {"ok": False, "error": f"{path} doesn't exist. List its folder with read_files to find the right name."}
+    picker = file_dialog.find(window)
+    if not picker:
+        return {"ok": False, "error": file_dialog.NO_PICKER}
+    where = (picker[2] or window or "the open file window")[:80]
+    if not ask_approval("attach", f"Attach {path.name}", f"{path}\n{readable_size(path.stat().st_size)}, to {where}",
+                        f"Attach {path.name} in {where[:60]}? It will be uploaded from your PC.", emit,
+                        confirm="Attach", always_ask=True):
+        return {"ok": False, "error": "The user did not approve attaching this file. Don't retry it; explain or ask."}
+    emit("status", label="Attaching " + path.name[:60])
+    result = file_dialog.choose(path, where)
+    answer_memory.record_action(prompt, "Attached " + path.name[:60], {"path": str(path), "window": where,
+                                                                         "ok": bool(result.get("ok"))})
+    if not result.get("ok"):
+        return result
+    # New content in the post: a Post click after this sends something new, not a duplicate.
+    TASK.typed = list(getattr(TASK, "typed", None) or []) + ["[attached] " + str(path)]
+    done = {"ok": True, "file": str(path), "window": where, "note": (
+        "The file window closed with this file chosen. Check the screenshot that the page shows it attached or "
+        "uploading. A big video takes a while to upload: wait and look again before posting.")}
+    return with_screenshot(result["owner"], done, 1.5) if result.get("owner") else done
 
 
 # ---- urPal's own Chrome tabs (the extension) -----------------------------------------------------------------
@@ -1417,10 +1485,13 @@ def chrome_tool(name, args, emit, prompt):
         if name == "chrome_click":
             target = str(args.get("target") or label)[:80]
             kind = "link" if real_link(element.get("href"), page.get("url", "")) else element.get("kind", "")
-            if risky_click(label or target, kind) and not ask_approval(
-                    "click", "Click in Chrome", label or target, f"Click {label or target}?", emit, confirm="Click",
-                    app=site):
-                return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+            if risky_click(label or target, kind):
+                stop, warning = final_hold(prompt, f"click {(label or target)[:60]} in Chrome", ("chrome", tab), emit)
+                if stop:
+                    return stop
+                if not ask_approval("click", "Click in Chrome", label or target, warning + f"Click {label or target}?",
+                                    emit, confirm="Click", app=site, always_ask=bool(warning)):
+                    return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
             emit("status", label="Clicking " + (label or target)[:60])
             result = chrome_bridge.call("click", tab=tab, ref=ref)
             answer_memory.record_action(prompt, "Clicked " + (label or target)[:60] + " in Chrome",
@@ -1432,10 +1503,16 @@ def chrome_tool(name, args, emit, prompt):
             if broken:
                 return {"ok": False, "error": "Not typed: these links lead to a page that doesn't exist: "
                         + ", ".join(broken) + ". Find the current link and copy it exactly."}
-            if enter and not SEARCH_FIELD.search(label) and not ask_approval(
-                    "click", "Press Enter in Chrome", label or "a field", f"Type and press Enter (this may send it)?\n\n"
-                    + typed[:400], emit, confirm="Send", app=site):
-                return {"ok": False, "error": "The user did not approve pressing Enter. Don't retry it; explain or ask."}
+            if enter and not SEARCH_FIELD.search(label):
+                stop, warning = final_hold(prompt, "type and press Enter in Chrome (this may send it)", ("chrome", tab),
+                                           emit)
+                if stop:
+                    return stop
+                if not ask_approval("click", "Press Enter in Chrome", label or "a field", warning + "Type and press "
+                                    "Enter (this may send it)?\n\n" + typed[:400], emit, confirm="Send", app=site,
+                                    always_ask=bool(warning)):
+                    return {"ok": False, "error": "The user did not approve pressing Enter. Don't retry it; explain or "
+                            "ask."}
             emit("status", label="Typing in Chrome")
             result = chrome_bridge.call("type", tab=tab, ref=ref, text=typed, enter=enter)
             if not result.get("ok") and "password field" in str(result.get("error", "")):
@@ -1520,10 +1597,14 @@ def click_in_window(query, x, y, target, double, emit, prompt):
             "Not clicked yet: you typed since you last saw this window. Check the attached screenshot first: every "
             "required field filled (title, community or board, recipient), nothing typed twice or in the wrong box, "
             "no typos, and the button enabled. Fix anything that's off, then click again.")}, 0.2)
-    if risky_click(target) and key not in unused and not ask_approval(
-            "click", ("Double-click" if double else "Click") + " in " + window[:60], target, f"Click {target}?",
-            emit, confirm="Click", app=autopilot.from_window(window, exe)):
-        return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+    if risky_click(target) and key not in unused:
+        stop, warning = final_hold(prompt, f"click {target[:60]} in {window[:60]}", ("click", window.casefold()), emit)
+        if stop:
+            return stop
+        if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
+                            warning + f"Click {target}?", emit, confirm="Click",
+                            app=autopilot.from_window(window, exe), always_ask=bool(warning)):
+            return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     clicked_at = time.time()
     result = desktop_apps.click(hwnd, x, y, double)
     if risky_click(target):
@@ -1766,6 +1847,8 @@ def dispatch(name, args, emit, prompt):
             direction = "up" if text("direction", 10).casefold() == "up" else "down"
             return scroll_window(text("window", 200), direction, int(args.get("steps") or 8),
                                  int(args.get("x", 500)), int(args.get("y", 500)), emit)
+        if name == "attach_file":
+            return attach_file(text("path", 1000), text("window", 200), emit, prompt)
         if name == "click_in_window":
             return click_in_window(text("window", 200), int(args["x"]), int(args["y"]), text("target", 200),
                                    bool(args.get("double")), emit, prompt)
@@ -1835,7 +1918,8 @@ def transcript(turns):
 
 
 def self_check(prompt, turns, reply, emit):
-    """Problems with the work so far, or "" when it looks done. Never blocks the reply on errors."""
+    """Problems with the work so far, "" when it looks done, or None when the check couldn't run (an error, no
+    answer in time, a verdict that isn't JSON). Never blocks the reply, but None is never taken as a pass."""
     images = [p for t in turns for p in t.get("parts", []) if "inlineData" in p][-1:]
     # The assistant is told today's date, so the check must know it too or it flags the date as made up.
     known = (f"\n\nKnown facts the assistant was given (not claims to check): today is "
@@ -1850,10 +1934,87 @@ def self_check(prompt, turns, reply, emit):
         parts = data["candidates"][0]["content"]["parts"]
         verdict = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
     except Exception:
-        return ""
-    if verdict.get("ok") is False:
-        return str(verdict.get("problems") or "").strip()[:800]
+        return None
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("ok"), bool):
+        return None
+    if verdict["ok"] is False:
+        return str(verdict.get("problems") or "").strip()[:800] or "The check found a problem but didn't say what."
     return ""
+
+
+FINAL_SYSTEM = """You check one step an assistant is about to take for the user that can't be undone (posting,
+sending, submitting, deleting). You get the user's request, every step so far, the latest screenshot, and that step.
+First work out what this one post, message or form should contain according to the request. Then check whether any
+of that is missing from it: a file, photo or video the user asked to attach or include; a title, link, recipient,
+flair or field they asked for; text on screen that's wrong, doubled or cut off.
+Only what goes into this one post or message counts. Everything else in the request is a separate step for later
+(other channels, other people, other posts, replies, follow-ups): never report it as missing, even if it isn't done
+yet. Don't judge style or wording.
+Answer with JSON only: {"this_step_needs": "...", "ok": true} or
+{"this_step_needs": "...", "ok": false, "missing": "what's missing from this step, in a few words"}."""
+
+
+def unfinished(prompt, step, emit):
+    """What the user asked for that is still missing just before a step that can't be undone: "" when nothing is,
+    None when there's no task to check or the check couldn't run (then the step's own card is the user's check)."""
+    task = getattr(TASK, "turns", None)
+    if not task:
+        return None
+    contents, start = task
+    turns = contents[start:]
+    images = [p for t in turns for p in t.get("parts", []) if "inlineData" in p][-1:]
+    body = {"systemInstruction": {"parts": [{"text": FINAL_SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": "Request: " + prompt + "\n\nWork so far:\n" +
+                          transcript(turns) + "\n\nStep it's about to take, which can't be undone: " + step +
+                          ("\n\nThe latest screenshot is attached." if images else "")}] + images}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+    try:
+        data = gemini(body, emit, quiet=True, budget=EXTRA_WAIT)
+        parts = data["candidates"][0]["content"]["parts"]
+        verdict = json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
+    except Exception:
+        return None
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("ok"), bool):
+        return None
+    if verdict["ok"]:
+        return ""
+    return str(verdict.get("missing") or "").strip()[:300] or "part of the request"
+
+
+def final_hold(prompt, step, place, emit):
+    """Just before a step that can't be undone: (error for Gemini, warning for the card). Nothing missing: (None,
+    ""). The first time something is, the step is held and Gemini is told to do it first, or ask the user. If it
+    comes back to the same step without it, the user decides on a card that says what's missing, even on Autopilot,
+    so nothing the user asked for is ever left out silently."""
+    emit("status", label="Checking nothing's missing before " + step[:60])
+    missing = unfinished(prompt, step, emit)
+    if not missing:
+        return None, ""
+    log_line(f"MISSING before {step[:80]} | {missing}")
+    held = getattr(TASK, "final_held", None)
+    if held is None:
+        held = TASK.final_held = set()
+    if place not in held:
+        held.add(place)
+        return {"ok": False, "held": True, "error": (
+            f"Not done: this step can't be undone, and a check found part of the request isn't in it yet: {missing}. "
+            "Do that first (for a file: click the attach or upload button, then attach_file). If urPal can't do it, "
+            "don't go ahead without it: use ask_user to tell the user what's missing and ask what they want.")}, ""
+    return None, f"Heads up: {missing} isn't done. "
+
+
+NOT_CONFIRMED = "Not confirmed"
+
+
+def unconfirmed(reply, problems):
+    """The reply with a plain note on why urPal can't call it done: the check didn't run, or still found problems
+    after urPal had its tries at fixing them."""
+    if problems is None:
+        note = ("Not confirmed: urPal's check of this work didn't run (Gemini didn't answer in time), "
+                "so please check the result yourself.")
+    else:
+        note = "Not confirmed: urPal's last check still found problems it couldn't fix:\n" + problems
+    return (reply or "").strip() + "\n\n" + note
 
 
 SCREEN_SEARCH = {"look_at_window", "type_in_window", "click_in_window", "scroll_window"}
@@ -1981,7 +2142,7 @@ SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_w
                 "chrome_read", "chrome_click", "chrome_type", "chrome_tabs"}
 SEARCH_NUDGE, SEARCH_STOP = 7, 12  # screen steps in a row that didn't move the task on
 SCREEN_STOP = 36  # screen steps in one task, however they went: the backstop for wandering
-ACTING_TOOLS = {"click_in_window", "type_in_window", "press_keys", "chrome_click", "chrome_type"}
+ACTING_TOOLS = {"click_in_window", "type_in_window", "press_keys", "chrome_click", "chrome_type", "attach_file"}
 NEAR = 20  # clicks this close (out of 1000) in the same window count as the same click
 MOVE_ON = ("If something you're looking for isn't there, don't keep searching: note that you couldn't find it, move "
            "on to the next part, and answer with what you did find. If you're doing something in an app and a step "
@@ -2147,6 +2308,7 @@ def reply_from(contents, prompt, emit, note=None):
 
 
 def finish(prompt, reply, emit, label="Done", completed=True):
+    TASK.turns = None  # the task is over: nothing after it is checked against its work
     show_result_page(prompt)
     reply = clean_reply(reply) + tidy_downloads()
     emit("reply", text=reply)
@@ -2261,6 +2423,7 @@ def _run(prompt, emit):
     TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
     TASK.unwanted_downloads = []
     TASK.declined = set()
+    TASK.final_held = set()
     TASK.unknown_chat = False
     TASK.prompt = prompt
     TASK.unseen = []
@@ -2278,6 +2441,7 @@ def _run(prompt, emit):
         contents.append({"role": "model", "parts": [{"text": reply}]})
     contents.append({"role": "user", "parts": [{"text": prompt}]})
     start, reviews, searching = len(contents) - 1, 0, 0
+    TASK.turns = (contents, start)  # what the check before a step that can't be undone looks at
     used = []  # (tool, worked) for every step, so a question can be held back until the app was searched
     held_back = False  # an early question about an unsaved person was turned back once
     standalone_asked = False  # a reply leaning on a draft the user never saw was sent back once
@@ -2331,12 +2495,17 @@ def _run(prompt, emit):
                 return finish(prompt, "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "), "
                               "even after I asked again. Nothing more was done. Try again in a moment.", emit,
                               label="Stopped", completed=False)
-            elif said and (reviews < 2 or (reviews < 5 and (acted_since_check < len(TASK.acted)
-                                                             or (TASK.acted and len(said.split()) <= 3)))) \
-                    and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
+            elif said and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
                 # (After a cancel the check would count the missing result as a mistake and push a retry.)
+                # Work done with tools is only called done once the check passed: a check that couldn't run, or
+                # one that still finds problems after urPal's tries at fixing them, ends as "Not confirmed".
+                may_push = reviews < 2 or (reviews < 5 and (acted_since_check < len(TASK.acted)
+                                                            or (TASK.acted and len(said.split()) <= 3)))
                 emit("status", label="Checking its answer")
                 problems = self_check(prompt, contents[start:], said, emit)
+                if problems is None or (problems and not may_push):
+                    log_line("NOT CONFIRMED " + ("check didn't run" if problems is None else problems))
+                    return finish(prompt, unconfirmed(said, problems), emit, label=NOT_CONFIRMED)
                 if problems:
                     log_line("CHECK " + problems)
                     reviews += 1

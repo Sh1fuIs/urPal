@@ -26,6 +26,9 @@ export type ClosedState = {
   sleepy: boolean
   /** Moved aside to the left edge: only Pal's eyes show, and task news pops out beside them for a moment. */
   compact?: boolean
+  /** Quiet island: weather, battery and quota only while the pointer is over it. Task news always shows. */
+  quiet?: boolean
+  hovered?: boolean
 }
 
 function elapsed(from: number, to: number) {
@@ -103,7 +106,7 @@ export function ClosedIsland(state: ClosedState) {
     mood = 'star'; color = PAL.gold; key = 'update'
     content = <span className="font-bold"><Wordmark /> {state.update.latest} is ready</span>
     right = <Download className="size-4" style={{ color: PAL.gold }} strokeWidth={2.5} />
-  } else if (state.glance && !state.sleepy) {
+  } else if (state.glance && !state.sleepy && (!state.quiet || state.hovered)) {
     mood = 'look-r'; color = glanceColor(state.glance); key = `glance-${state.glance.kind}`
     content = <GlanceView item={state.glance} />
   }

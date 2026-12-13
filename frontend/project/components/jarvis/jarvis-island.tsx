@@ -4,7 +4,7 @@ import { ChevronLeft } from 'lucide-react'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { MOVE_ASIDE, usePin, usePref, useWantedSide, type Side } from '@/lib/jarvis/launcher'
+import { MOVE_ASIDE, QUIET, usePin, usePref, useWantedSide, type Side } from '@/lib/jarvis/launcher'
 import { IDLE_PHRASE_INTERVAL_MS } from '@/lib/jarvis/idle-phrases'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { lookFor, THINKING } from '@/lib/jarvis/steps'
@@ -265,6 +265,7 @@ export function JarvisIsland() {
   // out from under the pointer; it moves as soon as it's closed again.
   const wantedSide = useWantedSide()
   const [moveAside, setMoveAside] = usePref(MOVE_ASIDE)
+  const [quiet] = usePref(QUIET, false)
   const [side, setSide] = useState<Side>('top')
   const mover = useRef<HTMLDivElement>(null)
   const [pin, setPin] = usePin()
@@ -427,6 +428,7 @@ export function JarvisIsland() {
       onComposerFocusChange={handleComposerFocusChange}
       onSheetChange={setSheetOpen}
       glance={glanceItems}
+      quota={quota}
     />
   )
 
@@ -495,7 +497,7 @@ export function JarvisIsland() {
             data-open={isOpen}
             data-page={kind}
             data-sheet={isOpen && sheetOpen && page === 'home'}
-            className="jarvis-shell relative overflow-hidden text-white"
+            className="jarvis-shell relative overflow-clip text-white"
             initial={false}
             animate={size ?? undefined}
             transition={side === 'left' && drawer ? (isOpen ? DRAWER_OPEN : DRAWER_CLOSE) : softClose && !isOpen ? APP_CLOSE : MORPH}
@@ -542,7 +544,7 @@ export function JarvisIsland() {
                           className="block outline-none focus-visible:ring-2 focus-visible:ring-[#a5adff]">
                           <ClosedIsland phase={introPhase} status={status} activity={activity} needsYou={pendingApproval} steps={steps}
                             startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy}
-                            compact={side === 'left'} />
+                            compact={side === 'left'} quiet={quiet} hovered={hovered} />
                         </button>
                         {/* On hover the island grows to the right and the red close button rolls in. */}
                         <AnimatePresence initial={false}>

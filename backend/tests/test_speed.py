@@ -52,7 +52,8 @@ class Screenshots(unittest.TestCase):
 
 
 class FinishedWorkDoesntWait(unittest.TestCase):
-    """Once the work is done, the answer never waits long on the optional check of it."""
+    """Once the work is done, the answer never waits long on the check of it. A check that gives up is reported
+    as not run (None), never as a pass."""
     def test_the_check_gets_a_short_budget_and_gives_up_quietly(self):
         budgets = []
 
@@ -60,7 +61,7 @@ class FinishedWorkDoesntWait(unittest.TestCase):
             budgets.append((quiet, budget))
             raise TimeoutError("Gemini is out of quota")
         with patch.object(agent, "gemini", side_effect=slow):
-            self.assertEqual(agent.self_check("show me my stats", [], "Here they are.", lambda *a, **k: None), "")
+            self.assertIsNone(agent.self_check("show me my stats", [], "Here they are.", lambda *a, **k: None))
         self.assertEqual(budgets, [(True, agent.EXTRA_WAIT)])
         self.assertLessEqual(agent.EXTRA_WAIT, 15)
 
@@ -77,6 +78,39 @@ class FinishedWorkDoesntWait(unittest.TestCase):
         self.assertEqual(len(tried), 1)  # after the first model ran out the budget, no other model was tried
         self.assertLessEqual(tried[0], 12)
 
+
+    def gemini_with(self, answers, budget):
+        """Calls Gemini with models a, b, c; each answer is a TimeoutError (the model stalls) or the reply."""
+        import io, json
+        answers, waits = iter(answers), []
+
+        def send(request, timeout):
+            waits.append((request.full_url.split("/models/")[1].split(":")[0], timeout))
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(json.dumps(answer).encode())
+        with patch.object(agent, "read_key", return_value="k"), patch.object(agent, "urlopen", side_effect=send), \
+             patch.object(agent, "models", return_value=["a", "b", "c"]), patch.object(agent, "library"), \
+             patch.dict(agent.BUSY_UNTIL, clear=True):
+            reply = agent.gemini({}, lambda *a, **k: None, quiet=True, budget=budget)
+            return reply, waits, dict(agent.BUSY_UNTIL)
+
+    def test_a_stalled_model_leaves_the_check_time_for_the_next_one(self):
+        reply, waits, busy = self.gemini_with([TimeoutError(), {"ok": 1}], agent.EXTRA_WAIT)
+        self.assertEqual(reply, {"ok": 1})
+        self.assertEqual([m for m, _ in waits], ["a", "b"])
+        self.assertLessEqual(waits[0][1], agent.EXTRA_WAIT / 2)  # the first model never gets the whole check
+        self.assertNotIn("a", busy)  # slow for a few seconds isn't swamped: real tasks still use it first
+
+    def test_two_stalled_models_still_leave_time_for_a_third(self):
+        reply, waits, _ = self.gemini_with([TimeoutError(), TimeoutError(), {"ok": 1}], agent.EXTRA_WAIT)
+        self.assertEqual((reply, [m for m, _ in waits]), ({"ok": 1}, ["a", "b", "c"]))
+
+    def test_a_real_task_still_waits_the_full_time_on_each_model(self):
+        reply, waits, busy = self.gemini_with([TimeoutError(), {"ok": 1}], agent.TOTAL_WAIT)
+        self.assertEqual(waits[0], ("a", agent.FALLBACK_WAIT))
+        self.assertIn("a", busy)  # a model that let a real task wait that long goes to the back
 
 if __name__ == "__main__":
     unittest.main()

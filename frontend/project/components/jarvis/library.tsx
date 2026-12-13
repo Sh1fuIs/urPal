@@ -10,7 +10,7 @@ import { PAL, PalEyes } from './pal-eyes'
 import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PlaneIcon, PlugIcon, WeatherIcon } from './tile-icons'
 import { Wordmark } from './wordmark'
 import { InfoTip } from './info-tip'
-import { MOVE_ASIDE, usePin, usePref } from '@/lib/jarvis/launcher'
+import { MOVE_ASIDE, QUIET, usePin, usePref } from '@/lib/jarvis/launcher'
 
 export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'contacts' | 'memory'
 
@@ -283,6 +283,7 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
     }
   }
   const [moveAside, setMoveAside] = usePref(MOVE_ASIDE)
+  const [quiet, setQuiet] = usePref(QUIET, false)
   const [pin, setPin] = usePin()
   return (
     <Section icon={CloudSun} color="#facc15" title="On the island"
@@ -296,6 +297,22 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
           className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff] disabled:opacity-50',
             weather ? 'bg-[#a5adff]' : 'bg-white/20')}>
           <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', weather ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+      <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-sm font-bold">
+            Quiet island
+            <InfoTip title="Quiet island" align="left">
+              While idle, the closed island shows only Pal&apos;s eyes instead of cycling through weather, battery and Gemini quota.
+              Hover over it to see them. Task progress, finished tasks and questions that need you still show as usual.
+            </InfoTip>
+          </p>
+        </div>
+        <button type="button" role="switch" aria-checked={quiet} aria-label="Quiet island" onClick={() => setQuiet(!quiet)}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+            quiet ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', quiet ? 'translate-x-5.5' : 'translate-x-0.5')} />
         </button>
       </div>
       <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">

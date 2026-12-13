@@ -742,3 +742,64 @@ class PasswordsAndLogChain(unittest.TestCase):
         self.assertTrue((folder / "tasks.old.log").exists())
         self.assertEqual(agent.check_log(log)["ok"], True)
         self.assertEqual(agent.check_log(folder / "tasks.old.log")["ok"], True)
+
+
+class OnlyDoneWhenChecked(unittest.TestCase):
+    """Work done with tools is only called "Done" once the check passed. A check that can't run, or that still
+    finds problems after urPal's tries at fixing them, ends as "Not confirmed" with the reason in the reply."""
+
+    def run_task(self, replies, checks):
+        replies, checks, events = iter(replies), iter(checks), []
+        with patch.object(agent, "gemini", side_effect=lambda *a, **k: next(replies)), \
+             patch.object(agent, "dispatch", return_value={"ok": True}), \
+             patch.object(agent, "HISTORY", []), patch.object(agent, "saved_context", return_value=""), \
+             patch.object(agent, "self_check", side_effect=lambda *a, **k: next(checks)), \
+             patch.object(agent, "remember"), patch.object(agent, "log_line"):
+            agent.run("rename the file in notepad", lambda kind, **k: events.append((kind, k)))
+        reply = [k["text"] for kind, k in events if kind == "reply"]
+        done = [k for kind, k in events if kind == "done"]
+        return reply[-1], done[-1]["label"]
+
+    def test_a_passing_check_is_done(self):
+        reply, label = self.run_task([call("click_in_window", window="A", x=1, y=1), say("Renamed it.")], [""])
+        self.assertEqual(label, "Done")
+        self.assertNotIn("Not confirmed", reply)
+
+    def test_a_check_that_could_not_run_is_not_confirmed(self):
+        reply, label = self.run_task([call("click_in_window", window="A", x=1, y=1), say("Renamed it.")], [None])
+        self.assertEqual(label, agent.NOT_CONFIRMED)
+        self.assertTrue(reply.startswith("Renamed it."))
+        self.assertIn("didn't run", reply)
+
+    def test_problems_left_after_the_last_try_are_shown(self):
+        replies = [call("click_in_window", window="A", x=1, y=1), say("Renamed it."), say("Renamed it."),
+                   say("Renamed it, all good.")]
+        checks = ["The file still has the old name.", "Still the old name.", "Still the old name in the screenshot."]
+        reply, label = self.run_task(replies, checks)
+        self.assertEqual(label, agent.NOT_CONFIRMED)
+        self.assertIn("Still the old name in the screenshot.", reply)
+        self.assertIn("couldn't fix", reply)
+
+    def test_a_fix_that_passes_the_next_check_is_done(self):
+        replies = [call("click_in_window", window="A", x=1, y=1), say("Renamed it."),
+                   call("click_in_window", window="A", x=5, y=5), say("Renamed it now.")]
+        reply, label = self.run_task(replies, ["The file still has the old name.", ""])
+        self.assertEqual((reply, label), ("Renamed it now.", "Done"))
+
+    def test_an_answer_with_no_steps_needs_no_check(self):
+        reply, label = self.run_task([say("Paris is the capital of France.")], [])
+        self.assertEqual((reply, label), ("Paris is the capital of France.", "Done"))
+
+    def verdict(self, text=None, error=None):
+        reply = {"candidates": [{"content": {"parts": [{"text": text or ""}]}}]}
+        with patch.object(agent, "gemini", side_effect=error, return_value=reply):
+            return agent.self_check("rename it", [], "Done.", lambda *a, **k: None)
+
+    def test_the_check_never_counts_a_missing_verdict_as_a_pass(self):
+        self.assertIsNone(self.verdict(error=TimeoutError("slow")))
+        self.assertIsNone(self.verdict("not json"))
+        self.assertIsNone(self.verdict('{"problems": "x"}'))
+        self.assertIsNone(self.verdict('["ok"]'))
+        self.assertEqual(self.verdict('{"ok": true}'), "")
+        self.assertEqual(self.verdict('{"ok": false, "problems": "Not renamed."}'), "Not renamed.")
+        self.assertTrue(self.verdict('{"ok": false}'))  # a failed verdict with no reason is still a failure

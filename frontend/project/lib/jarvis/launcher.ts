@@ -17,6 +17,8 @@ export function postToLauncher(message: string) {
 }
 
 export const MOVE_ASIDE = 'urpal-move-aside'
+/** Quiet island: while idle the closed island is just Pal's eyes; weather, battery and quota show on hover. */
+export const QUIET = 'urpal-quiet'
 
 function read(key: string, fallback: boolean) {
   try {
