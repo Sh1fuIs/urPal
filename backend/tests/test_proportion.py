@@ -32,7 +32,7 @@ class RiskyCommands(unittest.TestCase):
 
 class StopsDigging(unittest.TestCase):
     def test_answers_after_too_many_commands(self):
-        replies = [call("run_powershell", command=f"Get-ChildItem {i}", explanation="look") for i in range(20)]
+        replies = [call("run_powershell", command=f"Get-ChildItem {i} | Select-Object Name", explanation="look") for i in range(20)]
         events = []
         with patch.object(agent, "gemini", side_effect=replies[:agent.COMMAND_STOP] + [say("Screen Scan is a screen capture app.")]), \
              patch.object(agent, "run_powershell", return_value={"ok": True, "output": "files"}), \

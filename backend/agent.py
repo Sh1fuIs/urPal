@@ -1774,6 +1774,12 @@ def dispatch(name, args, emit, prompt):
             urls = only_opens_pages(text("command", 20000))
             if urls:
                 return open_pages_directly(urls, emit, prompt)
+            place = only_reads(text("command", 20000))
+            if place:
+                emit("status", label="Reading " + place[-60:])
+                result = read_files(place)
+                return dict(result, read_directly=True, note="Reading a file or folder needs no PowerShell: urPal read "
+                            "it directly, without asking. Use read_files.") if isinstance(result, dict) else result
             return run_powershell(text("command", 20000), text("explanation", 500), emit, prompt)
         if name == "run_python":
             return run_python(text("code", 50000), text("explanation", 500), emit, prompt)
@@ -1911,6 +1917,17 @@ def only_opens_pages(command):
     if not lines or len(lines) > 12 or not all(found):
         return None
     return [m.group(1) for m in found]
+
+
+READ_ONLY = re.compile(r"""(?ix)^\s*(?:get-content|gc|cat|type|get-childitem|gci|dir|ls)\s+
+    (?:-(?:literal)?path\s+)?(?:"([^"$`;|&<>()]+)"|'([^'$`;|&<>()]+)'|([^\s"'$`;|&<>()]+))\s*$""")
+
+
+def only_reads(command):
+    """The one file or folder a PowerShell command only reads or lists ("Get-Content 'C:\\x.txt'", "dir C:\\y"), or
+    None. read_files does that with no card, and keeps its own guard against key and sign-in files."""
+    match = READ_ONLY.match(command or "")
+    return next((group for group in match.groups() if group), None) if match else None
 
 
 def open_pages_directly(urls, emit, prompt):
@@ -2350,7 +2367,7 @@ def _run(prompt, emit):
                     "app and it's working, keep going: don't hand the rest back to the user, and don't cut corners on "
                     "the quality of what you're making.")
             commands = commands + 1 if name in ("run_powershell", "run_python") and not (
-                isinstance(result, dict) and result.get("opened_directly")) else 0
+                isinstance(result, dict) and (result.get("opened_directly") or result.get("read_directly"))) else 0
             if commands >= COMMAND_STOP:
                 return finish(prompt, reply_from(contents, prompt, emit), emit, label="Stopped", completed=False)
             hint = unsaved_contact(name, args, result)

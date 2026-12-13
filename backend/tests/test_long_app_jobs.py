@@ -473,6 +473,22 @@ class SeveralPlaces(unittest.TestCase):
                         'Start-Process cmd "/c del x"'):
             self.assertIsNone(agent.only_opens_pages(command), command)
 
+    def test_powershell_that_only_reads_is_recognised(self):
+        self.assertEqual(agent.only_reads("Get-Content 'C:\\Users\\me\\notes.txt'"), "C:\\Users\\me\\notes.txt")
+        self.assertEqual(agent.only_reads('dir "C:\\Users\\me\\Downloads"'), "C:\\Users\\me\\Downloads")
+        self.assertEqual(agent.only_reads("Get-ChildItem -Path C:\\temp"), "C:\\temp")
+        for command in ("Get-Content a.txt | Set-Content b.txt", "Get-Content $env:APPDATA\\x", "Remove-Item x",
+                        "Get-Content a.txt; Remove-Item a.txt", "Get-ChildItem C:\\ -Recurse | Remove-Item"):
+            self.assertIsNone(agent.only_reads(command), command)
+
+    def test_such_a_read_runs_without_a_card(self):
+        with patch.object(agent, "read_files", return_value={"ok": True, "text": "hi"}) as reads, \
+             patch.object(agent, "run_powershell") as powershell:
+            result = agent.dispatch("run_powershell", {"command": "Get-Content 'C:\\x\\notes.txt'"}, lambda *a, **k: None, "x")
+        self.assertTrue(result["read_directly"])
+        reads.assert_called_once_with("C:\\x\\notes.txt")
+        powershell.assert_not_called()
+
     def test_such_a_command_opens_the_pages_without_a_card(self):
         opened = []
         real = agent.dispatch
