@@ -338,6 +338,82 @@ class Locked(unittest.TestCase):
         self.assertIn(desktop_apps.screen_locked(), (True, False))  # the real call answers either way
 
 
+class TrustFeatures(unittest.TestCase):
+    def test_risky_commands_get_a_plain_label(self):
+        self.assertEqual(agent.risk_label("Get-ChildItem C:\\"), "")
+        self.assertIn("Deletes", agent.risk_label("Remove-Item C:\\temp\\x.txt"))
+        self.assertIn("Downloads", agent.risk_label("Invoke-WebRequest https://x.com/a.zip -OutFile a.zip"))
+        self.assertIn("Installs", agent.risk_label("winget install foo"))
+        self.assertIn("restarts", agent.risk_label("Restart-Computer"))
+
+    def test_every_card_decision_is_logged(self):
+        lines = []
+        with patch.object(agent, "log_line", side_effect=lines.append), \
+             patch.object(agent.autopilot, "is_trusted", return_value=False), \
+             patch.object(agent, "APPROVAL_TIMEOUT", 0.01):
+            agent.TASK.declined = set()
+            agent.ask_approval("powershell", "PowerShell command", "Get-Date", "why", lambda *a, **k: None)
+        self.assertTrue(any(line.startswith("DECISION timeout") and "Get-Date" in line for line in lines), lines)
+
+    def test_undo_puts_back_created_edited_and_deleted_files(self):
+        import tempfile, pathlib
+        from file_changes import apply, undo, fingerprint
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent.file_changes, "BACKUPS", pathlib.Path(folder) / "b"), \
+             patch.object(agent.file_changes, "recycle", side_effect=lambda path: path.unlink()):
+            import file_changes
+            file_changes.BACKUPS = pathlib.Path(folder) / "b"
+            root = pathlib.Path(folder)
+            edit, gone, new = root / "edit.txt", root / "gone.txt", root / "new.txt"
+            edit.write_text("old text", encoding="utf-8")
+            gone.write_text("keep me", encoding="utf-8")
+            planned = [
+                {"id": "1", "action": "edit", "path": str(edit), "new": "new text", "bom": False, "fingerprint": fingerprint(edit)},
+                {"id": "2", "action": "delete", "path": str(gone), "fingerprint": fingerprint(gone)},
+                {"id": "3", "action": "create", "path": str(new), "new": "hello"},
+            ]
+            with patch.object(file_changes, "recycle", side_effect=lambda path: path.unlink()):
+                results = apply(planned)
+                self.assertTrue(all(r["ok"] for r in results), results)
+                self.assertFalse(gone.exists())
+                report = undo(results)
+            self.assertTrue(all(r["ok"] for r in report), report)
+            self.assertEqual(edit.read_text(encoding="utf-8"), "old text")
+            self.assertEqual(gone.read_text(encoding="utf-8"), "keep me")
+            self.assertFalse(new.exists())
+
+    def test_undo_leaves_a_file_changed_since_alone(self):
+        import tempfile, pathlib, file_changes
+        with tempfile.TemporaryDirectory() as folder:
+            file_changes.BACKUPS = pathlib.Path(folder) / "b"
+            edit = pathlib.Path(folder) / "edit.txt"
+            edit.write_text("old", encoding="utf-8")
+            results = file_changes.apply([{"id": "1", "action": "edit", "path": str(edit), "new": "urpal",
+                                           "bom": False, "fingerprint": file_changes.fingerprint(edit)}])
+            edit.write_text("the user's newer work", encoding="utf-8")
+            report = file_changes.undo(results)
+            self.assertFalse(report[0]["ok"])
+            self.assertEqual(edit.read_text(encoding="utf-8"), "the user's newer work")
+
+    def test_undo_button_works_once(self):
+        with patch.object(agent.file_changes, "undo", return_value=[{"path": "x", "ok": True, "done": "Restored"}]), \
+             patch.object(agent, "log_line"), patch.object(agent.answer_memory, "record_action"):
+            ident = agent.remember_undo([{"ok": True}])
+            self.assertEqual(agent.undo_changes(ident)[0]["done"], "Restored")
+            self.assertIsNone(agent.undo_changes(ident))
+
+    def test_autopilot_asks_once_for_a_new_contact(self):
+        store = {}
+        with patch.object(agent.autopilot, "is_trusted", return_value=True), \
+             patch.object(agent.answer_memory, "setting", side_effect=lambda name, default="": store.get(name, default)), \
+             patch.object(agent.answer_memory, "set_setting", side_effect=lambda name, value: store.__setitem__(name, value)):
+            self.assertTrue(agent.first_autopilot_message("whatsapp", "12025550100"))
+            agent.note_autopilot_recipient("whatsapp", "12025550100")
+            self.assertFalse(agent.first_autopilot_message("whatsapp", "12025550100"))
+            self.assertTrue(agent.first_autopilot_message("gmail", "sky@example.com"))
+        with patch.object(agent.autopilot, "is_trusted", return_value=False):
+            self.assertFalse(agent.first_autopilot_message("whatsapp", "12025550199"))  # not on Autopilot: card anyway
+
+
 class Thinking(unittest.TestCase):
     def test_the_task_loop_asks_for_deep_thinking_and_drops_it_if_refused(self):
         import io, json

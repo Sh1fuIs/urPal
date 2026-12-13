@@ -45,12 +45,18 @@ export type Approval = {
   confirm: string
   /** For action 'files': every change, shown on the sheet. */
   changes?: FileChange[]
+  /** A risky command: what it does, in a few words ("Deletes files or settings"), shown as a red label. */
+  risk?: string
+  /** For applied file changes: the id the Undo button sends to /undo. */
+  undo?: string
   decision?: 'run' | 'cancel' | 'timeout'
 }
 
 export type JarvisEvent =
   | ({ type: 'approval' } & Omit<Approval, 'decision'>)
   | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
+  /** File changes were applied and can be undone. `approval` is the card they came from ('' on Autopilot). */
+  | { type: 'undo'; id: string; approval: string; title: string; explanation: string; changes?: FileChange[] }
   | { type: 'status'; label: string; help?: SkipHelp }
   | { type: 'step'; tool: string; target?: string }
   | { type: 'answered'; id: string }

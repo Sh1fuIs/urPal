@@ -2,7 +2,8 @@
 
 plan() checks every change and reads what the user needs to see (the file now, the file after).
 apply() then does exactly those changes and nothing else: a file that changed since the user looked is
-skipped. Edited files are backed up first and deleted files go to the Recycle Bin, so all of it can be undone.
+skipped. Edited and deleted files are backed up first (deleted ones also go to the Recycle Bin), so undo() can put
+everything back: it only touches a file that is still exactly as urPal left it.
 """
 import ctypes
 import datetime
@@ -62,6 +63,37 @@ def place(folder):
     except ValueError:
         return str(folder)
     return " / ".join(parts) or "Home folder"
+
+
+def content_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def undo(results):
+    """Put back what apply() changed, newest first. A file that was changed again since (by the user or another
+    program) is left alone, so undo never throws away newer work. Returns one line per change."""
+    report = []
+    for result in reversed([r for r in results if r.get("ok")]):
+        path, action = Path(result["path"]), result["action"]
+        try:
+            if action == "delete":
+                if path.exists():
+                    raise OSError("a file with that name is there again")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(result["backup"], path)
+                report.append({"path": str(path), "ok": True, "done": "Restored"})
+                continue
+            if not path.is_file() or content_hash(path) != result.get("written"):
+                raise OSError("it changed after urPal's change")
+            if action == "create":
+                recycle(path)
+                report.append({"path": str(path), "ok": True, "done": "Removed (in the Recycle Bin)"})
+            else:
+                shutil.copy2(result["backup"], path)
+                report.append({"path": str(path), "ok": True, "done": "Put back as it was"})
+        except (OSError, KeyError) as error:
+            report.append({"path": str(path), "ok": False, "done": f"Left alone: {error}"})
+    return report
 
 
 def fingerprint(path):
@@ -202,6 +234,7 @@ def apply(planned):
                     raise OSError("A file with that name appeared since you approved, so it was left alone.")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 documents.write(path, item["new"])
+                result["written"] = content_hash(path)
             else:
                 if not path.is_file() or fingerprint(path) != item["fingerprint"]:
                     raise OSError("The file changed since you approved, so it was left alone.")
@@ -212,7 +245,12 @@ def apply(planned):
                     data = item["new"].encode("utf-8")
                     path.write_bytes((b"\xef\xbb\xbf" if item["bom"] else b"") + data)
                     result["backup"] = str(backup)
+                    result["written"] = content_hash(path)
                 else:
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                    backup = backup_dir / f"{item['id']}-{path.name}"
+                    shutil.copy2(path, backup)
+                    result["backup"] = str(backup)
                     recycle(path)
                     result["recycle_bin"] = True
             result["ok"] = True

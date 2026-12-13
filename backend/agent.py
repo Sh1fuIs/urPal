@@ -726,6 +726,8 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
         emit("status", label=f"Autopilot · {app[1]}")
         answer_memory.record_action(getattr(TASK, "prompt", ""), f"Autopilot ran: {title}"[:120],
                                     {"autopilot": True, "app": app[0], "label": app[1]})
+        log_line(f"DECISION autopilot (no card, {app[1]} is on Autopilot) | {title} | {str(detail)[:300]}")
+        TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
     entry = {"event": threading.Event(), "decision": None}
@@ -733,10 +735,14 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
         PENDING[ident] = entry
     emit("status", label="Waiting for your approval")
     emit("approval", id=ident, action=action, title=title, detail=detail, explanation=explanation, confirm=confirm, **extra)
+    shown = time.time()
     answered = entry["event"].wait(APPROVAL_TIMEOUT)
     with LOCK:
         PENDING.pop(ident, None)
     decision = entry["decision"] if answered else "timeout"
+    waited = time.time() - shown
+    log_line(f"DECISION {decision} after {waited:.0f}s | {title} | {str(detail)[:300]}")
+    TASK.last_card = ident
     emit("approval_result", id=ident, decision=decision)
     if decision != "run" and declined is not None:
         declined.add(kind)
@@ -795,10 +801,29 @@ def risky(code):
     return bool(RISKY_COMMAND.search(code))
 
 
+RISK_KINDS = (
+    (r"remove-item|\b(rm|rmdir|rd|del|erase)\b|clear-content|format-volume|clear-disk|reg\s+delete|remove-itemproperty",
+     "Deletes files or settings"),
+    (r"invoke-webrequest|invoke-restmethod|\b(iwr|irm|curl|wget)\b|start-bitstransfer|downloadfile|downloadstring",
+     "Downloads from the internet"),
+    (r"install-|msiexec|winget|choco|uninstall-|add-appxpackage|remove-appxpackage", "Installs or uninstalls software"),
+    (r"shutdown|restart-computer|stop-computer", "Shuts down or restarts the PC"),
+    (r"stop-process|taskkill|stop-service|set-service|\bsc(\.exe)?\s", "Stops programs or services"),
+)
+
+
+def risk_label(code):
+    """What a risky command does, in a few words, for the red label on its card ("" when it isn't risky)."""
+    if not risky(code):
+        return ""
+    found = [label for pattern, label in RISK_KINDS if re.search(pattern, code, re.I)]
+    return " · ".join(dict.fromkeys(found)) or "Changes system settings"
+
+
 def run_powershell(command, explanation, emit, prompt):
     danger = risky(command)
     if not ask_approval("powershell", "PowerShell command", command, (RISKY_NOTE if danger else "") + explanation,
-                        emit, always_ask=danger):
+                        emit, always_ask=danger, **({"risk": risk_label(command)} if danger else {})):
         return {"ok": False, "error": DECLINED.format("command")}
     encoded = base64.b64encode(command.encode("utf-16-le")).decode()
     result = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
@@ -810,7 +835,7 @@ def run_powershell(command, explanation, emit, prompt):
 def run_python(code, explanation, emit, prompt):
     danger = risky(code)
     if not ask_approval("python", "Python script", code, (RISKY_NOTE if danger else "") + explanation, emit,
-                        always_ask=danger):
+                        always_ask=danger, **({"risk": risk_label(code)} if danger else {})):
         return {"ok": False, "error": DECLINED.format("script")}
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as script:
         script.write(code)
@@ -938,6 +963,33 @@ def sent_note(where, app, action):
             + "It's done: tell the user it was sent. Don't ask them to press Send or click a card.")
 
 
+def first_autopilot_message(app_action, recipient):
+    """Autopilot is on, but urPal never sent to this person: ask once, so a new contact never gets one unseen."""
+    if not autopilot.is_trusted(autopilot.approval_app(app_action)):
+        return False
+    try:
+        sent = json.loads(answer_memory.setting("autopilot_recipients", "[]"))
+    except Exception:
+        sent = []
+    return f"{app_action}:{recipient}".casefold() not in sent
+
+
+def note_autopilot_recipient(app_action, recipient):
+    if not autopilot.is_trusted(autopilot.approval_app(app_action)):
+        return
+    try:
+        sent = json.loads(answer_memory.setting("autopilot_recipients", "[]"))
+    except Exception:
+        sent = []
+    key = f"{app_action}:{recipient}".casefold()
+    if key not in sent:
+        answer_memory.set_setting("autopilot_recipients", json.dumps((sent + [key])[-500:]))
+
+
+FIRST_NOTE = ("This is the first Autopilot message to {who}, so urPal asks once. After you send it, messages to them "
+              "go at once.")
+
+
 def send_whatsapp(phone, text, emit, prompt):
     opened = open_whatsapp(phone, text, emit, prompt)
     if not opened["ok"]:
@@ -947,11 +999,13 @@ def send_whatsapp(phone, text, emit, prompt):
                 "browser instead. Tell the user to press Send there."}
     desktop_keys.windows(is_whatsapp) or time.sleep(3)
     known = given_by_user("whatsapp", phone, prompt)
-    explanation = ("Send this WhatsApp message? It's typed into the chat in WhatsApp now, so you can also edit it there first."
+    first = known and first_autopilot_message("whatsapp", phone)
+    explanation = (FIRST_NOTE.format(who=f"+{phone}") if first else
+                   "Send this WhatsApp message? It's typed into the chat in WhatsApp now, so you can also edit it there first."
                    if known else "Check who this is first: you didn't give urPal this number in this request and it isn't a "
                    "saved contact, so it's asking even if WhatsApp is on Autopilot.")
     if not ask_approval("whatsapp", f"WhatsApp message to +{phone}", text, explanation, emit, confirm="Send",
-                        always_ask=not known):
+                        always_ask=not known or first):
         return {"ok": True, "sent": False, "note": "The user chose not to send. The draft stays open in WhatsApp."
                 + ("" if known else " This number wasn't one the user gave: don't try it again. Ask who the "
                    "message is for, or search the app for the person and type into their open chat.")}
@@ -966,6 +1020,7 @@ def send_whatsapp(phone, text, emit, prompt):
         return {"ok": False, "sent": False, "error": "Pressed Enter but the message is still in the box, so it "
                 "probably wasn't sent. The user should check WhatsApp and press Send."}
     answer_memory.record_action(prompt, "Sent a WhatsApp message", {"phone": phone})
+    note_autopilot_recipient("whatsapp", phone)
     return {"ok": True, "sent": True, "note": sent_note("in WhatsApp (the message box is now empty)", "WhatsApp", "whatsapp")}
 
 
@@ -978,11 +1033,13 @@ def send_gmail(to, subject, body, emit, prompt):
     if not opened["ok"]:
         return opened
     known = given_by_user("gmail", to, prompt)
+    first = known and first_autopilot_message("gmail", to)
     if not ask_approval("gmail", f"Email to {to}", f"Subject: {subject}\n\n{body}",
+                        FIRST_NOTE.format(who=to) if first else
                         "Send this email? It's open in Gmail now, so you can also edit it there first." if known else
                         "Check who this is first: you didn't give urPal this address in this request and it isn't a "
                         "saved contact, so it's asking even if Gmail is on Autopilot.",
-                        emit, confirm="Send", always_ask=not known):
+                        emit, confirm="Send", always_ask=not known or first):
         return {"ok": True, "sent": False, "note": "The user chose not to send. The draft stays open in Gmail."}
     emit("status", label="Sending in Gmail")
     # Ctrl+Enter is Gmail's own Send shortcut in the compose window.
@@ -996,6 +1053,7 @@ def send_gmail(to, subject, body, emit, prompt):
         return {"ok": False, "sent": False, "error": "Pressed Send but the compose page is still open, so the "
                 "email probably wasn't sent. The user should check Gmail and press Send."}
     answer_memory.record_action(prompt, "Sent an email", {"to": to})
+    note_autopilot_recipient("gmail", to)
     return {"ok": True, "sent": True, "note": sent_note("from Gmail (the compose page closed)", "Gmail", "gmail")}
 
 
@@ -1540,6 +1598,31 @@ def create_file(name, content, open_with, emit, prompt):
     return {"ok": True, "verified": True, "path": str(path), "note": "Saved and opened."}
 
 
+UNDOS = {}  # undo id -> results of a file change, so the island's Undo button can put it back (once)
+UNDO_KEEP = 20
+
+
+def remember_undo(results):
+    ident = uuid.uuid4().hex
+    with LOCK:
+        UNDOS[ident] = results
+        while len(UNDOS) > UNDO_KEEP:
+            UNDOS.pop(next(iter(UNDOS)))
+    return ident
+
+
+def undo_changes(ident):
+    """Called by the /undo endpoint when the user clicks Undo. None if there's nothing (left) to undo."""
+    with LOCK:
+        results = UNDOS.pop(ident, None)
+    if results is None:
+        return None
+    report = file_changes.undo(results)
+    log_line("UNDO " + json.dumps(report, ensure_ascii=False))
+    answer_memory.record_action("", "Undid a file change", {"undo": report})
+    return report
+
+
 def change_files(changes, explanation, emit, prompt):
     try:
         planned = file_changes.plan(changes, ROOT)
@@ -1550,8 +1633,13 @@ def change_files(changes, explanation, emit, prompt):
     if not ask_approval("files", title, file_changes.summary(planned), explanation, emit, confirm="Apply",
                         changes=file_changes.for_sheet(planned)):
         return {"ok": False, "error": DECLINED.format("file change")}
+    card = getattr(TASK, "last_card", "")
     emit("status", label="Changing files")
     results = file_changes.apply(planned)
+    if any(r["ok"] for r in results):
+        undo_id = remember_undo(results)
+        emit("undo", id=undo_id, approval=card, title=title, explanation=explanation,
+             changes=file_changes.for_sheet(planned))
     answer_memory.record_action(prompt, f"Changed {count} file{'s' if count != 1 else ''}",
                                 {"changes": [{"action": r["action"], "path": r["path"], "ok": r["ok"]} for r in results]})
     return {"ok": all(r["ok"] for r in results), "verified": True, "results": results}
@@ -2103,7 +2191,7 @@ def _run(prompt, emit):
     TASK.fails, TASK.unused_approvals = {}, set()
     TASK.researched = TASK.research_held = False
     TASK.honesty_held, TASK.unchecked_typing = 0, False
-    TASK.typed, TASK.sent, TASK.final_clicked = [], set(), set()
+    TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
     TASK.unwanted_downloads = []
     TASK.declined = set()
     TASK.unknown_chat = False

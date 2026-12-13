@@ -242,7 +242,7 @@ class Handler(SimpleHTTPRequestHandler):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if self.headers.get("Origin") != origin or self.headers.get("Host") != origin[7:]:
             return self.send_error(403)
-        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve", "/library") or self.headers.get_content_type() != "application/json":
+        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve", "/library", "/undo") or self.headers.get_content_type() != "application/json":
             return self.send_error(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -267,6 +267,17 @@ class Handler(SimpleHTTPRequestHandler):
                     code, result = 503, {"message": "urPal couldn't open its local database."}
                 body = json.dumps(result).encode()
                 self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/undo":
+                report = agent.undo_changes(payload["id"]) if isinstance(payload.get("id"), str) else None
+                if report is None:
+                    return self.send_error(404)
+                body = json.dumps({"report": report}).encode()
+                self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()

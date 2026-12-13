@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, FilePen, FilePlus2, FileText, FileX2, Files, ShieldCheck, X, type LucideIcon } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FilePen, FilePlus2, FileText, FileX2, Files, ShieldCheck, Undo2, X, type LucideIcon } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import type { Approval, FileChange, JarvisMessage } from '@/lib/jarvis/contract'
@@ -270,6 +270,46 @@ function lineMarks(oldText: string, newText: string) {
 
 const DECISION = { run: 'Applied', cancel: 'Cancelled · nothing was changed', timeout: 'Timed out · nothing was changed' } as const
 
+type UndoResult = { path: string; ok: boolean; done: string }
+
+/** Asks urPal to put the applied changes back. Only files still exactly as urPal left them are touched. */
+function UndoButton({ id }: { id: string }) {
+  const [state, setState] = useState<'ready' | 'working' | 'done' | 'failed'>('ready')
+  const [report, setReport] = useState<UndoResult[]>([])
+  async function undo() {
+    setState('working')
+    try {
+      const response = await fetch('/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
+      if (!response.ok) throw new Error()
+      const data = await response.json() as { report: UndoResult[] }
+      setReport(data.report)
+      setState('done')
+    } catch {
+      setState('failed')
+    }
+  }
+  if (state === 'done') {
+    const kept = report.filter(item => !item.ok)
+    return (
+      <div className="mt-2 text-xs font-semibold">
+        <p className={kept.length ? 'text-[#ffc46b]' : 'text-emerald-300'}>
+          {kept.length ? `Undone, except ${kept.length} file${kept.length === 1 ? '' : 's'} changed since` : 'Undone · everything is back as it was'}
+        </p>
+        {kept.map(item => <p key={item.path} className="mt-0.5 truncate text-white/55">{item.path.split(/[\\/]/).pop()}: {item.done}</p>)}
+      </div>
+    )
+  }
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <button type="button" disabled={state === 'working'} onClick={() => void undo()}
+        className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-white">
+        <Undo2 aria-hidden="true" className="size-3.5" /> {state === 'working' ? 'Undoing…' : 'Undo'}
+      </button>
+      {state === 'failed' && <span className="text-xs text-white/55">Nothing left to undo, or urPal was restarted.</span>}
+    </div>
+  )
+}
+
 /** The file approval inside the task card: a short summary, with a button to open the sheet while it waits. */
 export function FileApprovalCard({ message, onReview }: { message: JarvisMessage; onReview: () => void }) {
   const approval = message.approval!
@@ -293,7 +333,12 @@ export function FileApprovalCard({ message, onReview }: { message: JarvisMessage
         {changes.length > 4 && <li className="text-xs font-semibold text-white/50">and {changes.length - 4} more</li>}
       </ul>
       {decided ? (
-        <p className={cn('mt-2 text-xs font-semibold', decided === 'run' ? 'text-emerald-300' : 'text-white/55')}>{DECISION[decided]}</p>
+        <>
+          <p className={cn('mt-2 text-xs font-semibold', decided === 'run' ? 'text-emerald-300' : 'text-white/55')}>
+            {approval.id.startsWith('undo-') ? 'Applied on Autopilot' : DECISION[decided]}
+          </p>
+          {decided === 'run' && approval.undo && <UndoButton id={approval.undo} />}
+        </>
       ) : (
         <button type="button" onClick={onReview}
           className="mt-3 rounded-full bg-[#a5adff] px-4 py-2 text-sm font-extrabold text-[#0b0b10] hover:bg-[#c4c9ff] focus-visible:outline-2 focus-visible:outline-white">

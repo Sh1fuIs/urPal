@@ -73,8 +73,22 @@ export function useJarvis() {
           } else if (event.type === 'approval') {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
-              explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes }
+              explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
+          } else if (event.type === 'undo') {
+            const undoEvent = event
+            setMessages(current => {
+              if (undoEvent.approval && current.some(message => message.approval?.id === undoEvent.approval)) {
+                return current.map(message => message.approval?.id === undoEvent.approval
+                  ? { ...message, approval: { ...message.approval, undo: undoEvent.id } } : message)
+              }
+              // Files on Autopilot: no card was shown, so show the applied changes with their Undo button now.
+              nextMessageId += 1
+              const approval = { id: `undo-${undoEvent.id}`, action: 'files', title: undoEvent.title, detail: '',
+                explanation: undoEvent.explanation, confirm: 'Apply', changes: undoEvent.changes,
+                decision: 'run' as const, undo: undoEvent.id }
+              return [...current, { id: nextMessageId, role: 'jarvis', text: undoEvent.explanation, approval, at: Date.now() }]
+            })
           } else if (event.type === 'approval_result') {
             setMessages(current => current.map(message =>
               message.approval?.id === event.id

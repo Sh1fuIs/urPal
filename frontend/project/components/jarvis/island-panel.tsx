@@ -6,7 +6,7 @@ import { InfoTip } from './info-tip'
 import { TaskCard } from './task-card'
 import { GlanceCard, type GlanceItem } from './glance'
 import { lookFor } from '@/lib/jarvis/steps'
-import { ArrowUp, Play, Send, UserPlus, X } from 'lucide-react'
+import { ArrowUp, Play, Send, TriangleAlert, UserPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -58,6 +58,12 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
           </InfoTip>
         )}
       </p>
+      {approval.risk && (
+        <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-[#ff5d6c]/15 px-2.5 py-1.5 text-[12px] font-bold text-[#ff8a95] ring-1 ring-[#ff5d6c]/40">
+          <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">Risky · {approval.risk}</span>
+        </p>
+      )}
       <p className="mt-2 text-[14px] leading-snug text-white">{approval.explanation}</p>
       <pre className={cn('mt-2 max-h-40 overflow-auto rounded-xl bg-black/50 px-3 py-2 whitespace-pre-wrap text-white/90',
         isCode ? 'font-mono text-xs leading-relaxed' : 'font-sans text-sm leading-snug')}>{approval.detail}</pre>

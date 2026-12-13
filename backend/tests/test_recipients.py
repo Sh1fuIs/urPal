@@ -82,16 +82,23 @@ class Recipients(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertIn("didn't give", shown[0]["explanation"])
 
-    def test_autopilot_sends_at_once_to_a_number_the_user_gave(self):
+    def test_autopilot_asks_once_then_sends_at_once_to_a_number_the_user_gave(self):
         autopilot.set_trust("whatsapp", True)
+        agent.answer_memory.set_setting("autopilot_recipients", "[]")
+        shown = self.approve_in_background()
         with patch.object(agent, "open_whatsapp", return_value={"ok": True, "app": True}), \
              patch.object(agent.desktop_keys, "windows", return_value=[1]), \
              patch.object(agent.desktop_keys, "press_in", return_value=(True, "")), \
              patch.object(agent.desktop_keys, "focused_text", return_value=""), \
              patch.object(agent.time, "sleep"):
-            result = agent.send_whatsapp("919876543210", "hi", self.emit, REQUEST)
-        self.assertTrue(result["sent"])
-        self.assertEqual([d for k, d in self.events if k == "approval"], [])
+            first = agent.send_whatsapp("919876543210", "hi", self.emit, REQUEST)
+            self.assertTrue(first["sent"])
+            self.assertEqual(len(shown), 1)  # a new contact: asked once, even on Autopilot
+            self.assertIn("first Autopilot message", shown[0]["explanation"])
+            self.events.clear()
+            again = agent.send_whatsapp("919876543210", "hi again", self.emit, REQUEST)
+        self.assertTrue(again["sent"])
+        self.assertEqual([d for k, d in self.events if k == "approval"], [])  # known now: sent at once
 
     def test_made_up_number_is_blocked(self):
         prompt = "send the github repo opened in my browser and its setup link too"
