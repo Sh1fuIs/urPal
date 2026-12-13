@@ -1,0 +1,134 @@
+"""Is there a text box here? Asks Windows UI Automation (built into Windows, called with plain ctypes) what is at a
+point on screen, or what has the keyboard focus, without clicking anything. Every answer is True, False, or None
+when Windows couldn't say, so callers carry on as before when it can't help."""
+import ctypes
+import threading
+
+ole32 = ctypes.OleDLL("ole32")
+
+EDIT, DOCUMENT = 50004, 50030
+# Things a click would set off: never clicked while looking for a text box.
+CONTROLS = {50000, 50002, 50003, 50005, 50011, 50013, 50019, 50031, 50015, 50024}  # button, checkbox, combo box,
+# link, menu item, radio button, tab, split button, slider, tree item
+NAME, VALUE_PATTERN, READ_ONLY = 30005, 30043, 30046
+VT_BOOL, VT_BSTR = 11, 8
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+
+    def __init__(self, text):
+        super().__init__()
+        ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(self))
+
+
+class VARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("val", ctypes.c_longlong), ("extra", ctypes.c_void_p)]
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+CLSID_CUIAutomation = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
+IID_IUIAutomation = "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"
+LOCAL = threading.local()
+
+
+def _method(ptr, index, *types):
+    table = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(table[index])
+
+
+def _release(ptr):
+    if ptr:
+        _method(ptr, 2)(ptr)
+
+
+def _automation():
+    """One UI Automation object per thread."""
+    auto = getattr(LOCAL, "auto", None)
+    if auto is None:
+        ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED; an "already initialised" result is fine
+        auto = ctypes.c_void_p()
+        ole32.CoCreateInstance(ctypes.byref(GUID(CLSID_CUIAutomation)), None, 1,
+                               ctypes.byref(GUID(IID_IUIAutomation)), ctypes.byref(auto))
+        LOCAL.auto = auto
+    return auto
+
+
+def _flag(element, prop):
+    value = VARIANT()
+    _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
+    return value.vt == VT_BOOL and value.val & 0xFFFF == 0xFFFF
+
+
+def _kind(element):
+    kind = ctypes.c_int()
+    _method(element, 21, ctypes.POINTER(ctypes.c_int))(element, ctypes.byref(kind))
+    return kind.value
+
+
+def _takes_text(element):
+    """True for a box you can type in (an edit control, or a value that can be changed), False for something whose
+    value is read-only (a web page itself), None when it can't be told (Word's page, an app's own canvas)."""
+    if _kind(element) == EDIT:
+        return True
+    if _flag(element, VALUE_PATTERN):
+        return not _flag(element, READ_ONLY)
+    return None
+
+
+def _parent(element):
+    walker, parent = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        _method(_automation(), 14, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(walker))
+        _method(walker, 3, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, element, ctypes.byref(parent))
+    finally:
+        _release(walker)
+    return parent
+
+
+def _ask(get):
+    element = ctypes.c_void_p()
+    try:
+        get(_automation(), element)
+        return _takes_text(element) if element else None
+    except OSError:
+        return None
+    finally:
+        _release(element)
+
+
+def what_is_at(x, y):
+    """At screen pixel (x, y): "text" (a text box, or text inside one), "control" (a button, link, menu item...:
+    clicking it would do something), "other" (page background, a label), or None if Windows can't say."""
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(
+            _automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        if not element:
+            return None
+        if _kind(element) in CONTROLS:
+            return "control"
+        for _ in range(3):  # the text inside a box, then the box itself
+            if not element:
+                break
+            if _takes_text(element):
+                return "text"
+            if _kind(element) in CONTROLS:
+                return "control"
+            parent = _parent(element)
+            _release(element)
+            element = parent
+        return "other"
+    except OSError:
+        return None
+    finally:
+        _release(element)
+
+
+def focus_in_text_box():
+    """True if the keyboard focus is in a text box, False if it isn't, None if Windows can't say."""
+    return _ask(lambda auto, out: _method(auto, 8, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(out)))

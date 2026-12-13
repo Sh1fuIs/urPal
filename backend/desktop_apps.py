@@ -113,6 +113,23 @@ def parse_keys(text):
     return combos
 
 
+def screen_locked():
+    """Windows is on its lock screen: nothing can be seen, clicked or typed until the user unlocks it. Asks Windows
+    for this session's lock state (WTSSessionInfoEx); if it can't say, assumes unlocked so work goes on as before."""
+    wts = ctypes.WinDLL("wtsapi32")
+    buffer, size = ctypes.c_void_p(), w.DWORD()
+    if not wts.WTSQuerySessionInformationW(None, w.DWORD(0xFFFFFFFF), 25, ctypes.byref(buffer), ctypes.byref(size)):
+        return False
+    try:
+        if size.value < 20:
+            return False
+        # WTSINFOEXW: Level, then (8-byte aligned) SessionId, SessionState, SessionFlags.
+        level, _pad, _session, _state, flags = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_long * 5)).contents
+        return level == 1 and flags == 0  # WTS_SESSIONSTATE_LOCK (1 is unlocked)
+    finally:
+        wts.WTSFreeMemory(buffer)
+
+
 def bring_to_front(hwnd):
     if not keys.focus(hwnd):
         return False
@@ -120,8 +137,9 @@ def bring_to_front(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
-def type_into(hwnd, text, new_document=False):
-    """Paste text at the cursor in hwnd and confirm it arrived. Returns a result for Gemini."""
+def type_into(hwnd, text, new_document=False, replace=False):
+    """Paste text at the cursor in hwnd and confirm it arrived; with replace, in place of what the box holds.
+    Returns a result for Gemini."""
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so nothing was typed."}
@@ -130,12 +148,20 @@ def type_into(hwnd, text, new_document=False):
         time.sleep(1.2)
         hwnd = user32.GetForegroundWindow()
         name = keys.title(hwnd)
+    if not new_document:
+        import ui_focus
+        if ui_focus.focus_in_text_box() is False:  # (None: Windows can't tell, so paste as before)
+            return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
+                    "box's x and y so it's clicked first."}
     saved = keys.get_clipboard()
     try:
         keys.set_clipboard(text)
         time.sleep(0.1)
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
+        if replace and not new_document:
+            keys.tap("ctrl", "a")  # only ever inside the box: the check above made sure the cursor is in one
+            time.sleep(0.1)
         keys.tap("ctrl", "v")
         time.sleep(0.6)
     finally:
@@ -159,8 +185,8 @@ def type_into(hwnd, text, new_document=False):
         result.update(ok=True, verified=True)
     else:
         result.update(ok=False, verified=False, error=(
-            "Pasted, but the text isn't in the focused box, so it didn't land. Use look_at_window "
-            "to see what's on screen, then try another way."))
+            "Pasted, but the text isn't in the box, so it didn't land: the cursor wasn't in the box you meant. "
+            "Look at the screenshot, then type again with the box's x and y so it's clicked first."))
     return result
 
 
@@ -267,9 +293,69 @@ def jarvis_hidden():
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
 
+SHELL = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW")
+user32.GetWindow.argtypes, user32.GetWindow.restype = [w.HWND, w.UINT], w.HWND
+user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [w.HWND, ctypes.c_int], ctypes.c_long
+user32.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
+
+
+def blockers(hwnd, point=None):
+    """Always-on-top windows of other apps lying over hwnd (or over one point of it) after it was brought to the
+    front: the only kind that can still cover it. Taskbar, desktop, tool popups, click-through overlays and
+    windows that can't be minimised are left alone."""
+    rect = RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    me, found = w.DWORD(), []
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(me))
+    above = user32.GetWindow(hwnd, 3)  # GW_HWNDPREV: the next window up the z-order
+    while above:
+        other, theirs = RECT(), w.DWORD()
+        user32.GetWindowRect(above, ctypes.byref(other))
+        user32.GetWindowThreadProcessId(above, ctypes.byref(theirs))
+        ex, style = user32.GetWindowLongW(above, -20), user32.GetWindowLongW(above, -16)
+        if point:
+            over = other.left <= point[0] < other.right and other.top <= point[1] < other.bottom
+        else:
+            over = other.left < rect.right and other.right > rect.left and other.top < rect.bottom and other.bottom > rect.top
+        if (over and user32.IsWindowVisible(above) and not user32.IsIconic(above) and ex & 0x8
+                and not ex & (0x20 | 0x80) and style & 0x20000 and theirs.value != me.value
+                and keys.program(above) not in JARVIS and class_name(above) not in SHELL):
+            found.append(above)
+        above = user32.GetWindow(above, 3)
+    return found
+
+
+@contextlib.contextmanager
+def clear_view(hwnd, point=None):
+    """Move always-on-top windows of other apps out of the way for a moment (minimised without taking the focus),
+    so a screenshot or click reaches hwnd, then put each back exactly as it was, still on top."""
+    moved = blockers(hwnd, point)
+    for other in moved:
+        user32.ShowWindow(other, 7)  # SW_SHOWMINNOACTIVE
+    try:
+        if moved:
+            time.sleep(0.3)
+            if user32.GetForegroundWindow() != hwnd:
+                keys.focus(hwnd)
+                time.sleep(0.2)
+        yield moved
+    finally:
+        for other in reversed(moved):
+            user32.ShowWindow(other, 4)  # SW_SHOWNOACTIVATE: back to its size and place, without the focus
+            user32.SetWindowPos(other, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # and on top again
+
+
 def _at_mouse(hwnd, x, y, action):
     with jarvis_hidden():
         return _mouse(hwnd, x, y, action)
+
+
+def covered_error(on_top):
+    """What to tell Gemini when another window sits over the spot it wanted, so it aims elsewhere, not gives up."""
+    name = keys.title(on_top) if on_top else ""
+    return ("Another window" + (f" ('{name[:60]}')" if name else "") + " is covering that spot, so nothing was "
+            "done. In the screenshot, click a part of the same button or box that isn't covered, or scroll the "
+            "page so it moves into the clear, then try again.")
 
 
 def _mouse(hwnd, x, y, action):
@@ -277,8 +363,14 @@ def _mouse(hwnd, x, y, action):
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
     px, py = screen_point(hwnd, x, y)
-    if user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2) != hwnd:  # GA_ROOT
-        return {"ok": False, "error": "Something else is covering that spot, so nothing was done."}
+    with clear_view(hwnd, (px, py)):
+        return _mouse_at(hwnd, px, py, action)
+
+
+def _mouse_at(hwnd, px, py, action):
+    on_top = user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2)  # GA_ROOT
+    if on_top != hwnd:
+        return {"ok": False, "error": covered_error(on_top)}
     saved = POINT()
     user32.GetCursorPos(ctypes.byref(saved))
     try:
@@ -291,6 +383,42 @@ def _mouse(hwnd, x, y, action):
         time.sleep(0.15)
         user32.SetCursorPos(saved.x, saved.y)
     return {"ok": True}
+
+
+SNAP = [(0, 0), (0, 15), (0, -15), (0, 30), (0, -30), (0, 45), (0, -45)]  # out of 1000: just below, just above
+
+
+def _left_click():
+    user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
+    user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
+
+
+def click_text_box(hwnd, x, y):
+    """Click the text box Gemini aimed at, even when the aim is a little off: try the spot, then just below and just
+    above it, until Windows says a text box has the cursor. Spots on buttons, links and menus are skipped, so
+    nothing gets set off. When Windows can't tell, the first click stands, as before."""
+    import ui_focus
+    with jarvis_hidden():
+        if not bring_to_front(hwnd):
+            return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
+        with clear_view(hwnd):
+            result = None
+            for dx, dy in SNAP:
+                tx, ty = min(1000, max(0, x + dx)), min(1000, max(0, y + dy))
+                px, py = screen_point(hwnd, tx, ty)
+                if ui_focus.what_is_at(px, py) == "control":
+                    continue
+                result = _mouse_at(hwnd, px, py, _left_click)
+                if not result["ok"]:
+                    return result
+                time.sleep(0.25)
+                inside = ui_focus.focus_in_text_box()
+                if inside is None:
+                    return dict(result, checked=False)
+                if inside:
+                    return dict(result, x=tx, y=ty)
+            return {"ok": False, "error": "Clicked there, but no text box near that spot took the cursor, so nothing "
+                    "was typed. Look at the screenshot and give the x and y of the middle of the box itself."}
 
 
 def click(hwnd, x, y, double=False):
@@ -320,6 +448,11 @@ def screenshot_png(hwnd, max_width=1600):
 def _screenshot(hwnd, max_width):
     bring_to_front(hwnd)
     time.sleep(0.3)
+    with clear_view(hwnd):
+        return _capture(hwnd, max_width)
+
+
+def _capture(hwnd, max_width):
     left, top, width, height = visible_rect(hwnd)
     scale = min(1.0, max_width / width)
     out_w, out_h = max(1, int(width * scale)), max(1, int(height * scale))

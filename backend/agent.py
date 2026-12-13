@@ -7,6 +7,7 @@ clicks Run on the approval card in the island.
 import base64
 import datetime
 import html
+import http.client
 import json
 import re
 import os
@@ -34,8 +35,8 @@ import file_changes
 import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
-MAX_STEPS = 24
-STEP_NUDGE = 8  # after this many steps (and twice as many), Gemini is reminded to answer with what it has
+MAX_STEPS = 50  # a job in an app (posting, filling a form, changing settings) takes many steps
+STEP_NUDGE = 8  # after this many steps (and twice as many), Gemini is reminded not to go beyond the request
 COMMAND_STOP = 8  # this many PowerShell or Python commands in a row: stop and answer with what was found
 APPROVAL_TIMEOUT = 600
 COMMAND_TIMEOUT = 120
@@ -95,7 +96,7 @@ H. Know your limits: urPal can't attach or upload files, sign in for the user, o
    around a page.
 I. A question ("can you...", "are you unable to...", "why did...") gets an answer, not actions, unless the user
    also asked you to do something.
-J. Use as few steps as the job needs, then answer. For "what is X" or "tell me about X", check the basics once
+J. Don't waste steps, but never cut corners on quality (rule M). For "what is X" or "tell me about X", check the basics once
    (its name, publisher and where it's installed), research it on the web, and answer. Never unpack, decompile or
    dig through an app's files, and never install or download a tool (npx, pip, winget...) just to look at
    something, unless the user asked for exactly that.
@@ -105,6 +106,41 @@ K. Report only what you saw. Opening a page or app shows it to the user, not to 
    If you couldn't see something, say "I couldn't check X" instead of guessing. The user reads only your final
    reply, never your drafts: put every finding in it, and never point to an earlier answer ("the other numbers
    remain accurate", "the previous error").
+L. Finish what you start in an app. Doing something in an app or on a website (posting, filling a form, changing
+   a setting, sending through an app) takes many steps: keep going one step at a time until it's done or a card
+   needs the user. After each step, check the screenshot. When a step doesn't work, look at the window and try
+   another way: click the box first (type_in_window with x and y), use Tab or a keyboard shortcut, close what's in
+   the way. To change text already in a box (an old title or draft), use type_in_window with replace. Before the final click (Post, Send, Submit), fill every required field (community or board, title,
+   recipient) and look at the window to check it all.
+   For a request that covers several places or people ("each of them", "8 communities", "all my groups"): list them
+   first, then do them one at a time to the end, opening each one's page with open_url. Check the window title to
+   know where you are, never post or send the same thing twice to the same place, and in your reply say which ones
+   are done and which aren't (and why). Opening pages needs open_url, never PowerShell. Try one step at most three different ways before you stop. Never hand the user the rest of a job your
+   tools can still do ("you can type the title yourself"); if you truly can't go on, say exactly which step is
+   stuck, what you tried, and what's already done.
+M. Do the work well, not just done. When you write or make something for the user (a post, a message, an email,
+   a document, a plan, code), go the extra mile on that thing:
+   - Research first: read the real source (the project's site or README, the product page, the thread you're
+     replying to) so every claim is true and specific. Never invent experiences, reviews, numbers or features
+     ("I've been using it for months", "a game-changer for me"): that's fake and can get the user banned.
+   - Write in the user's voice and role. If it's the user's own project or work (it's in what they asked you to
+     remember, or they say "my"/"our"), write as its maker ("I built..."). If you don't know, don't claim to be
+     the maker or a long-time user: describe it honestly.
+   - Fit the place: on a forum or community, pick the most fitting one, look at its rules and required flair or
+     format before posting, and follow them. Use the platform's formatting: short paragraphs, a few bullet points
+     for features, the link.
+   - Make it complete and worth reading: a specific title, what it is, who it's for, the key features, the link,
+     and a question or invitation for feedback where it fits.
+   - Before you finish, look at the result on screen and fix typos, layout or anything missing.
+   The extra effort goes into the quality of what was asked for, never into extra actions nobody asked for (no
+   extra posts, messages, purchases or changes).
+N. Think like a careful expert, every time. Before the first action of a task that takes more than a step or two,
+   think it through: the real goal behind the words, what "great" looks like, the parts and the order, and what could
+   go wrong. After every step, look at what actually happened (the screenshot, not what you hoped): did it work, is
+   it on the right page or box, is anything typed twice or in the wrong place? Fix it before moving on. Before your
+   final click and before your reply, review the work against the request and rule M as a demanding reviewer would,
+   and improve anything weak: a clearer title, a missing link or detail, a better fit for the place. Never click a
+   final button (Post, Send, Submit) twice for the same thing: if the page seems not to change, wait and look.
 
 How you work:
 1. Understand the goal, including slang and typos.
@@ -235,11 +271,14 @@ TOOLS = [
          text=string("Message text.")),
     {"name": "list_windows", "description": "Read-only: list the app windows open on the PC (title and app), front-most first.",
      "parameters": {"type": "object", "properties": {}}},
-    {"name": "type_in_window", "description": "Bring a window to the front and paste text at its cursor, then read it back to check it arrived. Does not press Enter.",
+    {"name": "type_in_window", "description": "Bring a window to the front and paste text at its cursor, then read it back to check it arrived. Does not press Enter. To type into a particular box (a title, a search field, a form field), give its x and y from the latest screenshot and it is clicked first.",
      "parameters": {"type": "object", "required": ["window", "text"], "properties": {
          "window": string("Part of the window title or app name, from list_windows (e.g. Notepad, Untitled, Word)."),
          "text": string("The text to put in."),
-         "new_document": {"type": "boolean", "description": "Press Ctrl+N first to start a new document or tab."}}}},
+         "new_document": {"type": "boolean", "description": "Press Ctrl+N first to start a new document or tab."},
+         "x": {"type": "integer", "description": "Optional: the box to type into, 0 (left) to 1000 (right) across the latest screenshot."},
+         "y": {"type": "integer", "description": "Optional: the box to type into, 0 (top) to 1000 (bottom) down the latest screenshot."},
+         "replace": {"type": "boolean", "description": "Replace what's already in the box instead of adding to it (to clear an old title or draft)."}}}},
     tool("press_keys", "Press keys or shortcuts in a window after the user approves, e.g. 'ctrl+s' or 'enter' or 'ctrl+a, delete'.",
          window=string("Part of the window title or app name."),
          keys=string("Keys: combos joined with +, steps separated by commas. No Windows key."),
@@ -406,16 +445,26 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
                             time.sleep(random.uniform(1, 2))
                             continue
                         break
+                    if error.code == 400 and "thinkingConfig" in body.get("generationConfig", {}) and attempt == 0:
+                        # This model doesn't take the thinking setting: ask again without it.
+                        body = dict(body, generationConfig={k: v for k, v in body["generationConfig"].items()
+                                                            if k != "thinkingConfig"})
+                        continue
                     if error.code == 404 and not final:
                         BUSY_UNTIL[model] = time.time() + 1800  # not offered to this key
                         break
                     raise
-                except (TimeoutError, URLError) as error:
+                except (TimeoutError, URLError, ConnectionError, http.client.HTTPException) as error:
                     timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
-                    if not timed_out:
-                        raise
-                    # The model took the request but didn't answer in time: it's swamped, for every key.
                     last = error
+                    if not timed_out:
+                        # The connection dropped (a Wi-Fi blip, an SSL cut-off, a reset): ask again after a short
+                        # pause, then the next model. Only if every try fails is the network really down.
+                        if attempt == 0:
+                            time.sleep(random.uniform(1, 2))
+                            continue
+                        break
+                    # The model took the request but didn't answer in time: it's swamped, for every key.
                     BUSY_UNTIL[model] = time.time() + OVERLOAD_SKIP
                     break
             if not next_key:
@@ -958,28 +1007,68 @@ NO_FAKE_INPUT = ("Simulated typing, keys and clicks from a script go to urPal's 
 
 def target_window(query, emit):
     """The window to work in, or an error result for Gemini."""
+    if desktop_apps.screen_locked():
+        return None, {"ok": False, "locked": True, "error": "Windows is locked (the lock screen is up), so nothing can "
+                      "be seen, clicked or typed. Stop now and tell the user to unlock the PC, then ask again. "
+                      "Don't try other ways."}
     emit("status", label="Finding " + query[:60])
-    hwnd = desktop_apps.wait_for(query, 8)
+    hwnd = desktop_apps.wait_for(query, 0.5) or renamed_window(query) or desktop_apps.wait_for(query, 8)
     if not hwnd:
         return None, {"ok": False, "error": f"No open window matches '{query}'.",
                       "open_windows": desktop_apps.list_open_windows()}
     found = desktop_apps.describe(hwnd)
     if PRIVATE_TITLE.search(found["title"]):
         return None, {"ok": False, "error": "That window looks like it holds a key or password, so urPal won't touch it."}
+    seen = getattr(TASK, "windows", None)
+    if seen is None:
+        seen = TASK.windows = {}
+    seen[query.casefold()] = hwnd
+    seen[found["title"].casefold()] = hwnd
     return hwnd, None
 
 
-def type_in_window(query, text, new_document, emit, prompt):
+def renamed_window(query):
+    """A window urPal already worked in this task under the name Gemini gave, though its title has changed since
+    (a web page's title changes as you go: "Submit to Reddit" becomes "Submit to r/windowsapps"). Only a window
+    that is still open; never a guess at a different one."""
+    hwnd = getattr(TASK, "windows", {}).get(query.casefold())
+    if hwnd and desktop_apps.user32.IsWindow(hwnd) and desktop_apps.user32.IsWindowVisible(hwnd):
+        return hwnd
+    return None
+
+
+def point(args):
+    """The optional x, y of a box to click before typing, or None."""
+    try:
+        x, y = int(args["x"]), int(args["y"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (x, y) if 0 <= x <= 1000 and 0 <= y <= 1000 else None
+
+
+def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False):
     hwnd, error = target_window(query, emit)
     if error:
         return error
     if desktop_apps.is_terminal(hwnd):
         return {"ok": False, "error": "Typing into a terminal could run commands. Use run_powershell instead."}
     emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
-    result = desktop_apps.type_into(hwnd, text, new_document)
+    if at and not new_document:
+        clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
+        if not clicked.get("ok"):
+            return with_screenshot(hwnd, clicked, 0.2)
+        time.sleep(0.2)
+    result = desktop_apps.type_into(hwnd, text, new_document, replace)
+    TASK.unchecked_typing = bool(result.get("ok"))
+    if result.get("ok"):
+        TASK.typed = (getattr(TASK, "typed", None) or []) + [" ".join(text.split())[:2000]]
+        getattr(TASK, "final_clicked", set()).discard(str(result.get("window") or "").casefold())
     if result["ok"]:
         answer_memory.record_action(prompt, "Typed into " + result["window"][:80],
                                     {"characters": len(text), "program": desktop_keys.program(hwnd)})
+    elif "_png" not in result:
+        # A miss is usually the wrong box having the cursor: show Gemini the window so it can aim, not give up.
+        result = with_screenshot(hwnd, result, 0.2)
     return result
 
 
@@ -1010,6 +1099,7 @@ def press_keys(query, keys_text, explanation, emit, prompt):
 
 def with_screenshot(hwnd, result, wait=0.8):
     """Attach a fresh screenshot so Gemini sees what an action did."""
+    TASK.unchecked_typing = False
     time.sleep(wait)
     try:
         image, blank = desktop_apps.screenshot_png(hwnd)
@@ -1050,10 +1140,14 @@ def downloads_folder():
     return Path.home() / "Downloads"
 
 
+CLOCK_SLACK = 0.02  # seconds: Windows stamps file times in steps of about 16 ms
+
+
 def new_downloads(since):
-    """Files that appeared in Downloads after `since` (a time.time())."""
+    """Files that appeared in Downloads after `since` (a time.time()). File times can read a little earlier than the
+    clock did (timestamp rounding), so a file made right at `since` still counts."""
     try:
-        return [f for f in downloads_folder().iterdir() if f.is_file() and f.stat().st_ctime >= since]
+        return [f for f in downloads_folder().iterdir() if f.is_file() and f.stat().st_ctime >= since - CLOCK_SLACK]
     except OSError:
         return []
 
@@ -1100,7 +1194,7 @@ def tidy_downloads():
     binned = []
     for _ in range(40):  # give the browser up to 10 s to finish writing them
         files = [f for f in new_downloads(min(clicks))
-                 if any(c <= f.stat().st_ctime <= c + 15 for c in clicks)]
+                 if any(c - CLOCK_SLACK <= f.stat().st_ctime <= c + 15 for c in clicks)]
         if files and not any(f.name.lower().endswith(PARTIAL) for f in files):
             break
         time.sleep(0.25)
@@ -1338,12 +1432,50 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     stuck = clicking_streak("click", window)
     if stuck:
         return stuck
-    if risky_click(target) and not ask_approval(
+    # The user already approved this very click and it didn't happen (something was in the way): don't ask again.
+    key = (window.casefold(), " ".join(str(target).casefold().replace("the ", "").split()))
+    unused = getattr(TASK, "unused_approvals", None)
+    if unused is None:
+        unused = TASK.unused_approvals = set()
+    if risky_click(target):
+        place = window.casefold()
+        typed = tuple(getattr(TASK, "typed", None) or [])
+        if typed and (place, typed) in getattr(TASK, "sent", set()):
+            return {"ok": False, "error": f"Not clicked: you already posted or sent this same text in '{window[:60]}' "
+                    "in this task, so this would be a duplicate. Don't do it again. Check which page or chat you're "
+                    "on (the window title says), then go to the next one (open_url its page)."}
+        if not typed and place in getattr(TASK, "final_clicked", set()):
+            return with_screenshot(hwnd, {"ok": False, "error": (
+                f"Not clicked: you already clicked a final button ({target[:40]}) in '{window[:60]}' and typed nothing "
+                "new since, so a second click would post or send it twice. A page that still looks the same is usually "
+                "still sending: wait a few seconds and look again. To check it went through, look at where it ends up "
+                "(the profile, the sent folder, the chat). If it really failed, tell the user what the page says "
+                "instead of clicking again. Otherwise move on to the next item.")}, 3)
+    if risky_click(target) and getattr(TASK, "unchecked_typing", False):
+        TASK.unchecked_typing = False
+        return with_screenshot(hwnd, {"ok": False, "error": (
+            "Not clicked yet: you typed since you last saw this window. Check the attached screenshot first: every "
+            "required field filled (title, community or board, recipient), nothing typed twice or in the wrong box, "
+            "no typos, and the button enabled. Fix anything that's off, then click again.")}, 0.2)
+    if risky_click(target) and key not in unused and not ask_approval(
             "click", ("Double-click" if double else "Click") + " in " + window[:60], target, f"Click {target}?",
             emit, confirm="Click", app=autopilot.from_window(window, exe)):
         return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     clicked_at = time.time()
     result = desktop_apps.click(hwnd, x, y, double)
+    if risky_click(target):
+        (unused.add if not result.get("ok") else unused.discard)(key)
+        if result.get("ok") and getattr(TASK, "typed", None):  # it sent what was typed: a repeat would duplicate it
+            done_here = getattr(TASK, "final_clicked", None)
+            if done_here is None:
+                done_here = TASK.final_clicked = set()
+            done_here.add(window.casefold())
+        if result.get("ok") and getattr(TASK, "typed", None):
+            sent = getattr(TASK, "sent", None)
+            if sent is None:
+                sent = TASK.sent = set()
+            sent.add((window.casefold(), tuple(TASK.typed)))
+            TASK.typed = []
     answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "program": exe, "ok": result["ok"]})
     downloaded = watch_for_download(clicked_at) if result.get("ok") and exe in BROWSERS else None
     if downloaded:
@@ -1369,6 +1501,7 @@ def look_at_window(query, emit):
         return error
     emit("status", label="Looking at " + desktop_keys.title(hwnd)[:60])
     image, blank = desktop_apps.screenshot_png(hwnd)
+    TASK.unchecked_typing = False
     result = {"ok": True, "window": desktop_keys.title(hwnd), "_png": image,
               "note": "The screenshot is attached after this result."}
     if blank:
@@ -1527,7 +1660,8 @@ def dispatch(name, args, emit, prompt):
         if name == "list_windows":
             return {"ok": True, "windows": desktop_apps.list_open_windows()}
         if name == "type_in_window":
-            return type_in_window(text("window", 200), text("text", 20000), bool(args.get("new_document")), emit, prompt)
+            return type_in_window(text("window", 200), text("text", 20000), bool(args.get("new_document")), emit, prompt,
+                                  point(args), bool(args.get("replace")))
         if name == "press_keys":
             return press_keys(text("window", 200), text("keys", 200), text("explanation", 500), emit, prompt)
         if name == "look_at_window":
@@ -1549,6 +1683,9 @@ def dispatch(name, args, emit, prompt):
         if name in ("run_powershell", "run_python") and FAKE_INPUT.search(text("command", 20000) + text("code", 50000)):
             return {"ok": False, "error": NO_FAKE_INPUT}
         if name == "run_powershell":
+            urls = only_opens_pages(text("command", 20000))
+            if urls:
+                return open_pages_directly(urls, emit, prompt)
             return run_powershell(text("command", 20000), text("explanation", 500), emit, prompt)
         if name == "run_python":
             return run_python(text("code", 50000), text("explanation", 500), emit, prompt)
@@ -1561,6 +1698,9 @@ CHECK_SYSTEM = """You check an assistant's work before it reports back to the us
 request, every tool call and result, and the reply the assistant wants to give. Find real problems only:
 - A part of the request wasn't done, or a different action was used than asked (opened a draft when
   the user said send, or the reverse).
+- The reply hands the user steps the assistant's own tools could still do (typing text into a box,
+  clicking a button, picking an option) after a step failed only once or twice, instead of trying
+  another way (clicking the box first, the keyboard). Steps that need the user's approval card are fine.
 - The reply claims something no tool result or screenshot confirms. Opening a page or app is not seeing
   it: anything said about a page (numbers, "needs a login", "not visible", "empty") needs a screenshot or
   page text of that page in the work.
@@ -1568,6 +1708,10 @@ request, every tool call and result, and the reply the assistant wants to give. 
   yet the reply or a message draws conclusions about all of it.
 - A message, email or note written for the user is thin, vague or padded, misquotes what was found,
   or has obvious typos in names, links or numbers.
+- A post, message, email or document is generic or made up: invented experiences, reviews, numbers or
+  features, or written without reading the real source first; claims the user made something or used it
+  for months with nothing showing that; skips the community's rules or format; or lacks the basics
+  (specific title, what it is, key features, link).
 - The reply doesn't tell the user what was found when they asked to check, read or analyse something.
 - The reply points to something the user never saw instead of stating it ("the other statistics remain
   accurate", "as I said", "the previous error"): the user sees only this reply.
@@ -1627,11 +1771,139 @@ def asks_before_searching(used, question):
     return not any(name in SCREEN_SEARCH for name, _ in since)
 
 
+WRITING = re.compile(r"(?i)\b(post|posts|posst|tweet|thread|article|blog|review|caption|description|bio|readme|"
+                     r"announce\w*|promot\w*|advert\w*|pitch|essay|cover letter|launch|write[- ]?up|newsletter)\b")
+LOOKED_UP = {"read_page", "read_files", "chrome_read"}  # a search alone shows snippets, often of other things
+WRITES = {"type_in_window", "chrome_type", "create_file"}
+
+
+def written_call(said):
+    """Gemini sometimes writes a tool call out as text ("_default_api:click_in_window{x:450,...}" or
+    "print(default_api.open_url(...))") instead of making it. That's not an answer for the user."""
+    names = "|".join(re.escape(t["name"]) for t in TOOLS)
+    return bool(re.search(r"(?i)default_api|\b(" + names + r")(\s*\{|\(\s*\w+\s*[=:])", said or ""))
+
+
+MALFORMED = ("Your last reply was a broken tool call, so nothing happened. Make one tool call at a time with valid "
+             "arguments (plain values, no code), or answer the user in plain words if the task is finished.")
+LEAKED = ("You wrote a tool call as text instead of calling the tool, so nothing happened and the user would have "
+          "seen that text. Call the tool properly now (a real function call), or, if the task is finished, answer "
+          "the user in plain words.")
+
+
+MADE_UP = re.compile(r"(?i)\b(i'?ve been using|i have been using|i'?ve used it|i('ve| have)? tried it|game[- ]?changer|"
+                     r"changed my (life|workflow|productivity)|i use it (every|daily|all)|my go-to|can'?t live without|"
+                     r"been a lifesaver|life[- ]?saver for me)\b")
+
+
+def honesty_hold(name, args, prompt):
+    """Text for others that claims first-hand use the user never described ("I've been using it, a game-changer")
+    is fake: hold it (twice at most per task) and have it rewritten honestly."""
+    if name not in WRITES or getattr(TASK, "honesty_held", 0) >= 2:
+        return None
+    found = MADE_UP.search(str(args.get("text") or args.get("content") or ""))
+    if not found or MADE_UP.search(prompt) or MADE_UP.search(saved_context()):
+        return None
+    TASK.honesty_held = getattr(TASK, "honesty_held", 0) + 1
+    return {"ok": False, "error": f"Not typed: '{found.group()}' claims personal experience the user never told you "
+            "about, which is fake (rule M). Rewrite it honestly: say what it is and what it does, using the facts you "
+            "found, and write as its maker only if you know the user made it. Then type it."}
+
+
+OPEN_PAGE = re.compile(r"""(?ix)^\s*(?:start-process|start|saps)\s+(?:-filepath\s+)?
+    (?:["']?(?:chrome|msedge|firefox|brave|opera|vivaldi)(?:\.exe)?["']?\s+(?:-argumentlist\s+)?)?
+    ["']?(https?://[^\s"'`;|&<>$()]+)["']?\s*$""")
+
+
+def only_opens_pages(command):
+    """The web links a PowerShell command opens, if opening them is all it does ("Start-Process chrome
+    'https://...'", one per line or joined with ;). Anything else in it, or no link: None."""
+    lines = [line for line in re.split(r"[;\r\n]+", command or "") if line.strip()]
+    found = [OPEN_PAGE.match(line) for line in lines]
+    if not lines or len(lines) > 12 or not all(found):
+        return None
+    return [m.group(1) for m in found]
+
+
+def open_pages_directly(urls, emit, prompt):
+    """Opening a page is safe and runs at once (open_url), so a PowerShell command that only opens pages doesn't
+    need the user's Run card: open them the same way open_url does, checks included."""
+    results = [dispatch("open_url", {"url": url, "label": urlsplit(url).netloc}, emit, prompt) for url in urls]
+    ok = all(isinstance(r, dict) and r.get("ok") for r in results)
+    return {"ok": ok, "opened_directly": True, "results": results,
+            "note": "Opening pages needs no PowerShell: urPal opened them directly, without asking. Use open_url."}
+
+
+def research_hold(name, args, prompt):
+    """Long text written for others (a post, an article, a review) waits, once per task, until the subject was
+    looked up, so it's specific and true instead of generic or made up (rule M)."""
+    if getattr(TASK, "researched", False) or getattr(TASK, "research_held", False) or name not in WRITES:
+        return None
+    text = str(args.get("text") or args.get("content") or "")
+    if len(text) < 200 or not WRITING.search(prompt) or len(prompt) > 600:
+        return None
+    TASK.research_held = True
+    return {"ok": False, "error": "Not typed yet. Before writing this for other people, research the subject (rule "
+            "M): use research and read_page on the real source (the project's site, GitHub README or product page) "
+            "and, for a community, its rules. Then write it again with real, specific details, in the user's voice: "
+            "what it is and who it's for, the key features as a short list, the link, and a question inviting "
+            "replies. Then type it."}
+
+
+def repeat_note(name, args, result):
+    """The same failing step a second time: say plainly to change approach, so Gemini doesn't loop on it."""
+    if not isinstance(result, dict) or result.get("ok") is not False:
+        return ""
+    fails = getattr(TASK, "fails", None)
+    if fails is None:
+        fails = TASK.fails = {}
+    key = name + json.dumps({k: v for k, v in args.items() if k not in ("explanation", "target")},
+                            sort_keys=True, default=str)[:600]
+    fails[key] = fails.get(key, 0) + 1
+    if fails[key] < 2:
+        return ""
+    return (f"You've now tried exactly this {fails[key]} times and it failed the same way. Don't send it again "
+            "unchanged: do something different (another spot, another box, the keyboard, look at the window first), "
+            "or tell the user which step is stuck.")
+
+
 SEARCH_TOOLS = {"look_at_window", "scroll_window", "type_in_window", "click_in_window", "press_keys", "list_windows",
                 "chrome_read", "chrome_click", "chrome_type", "chrome_tabs"}
-SEARCH_NUDGE, SEARCH_STOP = 7, 12
+SEARCH_NUDGE, SEARCH_STOP = 7, 12  # screen steps in a row that didn't move the task on
+SCREEN_STOP = 36  # screen steps in one task, however they went: the backstop for wandering
+ACTING_TOOLS = {"click_in_window", "type_in_window", "press_keys", "chrome_click", "chrome_type"}
+NEAR = 20  # clicks this close (out of 1000) in the same window count as the same click
 MOVE_ON = ("If something you're looking for isn't there, don't keep searching: note that you couldn't find it, move "
-           "on to the next part, and answer with what you did find.")
+           "on to the next part, and answer with what you did find. If you're doing something in an app and a step "
+           "keeps failing, try it one different way (click the box first, Tab, a keyboard shortcut, close what's in "
+           "the way); if that fails too, tell the user exactly which step is stuck and what's already done.")
+
+
+def made_progress(name, args, result):
+    """The step moved the task on: an action in an app or page that worked and isn't a repeat of one already done
+    in this task. Looking, scrolling, failed steps and repeats don't count, so going round in circles still ends,
+    while a long job that keeps getting somewhere (a post, a form, a settings change) isn't cut short."""
+    if name not in ACTING_TOOLS or not (isinstance(result, dict) and result.get("ok") is True):
+        return False
+    done = getattr(TASK, "acted", None)
+    if done is None:
+        done = TASK.acted = []
+    where = str(args.get("window") or args.get("tab") or "").casefold()[:80]
+    if name == "click_in_window":
+        try:
+            x, y = int(args.get("x")), int(args.get("y"))
+        except (TypeError, ValueError):
+            return False
+        if any(d[0] == name and d[1] == where and abs(d[2] - x) <= NEAR and abs(d[3] - y) <= NEAR for d in done):
+            return False
+        done.append((name, where, x, y))
+        return True
+    rest = json.dumps({k: v for k, v in args.items() if k not in ("window", "tab", "explanation")},
+                      sort_keys=True, default=str)[:500]
+    if (name, where, rest) in done:
+        return False
+    done.append((name, where, rest))
+    return True
 MOVE_ON_STOP = ("Stop using tools now: you've spent many steps on screen. Using only what you actually saw, answer the "
                 "user: give every finding, and for each part you couldn't find or see, say so in a few words.")
 PERSON_TASK = re.compile(r"(?i)\b(message|msg|text|dm|chat|whatsapp|discord|email|e-mail|mail|call|contact|send|"
@@ -1787,8 +2059,51 @@ def saved_context():
     return extra
 
 
+LOG = DATA / "logs" / "tasks.log"
+LOG_SIZE = 2_000_000  # the log keeps roughly the last 2 MB; the older half moves to tasks.old.log
+
+
+def log_line(text):
+    """One line in the task log on this PC: every step, what went wrong and the reply, so a failed task can be
+    looked into afterwards. Long digit runs are masked (phone and card numbers); never raises."""
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        if LOG.exists() and LOG.stat().st_size > LOG_SIZE:
+            LOG.replace(LOG.with_name("tasks.old.log"))
+        text = re.sub(r"\d{8,}", lambda m: m.group()[:2] + "..." + m.group()[-2:], " ".join(str(text).split()))
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S ") + text[:2000] + "\n")
+    except Exception:
+        pass
+
+
+def logged(emit):
+    """emit, writing replies, cards, errors and the end of the task to the log as they go to the island."""
+    def send(kind, **fields):
+        if kind in ("reply", "done", "error", "approval"):
+            log_line(kind.upper() + " " + json.dumps(fields, ensure_ascii=False, default=str)[:1500])
+        return emit(kind, **fields)
+    return send
+
+
 def run(prompt, emit):
+    log_line("TASK " + prompt)
+    emit = logged(emit)
+    try:
+        return _run(prompt, emit)
+    except Exception as error:
+        log_line(f"CRASH {type(error).__name__}: {error}")
+        raise
+
+
+def _run(prompt, emit):
     TASK.streak = ("", 0)
+    TASK.acted = []
+    TASK.windows = {}
+    TASK.fails, TASK.unused_approvals = {}, set()
+    TASK.researched = TASK.research_held = False
+    TASK.honesty_held, TASK.unchecked_typing = 0, False
+    TASK.typed, TASK.sent, TASK.final_clicked = [], set(), set()
     TASK.unwanted_downloads = []
     TASK.declined = set()
     TASK.unknown_chat = False
@@ -1812,10 +2127,15 @@ def run(prompt, emit):
     held_back = False  # an early question about an unsaved person was turned back once
     standalone_asked = False  # a reply leaning on a draft the user never saw was sent back once
     commands = 0  # PowerShell or Python commands in a row
+    screen = 0  # screen steps in this task
+    leaks = 0  # replies that were really a tool call written as text
+    broken = 0  # replies Gemini cut off with a broken tool call, retried in place
+    acted_since_check = 0  # actions done when the check last sent the work back: it may push again after more
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
-                       "tools": [{"functionDeclarations": TOOLS}], "generationConfig": {"temperature": 0.2}}, emit)
+                       "tools": [{"functionDeclarations": TOOLS}],
+                       "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "high"}}}, emit)
         candidate = (data.get("candidates") or [{}])[0]
         content = candidate.get("content") or {"parts": []}
         content["role"] = "model"
@@ -1824,6 +2144,23 @@ def run(prompt, emit):
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         said = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought")).strip()
         said = re.sub(r"^_?thought(\s*\n|\s*$)", "", said).strip()  # some models leak a "thought" label
+        if not calls and not said and candidate.get("finishReason") not in (None, "STOP") and broken < 3:
+            # A broken tool call (MALFORMED_FUNCTION_CALL and the like) is Gemini's slip, not the end of the task:
+            # drop it and ask again, with a nudge from the second time on.
+            broken += 1
+            log_line("BROKEN " + str(candidate.get("finishReason")))
+            contents.pop()
+            if broken == 2:
+                contents[-1] = dict(contents[-1], parts=list(contents[-1].get("parts", [])) + [{"text": MALFORMED}])
+            continue
+        if not calls and written_call(said) and leaks < 3:
+            leaks += 1
+            log_line("LEAKED " + said[:300])
+            contents.append({"role": "user", "parts": [{"text": LEAKED}]})
+            continue
+        if not calls and written_call(said):
+            said = ("I couldn't finish this: Gemini kept writing its next step out as text instead of doing it. "
+                    "Nothing more was done. Try again in a moment.")
         if not calls:
             hold = unseen_hold(prompt) if said else None
             if hold:
@@ -1836,13 +2173,19 @@ def run(prompt, emit):
                 contents.append({"role": "user", "parts": [{"text": STANDALONE}]})
                 continue
             if not said and candidate.get("finishReason") not in (None, "STOP"):
-                said = "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "). Try rephrasing."
-            elif said and reviews < 2 and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
+                return finish(prompt, "Gemini stopped before finishing (" + candidate["finishReason"].lower() + "), "
+                              "even after I asked again. Nothing more was done. Try again in a moment.", emit,
+                              label="Stopped", completed=False)
+            elif said and (reviews < 2 or (reviews < 5 and (acted_since_check < len(TASK.acted)
+                                                             or (TASK.acted and len(said.split()) <= 3)))) \
+                    and len(contents) > start + 2 and not (TASK.declined - {"contact"}):
                 # (After a cancel the check would count the missing result as a mistake and push a retry.)
                 emit("status", label="Checking its answer")
                 problems = self_check(prompt, contents[start:], said, emit)
                 if problems:
+                    log_line("CHECK " + problems)
                     reviews += 1
+                    acted_since_check = len(TASK.acted)
                     emit("status", label="Checking its work · " + problems[:120])
                     contents.append({"role": "user", "parts": [{"text": (
                         "Before you finish, a check of your work found problems:\n" + problems + "\nFix them with "
@@ -1852,6 +2195,7 @@ def run(prompt, emit):
             return finish(prompt, said or "Done.", emit)
         if len(said) > 3:
             emit("status", label=said[:200])
+            log_line("SAYS " + said[:500])
         responses, images = [], []
         for call in calls:
             name, args = call.get("name", ""), call.get("args") or {}
@@ -1873,17 +2217,32 @@ def run(prompt, emit):
             emit("step", tool=name, target=str(args.get("window") or args.get("name") or args.get("app")
                                                   or args.get("label") or args.get("target") or "")[:80])
             cancelled_before = set(TASK.declined)
-            result = dispatch(name, args, emit, prompt)
+            result = (research_hold(name, args, prompt) or honesty_hold(name, args, prompt)
+                      or dispatch(name, args, emit, prompt))
+            if name in LOOKED_UP and isinstance(result, dict) and result.get("ok") is not False:
+                TASK.researched = True
+            again = repeat_note(name, args, result)
+            if again:
+                result["repeat_note"] = again
             # Cancel on a card means stop: no asking for numbers, no other way round. (Saying "not now" to
             # saving a contact is the exception: the task itself carries on.)
             if TASK.declined - cancelled_before - {"contact"}:
                 return finish(prompt, cancelled_reply(TASK.declined - cancelled_before), emit,
                               label="Cancelled", completed=False)
             used.append((name, isinstance(result, dict) and result.get("ok") is True))
-            # Searching a screen for something that isn't there must end in a question, not go on forever.
-            searching = searching + 1 if name in SEARCH_TOOLS else 0
+            shown = {k: (v[:300] if isinstance(v, str) else v) for k, v in args.items()}
+            outcome = {k: v for k, v in result.items() if k != "_png"} if isinstance(result, dict) else result
+            log_line(f"STEP {name} {json.dumps(shown, ensure_ascii=False, default=str)} -> "
+                     f"{json.dumps(outcome, ensure_ascii=False, default=str)[:700]}")
+            # Searching a screen for something that isn't there must end in a question, not go on forever. A step
+            # that moved the task on starts the count again, so a long job that keeps working isn't stopped.
+            progressed = made_progress(name, args, result)
+            if progressed:
+                TASK.streak = ("", 0)
+            searching = 0 if progressed or name not in SEARCH_TOOLS else searching + 1
+            screen += name in SEARCH_TOOLS
             person = looking_for_person(used, prompt)
-            if searching >= SEARCH_STOP:
+            if searching >= SEARCH_STOP or screen >= SCREEN_STOP:
                 if person:
                     return finish(prompt, "I looked through the app several times and couldn't find who I needed, so "
                                   "I stopped instead of searching forever. Tell me their exact name, number, email or "
@@ -1893,15 +2252,17 @@ def run(prompt, emit):
                 return finish(prompt, reply_from(contents + [{"role": "user", "parts": done}], prompt, emit,
                                                  MOVE_ON_STOP), emit)
             if searching >= SEARCH_NUDGE:
-                result["search_limit"] = (f"You've spent {searching} screen steps in a row. " + (
+                result["search_limit"] = (f"You've spent {searching} screen steps in a row without moving the task on. " + (
                     "If you still haven't found this person, stop now and call ask_user for the exact name, number, "
                     "email or username." if person else MOVE_ON))
             steps = len(used)
             if steps in (STEP_NUDGE, 2 * STEP_NUDGE) and isinstance(result, dict):
-                result["step_note"] = (f"That's {steps} steps for this request. If you can answer the user or finish "
-                    "with what you have, do it now. Only keep going if a part they asked for is still missing, "
-                    "and never go deeper than they asked.")
-            commands = commands + 1 if name in ("run_powershell", "run_python") else 0
+                result["step_note"] = (f"That's {steps} steps for this request. If it's answered or done, finish "
+                    "now, and don't do things they didn't ask for. If you're partway through doing something in an "
+                    "app and it's working, keep going: don't hand the rest back to the user, and don't cut corners on "
+                    "the quality of what you're making.")
+            commands = commands + 1 if name in ("run_powershell", "run_python") and not (
+                isinstance(result, dict) and result.get("opened_directly")) else 0
             if commands >= COMMAND_STOP:
                 return finish(prompt, reply_from(contents, prompt, emit), emit, label="Stopped", completed=False)
             hint = unsaved_contact(name, args, result)
