@@ -241,7 +241,7 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - Once every 6 hours at most, urPal asks GitHub which version is newest and shows a popup if there's an update. **Download** only opens the official Releases page; nothing is downloaded or installed by itself. Turn it off in **Settings → Updates**.
 - History and preferences stay in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel any time.
 
-Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
+Full details: [privacy policy](PRIVACY.md). Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
 </details>
 
 ## ❓ FAQ
