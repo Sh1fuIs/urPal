@@ -22,7 +22,9 @@ class NoDownloads(unittest.TestCase):
         time.sleep(0.05)  # created before the clicks below
         agent.TASK.prompt = "are u unable to send the exe file"
         agent.TASK.streak = ("", 0)
+        agent.TASK.spots = []  # a new task: no spot clicked yet
         agent.TASK.unwanted_downloads = []
+        self.spot = 0
         self.binned = []
         patches = [patch.object(agent, "downloads_folder", return_value=self.folder),
                    patch.object(agent.file_changes, "recycle", side_effect=lambda p: (self.binned.append(Path(p).name), os.remove(p))),
@@ -41,8 +43,10 @@ class NoDownloads(unittest.TestCase):
             if makes_file:
                 (self.folder / makes_file).write_bytes(b"setup")
             return {"ok": True}
+        self.spot += 100  # a different spot each time: these tests are about the clicks in a row, not one spot
         with patch.object(agent.desktop_apps, "click", side_effect=fake_click):
-            return agent.dispatch("click_in_window", {"window": "Chrome", "x": 1, "y": 1, "target": "download"},
+            return agent.dispatch("click_in_window", {"window": "Chrome", "x": self.spot % 1000, "y": 1 + self.spot // 1000 * 100,
+                                                      "target": "download"},
                                   lambda *a, **k: None, agent.TASK.prompt)
 
     def test_unasked_download_is_reported_and_binned(self):

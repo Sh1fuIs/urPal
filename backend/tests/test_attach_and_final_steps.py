@@ -113,6 +113,7 @@ class NothingLeftOutBeforeFinalSteps(unittest.TestCase):
         agent.TASK.unused_approvals, agent.TASK.final_held = set(), set()
         agent.TASK.unchecked_typing, agent.TASK.typed, agent.TASK.sent = False, [], set()
         agent.TASK.final_clicked = set()
+        agent.TASK.spots = []
         agent.TASK.turns = ([{"role": "user", "parts": [{"text": "post it with the demo video"}]}], 0)
 
     def tearDown(self):

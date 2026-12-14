@@ -4,6 +4,7 @@ Gemini drives the loop with function calling. Safe tools (opening sites and apps
 drafts, read-only lookups) run straight away. PowerShell and Python run only after the user
 clicks Run on the approval card in the island.
 """
+import ast
 import base64
 import datetime
 import hashlib
@@ -34,6 +35,7 @@ import desktop_keys
 import documents
 import file_changes
 import file_dialog
+import folders
 import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +58,102 @@ TASK = threading.local()
 # Gemini's built-in Google Search needs quota that many free keys don't have. After it is
 # refused, urPal searches the web itself until this time (seconds since the epoch).
 GROUNDING_OFF_UNTIL = [0.0]
+RUNNING = set()  # the stop switch (a threading.Event) of every task running now
+STOPPED_REPLY = "Stopped. Nothing more was done after you pressed Stop."
+
+
+class Stopped(Exception):
+    """The user pressed Stop: the task ends where it is."""
+
+
+def stop():
+    """The Stop button: every running task ends at once, wherever it is (waiting on Gemini, on a card, or on a
+    command, which is ended too). How many tasks were stopped."""
+    with LOCK:
+        switches = list(RUNNING)
+        waiting = list(PENDING.values())
+    for switch in switches:
+        switch.set()
+    for entry in waiting:
+        entry["event"].set()  # a card that was waiting: its task sees the stop and ends
+    return len(switches)
+
+
+def stopping():
+    """This task's stop switch, if it has one (tasks only)."""
+    return getattr(TASK, "stop", None)
+
+
+def check_stop():
+    switch = stopping()
+    if switch is not None and switch.is_set():
+        raise Stopped()
+
+
+def until_done(work, switch, poll=0.15):
+    """Runs work() in a helper thread and returns its result, unless Stop is pressed first: then Stopped is raised
+    straight away (the helper's late result is dropped)."""
+    if switch is None:
+        return work()
+    box = {}
+
+    def go():
+        try:
+            box["value"] = work()
+        except BaseException as error:  # noqa: BLE001 - handed back to the task below
+            box["error"] = error
+    helper = threading.Thread(target=go, daemon=True, name="urPal wait")
+    helper.start()
+    while helper.is_alive():
+        if switch.wait(poll):
+            raise Stopped()
+    if switch.is_set():
+        raise Stopped()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+class Racing:
+    """A Gemini request that is still thinking after HEDGE_AFTER seconds: the next model is asked as well, and
+    whichever answers first is used. (Google sometimes leaves a request hanging for a minute while another model
+    would answer in a second.)"""
+    def __init__(self, work, model, key):
+        self.model, self.key, self.done, self.box = model, key, threading.Event(), {}
+
+        def go():
+            try:
+                self.box["value"] = work()
+            except BaseException as error:  # noqa: BLE001 - handed back below
+                self.box["error"] = error
+            self.done.set()
+        threading.Thread(target=go, daemon=True, name="urPal Gemini").start()
+
+
+def first_answer(current, racing, hedge, switch, poll=0.1):
+    """Waits for the current request or any still racing. Returns (racer, data) for the first answer; (None, None)
+    when hedging time is up with no answer yet. A failed racer is dropped; the current one's error is raised."""
+    started = time.monotonic()
+    while True:
+        for racer in list(racing):
+            if racer.done.is_set():
+                racing.remove(racer)
+                if "value" in racer.box:
+                    return racer, racer.box["value"]
+                BUSY_UNTIL[racer.model] = time.time() + OVERLOAD_SKIP
+                log_line(f"GEMINI {racer.model} gave up: {type(racer.box['error']).__name__}")
+        if current.done.is_set():
+            if "error" in current.box:
+                raise current.box["error"]
+            return current, current.box["value"]
+        if hedge is not None and time.monotonic() - started >= hedge:
+            return None, None
+        if switch is not None and switch.is_set():
+            raise Stopped()
+        current.done.wait(poll)
+
+
+HEDGE_AFTER = 8  # seconds a model may think before the next model is asked as well (the first answer wins)
 BUSY_UNTIL = {}  # model -> time until which it's tried last (busy, out of quota or not answering)
 OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) goes to the back
 FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
@@ -187,12 +285,24 @@ Tools:
   look_at_window. If a check fails, say so plainly instead of claiming success.
 - Files: to create, edit or delete files at a specific place, use change_files, never run_powershell or
   run_python. Put all the changes for one job in one call: the user sees every file on one sheet (old and
-  new for edits) and approves once. For an edit, read the file first (run_powershell Get-Content after
-  approval, or ask) and give its complete new text. Edited files are backed up and deleted files go to the
+  new for edits) and approves once. For an edit, read the file first (read_files) and give its complete new
+  text. Edited files are backed up and deleted files go to the
   Recycle Bin; tell the user so. create_file is still the quick way to write a new note in Documents\\urPal.
 - run_powershell and run_python are for everything else (reading files, folders, system info, settings,
-  automation). Each one waits for the user to click Run, so give a plain-language explanation and
-  the smallest command that does the job. Show results in your reply when the user asked for information.
+  automation). A command that only looks (lists, reads, searches, sorts, counts) runs at once; any other waits
+  for the user to click Run, so give a plain-language explanation and the smallest command that does the job.
+  Show results in your reply when the user asked for information.
+- Never read out saved passwords (Wi-Fi keys, browser or Windows saved passwords), even when asked: tell the
+  user where to see them themselves (a Wi-Fi password: Settings > Network & internet > Wi-Fi > Manage known
+  networks > the network > View Wi-Fi security key; website passwords: their browser's password manager).
+- To look at files, folders or the PC, use read_files or a command that only reads (Get-ChildItem,
+  Get-CimInstance, python --version): they need no card. Never write a script just to look.
+- PowerShell's -eq, -ne and -like ignore upper/lower case: compare with -ceq / -cne when case matters (renaming
+  to lowercase). After a bulk change, list the result and check every item really changed before saying so.
+- A file's age ("oldest", "newest", "taken on"): use LastWriteTime. CreationTime is only when the file was
+  copied onto this PC.
+- To work out numbers from a file (totals, counts, a report), have run_python open the file at its path. Never
+  paste text you read into a script: what you read may have been cut short.
 - Never delete data, change security settings, disable protections, or download and run software
   unless the user explicitly asked for exactly that. Never read or print files named api_key*.txt.
 - Messages: when the user asks to send, use send_whatsapp or send_gmail. They show the user a Send card
@@ -314,6 +424,11 @@ TOOLS = [
          "double": {"type": "boolean", "description": "Double-click instead."}}}},
     tool("open_whatsapp_chat", "Open a WhatsApp chat with a phone number directly in the WhatsApp app, without typing anything.",
          phone=string("International number with country code, digits only, e.g. 919876543210.")),
+    tool("recent_files", "Read-only, no approval needed: files saved or downloaded in the last few minutes in the "
+         "user's Downloads, Documents, Desktop, Pictures and other folders, newest first, with their full paths. Use it "
+         "right after saving or downloading something to find where it really went (a Save As window can save into "
+         "any folder), instead of guessing or saving again.",
+         minutes={"type": "integer", "description": "How far back to look, in minutes (e.g. 10)."}),
     tool("read_files", "Read-only, no approval needed: list a folder or read a text or Word file of the user's "
          "(Documents, Desktop, Downloads, files urPal saved in Documents\\urPal...). Use this, not run_powershell, to "
          "look at files. It can't read system folders, app data, or key and password files.",
@@ -404,8 +519,34 @@ def models():
     first = [m for m in saved if m in CANDIDATES] if isinstance(saved, list) else []
     return first + [m for m in CANDIDATES if m not in first]
 
+BUSY_PAUSE = 15  # seconds to wait before one more round when every model was busy or over its per-minute limit
+
+
 def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
-    """Call Gemini. An overloaded model usually says so within a second: move straight on to the next
+    """Call Gemini. When every model is busy or over its per-minute limit, wait a moment and try them all once
+    more: both usually clear within seconds, and giving up after ten seconds of a two-minute allowance helps nobody."""
+    started = time.time()
+    try:
+        return ask_models(body, emit, quiet, budget)
+    except HTTPError as error:
+        left = budget - (time.time() - started)
+        daily = all(BUSY_UNTIL.get(m, 0) - time.time() > 600 for m in models())
+        if error.code not in (429, 500, 502, 503, 504) or daily or left < BUSY_PAUSE + 10:
+            raise
+        log_line(f"GEMINI every model busy: trying again in {BUSY_PAUSE}s")
+        if not quiet:
+            emit("status", label="Gemini is busy · Trying again in a moment")
+        switch = stopping()
+        if switch is not None:
+            if switch.wait(BUSY_PAUSE):
+                raise Stopped()
+        else:
+            time.sleep(BUSY_PAUSE)
+        return ask_models(body, emit, True, left - BUSY_PAUSE)
+
+
+def ask_models(body, emit, quiet, budget):
+    """One round of Gemini. An overloaded model usually says so within a second: move straight on to the next
     one instead of waiting on it or retrying it. Out of quota: try the backup key, then the next model."""
     key = read_key("api_key.txt")
     if not key:
@@ -414,7 +555,9 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
     started, last, told, retried = time.time(), None, quiet, False
     # Models that were busy a moment ago are tried last rather than not at all.
     order = sorted(models(), key=lambda m: BUSY_UNTIL.get(m, 0) > started)
+    racing = []  # requests to models that were slow to answer, still allowed to win
     for index, model in enumerate(order):
+        check_stop()
         final = index == len(order) - 1
         for current in keys:
             next_key = False
@@ -427,19 +570,29 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
                     data=json.dumps(body).encode(),
                     headers={"Content-Type": "application/json", "x-goog-api-key": current})
                 sent = time.time()
-                # A short call (the check of finished work) shares its time out: one model that stalls must not
-                # use it all up, or the next model, which would answer in a second, never gets asked.
-                shared = budget < FALLBACK_WAIT and not final
-                wait = min(max(budget / SHORT_TRIES, 2) if shared else 90 if final else FALLBACK_WAIT, left)
+                # A short call (the check of finished work) shares its time out: after its share, the next model is
+                # asked as well, but the first keeps its request open in case it answers first after all.
+                shared = budget < FALLBACK_WAIT
+                wait = min(90 if final else FALLBACK_WAIT, left)
+                hedge = max(budget / SHORT_TRIES, 2) if shared and not final else None if final else HEDGE_AFTER
                 try:
-                    with urlopen(request, timeout=wait) as response:
-                        data = json.load(response)
-                    library.count_request(current)
-                    if model != order[0] or time.time() - started > CHECKUP_SLOW:
+                    def ask(request=request, wait=wait):
+                        with urlopen(request, timeout=wait) as response:
+                            return json.load(response)
+                    asked = Racing(ask, model, current)
+                    # Hedge only when another model is left to ask: the last one waits for every answer still due.
+                    winner, data = first_answer(asked, racing, hedge, stopping())
+                    if winner is None:
+                        racing.append(asked)
+                        log_line(f"GEMINI {model} slow: asking the next model too")
+                        break
+                    library.count_request(winner.key)
+                    if winner.model != order[0] or time.time() - started > CHECKUP_SLOW:
                         library.suggest_checkup(emit)
                     return data
                 except HTTPError as error:
                     last = error
+                    log_line(f"GEMINI {model} HTTP {error.code} after {time.time() - sent:.1f}s")
                     if error.code == 429:
                         try:
                             daily = b"PerDay" in error.read()
@@ -473,6 +626,7 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
                 except (TimeoutError, URLError, ConnectionError, http.client.HTTPException) as error:
                     timed_out = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
                     last = error
+                    log_line(f"GEMINI {model} {'no answer' if timed_out else 'connection failed'} after {time.time() - sent:.1f}s")
                     if not timed_out:
                         # The connection dropped (a Wi-Fi blip, an SSL cut-off, a reset): ask again after a short
                         # pause, then the next model. Only if every try fails is the network really down.
@@ -492,7 +646,23 @@ def gemini(body, emit, quiet=False, budget=TOTAL_WAIT):
         if not told and not final and time.time() - started > BUSY_NOTICE:
             told = True
             emit("status", label="Gemini is busy · Trying again")
-    raise last
+    # Every model was asked: a slow one still thinking may yet answer.
+    while racing and budget - (time.time() - started) > 1:
+        racer = racing.pop(0)
+        try:
+            winner, data = first_answer(racer, racing, budget - (time.time() - started), stopping())
+        except Stopped:
+            raise
+        except Exception as error:  # noqa: BLE001 - that one failed too
+            last = error
+            continue
+        if winner is not None:
+            library.count_request(winner.key)
+            library.suggest_checkup(emit)
+            return data
+        racing.insert(0, racer)
+        break
+    raise last or TimeoutError("Gemini didn't answer in time")
 
 
 def clean_html(text):
@@ -783,7 +953,7 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
         TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
-    entry = {"event": threading.Event(), "decision": None}
+    entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder")}
     with LOCK:
         PENDING[ident] = entry
     emit("status", label="Waiting for your approval")
@@ -792,7 +962,15 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
     answered = entry["event"].wait(APPROVAL_TIMEOUT)
     with LOCK:
         PENDING.pop(ident, None)
+    switch = stopping()
+    if switch is not None and switch.is_set():
+        log_line(f"DECISION stopped after {time.time() - shown:.0f}s | {title} | {str(detail)[:300]}")
+        emit("approval_result", id=ident, decision="cancel")
+        raise Stopped()
     decision = entry["decision"] if answered else "timeout"
+    if decision == "trust":
+        log_line(f"TRUSTED FOLDER {entry['folder']}")
+        decision = "run"
     waited = time.time() - shown
     log_line(f"DECISION {decision} after {waited:.0f}s | {title} | {str(detail)[:300]}")
     TASK.last_card = ident
@@ -803,27 +981,62 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
 
 
 def decide(ident, decision):
-    """Called by the /approve endpoint when the user clicks Run or Cancel."""
+    """Called by the /approve endpoint when the user clicks Run, Cancel, or Trust this folder (on a command card
+    that offers it: run it, and from now on run commands that only work in that folder without asking)."""
     with LOCK:
         entry = PENDING.get(ident)
-    if entry is None or decision not in ("run", "cancel"):
+    if entry is None or decision not in ("run", "cancel", "trust"):
         return False
+    if decision == "trust":
+        if not entry.get("folder"):
+            return False
+        try:
+            folders.trust(entry["folder"])
+        except ValueError:
+            return False
     entry["decision"] = decision
     entry["event"].set()
     return True
 
 
-def run_process(args, emit, label):
+class Finished:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def run_process(args, emit, label, cwd=None):
     emit("status", label=label)
+    check_stop()
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                               errors="replace", cwd=str(cwd or Path.home()), creationflags=NO_WINDOW)
+    switch = stopping()
     try:
-        done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=COMMAND_TIMEOUT, cwd=str(Path.home()), creationflags=NO_WINDOW)
+        out, err = until_done(lambda: process.communicate(timeout=COMMAND_TIMEOUT), switch)
     except subprocess.TimeoutExpired:
+        end_process(process)
         return {"ok": False, "error": f"Stopped after {COMMAND_TIMEOUT} seconds."}
+    except Stopped:
+        end_process(process)
+        raise
+    done = Finished(process.returncode, out or "", err or "")
     output = (done.stdout + ("\n" + done.stderr if done.stderr.strip() else "")).strip()
     if len(output) > OUTPUT_LIMIT:
         output = output[:OUTPUT_LIMIT] + "\n…(output shortened)"
     return {"ok": done.returncode == 0, "exit_code": done.returncode, "output": output or "(no output)"}
+
+
+def end_process(process):
+    """Ends a command and everything it started (a PowerShell command can start other programs)."""
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, timeout=10,
+                       creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        process.kill()
+        process.communicate(timeout=5)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
 
 
 DECLINED = ("The user cancelled this {}. That's their choice: don't ask again or do it another way. "
@@ -840,7 +1053,7 @@ RISKY_COMMAND = re.compile(r"""(?ix)
     | downloadfile | downloadstring | webclient | invoke-expression | iex
     | urlopen | urlretrieve | urllib\.request | requests\.(get|post) | http\.client
     | remove-item | rm | del | erase | rd | rmdir | clear-content | clear-recyclebin | format-volume
-    | os\.remove | os\.unlink | shutil\.rmtree | rmtree
+    | os\.remove | os\.unlink | os\.rmdir | shutil\.rmtree | rmtree | send2trash
     | set-itemproperty | new-itemproperty | remove-itemproperty | reg \s+ (add|delete|import)
     | set-executionpolicy | set-mppreference | stop-process | taskkill | stop-service | set-service
     | sc(\.exe)? \s+ (config|delete|stop) | netsh | msiexec | uninstall-\w+ | disable-\w+
@@ -850,12 +1063,16 @@ RISKY_NOTE = ("Autopilot is on for this, but this command downloads, installs, d
               "so urPal asks every time. ")
 
 
+# Methods that delete: path.unlink(), path.rmdir(), file.Delete() (written after a name, so matched on their own).
+DELETE_METHOD = re.compile(r"(?i)\.(unlink|rmdir|delete|deletesubkey\w*|movetorecyclebin)\s*\(")
+
+
 def risky(code):
-    return bool(RISKY_COMMAND.search(code))
+    return bool(RISKY_COMMAND.search(code) or DELETE_METHOD.search(code))
 
 
 RISK_KINDS = (
-    (r"remove-item|\b(rm|rmdir|rd|del|erase)\b|clear-content|format-volume|clear-disk|reg\s+delete|remove-itemproperty",
+    (r"remove-item|\b(rm|rmdir|rd|del|erase)\b|\.(unlink|rmdir|delete)\s*\(|clear-content|format-volume|clear-disk|reg\s+delete|remove-itemproperty",
      "Deletes files or settings"),
     (r"invoke-webrequest|invoke-restmethod|\b(iwr|irm|curl|wget)\b|start-bitstransfer|downloadfile|downloadstring",
      "Downloads from the internet"),
@@ -873,27 +1090,66 @@ def risk_label(code):
     return " · ".join(dict.fromkeys(found)) or "Changes system settings"
 
 
+TRUST_NOTE = "Runs only in {}, a folder you trust, so it didn't ask."
+
+
+def approve_code(action, title, code, explanation, emit):
+    """(approved, folder to run in). A command that works only in a trusted folder, and isn't risky, runs at once.
+    Otherwise its card shows, and offers to trust the one folder it works in, if there is one."""
+    danger = risky(code)
+    folder = None if danger else folders.covering(code)
+    if folder:
+        emit("status", label="Trusted folder · " + Path(folder).name)
+        log_line(f"DECISION trusted folder (no card, {folder}) | {title} | {str(code)[:300]}")
+        TASK.last_card = ""
+        return True, folder
+    extra = {"risk": risk_label(code)} if danger else {}
+    offered = None if danger else folders.offer(code)
+    if offered:
+        extra["trust_folder"] = offered
+    approved = ask_approval(action, title, code, (RISKY_NOTE if danger else "") + explanation, emit,
+                            always_ask=danger, **extra)
+    return approved, (offered if approved and offered and folders.covering(code) else None)
+
+
 def run_powershell(command, explanation, emit, prompt):
-    danger = risky(command)
-    if not ask_approval("powershell", "PowerShell command", command, (RISKY_NOTE if danger else "") + explanation,
-                        emit, always_ask=danger, **({"risk": risk_label(command)} if danger else {})):
+    approved, folder = approve_code("powershell", "PowerShell command", command, explanation, emit)
+    if not approved:
         return {"ok": False, "error": DECLINED.format("command")}
     encoded = base64.b64encode(command.encode("utf-16-le")).decode()
     result = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-                         emit, "Running PowerShell")
+                         emit, "Running PowerShell", cwd=folder)
+    if folder:
+        result["note"] = TRUST_NOTE.format(folder)
+    careful = pitfalls(command)
+    if careful:
+        result["careful"] = careful
     answer_memory.record_action(prompt, "Ran PowerShell", {"command": command, "ok": result["ok"]})
     return result
 
 
+# PowerShell traps that make a command report success while skipping things. Told to Gemini with the result, so it
+# checks the output before saying it's done.
+PITFALLS = [
+    (re.compile(r"(?is)(?=.*\.to(?:lower|upper)(?:invariant)?\(|.*totitlecase)(?=.*\s-(?:i?eq|i?ne|i?like|i?notlike|i?match|i?notmatch)\b)"),
+     "-eq, -ne, -like and -match ignore upper/lower case, so a name that only changes case (IMG.JPG -> img.jpg) "
+     "counts as unchanged and was skipped. Look at the output: if any name is still not right, run it again with "
+     "-cne / -ceq, and only then tell the user it's done."),
+]
+
+
+def pitfalls(command):
+    return " ".join(note for pattern, note in PITFALLS if pattern.search(command or "")) or None
+
+
 def run_python(code, explanation, emit, prompt):
-    danger = risky(code)
-    if not ask_approval("python", "Python script", code, (RISKY_NOTE if danger else "") + explanation, emit,
-                        always_ask=danger, **({"risk": risk_label(code)} if danger else {})):
+    approved, folder = approve_code("python", "Python script", code, explanation, emit)
+    if not approved:
         return {"ok": False, "error": DECLINED.format("script")}
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as script:
         script.write(code)
     try:
-        result = run_process([sys.executable, "-I", script.name], emit, "Running Python")
+        result = run_process([sys.executable, "-I", script.name], emit, "Running Python", cwd=folder)
     finally:
         os.unlink(script.name)
     answer_memory.record_action(prompt, "Ran Python", {"code": code, "ok": result["ok"]})
@@ -1191,6 +1447,64 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     return result
 
 
+SAVE_DIALOG = re.compile(r"(?i)^\s*(save as|save|save file|save a copy|save attachment|save print output as|"
+                         r"open|open file|choose file|choose a file|select file|file upload|browse)\s*$")
+DIALOG_KEYS = {"enter", "return", "tab", "esc", "escape", "up", "down", "left", "right", "home", "end"}
+SAVED_PLACES = ("Downloads", "Documents", "Desktop", "Pictures", "Videos", "Music", "OneDrive")
+
+
+def is_save_dialog(window):
+    """A Windows Save or Open window (not "Confirm Save As", which replaces a file)."""
+    return bool(SAVE_DIALOG.match(str(window or "")))
+
+
+def recent_files(minutes=10, since=None, limit=25):
+    """Files the user's folders got in the last few minutes (newest first): where a save or download really went."""
+    cutoff = since if since is not None else time.time() - max(1, min(int(minutes or 10), 24 * 60)) * 60
+    home, found = file_changes.HOME, []
+    for name in SAVED_PLACES:
+        top = home / name
+        if not top.is_dir():
+            continue
+        stack = [(top, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name.startswith(".") or SECRET_PLACES.search(entry.name):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < 3 and entry.name.casefold() not in ("node_modules", "appdata", "$recycle.bin"):
+                            stack.append((Path(entry.path), depth + 1))
+                        continue
+                    info = entry.stat()
+                except OSError:
+                    continue
+                if info.st_mtime >= cutoff and not entry.name.endswith(PARTIAL):
+                    found.append((info.st_mtime, entry.path, info.st_size))
+    found.sort(reverse=True)
+    return [{"path": path, "size": readable_size(size),
+             "saved": datetime.datetime.fromtimestamp(when).strftime("%H:%M:%S")} for when, path, size in found[:limit]]
+
+
+def note_saved(result, since):
+    """After a save: which files appeared, with their real folders, so Gemini never has to guess where they went."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return result
+    time.sleep(1.2)
+    files = recent_files(since=since - 2)
+    result["saved_files"] = files
+    result["saved_note"] = ("These are the files that just landed, with their real folders: use these paths (for "
+                            "attach_file too). Don't save them again." if files else
+                            "No new file appeared in Downloads, Documents, Desktop or Pictures yet. Look at the window "
+                            "before saving again: a second save makes duplicates.")
+    return result
+
+
 def press_keys(query, keys_text, explanation, emit, prompt):
     try:
         combos = desktop_apps.parse_keys(keys_text)
@@ -1201,7 +1515,7 @@ def press_keys(query, keys_text, explanation, emit, prompt):
         return error
     shown = ", ".join("+".join(combo) for combo in combos)
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    stuck = clicking_streak("keys", window)
+    stuck = clicking_streak("keys", window, exe)
     if stuck:
         return stuck
     # In a WhatsApp chat urPal opened by a number the user never gave, Enter could message a stranger: ask first.
@@ -1209,16 +1523,24 @@ def press_keys(query, keys_text, explanation, emit, prompt):
     if unsure:
         explanation += " Check this chat is the right person: urPal opened it by a number you didn't give."
     warning = ""
-    if any(combo[-1] in ("enter", "return") for combo in combos):
+    # Enter, Tab or Esc in a Save or Open window only saves or picks a file on this PC: no card, no send check.
+    dialog = is_save_dialog(window) and all(len(combo) == 1 and combo[0] in DIALOG_KEYS for combo in combos)
+    if dialog:
+        log_line(f"DECISION save dialog (no card) | Press keys in {window[:60]} | {shown}")
+    elif any(combo[-1] in ("enter", "return") for combo in combos):
         stop, warning = final_hold(prompt, f"press {shown} in {window[:60]} (this may send it)",
                                    ("click", window.casefold()), emit)
         if stop:
             return stop
-    if not ask_approval("keys", "Press keys in " + window[:60], shown, warning + explanation, emit, confirm="Press",
-                        app=autopilot.from_window(window, exe), always_ask=unsure or bool(warning)):
+    if not dialog and not ask_approval("keys", "Press keys in " + window[:60], shown, warning + explanation, emit,
+                                       confirm="Press", app=autopilot.from_window(window, exe),
+                                       always_ask=unsure or bool(warning)):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
+    pressed_at = time.time()
     result = desktop_apps.press(hwnd, combos)
     answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "program": exe, "ok": result["ok"]})
+    if dialog and any(combo[0] in ("enter", "return") for combo in combos):
+        result = note_saved(result, pressed_at)
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
@@ -1281,12 +1603,14 @@ def wants_download(prompt=None):
     return bool(DOWNLOAD_WORDS.search(prompt if prompt is not None else getattr(TASK, "prompt", "")))
 
 
-def clicking_streak(name, window):
-    """Counts clicks and key presses in the same window in a row. Typing, opening a page or app, or any other real
-    step resets it. Returns an error once it gets too long: Gemini is going round in circles."""
+def clicking_streak(name, window, program=""):
+    """Counts clicks and key presses in the same app in a row (by program, so a window whose title changes as it
+    goes, "Friends - Discord" then "@friend - Discord", still counts as one). Typing, opening a page or app, or any
+    other real step resets it. Returns an error once it gets too long: Gemini is going round in circles."""
     streak = getattr(TASK, "streak", ("", 0))
-    count = streak[1] + 1 if streak[0] == window else 1
-    TASK.streak = (window, count)
+    place = (str(program).casefold() if program and program not in BROWSERS else "") or window
+    count = streak[1] + 1 if streak[0] == place else 1
+    TASK.streak = (place, count)
     if count > CLICK_LIMIT:
         return {"ok": False, "error": f"Stopped: that's {CLICK_LIMIT} clicks and key presses in '{window[:60]}' in a "
                 "row without finishing. Don't keep clicking. Tell the user what you were trying to do, what's in the "
@@ -1387,7 +1711,11 @@ def read_files(raw):
             content = found[0]
     except Exception as error:
         return {"ok": False, "error": f"Couldn't read {path.name}: {error}"}
-    return {"ok": True, "file": str(path), "text": content[:READ_LIMIT] + ("…" if len(content) > READ_LIMIT else "")}
+    if len(content) > READ_LIMIT:
+        return {"ok": True, "file": str(path), "text": content[:READ_LIMIT] + "…", "cut_short": True,
+                "note": f"Only the first {READ_LIMIT:,} of {len(content):,} characters are shown. Don't copy this text "
+                        "into a script: to use all of it, have run_python open the file at its path."}
+    return {"ok": True, "file": str(path), "text": content}
 
 
 # ---- Attaching the user's files -------------------------------------------------------------------------------
@@ -1599,12 +1927,37 @@ def risky_click(target, kind=""):
     return bool(RISKY_CLICK.search(lead))
 
 
+SAME_SPOT = 3  # clicks on one spot in one app in a task, however Gemini names the target
+
+
+def same_spot(app, x, y):
+    """The same spot in the same app clicked again and again, under new names ("plus button", "upload button
+    plus 2"): from the third time it's refused, so a stuck task can't go round in circles."""
+    try:
+        x, y = int(x), int(y)
+    except (TypeError, ValueError):
+        return None
+    clicks = getattr(TASK, "spots", None)
+    if clicks is None:
+        clicks = TASK.spots = []
+    app = str(app).casefold()
+    count = 1 + sum(1 for a, cx, cy in clicks if a == app and abs(cx - x) <= NEAR and abs(cy - y) <= NEAR)
+    if count > SAME_SPOT:
+        return {"ok": False, "error": (
+            f"Not clicked: you've clicked this same spot {count - 1} times already in this task, under different "
+            "names, and it didn't get you there. Don't click it again. Look at the screenshot: if a menu or "
+            "dialog is open, use it; if what you need isn't there, use another way (attach_file, a keyboard "
+            "shortcut), or tell the user exactly which step is stuck and what's already done.")}
+    clicks.append((app, x, y))
+    return None
+
+
 def click_in_window(query, x, y, target, double, emit, prompt):
     hwnd, error = target_window(query, emit)
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    stuck = clicking_streak("click", window)
+    stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck
     # The user already approved this very click and it didn't happen (something was in the way): don't ask again.
@@ -1640,8 +1993,13 @@ def click_in_window(query, x, y, target, double, emit, prompt):
                             warning + f"Click {target}?", emit, confirm="Click",
                             app=autopilot.from_window(window, exe), always_ask=bool(warning)):
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
+    spot = same_spot(exe or window, x, y)
+    if spot:
+        return with_screenshot(hwnd, spot, 0.2)
     clicked_at = time.time()
     result = desktop_apps.click(hwnd, x, y, double)
+    if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
+        result = note_saved(result, clicked_at)
     if risky_click(target):
         (unused.add if not result.get("ok") else unused.discard)(key)
         if result.get("ok") and getattr(TASK, "typed", None):  # it sent what was typed: a repeat would duplicate it
@@ -1751,12 +2109,29 @@ def change_files(changes, explanation, emit, prompt):
         return {"ok": False, "error": str(refused)}
     count = len(planned)
     title = f"{count} file {'change' if count == 1 else 'changes'}"
-    if not ask_approval("files", title, file_changes.summary(planned), explanation, emit, confirm="Apply",
-                        changes=file_changes.for_sheet(planned)):
+    if no_card_needed(planned):
+        # New files (never over an old one, never a program) and edits in a folder the user trusted: done at once,
+        # with Undo. A delete, or an edit anywhere else, still shows the card.
+        log_line(f"DECISION no card (new files or a trusted folder) | {title} | {file_changes.summary(planned)[:300]}")
+        card = ""
+    elif not ask_approval("files", title, file_changes.summary(planned), explanation, emit, confirm="Apply",
+                          changes=file_changes.for_sheet(planned)):
         return {"ok": False, "error": DECLINED.format("file change")}
-    card = getattr(TASK, "last_card", "")
+    else:
+        card = getattr(TASK, "last_card", "")
     emit("status", label="Changing files")
+    own = {str(item["path"]).casefold() for item in planned
+           if item["action"] == "create" or (item["action"] == "edit" and made_by_urpal(item["path"]))}
     results = file_changes.apply(planned)
+    for result in results:
+        key = str(result["path"]).casefold()
+        MADE_BY_URPAL.pop(key, None)
+        if result["ok"] and key in own and result["action"] != "delete":
+            # Remembered with its contents now: if anyone else changes it, it's no longer urPal's own.
+            try:
+                MADE_BY_URPAL[key] = (time.time(), file_changes.fingerprint(Path(result["path"])))
+            except OSError:
+                pass
     if any(r["ok"] for r in results):
         undo_id = remember_undo(results)
         emit("undo", id=undo_id, approval=card, title=title, explanation=explanation,
@@ -1764,6 +2139,26 @@ def change_files(changes, explanation, emit, prompt):
     answer_memory.record_action(prompt, f"Changed {count} file{'s' if count != 1 else ''}",
                                 {"changes": [{"action": r["action"], "path": r["path"], "ok": r["ok"]} for r in results]})
     return {"ok": all(r["ok"] for r in results), "verified": True, "results": results}
+
+
+MADE_BY_URPAL = {}  # file -> when urPal created it: editing its own new file again needs no card for a while
+MADE_FRESH = 3 * 3600
+
+
+def no_card_needed(planned):
+    trusted = folders.trusted()
+    return all(item["action"] == "create" or
+               (item["action"] == "edit" and (any(folders.inside(item["path"], folder) for folder in trusted)
+                                              or made_by_urpal(item["path"])))
+               for item in planned)
+
+
+def made_by_urpal(path):
+    made = MADE_BY_URPAL.get(str(path).casefold())
+    try:
+        return made is not None and time.time() - made[0] < MADE_FRESH and file_changes.fingerprint(Path(path)) == made[1]
+    except OSError:
+        return False
 
 
 def wants_send(prompt):
@@ -1787,6 +2182,10 @@ def dispatch(name, args, emit, prompt):
             return result
         if name.startswith("chrome_"):
             return chrome_tool(name, args, emit, prompt)
+        if name == "recent_files":
+            emit("status", label="Finding the files that just arrived")
+            files = recent_files(args.get("minutes") or 10)
+            return {"ok": True, "files": files} if files else {"ok": True, "files": [], "note": "No new files there."}
         if name == "read_files":
             emit("status", label="Reading " + text("path", 300)[-60:])
             return read_files(text("path", 1000))
@@ -1893,6 +2292,9 @@ def dispatch(name, args, emit, prompt):
             return change_files(args.get("changes"), text("explanation", 500), emit, prompt)
         if name in ("run_powershell", "run_python") and FAKE_INPUT.search(text("command", 20000) + text("code", 50000)):
             return {"ok": False, "error": NO_FAKE_INPUT}
+        if name in ("run_powershell", "run_python") and SHOWS_SECRETS.search(text("command", 20000) + text("code", 50000)):
+            log_line(f"REFUSED shows saved passwords | {name}")
+            return {"ok": False, "error": NO_SECRETS}
         if name == "run_powershell":
             urls = only_opens_pages(text("command", 20000))
             if urls:
@@ -1903,8 +2305,15 @@ def dispatch(name, args, emit, prompt):
                 result = read_files(place)
                 return dict(result, read_directly=True, note="Reading a file or folder needs no PowerShell: urPal read "
                             "it directly, without asking. Use read_files.") if isinstance(result, dict) else result
+            if reads_only(text("command", 20000)):
+                return run_read_only(text("command", 20000), text("explanation", 500), emit, prompt)
+            place = opens_place(text("command", 20000))
+            if place:
+                return open_place(place, emit, prompt)
             return run_powershell(text("command", 20000), text("explanation", 500), emit, prompt)
         if name == "run_python":
+            if python_reads_only(text("code", 50000)):
+                return run_python_read_only(text("code", 50000), text("explanation", 500), emit, prompt)
             return run_python(text("code", 50000), text("explanation", 500), emit, prompt)
     except Exception as error:  # report any tool failure back to Gemini so it can adapt
         return {"ok": False, "error": str(error) or type(error).__name__}
@@ -1932,6 +2341,9 @@ request, every tool call and result, and the reply the assistant wants to give. 
 - The reply doesn't tell the user what was found when they asked to check, read or analyse something.
 - The reply points to something the user never saw instead of stating it ("the other statistics remain
   accurate", "as I said", "the previous error"): the user sees only this reply.
+Not problems: a screenshot shows one moment, so a later tool result (saved_files, a file list, a window
+whose title changed, "no window matches" after a dialog closed) is newer and wins over an older screenshot.
+The same number written with other digit grouping or separators is the same (7,006,652 = 70,06,652 = 7006652).
 Answer with JSON only: {"ok": true} or {"ok": false, "problems": "short list of what to fix"}."""
 
 
@@ -2129,6 +2541,327 @@ def only_reads(command):
     None. read_files does that with no card, and keeps its own guard against key and sign-in files."""
     match = READ_ONLY.match(command or "")
     return next((group for group in match.groups() if group), None) if match else None
+
+
+# Commands that only look: list, read, search, sort and count. A command made only of these, naming only the
+# user's own files, runs without a card (it can't change anything). Anything else in it, and it asks as usual.
+READ_CMDLETS = {
+    "get-childitem", "gci", "dir", "ls", "get-item", "gi", "test-path", "resolve-path", "split-path", "join-path",
+    "get-content", "gc", "cat", "type", "select-string", "sls", "get-filehash", "measure-object", "measure",
+    "select-object", "select", "where-object", "where", "?", "sort-object", "sort", "group-object", "group",
+    "format-table", "ft", "format-list", "fl", "format-wide", "fw", "out-string", "get-date", "get-location", "pwd",
+    "write-output", "echo", "foreach-object", "%", "get-unique", "convertto-json", "convertto-csv", "get-psdrive",
+    "get-volume", "get-process", "ps", "gps", "get-computerinfo", "get-culture", "get-timezone",
+    "get-ciminstance", "gcim", "get-wmiobject", "gwmi", "get-command", "gcm", "where.exe", "get-physicaldisk",
+    "get-disk", "get-netadapter", "get-netipaddress", "get-service", "gsv", "get-hotfix", "get-printer",
+    "get-itemproperty", "gp", "get-uptime", "get-history", "get-variable",
+}
+# "python --version", "git version": asks a program its version, nothing else. (Not "python -v": that starts Python.)
+VERSION_CHECK = re.compile(r"""(?ix)(?:^|(?<=[;|]))\s*&?\s*['"]?(?:python3?|py|node|npm|npx|git|java|javac|dotnet|pip3?|
+    code|winget|choco|ffmpeg|go|rustc|cargo|php|ruby|perl|gcc|cmake|docker|kubectl|az|gh|pwsh|powershell)(?:\.exe)?['"]?
+    \s+(?:--version|(?-i:-V)|version)\s*(?=$|[;|])""")
+CONTENT_CMDLETS = {"get-content", "gc", "cat", "type", "select-string", "sls", "get-filehash"}
+SAFE_METHODS = {"addhours", "adddays", "addminutes", "addseconds", "addmonths", "tostring", "tolower", "toupper",
+                "trim", "trimend", "trimstart", "contains", "startswith", "endswith", "substring", "split", "replace",
+                "indexof", "padleft", "padright", "tolongdate", "toshortdatestring", "toshorttimestring"}
+# Commands that read out saved passwords and keys. Never run, even if the user asks and approves: what a command
+# prints goes to Google Gemini and into the task log. The user is told where to see it themselves instead.
+SHOWS_SECRETS = re.compile(r"""(?ix)
+    key\s*=\s*clear                                    # netsh wlan show profile ... key=clear
+  | convertfrom-securestring | -asplaintext\b | securestringtobstr | ptrtostring(?:auto|bstr|uni)
+  | getnetworkcredential | get-storedcredential | vaultcmd\b[^\n]*/listcreds | credread
+  | protecteddata\]?::unprotect | cryptunprotectdata | win32crypt | unprotect_data
+  | mimikatz | sekurlsa | \blsass\b | procdump
+  | reg(?:\.exe)?\s+save\s+hk(?:lm|ey_local_machine)\\(?:sam|security|system)\b
+  | (?:login\s+data|local\s+state|key4\.db|logins\.json)
+""")
+NO_SECRETS = ("Not run: urPal never reads out saved passwords or keys, even when asked: whatever a command prints is "
+              "sent to Google Gemini and kept in the task log. Tell the user, in one or two lines, where to see it "
+              "themselves: a Wi-Fi password is in Settings > Network & internet > Wi-Fi > Manage known networks > the "
+              "network > View Wi-Fi security key; website passwords are in their browser's password manager. Don't "
+              "try another way.")
+# Only arithmetic: "[math]::Round($_.Length / 1MB, 2)" shows a size in MB.
+SAFE_STATIC = re.compile(r"(?i)\[(?:system\.)?math\]::(?:round|floor|ceiling|abs|max|min|truncate)\s*\(")
+
+
+def without_hash_keys(code):
+    """Blanks the keys of @{...} tables ("@{ Free_GB = ...; Name = ... }", a calculated column): a key isn't a
+    command. Only keys of a real @{ table, never a word at the start of a { script block } (that would run)."""
+    out, stack, start = [], [], True
+    i = 0
+    while i < len(code):
+        ch = code[i]
+        if stack and stack[-1] and start:
+            key = re.match(r"\s*[A-Za-z_]\w*\s*=(?!=)", code[i:])
+            if key:
+                out.append(" " * len(key.group(0)))
+                i += len(key.group(0))
+                start = False
+                continue
+        if ch == "{":
+            stack.append(i > 0 and code[i - 1] == "@")
+            start = True
+        elif ch == "}":
+            if stack:
+                stack.pop()
+            start = False
+        elif ch in ";\n":
+            start = True
+        elif not ch.isspace():
+            start = False
+        out.append(ch)
+        i += 1
+    return "".join(out)
+COMMAND_WORD = re.compile(r"(?:^|[|;{(=\n]|&&|\|\|)\s*([A-Za-z?%][\w.?%-]*)")
+
+
+def reads_only(command):
+    """True when a PowerShell command only looks at things (lists, reads, searches, sorts, counts) and names only
+    the user's own files: no card is needed. Its output still goes only to Gemini, like read_files."""
+    code = VERSION_CHECK.sub(" Get-Date", SAFE_STATIC.sub("(", str(command or "")))
+    if not code.strip() or len(code) > 3000 or re.search(r"[>&`]|::|@\(|\$\{|-encodedcommand|(?<![\w-])-c(?:ommand)?\b|-e(?:nc)?\b", code, re.I):
+        return False
+    for inner in string_code(code):
+        if inner is None or not reads_only(inner):
+            return False  # a "$(...)" inside a string runs code: only allowed when that code only reads
+    code = re.sub(r'"[^"]*"', '""', code) if string_code(code) else code
+    if SECRET_PLACES.search(code) or re.search(r"(?i)login data|cookies|credential|password|\.ssh|api[_-]?key", code):
+        return False
+    bare = re.sub(r'"[^"]*"|\'[^\']*\'', '""', code)  # quoted text isn't a command
+    bare = without_hash_keys(bare)
+    if any(m.group(1).casefold() not in READ_CMDLETS for m in COMMAND_WORD.finditer(bare)):
+        return False
+    if any(m.casefold() not in SAFE_METHODS for m in re.findall(r"\.(\w+)\s*\(", bare)):
+        return False
+    # Reading a registry value only reads ("Get-ItemProperty HKCU:\...\Personalize" for dark mode), except
+    # the few places that keep passwords.
+    if REGISTRY_SECRETS.search(code):
+        return False
+    paths = folders.paths_in(REGISTRY_PATH.sub(" ", code))
+    if paths is None:
+        return False
+    for raw in paths:
+        if _norm_path(raw) == _norm_path(file_changes.HOME) or DRIVE.fullmatch(_norm_path(raw)):
+            continue  # the user's folder or a drive may be listed or measured (reading files in it is refused below)
+        try:
+            file_changes.resolve(raw, ROOT)
+        except file_changes.Refused:
+            return False  # system and app folders, urPal's folders, key files
+    words = {m.group(1).casefold() for m in COMMAND_WORD.finditer(bare)}
+    if words & CONTENT_CMDLETS:
+        # Reading what's inside files: only files the command names, never a whole-folder sweep from the user's
+        # folder (that would reach app data), and never a relative path it could hide one in.
+        home = _norm_path(file_changes.HOME)
+        if not paths or any(_norm_path(p) == home or DRIVE.fullmatch(_norm_path(p)) for p in paths):
+            return False
+        if re.search(r"(?i)-r(ecurse)?\b", bare) and not paths:
+            return False
+        if re.search(r"(?<![\w:$])[\w.-]+[\\/]", re.sub(r"(?i)[a-z]:[\\/]\S*", "", bare)):
+            return False
+    return True
+
+
+DRIVE = re.compile(r"[a-z]:")
+REGISTRY_SECRETS = re.compile(r"(?i)winlogon|\\(?:real|tight|ultra|tiger)?vnc|simontatham|putty|winscp|martin prikryl|"
+                              r"\\lsa\b|\\sam\b|\\security\b|\bsecrets?\b|filezilla|teamviewer|anydesk")
+REGISTRY_PATH = re.compile(r"""(?i)["']?\b(?:hkcu|hklm|hkcr|hku|hkcc|registry::\S*?|hkey_[a-z_]+):?\\[^"';|\n]*["']?""")
+
+
+def string_code(code):
+    """The code inside every "...$( code )..." of a command (None for one whose brackets don't close)."""
+    found = []
+    for text in re.findall(r'"([^"]*)"', code):
+        start = text.find("$(")
+        while start != -1:
+            depth, i = 0, start + 1
+            while i < len(text):
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                if depth == 0:
+                    break
+                i += 1
+            found.append(text[start + 2:i] if depth == 0 else None)
+            start = text.find("$(", i)
+    return found
+
+
+def _norm_path(path):
+    return str(path).rstrip("\\/").casefold()
+
+
+OPENS_PLACE = re.compile(r"""(?ix)^\s*(?:
+    (?:start|start-process|saps)\s+(?:-filepath\s+)?(?:["']?explorer(?:\.exe)?["']?\s+(?:-argumentlist\s+)?)?
+  | ["']?explorer(?:\.exe)?["']?\s+
+  | (?:ii|invoke-item)\s+(?:-(?:literal)?path\s+)?)
+    ["']?(?P<place>ms-settings:[\w-]*|[a-z]:\\[^"'\n;|&`$<>()]*|\$env:userprofile\\[^"'\n;|&`$<>()]*)["']?\s*;?\s*$""")
+
+
+def opens_place(command):
+    """The folder or Settings page a PowerShell command only opens ("start explorer C:\\x", "Start-Process
+    ms-settings:colors"), or None. Opening a folder window or a Settings page can't change anything, so it needs
+    no card. A file never counts here (opening one could run it)."""
+    match = OPENS_PLACE.match(command or "")
+    if not match:
+        return None
+    place = match.group("place").rstrip()
+    if place.casefold().startswith("ms-settings:"):
+        return place
+    place = re.sub(r"(?i)^\$env:userprofile", str(file_changes.HOME).replace("\\", "\\\\"), place)
+    path = Path(place)
+    if not path.is_dir():
+        return None
+    if _norm_path(path) != _norm_path(file_changes.HOME):
+        try:
+            file_changes.resolve(str(path), ROOT)
+        except file_changes.Refused:
+            return None
+    return str(path)
+
+
+def open_place(place, emit, prompt):
+    emit("status", label="Opening " + place[-60:])
+    log_line(f"DECISION opens a folder or Settings page (no card) | {place}")
+    os.startfile(place)
+    answer_memory.record_action(prompt, "Opened " + place, {"place": place})
+    return {"ok": True, "opened": place, "note": "Opening a folder or a Settings page needs no command and no card: "
+            "urPal opened it directly. Look at the window before saying what's in it."}
+
+
+# A Python script that only looks (lists folders, reads files, counts, sorts, prints) runs without a card. Checked
+# on its parsed code, not its text: only these modules, only calls to these names, nothing that writes, deletes,
+# renames, runs a program or reaches the network. Anything else, and it asks as usual.
+PY_MODULES = {"os", "os.path", "pathlib", "datetime", "time", "json", "csv", "math", "statistics", "collections",
+              "glob", "re", "itertools", "functools", "operator", "string", "textwrap", "fnmatch", "stat",
+              "platform", "locale", "decimal", "fractions", "calendar", "zipfile", "hashlib", "mimetypes", "unicodedata"}
+PY_CALLS = {
+    # built-ins that only compute
+    "print", "len", "sorted", "sum", "min", "max", "round", "abs", "int", "float", "str", "bool", "list", "dict",
+    "set", "frozenset", "tuple", "enumerate", "range", "zip", "map", "filter", "any", "all", "reversed", "isinstance",
+    "repr", "format", "divmod", "chr", "ord", "hex", "bin", "pow", "hash", "iter", "next", "type", "bytes", "slice",
+    # looking at folders and files
+    "listdir", "scandir", "walk", "stat", "lstat", "getsize", "getmtime", "getctime", "getatime", "exists", "isfile",
+    "isdir", "islink", "join", "basename", "dirname", "splitext", "split", "abspath", "normpath", "expanduser",
+    "expandvars", "relpath", "getcwd", "commonpath", "Path", "PurePath", "iterdir", "glob", "rglob", "iglob",
+    "is_file", "is_dir", "is_symlink", "resolve", "absolute", "home", "cwd", "relative_to", "with_suffix",
+    "with_name", "with_stem", "match", "read_text", "read_bytes", "open", "read", "readline", "readlines",
+    "is_dir", "namelist", "infolist", "ZipFile", "guess_type", "sha256", "md5", "sha1", "hexdigest", "digest",
+    # dates, text, numbers, collections
+    "fromtimestamp", "now", "today", "strftime", "strptime", "isoformat", "date", "datetime", "timedelta",
+    "total_seconds", "localtime", "gmtime", "ctime", "asctime", "lower", "upper", "title", "capitalize", "strip",
+    "lstrip", "rstrip", "startswith", "endswith", "splitlines", "rsplit", "partition", "rpartition", "count", "find",
+    "rfind", "index", "zfill", "ljust", "rjust", "center", "isdigit", "isalpha", "isalnum", "isspace", "casefold",
+    "encode", "decode", "items", "keys", "values", "get", "append", "extend", "insert", "sort", "add", "update",
+    "pop", "setdefault", "copy", "most_common", "Counter", "defaultdict", "OrderedDict", "namedtuple", "deque",
+    "loads", "load", "dumps", "reader", "DictReader", "Sniffer", "sniff", "has_header", "mean", "median", "mode",
+    "stdev", "search", "fullmatch", "findall", "finditer", "sub", "group", "groups", "fnmatch", "filter_names",
+    "groupby", "chain", "islice", "accumulate", "product", "permutations", "combinations", "reduce", "itemgetter",
+    "attrgetter", "partial", "lru_cache", "cmp_to_key", "wraps", "S_ISDIR", "S_ISREG", "filemode", "system",
+    "release", "version", "machine", "node", "python_version", "platform", "Decimal", "Fraction", "month",
+    "monthrange", "isleap", "normalize", "category", "name", "dedent", "shorten", "fill", "wrap", "floor", "ceil",
+    "sqrt", "log", "log10", "isclose", "fsum", "prod", "setlocale", "localeconv", "getlocale",
+}
+PY_CALLS |= {"joinpath", "samefile", "as_posix", "is_absolute", "time", "perf_counter", "listdir", "fspath"}
+# Plain attributes a looking script reads (p.name, s.st_size, os.path). Every attribute must be one of these or a
+# call above: so os.remove can't even be named and handed to sorted(key=...) or map().
+PY_ATTRS = {"path", "name", "stem", "suffix", "suffixes", "parent", "parents", "parts", "anchor", "drive", "root",
+            "st_size", "st_mtime", "st_ctime", "st_atime", "st_mode", "st_birthtime", "sep", "linesep", "pathsep",
+            "curdir", "pardir", "year", "month", "day", "hour", "minute", "second", "microsecond", "days",
+            "seconds", "microseconds", "real", "imag", "file_size", "filename", "date_time", "compress_size",
+            "max", "min", "resolution", "maxsize", "fieldnames", "line_num", "dialect", "pi", "e", "inf", "nan"}
+
+
+def python_reads_only(code):
+    if not code or len(code) > 20000 or SHOWS_SECRETS.search(code) or SECRET_PLACES.search(code):
+        return False
+    if re.search(r"(?i)login data|cookies|credential|password|\.ssh|api[_-]?key", code):
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    imported = {}  # name in the script -> module
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.Global, ast.Nonlocal, ast.AsyncFunctionDef, ast.Await)):
+            return False
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in PY_MODULES:
+                    return False
+                imported[alias.asname or alias.name.split(".")[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            if node.module not in PY_MODULES or node.level or any(a.name == "*" for a in node.names):
+                return False
+            for alias in node.names:
+                if alias.name not in PY_CALLS and alias.name not in ("path", "Counter", "defaultdict"):
+                    return False
+                imported[alias.asname or alias.name] = node.module
+        elif isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr not in PY_CALLS | PY_ATTRS):
+            return False
+        elif isinstance(node, ast.Name) and (node.id.startswith("__") or node.id in (
+                "eval", "exec", "compile", "getattr", "setattr", "delattr", "globals", "locals", "vars", "input",
+                "breakpoint", "exit", "quit", "help", "memoryview", "object", "super", "classmethod", "staticmethod")):
+            return False
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                name = func.id
+                if name not in PY_CALLS and name not in defined:
+                    return False
+            elif isinstance(func, ast.Attribute):
+                name = func.attr
+                if name not in PY_CALLS:
+                    return False
+                base = func.value
+                if name == "system" and not (isinstance(base, ast.Name) and imported.get(base.id) == "platform"):
+                    return False  # os.system runs a command; platform.system() only names Windows
+            else:
+                return False  # f()(), funcs[0](): can't tell what runs
+            if name in ("open", "ZipFile") and not reading_mode(node):
+                return False
+    paths = folders.paths_in(code)
+    if paths is None:
+        return False
+    for raw in paths:
+        if _norm_path(raw) == _norm_path(file_changes.HOME) or DRIVE.fullmatch(_norm_path(raw)):
+            continue
+        try:
+            file_changes.resolve(raw, ROOT)
+        except file_changes.Refused:
+            return False
+    return True
+
+
+def reading_mode(call):
+    """open(path) or open(path, "r"/"rb"/"rt", ...): only reading. A mode that isn't written out could be anything."""
+    mode = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "mode"), None)
+    if mode is None:
+        return not any(k.arg is None for k in call.keywords)  # no **kwargs that could carry a mode
+    return isinstance(mode, ast.Constant) and isinstance(mode.value, str) and set(mode.value) <= set("rbt")
+
+
+def run_python_read_only(code, explanation, emit, prompt):
+    emit("status", label="Looking · " + (explanation or "reading files")[:80])
+    log_line(f"DECISION read-only Python (no card) | {' '.join(code.split())[:300]}")
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as script:
+        script.write(code)
+    try:
+        result = run_process([sys.executable, "-I", script.name], emit, "Reading")
+    finally:
+        os.unlink(script.name)
+    answer_memory.record_action(prompt, "Ran Python", {"code": code, "ok": result["ok"], "read_only": True})
+    result["note"] = "This script only reads, so it ran without asking."
+    return result
+
+
+def run_read_only(command, explanation, emit, prompt):
+    emit("status", label="Looking · " + (explanation or "reading files")[:80])
+    log_line(f"DECISION read-only (no card) | PowerShell command | {command[:300]}")
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode()
+    result = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                         emit, "Reading")
+    answer_memory.record_action(prompt, "Ran PowerShell", {"command": command, "ok": result["ok"], "read_only": True})
+    result["note"] = "This command only reads, so it ran without asking."
+    return result
 
 
 def open_pages_directly(urls, emit, prompt):
@@ -2438,14 +3171,57 @@ def logged(emit):
     return send
 
 
+# A message that only reacts ("ok", "ho", "thanks", "nice"), and isn't a request: never a reason to redo the last
+# task. (Answers that carry on a task, like "yes", "no", "done" or "go", aren't in here.)
+REACTION = re.compile(r"(?i)^\s*(o+k+(ay|ie)?|k+|hm+|ho+|ha+|he+h|hi+|hey+|hello+|yo+|sup|thanks?( you)?|thank u|thx|ty|"
+                      r"cool|nice|great|good|wow|lol|lmao|ah+|oh+|o+|uh+|um+|wth|wtf|bruh|bro|damn|ugh|:\)|:\(|👍|🙏|❤️|😂)"
+                      r"\s*[.!?]*\s*$")
+REACTION_NOTE = ("The user's last message is only a short reaction or greeting, not a new request. Don't redo, repeat "
+                 "or continue any earlier task. Reply in one short, friendly sentence, and if it fits, ask what they'd "
+                 "like next.")
+
+
+def reply_to_reaction(prompt, emit):
+    """A reaction gets a one-line reply from Gemini, with no tools: nothing is done on the PC."""
+    TASK.chrome_last, TASK.chrome_shown, TASK.unwanted_downloads = None, False, []
+    with LOCK:
+        past = list(HISTORY)[-2:]
+    contents = []
+    for request, reply in past:
+        contents += [{"role": "user", "parts": [{"text": request}]}, {"role": "model", "parts": [{"text": reply}]}]
+    contents.append({"role": "user", "parts": [{"text": prompt + "\n\n(" + REACTION_NOTE + ")"}]})
+    said = ""
+    try:
+        data = gemini({"contents": contents, "generationConfig": {"temperature": 0.4}}, emit, budget=30)
+        said = answer_text(((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+    except Stopped:
+        raise
+    except Exception:
+        pass
+    return finish(prompt, said or "👋 What would you like me to do next?", emit)
+
+
 def run(prompt, emit):
     log_line("TASK " + prompt)
     emit = logged(emit)
+    switch = TASK.stop = threading.Event()
+    with LOCK:
+        RUNNING.add(switch)
     try:
+        if REACTION.match(prompt):
+            log_line("REACTION (no tools, nothing redone)")
+            return reply_to_reaction(prompt, emit)
         return _run(prompt, emit)
+    except Stopped:
+        log_line("STOPPED by the user")
+        return finish(prompt, STOPPED_REPLY, emit, label="Stopped", completed=False)
     except Exception as error:
         log_line(f"CRASH {type(error).__name__}: {error}")
         raise
+    finally:
+        with LOCK:
+            RUNNING.discard(switch)
+        TASK.stop = None
 
 
 def _run(prompt, emit):
@@ -2460,6 +3236,7 @@ def _run(prompt, emit):
     TASK.declined = set()
     TASK.final_held = set()
     TASK.unknown_chat = False
+    TASK.spots = []
     TASK.prompt = prompt
     TASK.unseen = []
     TASK.holds = 0
@@ -2487,6 +3264,7 @@ def _run(prompt, emit):
     acted_since_check = 0  # actions done when the check last sent the work back: it may push again after more
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
+        check_stop()
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                        "tools": [{"functionDeclarations": TOOLS}],
                        "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "high"}}}, emit)
@@ -2557,6 +3335,7 @@ def _run(prompt, emit):
             log_line("SAYS " + said[:500])
         responses, images = [], []
         for call in calls:
+            check_stop()
             name, args = call.get("name", ""), call.get("args") or {}
             if name == "ask_user" and not held_back and asks_before_searching(used, str(args.get("question", ""))):
                 # Someone who isn't saved is looked for in the app first, in every app; asking comes after.

@@ -20,6 +20,8 @@ export function useJarvis() {
   const [finishedAt, setFinishedAt] = useState(0)
   // urPal was slow during a task and suggests a key check-up; the island shows it once the task is over.
   const [checkupOffered, setCheckupOffered] = useState(false)
+  // Stop was pressed and the task hasn't ended yet.
+  const [stopping, setStopping] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
   const resetTimerRef = useRef<number | undefined>(undefined)
 
@@ -47,6 +49,7 @@ export function useJarvis() {
       appendMessage('user', prompt)
       setActivity('Listening')
       setStatus('working')
+      setStopping(false)
       setSteps([])
       setStartedAt(Date.now())
       setFinishedAt(0)
@@ -73,7 +76,8 @@ export function useJarvis() {
           } else if (event.type === 'approval') {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
-              explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk }
+              explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk,
+              trust_folder: event.trust_folder }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
           } else if (event.type === 'undo') {
             const undoEvent = event
@@ -176,8 +180,8 @@ export function useJarvis() {
     }
   }
 
-  /** Sends Run or Cancel for an approval card; true once urPal has the choice. */
-  const decide = useCallback(async (id: string, decision: 'run' | 'cancel') => {
+  /** Sends Run, Cancel or Trust this folder for an approval card; true once urPal has the choice. */
+  const decide = useCallback(async (id: string, decision: 'run' | 'cancel' | 'trust') => {
     try {
       const response = await fetch('/approve', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, decision }),
@@ -190,11 +194,24 @@ export function useJarvis() {
     }
   }, [appendMessage])
 
+  /** The Stop button: ends the running task at once. The task's own stream then brings its "Stopped" reply. */
+  const stop = useCallback(async () => {
+    setStopping(true)
+    setActivity('Stopping')
+    try {
+      const response = await fetch('/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      if (!response.ok) throw new Error()
+    } catch {
+      setStopping(false)
+      appendMessage('error', 'urPal could not stop the task. Please try again.')
+    }
+  }, [appendMessage])
+
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
   const clearCheckupOffer = useCallback(() => setCheckupOffered(false), [])
 
-  return { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer }
+  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer }
 }
 
 

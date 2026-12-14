@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -87,18 +88,46 @@ class Overload(unittest.TestCase):
     def test_every_model_overloaded(self):
         def fake(request):
             raise overloaded(request.full_url)
-        with self.assertRaises(HTTPError):
+        with self.assertRaises(HTTPError), patch.object(agent, "log_line"):
             self.call(fake)
-        # Each model once; only the last, which said so at once, gets one more try.
-        self.assertEqual(self.called, agent.models() + agent.models()[-1:])
-        self.assertEqual(self.statuses, [])  # it all took under a few seconds: nothing to tell the user
+        # Each model once (only the last, which said so at once, gets one more try), then after a pause one more
+        # round: busy spells and per-minute limits usually clear within seconds.
+        one_round = agent.models() + agent.models()[-1:]
+        self.assertEqual(self.called, one_round * 2)
+        self.assertEqual(self.statuses, ["Gemini is busy · Trying again in a moment"])
+
+    def test_a_busy_spell_that_clears_is_ridden_out(self):
+        # Seen live: every model said 503 or 429 within 13 s, and the task crashed with 107 s of its time left.
+        rounds = []
+        def fake(request):
+            if len(self.called) <= len(agent.models()) + 1:
+                raise overloaded(request.full_url)
+            rounds.append(model_of(request))
+            return answer()
+        with patch.object(agent, "log_line"):
+            self.call(fake)
+        self.assertEqual(len(rounds), 1)
+
+    def test_a_short_call_or_a_daily_limit_doesnt_wait(self):
+        def fake(request):
+            raise overloaded(request.full_url)
+        with patch.object(agent, "urlopen", side_effect=lambda r, timeout: fake(r)), patch.object(agent, "log_line"), \
+             self.assertRaises(HTTPError):
+            agent.gemini({}, lambda *a, **k: None, budget=agent.EXTRA_WAIT)
+        agent.BUSY_UNTIL.clear()
+        def out_for_today(request, timeout):
+            raise HTTPError(request.full_url, 429, "quota", {}, io.BytesIO(b'{"quotaId": "GenerateRequestsPerDay"}'))
+        with patch.object(agent, "urlopen", side_effect=out_for_today) as sent, \
+             patch.object(agent, "log_line"), self.assertRaises(HTTPError):
+            agent.gemini({}, lambda *a, **k: None)
+        self.assertEqual(sent.call_count, len(agent.models()) * 2)  # each model on both keys, one round only
 
     def test_tells_the_user_once_when_it_takes_a_while(self):
         def fake(request):
             raise overloaded(request.full_url)
-        with patch.object(agent, "BUSY_NOTICE", -1), self.assertRaises(HTTPError):
+        with patch.object(agent, "BUSY_NOTICE", -1), patch.object(agent, "log_line"), self.assertRaises(HTTPError):
             self.call(fake)
-        self.assertEqual(self.statuses, ["Gemini is busy · Trying again"])
+        self.assertEqual(self.statuses, ["Gemini is busy · Trying again", "Gemini is busy · Trying again in a moment"])
 
     def test_out_of_quota_tries_the_backup_key(self):
         keys = []
@@ -138,6 +167,37 @@ class Overload(unittest.TestCase):
             return answer()
         self.call(fake)
         self.assertEqual(self.waits, [agent.FALLBACK_WAIT] * (len(agent.models()) - 1) + [90])
+
+    def slow_then(self, answers):
+        """Models answer after a real delay (seconds) or fail at once (None)."""
+        import time as real
+        def fake(request):
+            delay = answers.get(model_of(request), 0)
+            if delay is None:
+                raise overloaded(request.full_url)
+            threading.Event().wait(delay)  # time.sleep is mocked in these tests
+            return io.BytesIO(json.dumps({"candidates": [], "from": model_of(request)}).encode())
+        with patch.object(agent, "HEDGE_AFTER", 0.05), patch.object(agent, "log_line"):
+            started = real.monotonic()
+            data = self.call(fake)
+            return data["from"], real.monotonic() - started
+
+    def test_a_hanging_model_doesnt_hold_up_one_that_answers(self):
+        # Seen live: two models hung for 30 s each while a lite model answered in under a second.
+        winner, took = self.slow_then({FIRST: 3, SECOND: 0})
+        self.assertEqual(winner, SECOND)
+        self.assertLess(took, 1)
+
+    def test_the_slow_model_still_wins_if_it_answers_first(self):
+        winner, took = self.slow_then({FIRST: 0.2, SECOND: 2, agent.CANDIDATES[2]: 2})
+        self.assertEqual(winner, FIRST)
+        self.assertLess(took, 1.5)
+
+    def test_when_every_other_model_fails_the_slow_one_is_waited_for(self):
+        answers = {m: None for m in agent.models()}
+        answers[FIRST] = 0.4
+        winner, _ = self.slow_then(answers)
+        self.assertEqual(winner, FIRST)
 
     def test_offline_is_still_an_error(self):
         with patch.object(agent, "urlopen", side_effect=URLError(OSError("no internet"))):

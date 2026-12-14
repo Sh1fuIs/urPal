@@ -18,6 +18,7 @@ import { KeyCheckup } from './key-checkup'
 import { AutopilotPage, HistoryPage, QuotaCard, SettingsPage, SettingsParts, useQuota, type SettingsPart } from './library'
 import { LibraryGrid, TILES, type TileId } from './library-grid'
 import { PAL, PalEyes, type Mood } from './pal-eyes'
+import { StopButton } from './stop-button'
 import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
@@ -86,7 +87,7 @@ const SETTINGS_PAGES: Partial<Record<Page, SettingsPart>> = {
 }
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer } = useJarvis()
   const [page, setPage] = useState<Page>('home')
   // A file-change sheet is open: the island widens so the sheet can lie on its side, in two panes.
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -169,9 +170,9 @@ export function JarvisIsland() {
   }
 
   // Once Approve is clicked, the task carries on in the closed island; its answer opens the island again when it's done.
-  async function decideAndClose(id: string, decision: 'run' | 'cancel') {
+  async function decideAndClose(id: string, decision: 'run' | 'cancel' | 'trust') {
     const received = await decide(id, decision)
-    if (!received || decision !== 'run') return
+    if (!received || decision === 'cancel') return
     cancelScheduledClose()
     closeTimerRef.current = window.setTimeout(() => {
       // Stay open if another card came up meanwhile, or the check-up is showing.
@@ -496,6 +497,7 @@ export function JarvisIsland() {
           </>
         )}
       </button>
+      {status === 'working' && <StopButton onStop={() => void stop()} stopping={stopping} className="ml-2" />}
       <QuitButton onQuit={quit} size={16} className="ml-3" />
       {page === 'home' && (
         <InfoTip title="Quit urPal" className="ml-1.5">
@@ -577,6 +579,9 @@ export function JarvisIsland() {
                             <motion.span key="quit" className="flex h-full items-center overflow-hidden"
                               initial={{ width: 0, opacity: 0 }} animate={{ width: 'auto', opacity: 1 }} exit={{ width: 0, opacity: 0 }}
                               transition={MORPH}>
+                              {status === 'working' && (
+                                <span className="mr-2.5 grid"><StopButton onStop={() => void stop()} stopping={stopping} compact /></span>
+                              )}
                               <motion.span className="mr-4 grid"
                                 initial={{ scale: 0.2, rotate: -120 }} animate={{ scale: 1, rotate: 0 }} exit={{ scale: 0.2, rotate: -120 }}
                                 transition={{ type: 'spring', stiffness: 380, damping: 17, delay: 0.05 }}>

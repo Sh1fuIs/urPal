@@ -8,7 +8,7 @@ import { SmoothCaret } from './smooth-caret'
 import { GlanceCard, QUOTA_LOW, QuotaRing, quotaLeft, quotaTitle, type GlanceItem } from './glance'
 import type { Quota } from '@/lib/jarvis/library'
 import { lookFor } from '@/lib/jarvis/steps'
-import { ArrowUp, Play, Send, TriangleAlert, UserPlus, X } from 'lucide-react'
+import { ArrowUp, Play, Send, TriangleAlert, UserPlus, X, FolderCheck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -20,7 +20,7 @@ type IslandPanelProps = {
   isWorking: boolean
   onSend: (text: string, questionId?: string) => void
   onComposerFocusChange: (isFocused: boolean) => void
-  onDecide: (id: string, decision: 'run' | 'cancel') => Promise<void>
+  onDecide: (id: string, decision: 'run' | 'cancel' | 'trust') => Promise<void>
   /** The file-change sheet opened or closed. */
   onSheetChange?: (open: boolean) => void
   /** Weather, battery and Gemini quota, shown as glass cards while nothing is running. */
@@ -38,6 +38,11 @@ const DECISION_LABEL = { run: 'Approved', cancel: 'Cancelled', timeout: 'Timed o
 const CODE_ACTIONS = new Set(['powershell', 'python', 'keys'])
 const MESSAGE_ACTIONS = new Set(['whatsapp', 'gmail'])
 
+/** The last part of a folder path ("C:\\Users\\me\\proj" → "proj"). */
+function folderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path
+}
+
 function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
   const [sending, setSending] = useState(false)
   // Buttons wake up after a moment, so a click meant for something else as the card appears can't approve it.
@@ -49,7 +54,7 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
   const approval = message.approval!
   const decided = approval.decision
   const isCode = CODE_ACTIONS.has(approval.action)
-  async function choose(decision: 'run' | 'cancel') {
+  async function choose(decision: 'run' | 'cancel' | 'trust') {
     setSending(true)
     await onDecide(approval.id, decision)
     setSending(false)
@@ -89,6 +94,18 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
             {approval.action === 'contact' ? 'Not now' : 'Cancel'}
           </button>
         </div>
+      )}
+      {!decided && approval.trust_folder && (
+        <button type="button" disabled={sending || !armed} onClick={() => void choose('trust')} title={approval.trust_folder}
+          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full bg-[#6ee7a8]/15 px-4 py-2 text-[13px] font-bold text-[#6ee7a8] ring-1 ring-[#6ee7a8]/35 hover:bg-[#6ee7a8]/25 disabled:opacity-50">
+          <FolderCheck aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">{approval.confirm} and trust {folderName(approval.trust_folder)}</span>
+        </button>
+      )}
+      {!decided && approval.trust_folder && (
+        <p className="mt-1.5 text-center text-[11.5px] font-medium text-white/45">
+          Commands that only work in this folder then run without asking. Deleting, downloading and installing still ask.
+        </p>
       )}
     </div>
   )

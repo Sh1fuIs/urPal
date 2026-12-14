@@ -24,6 +24,7 @@ import chrome_bridge
 import remote
 import answer_memory
 import autopilot
+import folders
 
 # Google doesn't tell apps how much free quota is left, so the bar is urPal's own count of requests
 # against a typical free-tier daily budget. The free quota resets at midnight Pacific time.
@@ -462,6 +463,9 @@ def handle(payload):
             return 200, {"tasks": answer_memory.task_history(text("query", 200), app_of=autopilot.from_action)}
         if action == "autopilot":
             return 200, autopilot.state(force=payload.get("scan") is True)
+        if action == "autopilot_folder":
+            folders.untrust(text("path", 1000))
+            return 200, autopilot.state()
         if action == "autopilot_trust":
             return 200, autopilot.set_trust(text("id", 40), payload.get("on") is True)
         if action == "set_key":

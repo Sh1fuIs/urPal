@@ -1,7 +1,6 @@
 ﻿import {
   AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, PlaneTakeoff, PlugZap, RotateCcw,
-  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, type LucideIcon,
-} from 'lucide-react'
+  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, FolderCheck, type LucideIcon } from 'lucide-react'
 import { renderSVG } from 'uqr'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type RemoteInfo, type UpdateInfo } from '@/lib/jarvis/library'
@@ -1034,7 +1033,20 @@ export function AutopilotPage() {
     }
   }
 
+  async function untrustFolder(path: string) {
+    setBusy(path)
+    setError('')
+    try {
+      setData(await library<AutopilotState>('autopilot_folder', { path }))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const apps = data?.apps ?? []
+  const trustedFolders = data?.folders ?? []
   const onCount = apps.filter(app => app.trusted).length
   const loading = !data || scanning
 
@@ -1128,6 +1140,30 @@ export function AutopilotPage() {
         </div>
         {data && !scanning && apps.length === 0 && (
           <p className="text-sm font-semibold text-white/65">No apps yet. Apps show up here once <Wordmark /> has done tasks in them.</p>
+        )}
+      </div>
+
+      <div className="mt-2 flex flex-col gap-2 px-1">
+        <p className="flex items-center gap-2 text-[15px] font-semibold">
+          <FolderCheck className="size-4" style={{ color: GREEN }} aria-hidden="true" /> Trusted folders
+          <InfoTip title="Trusted folders" align="left">
+            Commands that only work inside a trusted folder run without a Run card, like a project folder. Commands that
+            delete, download, install or change settings still ask, and so does anything that reaches outside the folder.
+            To trust a folder, click its button on a PowerShell or Python card.
+          </InfoTip>
+        </p>
+        {trustedFolders.length === 0 ? (
+          <p className="text-[12.5px] font-medium text-white/50">None yet. A command card offers to trust the folder it works in.</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {trustedFolders.map(path => (
+              <li key={path} className="flex items-center gap-2 rounded-xl bg-white/[0.06] px-3 py-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-white/85" title={path}>{path}</span>
+                <button type="button" disabled={busy === path} onClick={() => void untrustFolder(path)}
+                  className={cn(chip, 'shrink-0')}>Stop trusting</button>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </div>

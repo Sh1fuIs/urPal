@@ -47,6 +47,8 @@ export type Approval = {
   changes?: FileChange[]
   /** A risky command: what it does, in a few words ("Deletes files or settings"), shown as a red label. */
   risk?: string
+  /** A command card can offer to trust the one folder the command works in (its full path). */
+  trust_folder?: string
   /** For applied file changes: the id the Undo button sends to /undo. */
   undo?: string
   decision?: 'run' | 'cancel' | 'timeout'

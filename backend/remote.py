@@ -545,7 +545,7 @@ def snapshot():
                       {k: v for k, v in event.items() if k != "shot"} for event in task["events"]]
             tasks.append(dict(task, events=events))
     return {"type": "state", "pc": os.environ.get("COMPUTERNAME", "your PC"), "tasks": tasks, "waiting": sorted(waiting),
-            "screenshots": STATE["screenshots"]}
+            "screenshots": STATE["screenshots"], "can_stop": True}
 
 
 def busy():
@@ -556,6 +556,7 @@ def busy():
 # ---------- messages from a phone ----------
 
 def handle_message(link, message):
+    import agent
     kind = message.get("type")
     if link.phone is None:                      # waiting for the phone that scans the QR code
         if kind == "hello":
@@ -571,10 +572,11 @@ def handle_message(link, message):
             link.send({"type": "busy", "message": "urPal is busy with another task. Try again when it's done."})
             return
         threading.Thread(target=run_task, args=(prompt.strip(),), daemon=True, name="urPal phone task").start()
+    elif kind == "stop":
+        link.send({"type": "stopping", "stopped": agent.stop()})
     elif kind == "decide":
-        import agent
         ident, decision = message.get("id"), message.get("decision")
-        ok = isinstance(ident, str) and decision in ("run", "cancel") and agent.decide(ident, decision)
+        ok = isinstance(ident, str) and decision in ("run", "cancel", "trust") and agent.decide(ident, decision)
         link.send({"type": "decided", "id": ident, "ok": bool(ok)})
     elif kind == "bye":
         remove(link.phone["id"], tell=False)

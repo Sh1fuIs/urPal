@@ -102,8 +102,21 @@ class FinishedWorkDoesntWait(unittest.TestCase):
         reply, waits, busy = self.gemini_with([TimeoutError(), {"ok": 1}], agent.EXTRA_WAIT)
         self.assertEqual(reply, {"ok": 1})
         self.assertEqual([m for m, _ in waits], ["a", "b"])
-        self.assertLessEqual(waits[0][1], agent.EXTRA_WAIT / 2)  # the first model never gets the whole check
         self.assertNotIn("a", busy)  # slow for a few seconds isn't swamped: real tasks still use it first
+
+    def test_a_check_keeps_a_slow_model_while_asking_the_next(self):
+        # Seen live: each model got 4 s of a 12 s check, none answered in its share, and the check never ran.
+        import io, json, threading
+        def send(request, timeout):
+            model = request.full_url.split("/models/")[1].split(":")[0]
+            if model == "a":
+                threading.Event().wait(0.6)  # answers, but only after its share of the check
+                return io.BytesIO(json.dumps({"from": "a"}).encode())
+            raise TimeoutError()
+        with patch.object(agent, "read_key", return_value="k"), patch.object(agent, "urlopen", side_effect=send), \
+             patch.object(agent, "models", return_value=["a", "b", "c"]), patch.object(agent, "library"), \
+             patch.object(agent, "SHORT_TRIES", 30), patch.object(agent, "log_line"), patch.dict(agent.BUSY_UNTIL, clear=True):
+            self.assertEqual(agent.gemini({}, lambda *a, **k: None, quiet=True, budget=3), {"from": "a"})
 
     def test_two_stalled_models_still_leave_time_for_a_third(self):
         reply, waits, _ = self.gemini_with([TimeoutError(), TimeoutError(), {"ok": 1}], agent.EXTRA_WAIT)

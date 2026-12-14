@@ -176,6 +176,31 @@ class FromThePhone(Isolated):
         decide.assert_called_once_with("card1", "run")
         self.assertEqual(link.sent[-1], {"type": "decided", "id": "card1", "ok": False})
 
+    def test_stop_from_the_phone_ends_a_card_that_is_waiting(self):
+        link = self.paired()
+        agent.TASK.declined = set()
+        agent.TASK.stop = threading.Event()
+        agent.RUNNING.add(agent.TASK.stop)
+        outcome = {}
+
+        def ask():
+            agent.TASK.stop = switch
+            try:
+                with patch.object(agent.autopilot, "is_trusted", return_value=False), patch.object(agent, "log_line"):
+                    agent.ask_approval("powershell", "PowerShell command", "Get-Date", "Shows the date.", lambda *a, **k: None)
+            except agent.Stopped:
+                outcome["stopped"] = True
+        switch = agent.TASK.stop
+        worker = threading.Thread(target=ask)
+        worker.start()
+        time.sleep(0.2)
+        remote.handle_message(link, {"type": "stop"})
+        worker.join(5)
+        agent.RUNNING.discard(switch)
+        self.assertEqual(link.sent[-1], {"type": "stopping", "stopped": 1})
+        self.assertTrue(outcome.get("stopped"))
+        self.assertTrue(remote.snapshot()["can_stop"])
+
     def test_an_answer_from_the_phone_works_on_a_real_card(self):
         link = self.paired()
         agent.TASK.declined = set()

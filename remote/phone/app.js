@@ -14,6 +14,7 @@ const state = {
   pcOnline: false,
   tasks: new Map(),    // id -> {task, events, el}
   waiting: new Set(),  // approval ids still waiting for an answer
+  canStop: false,      // the PC's urPal has the Stop button (0.9.4 and later)
   delay: 1000,
   pingTimer: 0,
 }
@@ -156,6 +157,7 @@ async function onMessage(message) {
     case 'state':
       state.pair.pc = message.pc
       state.waiting = new Set(message.waiting || [])
+      state.canStop = message.can_stop === true
       $('feed').replaceChildren()
       state.tasks.clear()
       for (const task of message.tasks) {
@@ -187,6 +189,12 @@ async function onMessage(message) {
     case 'busy':
       toast(message.message)
       break
+    case 'stopping':
+      if (!message.stopped) {
+        toast('Nothing is running on your PC.')
+        for (const { stop } of state.tasks.values()) { stop.disabled = false; stop.textContent = 'Stop' }
+      }
+      break
     case 'decided':
       if (!message.ok) toast('That approval already ended.')
       break
@@ -211,15 +219,27 @@ function addTask(task) {
   const prompt = el('p', 'prompt', task.prompt)
   const from = el('span', 'from', task.from === 'phone' ? 'From this phone' : 'Started on your PC')
   const status = el('p', 'status running')
+  const stop = el('button', 'stop', 'Stop')
+  stop.type = 'button'
+  stop.onclick = async () => {
+    stop.disabled = true
+    stop.textContent = 'Stopping…'
+    if (!(await send({ type: 'stop' }))) {
+      stop.disabled = false
+      stop.textContent = 'Stop'
+      toast('Not connected to your PC.')
+    }
+  }
   box.append(from, prompt, status)
+  if (state.canStop) box.append(stop)
   $('feed').append(box)
-  state.tasks.set(task.id, { task, box, status })
+  state.tasks.set(task.id, { task, box, status, stop })
 }
 
 function addEvent(taskId, event) {
   const entry = state.tasks.get(taskId)
   if (!entry) return
-  const { box, status } = entry
+  const { box, status, stop } = entry
   switch (event.type) {
     case 'status':
       status.textContent = event.label || ''
@@ -241,6 +261,7 @@ function addEvent(taskId, event) {
       status.classList.toggle('failed', event.type === 'error')
       status.textContent = event.type === 'error' ? event.message || 'Something went wrong' : `${event.completed ? '✓ ' : ''}${event.label || 'Done'}`
       for (const card of box.querySelectorAll('.approval:not(.settled)')) settle(card, 'ended')
+      stop.remove()
       break
   }
 }
@@ -260,6 +281,15 @@ function approvalCard(event) {
   approve.onclick = () => answer(card, 'run')
   row.append(deny, approve)
   card.append(row)
+  if (event.trust_folder) {
+    const name = event.trust_folder.split(/[\\/]/).filter(Boolean).pop() || event.trust_folder
+    const trust = el('button', 'trust', `${event.confirm || 'Approve'} and trust ${name}`)
+    trust.type = 'button'
+    trust.title = event.trust_folder
+    trust.onclick = () => answer(card, 'trust')
+    const note = el('p', 'trust-note', 'Commands that only work in this folder then run without asking. Deleting, downloading and installing still ask.')
+    row.after(trust, note)
+  }
   return card
 }
 
@@ -284,6 +314,8 @@ function settle(card, decision) {
   if (card.classList.contains('settled')) return
   card.classList.add('settled')
   card.querySelector('.buttons')?.remove()
+  card.querySelector('.trust')?.remove()
+  card.querySelector('.trust-note')?.remove()
   const text = { run: 'Approved', cancel: 'Denied', timeout: 'Timed out' }[decision] || 'Ended'
   card.append(el('p', `result ${decision}`, text))
   card.querySelector('img.shot')?.remove()

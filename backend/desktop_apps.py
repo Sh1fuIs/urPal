@@ -37,7 +37,20 @@ gdi32.DeleteDC.argtypes = [H]
 
 # urPal's own windows (the old name too, for a copy that is still running from before the rename).
 JARVIS = {"urpal.exe", "e.a.s.y-j.a.r.v.i.s.exe"}
-SKIP_TITLES = {"program manager", "pop-uphost", "windows input experience", "settings"}
+SKIP_TITLES = {"program manager", "pop-uphost", "windows input experience"}
+# A window Windows keeps but doesn't show (a suspended Store app's frame, another desktop's window) is "cloaked".
+# Those are skipped, not windows by their title: the real Settings app is called "Settings" too.
+dwmapi = ctypes.WinDLL("dwmapi")
+dwmapi.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD]
+DWMWA_CLOAKED = 14
+
+
+def cloaked(hwnd):
+    value = ctypes.c_int(0)
+    try:
+        return dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)) == 0 and value.value != 0
+    except OSError:
+        return False
 
 keys.VK.update({
     "shift": 0x10, "alt": 0x12, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20,
@@ -61,6 +74,8 @@ def all_windows():
     """Visible app windows, front-most first (Windows lists them in stacking order)."""
     found = []
     for hwnd in keys.windows(lambda t, p: p not in JARVIS and t.strip().casefold() not in SKIP_TITLES):
+        if cloaked(hwnd):
+            continue
         rect = RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         if rect.right - rect.left > 80 and rect.bottom - rect.top > 60:
@@ -356,6 +371,21 @@ def _at_mouse(hwnd, x, y, action):
         return _mouse(hwnd, x, y, action)
 
 
+def own_popup(on_top, hwnd):
+    """A menu or popup the app itself opened over its window (Paint's File menu is a separate "Pop-upHost" window):
+    part of the app, so a click on it is fine. Never a window of another app, even one in the same host process."""
+    if not on_top:
+        return False
+    if user32.GetAncestor(on_top, 3) == hwnd:  # GA_ROOTOWNER: owned by the window being worked in
+        return True
+    mine, theirs = w.DWORD(), w.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(mine))
+    user32.GetWindowThreadProcessId(on_top, ctypes.byref(theirs))
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(on_top, name, 64)
+    return mine.value == theirs.value and (keys.title(on_top).casefold() == "pop-uphost" or name.value == "#32768")
+
+
 def covered_error(on_top):
     """What to tell Gemini when another window sits over the spot it wanted, so it aims elsewhere, not gives up."""
     name = keys.title(on_top) if on_top else ""
@@ -375,7 +405,7 @@ def _mouse(hwnd, x, y, action):
 
 def _mouse_at(hwnd, px, py, action):
     on_top = user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2)  # GA_ROOT
-    if on_top != hwnd:
+    if on_top != hwnd and not own_popup(on_top, hwnd):
         return {"ok": False, "error": covered_error(on_top)}
     saved = POINT()
     user32.GetCursorPos(ctypes.byref(saved))

@@ -19,7 +19,7 @@ export type Battery = { percent: number; plugged: boolean; charging: boolean }
 export type Glance = { weather: Weather | null; battery: Battery | null; quota: Quota }
 export type PastTask = { id: number; request: string; steps: string[]; failed: boolean; autopilot?: boolean; started: number | null; apps?: { id: string; label: string }[] }
 export type AutopilotApp = { id: string; label: string; kind: string; tasks: number; last: number; trusted: boolean }
-export type AutopilotState = { apps: AutopilotApp[]; scanned: number; next: number }
+export type AutopilotState = { apps: AutopilotApp[]; scanned: number; next: number; folders?: string[] }
 
 export async function library<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
   const response = await fetch('/library', {

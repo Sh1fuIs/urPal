@@ -9,6 +9,7 @@ import time
 from urllib.parse import urlsplit
 
 import answer_memory
+import folders
 
 SCAN_EVERY = 3600
 
@@ -176,7 +177,8 @@ def state(force=False):
     known = {a["id"] for a in apps}
     # A trusted app stays listed even if its history was cleared, so it can be switched off.
     apps = apps + [{"id": i, "label": ALIASES.get(i, (i,))[0], "kind": "app", "tasks": 0, "last": 0} for i in sorted(ids - known)]
-    return {"apps": [dict(a, trusted=a["id"] in ids) for a in apps], "scanned": scanned, "next": scanned + SCAN_EVERY}
+    return {"apps": [dict(a, trusted=a["id"] in ids) for a in apps], "scanned": scanned, "next": scanned + SCAN_EVERY,
+            "folders": folders.trusted()}
 
 
 def approval_app(action, window="", program=""):
