@@ -4,6 +4,7 @@ import { FileApprovalCard, FileSheet } from './file-sheet'
 import { StepFix } from './step-fix'
 import { InfoTip } from './info-tip'
 import { TaskCard } from './task-card'
+import { SmoothCaret } from './smooth-caret'
 import { GlanceCard, QUOTA_LOW, QuotaRing, quotaLeft, quotaTitle, type GlanceItem } from './glance'
 import type { Quota } from '@/lib/jarvis/library'
 import { lookFor } from '@/lib/jarvis/steps'
@@ -351,8 +352,9 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
             onBlur={() => onComposerFocusChange(false)}
             autoComplete="off"
             aria-keyshortcuts="Shift+Enter"
-            className="relative block max-h-[132px] w-full resize-none bg-transparent py-2 text-[15.5px] leading-[22px] text-white outline-none"
+            className="relative block max-h-[132px] w-full resize-none bg-transparent py-2 text-[15.5px] leading-[22px] text-white caret-transparent outline-none"
           />
+          <SmoothCaret box={inputRef} value={draft} />
         </div>
         {quota && left !== null && (
           <span className="glance relative mb-1 flex h-7 shrink-0 cursor-default items-center gap-1.5 rounded-full px-1.5"

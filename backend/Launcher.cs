@@ -25,6 +25,8 @@ class IslandWindow : Form {
 }
 
 class Jarvis {
+    [DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int key);
     [StructLayout(LayoutKind.Sequential)]
     struct Margins { public int Left, Right, Top, Bottom; }
     [DllImport("dwmapi.dll")]
@@ -245,6 +247,23 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                 };
                 window.Shown += delegate { sides.Start(); };
+                // A click anywhere outside the island hides it. That click goes through to the app under it (the
+                // window is cut to the island's shape), so the page never sees it: watch the mouse buttons instead.
+                // Only which button is down and where the pointer is are read.
+                var clicks = new System.Windows.Forms.Timer();
+                clicks.Interval = 25;
+                bool buttonWasDown = false;
+                clicks.Tick += delegate {
+                    bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+                    if (down && !buttonWasDown && view.CoreWebView2 != null && window.Visible && window.Region != null) {
+                        bool inside = false;
+                        try { inside = window.Region.IsVisible(window.PointToClient(Cursor.Position)); } catch (Exception) { }
+                        if (!inside) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('urpal-outside'))");
+                    }
+                    buttonWasDown = down;
+                };
+                window.Shown += delegate { clicks.Start(); };
+                window.FormClosed += delegate { clicks.Stop(); };
                 window.FormClosed += delegate { sides.Stop(); };
                 tray.Visible = true;
                 window.FormClosed += delegate { guard.Stop(); tray.Visible = false; tray.Dispose(); };

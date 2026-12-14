@@ -369,3 +369,18 @@
 .urpal-region[data-side="left"] .urpal-shoulder-right { top: auto; bottom: 0; left: 0; right: auto;
   background: radial-gradient(circle at 100% 100%, transparent calc(var(--sh) - 0.6px), #000 var(--sh)); }
 @media (prefers-reduced-motion: reduce) { .urpal-region, .urpal-shoulder { transition: none; } }
+
+/* Quitting: after Pal's goodbye the island floats up into the top edge (or back into the left edge) and fades. */
+.urpal-region { transition: border-radius 420ms cubic-bezier(.2, .8, .2, 1), transform 700ms cubic-bezier(.55, 0, .75, .2), opacity 600ms ease-in 100ms, filter 600ms ease-in; }
+.urpal-region[data-farewell="away"] { transform: translateY(-120%) scale(.82); opacity: 0; filter: blur(6px); }
+.urpal-region[data-farewell="away"][data-side="left"] { transform: translateX(-120%) scale(.82); }
+@media (prefers-reduced-motion: reduce) { .urpal-region { transition: opacity 300ms; } .urpal-region[data-farewell="away"] { transform: none; } }
+
+/* The prompt box's caret: it glides after what you type, a beat behind the letters, then blinks softly at rest. */
+.smooth-caret { position: absolute; top: 2px; left: 0; width: 2px; height: 18px; border-radius: 2px; pointer-events: none;
+  background: #a5adff; box-shadow: 0 0 8px rgb(165 173 255 / .55);
+  transition: transform 280ms cubic-bezier(.22, 1, .36, 1), opacity 160ms ease;
+  animation: smooth-caret-blink 1.15s ease-in-out infinite; }
+.smooth-caret[data-moving="true"] { animation: none; }
+@keyframes smooth-caret-blink { 0%, 45% { opacity: 1; } 60%, 85% { opacity: .15; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .smooth-caret { transition: opacity 160ms ease; animation: none; } }

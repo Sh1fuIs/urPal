@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { JarvisStatus, TaskStep } from '@/lib/jarvis/contract'
 import type { UpdateInfo } from '@/lib/jarvis/library'
 import { lookFor, THINKING } from '@/lib/jarvis/steps'
+import { AnimatedGreeting } from './animated-greeting'
 import { GlanceView, glanceColor, type GlanceItem } from './glance'
 import { PAL, PalEyes, type Mood } from './pal-eyes'
 import { Wordmark } from './wordmark'
@@ -29,6 +30,8 @@ export type ClosedState = {
   /** Quiet island: weather, battery and quota only while the pointer is over it. Task news always shows. */
   quiet?: boolean
   hovered?: boolean
+  /** Quitting: Pal says goodbye before urPal closes. */
+  farewell?: boolean
 }
 
 function elapsed(from: number, to: number) {
@@ -54,7 +57,10 @@ export function ClosedIsland(state: ClosedState) {
   let bar = false
   const timer = state.startedAt ? elapsed(state.startedAt, state.status === 'working' ? now : state.finishedAt || now) : ''
 
-  if (state.phase === 'greeting') {
+  if (state.farewell) {
+    mood = 'happy'; key = 'bye'
+    content = <span className="font-bold"><AnimatedGreeting text="See you soon" /></span>
+  } else if (state.phase === 'greeting') {
     mood = 'happy'; key = 'hi'
     content = <span className="font-bold">Hi, I&apos;m <Wordmark /></span>
   } else if (state.phase === 'boot') {
@@ -113,7 +119,7 @@ export function ClosedIsland(state: ClosedState) {
 
   // On the left edge the island is just Pal's eyes. Task news (a new step, done, needs you) pops out beside them
   // and tucks back in; idle extras like the weather stay hidden there.
-  const news = !(key === 'rest' || key === 'boot' || key === 'hi' || key === 'update' || key.startsWith('glance'))
+  const news = !(key === 'rest' || key === 'boot' || key === 'hi' || key === 'bye' || key === 'update' || key.startsWith('glance'))
   const [peek, setPeek] = useState('')
   useEffect(() => {
     if (!state.compact || !news) { setPeek(''); return }

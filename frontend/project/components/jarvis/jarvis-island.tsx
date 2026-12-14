@@ -61,6 +61,9 @@ const VIEW_LEFT: Variants = {
   gone: { opacity: 0, x: -48, filter: 'blur(6px)', transition: { duration: 0.16 } },
 }
 /** Closing after Approve, like closing an app: a slower, softer spring while the page shrinks into the island. */
+// The goodbye when quitting: how long "See you soon" shows, then how long the island takes to float away.
+const FAREWELL_BYE_MS = 1500
+const FAREWELL_AWAY_MS = 700
 const APP_CLOSE = { type: 'spring', visualDuration: 0.6, bounce: 0.1 } as const
 
 /** How what's showing comes and goes; `custom` is true for the app-style close after Approve. */
@@ -252,13 +255,34 @@ export function JarvisIsland() {
   // The red close button: on the open island's header, and sliding out of the closed island on hover.
   const [hovered, setHovered] = useState(false)
   const [quitting, setQuitting] = useState(false)
+  // Quitting says goodbye slowly: an open island first shrinks back, Pal says "See you soon" letter by letter,
+  // closes its eyes, and the island floats up into the edge of the screen. Then urPal quits.
+  const [farewell, setFarewell] = useState<'' | 'bye' | 'away'>('')
   function quit() {
     if (quitting) return
     setQuitting(true)
-    // An open island first shrinks back with the usual app-style close, then urPal quits.
-    if (isOpen) { closeIsland(true); window.setTimeout(quitUrPal, 650) }
-    else window.setTimeout(quitUrPal, 220)
+    const goodbye = () => {
+      setFarewell('bye')
+      window.setTimeout(() => setFarewell('away'), FAREWELL_BYE_MS)
+      window.setTimeout(quitUrPal, FAREWELL_BYE_MS + FAREWELL_AWAY_MS)
+    }
+    if (isOpen) { closeIsland(true); window.setTimeout(goodbye, 600) }
+    else goodbye()
   }
+
+  // A click anywhere outside the island hides it (the launcher sees the click: it passes through to the app
+  // under it, so the page can't). Not while a card waits for Run/Cancel or the check-up is showing.
+  const outsideRef = useRef<() => void>(() => {})
+  outsideRef.current = () => {
+    if (!isOpen || pendingApprovalRef.current || checkupRef.current) return
+    window.clearTimeout(revealTimer.current)
+    closeIsland()
+  }
+  useEffect(() => {
+    const listener = () => outsideRef.current()
+    window.addEventListener('urpal-outside', listener)
+    return () => window.removeEventListener('urpal-outside', listener)
+  }, [])
 
   // The island moves to the left side while an app's window lies under the top of the screen, and back when
   // the top is clear (Launcher.cs watches). It never moves while open, hovered or greeting, so it never slides
@@ -475,8 +499,8 @@ export function JarvisIsland() {
       <QuitButton onQuit={quit} size={16} className="ml-3" />
       {page === 'home' && (
         <InfoTip title="Quit urPal" className="ml-1.5">
-          The red button closes urPal completely, including tasks still running. Start it again from the Start menu.
-          To just hide the island, click outside it instead.
+          The red button closes urPal completely, including tasks still running: click it, then click Quit urPal to be sure.
+          Start it again from the Start menu. To just hide the island, click anywhere outside it.
         </InfoTip>
       )}
     </div>
@@ -485,11 +509,12 @@ export function JarvisIsland() {
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       side === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} visible={!isOpen && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} visible={!isOpen && !quitting && introPhase === 'complete' && status === 'idle'} />
       <div ref={mover} className={cn('relative flex', side === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
         <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen} data-side={side}
+          data-farewell={farewell || undefined}
           onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />
@@ -544,15 +569,15 @@ export function JarvisIsland() {
                           className="block outline-none focus-visible:ring-2 focus-visible:ring-[#a5adff]">
                           <ClosedIsland phase={introPhase} status={status} activity={activity} needsYou={pendingApproval} steps={steps}
                             startedAt={startedAt} finishedAt={finishedAt} busy={busy} failed={false} glance={glance} update={update} sleepy={sleepy}
-                            compact={side === 'left'} quiet={quiet} hovered={hovered} />
+                            compact={side === 'left'} quiet={quiet} hovered={hovered} farewell={farewell !== ''} />
                         </button>
                         {/* On hover the island grows to the right and the red close button rolls in. */}
                         <AnimatePresence initial={false}>
-                          {(hovered || quitting) && introPhase === 'complete' && (
+                          {(hovered || quitting) && !farewell && introPhase === 'complete' && (
                             <motion.span key="quit" className="flex h-full items-center overflow-hidden"
-                              initial={{ width: 0, opacity: 0 }} animate={{ width: 31, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
+                              initial={{ width: 0, opacity: 0 }} animate={{ width: 'auto', opacity: 1 }} exit={{ width: 0, opacity: 0 }}
                               transition={MORPH}>
-                              <motion.span className="grid"
+                              <motion.span className="mr-4 grid"
                                 initial={{ scale: 0.2, rotate: -120 }} animate={{ scale: 1, rotate: 0 }} exit={{ scale: 0.2, rotate: -120 }}
                                 transition={{ type: 'spring', stiffness: 380, damping: 17, delay: 0.05 }}>
                                 <QuitButton onQuit={quit} size={15} />
