@@ -1,7 +1,7 @@
 'use client'
 
 import { ExternalLink, Flag, Sparkles } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { library, type UpdateInfo } from '@/lib/jarvis/library'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
@@ -13,17 +13,33 @@ export function openReport(task?: string) {
 }
 
 /** What each version's "What's new" card says. It shows once, pointing at the flag in the island's header. */
-type NewsStep = { title: string; text: string; page?: string; show?: string }
-/** One short card per new feature, shown once after an update. A step with a page has "Show me", which opens it. */
-const NEWS: Record<string, NewsStep[]> = {
-  '0.9.5': [
-    { title: 'Report a problem', text: 'This flag sends a problem to the developer: you read the log first, then GitHub opens with it filled in.' },
-    { title: 'Hide the island', text: 'It now hides over full-screen games and videos. Or turn on Hide until I need it, and push the mouse to the top edge to call it back.',
-      page: 'island', show: 'Show me' },
-    { title: 'Update now', text: 'When a new version is out, Update now downloads it from GitHub, checks it, and installs it for you.' },
-    { title: 'Your settings stay', text: 'Quiet island, Move aside and where you pinned the island now stay the same after restarts and updates.' },
-  ],
+/** Where a card points: the report flag, the Settings button under the island, or nothing (a centred card). */
+type Spot = 'flag' | 'settings' | null
+type NewsStep = { version: string; title: string; text: string; at: Spot; page?: string; show?: string }
+const SETTINGS_BUTTON = 'dialog[aria-label="More pages"] button[aria-label="Settings"]'
+/** One card per new feature, oldest first. After an update, the cards newer than the last one seen are shown once,
+ *  so someone who skipped a version still hears about it. Each points at where its feature lives. */
+const NEWS: NewsStep[] = [
+  { version: '0.9.5', at: 'flag', title: 'Report a problem',
+    text: 'This flag sends a problem to the developer: you read the log first, then GitHub opens with it filled in.' },
+  { version: '0.9.5', at: 'settings', page: 'island', show: 'Show me', title: 'Hide the island',
+    text: 'It now hides over full-screen games and videos. Or turn on Hide until I need it, and push the mouse to the top edge to call it back.' },
+  { version: '0.9.5', at: 'settings', page: 'updates', show: 'Show me', title: 'Update now',
+    text: 'When a new version is out, Update now downloads it from GitHub, checks it, and installs it for you.' },
+  { version: '0.9.5', at: null, title: 'Your settings stay',
+    text: 'Quiet island, Move aside and where you pinned the island now stay the same after restarts and updates.' },
+  { version: '0.9.7', at: null, title: 'Watch urPal in Chrome',
+    text: 'In urPal\'s own Chrome tabs, a purple cursor now shows what it clicks or types, with a short note beside it.' },
+  { version: '0.9.7', at: 'settings', page: 'keys', show: 'Show me', title: 'Key check-up when you want it',
+    text: 'It no longer runs by itself and uses up your quota. Run it from Settings → Keys after adding a new key.' },
+]
+
+function newer(a: string, b: string) {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number)
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
+  return false
 }
+
 const SEEN = 'urpal-seen-news'
 
 /** The small flag in the open island's header, plus the one-time "What's new" card pointing at it. */
@@ -31,7 +47,7 @@ export function ReportButton({ className }: { className?: string }) {
   const button = useRef<HTMLButtonElement>(null)
   const [version, setVersion] = useState<string | null>(null)
   const [seen, setSeen] = useState<string | null>(null)
-  const [spot, setSpot] = useState<{ top: number; right: number } | null>(null)
+  const [spot, setSpot] = useState<{ top: number; left: number; arrow: number | null } | null>(null)
   const [step, setStep] = useState(0)
   useEffect(() => {
     library<UpdateInfo>('update_check').then(info => setVersion(info.current)).catch(() => {})
@@ -40,31 +56,51 @@ export function ReportButton({ className }: { className?: string }) {
     window.addEventListener('urpal-prefs', read)
     return () => window.removeEventListener('urpal-prefs', read)
   }, [])
-  const news = version && seen !== null && seen !== version ? NEWS[version] : undefined
+  const news = useMemo(() => {
+    if (!version || seen === null || seen === version) return undefined
+    const fresh = NEWS.filter(item => !newer(item.version, version) && (!seen || newer(item.version, seen)))
+    return fresh.length ? fresh : undefined
+  }, [version, seen])
   const current = news ? Math.min(step, news.length - 1) : 0
   useLayoutEffect(() => {
     if (!news || !button.current) return
+    const WIDTH = 330
     const place = () => {
-      const box = button.current?.getBoundingClientRect()
-      if (box) setSpot({ top: box.bottom + 12, right: Math.max(8, window.innerWidth - box.right - 14) })
+      const at = news[Math.min(step, news.length - 1)].at
+      const target = at === 'settings' ? document.querySelector(SETTINGS_BUTTON) : button.current
+      const box = target?.getBoundingClientRect()
+      const flag = button.current?.getBoundingClientRect()
+      if (!box || !flag) return
+      if (!at) {  // nothing to point at: centred under the island
+        const island = button.current?.closest('.urpal-region')?.getBoundingClientRect() ?? flag
+        const left = Math.min(Math.max(8, island.left + island.width / 2 - WIDTH / 2), window.innerWidth - WIDTH - 8)
+        setSpot({ top: flag.bottom + 12, left, arrow: null })
+        return
+      }
+      const middle = box.left + box.width / 2
+      const left = Math.min(Math.max(8, middle - WIDTH + 36), window.innerWidth - WIDTH - 8)
+      setSpot({ top: box.bottom + 12, left, arrow: middle - left })
     }
     place()
-    const timer = window.setInterval(place, 300)  // the island grows and moves; the card follows the flag
+    const timer = window.setInterval(place, 300)  // the island grows and moves; the card follows what it points at
     return () => window.clearInterval(timer)
-  }, [news])
+  }, [news, step])
   return (
     <>
       <button ref={button} type="button" aria-label="Report a problem" title="Report a problem" onClick={() => openReport()}
         className={cn('grid size-8 shrink-0 place-items-center rounded-full text-white/65 transition-colors hover:bg-white/10 hover:text-white',
-          'focus-visible:outline-2 focus-visible:outline-[#a5adff]', news && 'text-[#ffc46b] ring-2 ring-[#ffc46b]/60', className)}>
+          'focus-visible:outline-2 focus-visible:outline-[#a5adff]', news && news[current].at === 'flag' && 'text-[#ffc46b] ring-2 ring-[#ffc46b]/60', className)}>
         <Flag className="size-4" strokeWidth={2.4} aria-hidden="true" />
       </button>
       {news && spot && createPortal(
         // An open <dialog> is part of the island's clickable area (see Launcher.cs).
-        <dialog open aria-labelledby="news-title" style={{ top: spot.top, right: spot.right, left: 'auto' }}
+        <dialog open aria-labelledby="news-title" style={{ top: spot.top, left: spot.left }}
           className="pointer-events-auto fixed z-50 m-0 w-[330px] border-0 bg-transparent p-0 text-white animate-in fade-in slide-in-from-top-2 duration-300">
-          {/* The point of the card, under the flag. */}
-          <span aria-hidden="true" className="absolute -top-[7px] right-[22px] size-3.5 rotate-45 border-t-[1.5px] border-l-[1.5px] border-[#ffd166]/40 bg-black" />
+          {/* The point of the card, under what it's about. */}
+          {spot.arrow !== null && (
+            <span aria-hidden="true" style={{ left: spot.arrow - 7 }}
+              className="absolute -top-[7px] size-3.5 rotate-45 border-t-[1.5px] border-l-[1.5px] border-[#ffd166]/40 bg-black" />
+          )}
           <div className="rounded-[22px] border-[1.5px] border-[#ffd166]/40 bg-black p-4 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.6)]">
             <p className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide text-[#ffd166] uppercase">
               <Sparkles className="size-3.5" strokeWidth={2.6} aria-hidden="true" />
