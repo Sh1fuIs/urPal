@@ -87,17 +87,6 @@ class Checkup(unittest.TestCase):
         answer_memory.set_setting("model_order", "not json")
         self.assertEqual(agent.models(), agent.CANDIDATES)
 
-    def test_offered_at_most_every_few_hours_and_never_after_dont(self):
-        events = []
-        emit = lambda kind, **fields: events.append((kind, fields))
-        library.suggest_checkup(emit)
-        library.suggest_checkup(emit)
-        self.assertEqual(events, [("checkup", {"requests": len(agent.CANDIDATES)})])
-        answer_memory.set_setting("checkup_offered", str(time.time() - library.CHECKUP_EVERY - 1))
-        answer_memory.set_setting("checkup", "off")
-        library.suggest_checkup(emit)
-        self.assertEqual(len(events), 1)
-
 
 if __name__ == "__main__":
     unittest.main()

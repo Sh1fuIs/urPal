@@ -430,7 +430,7 @@ class Thinking(unittest.TestCase):
                 raise HTTPError(request.full_url, 400, "bad", {}, io.BytesIO(b"thinking_level not supported"))
             return Reply(json.dumps({"candidates": []}).encode())
         with patch.object(agent, "urlopen", side_effect=fake), patch.object(agent, "read_key", return_value="k"), \
-             patch.object(agent.library, "count_request"), patch.object(agent.library, "suggest_checkup"):
+             patch.object(agent.library, "count_request"):
             agent.BUSY_UNTIL.clear()
             agent.gemini({"generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "high"}}},
                          lambda *a, **k: None)
@@ -456,7 +456,7 @@ class NetworkBlips(unittest.TestCase):
             return Reply(json.dumps({"candidates": []}).encode())
         with patch.object(agent, "urlopen", side_effect=fake), patch.object(agent.time, "sleep"), \
              patch.object(agent, "read_key", return_value="k"), \
-             patch.object(agent.library, "count_request"), patch.object(agent.library, "suggest_checkup"):
+             patch.object(agent.library, "count_request"):
             agent.BUSY_UNTIL.clear()
             self.assertEqual(agent.gemini({}, lambda *a, **k: None), {"candidates": []})
         self.assertEqual(len(calls), 2)

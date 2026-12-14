@@ -162,7 +162,6 @@ TOTAL_WAIT = 120  # seconds one call may spend across every model before giving 
 EXTRA_WAIT = 12  # seconds the check of finished work may take: the answer never waits long on it
 SHORT_TRIES = 3  # a call that short splits its time between at least this many models
 BUSY_NOTICE = 4  # seconds of trying before the user is told Gemini is busy
-CHECKUP_SLOW = 10  # a reply slower than this, or one that had to skip a model, suggests a key check-up
 CANDIDATES = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash",
               "gemini-flash-latest", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"]
 
@@ -607,8 +606,6 @@ def ask_models(body, emit, quiet, budget):
                         log_line(f"GEMINI {model} slow: asking the next model too")
                         break
                     library.count_request(winner.key)
-                    if winner.model != order[0] or time.time() - started > CHECKUP_SLOW:
-                        library.suggest_checkup(emit)
                     return data
                 except HTTPError as error:
                     last = error
@@ -678,7 +675,6 @@ def ask_models(body, emit, quiet, budget):
             continue
         if winner is not None:
             library.count_request(winner.key)
-            library.suggest_checkup(emit)
             return data
         racing.insert(0, racer)
         break

@@ -67,7 +67,6 @@ export type JarvisEvent =
   | { type: 'done'; label?: string; completed?: boolean }
   | { type: 'error'; message: string }
   /** urPal was slow: suggest a key check-up (see key-checkup.tsx). */
-  | { type: 'checkup'; requests: number }
 
 export type JarvisMessage = {
   approval?: Approval

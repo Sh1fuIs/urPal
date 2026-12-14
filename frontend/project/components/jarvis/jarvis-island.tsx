@@ -34,7 +34,6 @@ const COMPLETION_HOLD_MS = 3500
 /** After this long with nothing happening, Pal's eyes close until you hover. */
 const SLEEP_AFTER_MS = 10 * 60_000
 /** After a slow task, the check-up suggestion waits this long once the answer shows, so it can be read first. */
-const CHECKUP_DELAY_MS = 3_500
 /** After Approve, the card shows "Approved" for this long before the island shrinks back while the task goes on. */
 const APPROVED_HOLD_MS = 700
 /** Moving between the top and the left edge: it tucks into the edge it's on, then slides out of the other one. */
@@ -89,7 +88,7 @@ const SETTINGS_PAGES: Partial<Record<Page, SettingsPart>> = {
 }
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt } = useJarvis()
   const [page, setPage] = useState<Page>('home')
   // A file-change sheet is open: the island widens so the sheet can lie on its side, in two panes.
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -218,13 +217,7 @@ export function JarvisIsland() {
     scheduleCloseWhenIdle()
   }
 
-  // Once a slow task is over and its answer is showing, suggest the check-up (the island stays open for it).
   const working = status === 'working'
-  useEffect(() => {
-    if (!checkupOffered || checkup || !isOpen || working || pendingApproval) return
-    const timer = window.setTimeout(() => { clearCheckupOffer(); openCheckup('suggested') }, CHECKUP_DELAY_MS)
-    return () => window.clearTimeout(timer)
-  }, [checkupOffered, checkup, isOpen, working, pendingApproval, clearCheckupOffer])
 
   async function submitTask(prompt: string, questionId?: string) {
     const id = ++submission.current

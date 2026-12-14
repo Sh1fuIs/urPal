@@ -401,7 +401,6 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(frontend))) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(url, flush=True)
-        threading.Thread(target=library.startup_checkup, daemon=True).start()
         chrome_bridge.start()  # urPal's Chrome extension connects here
         remote.start(run_prompt)  # paired phones (remote.py)
         server.serve_forever()

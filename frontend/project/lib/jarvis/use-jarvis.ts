@@ -19,7 +19,6 @@ export function useJarvis() {
   const [startedAt, setStartedAt] = useState(0)
   const [finishedAt, setFinishedAt] = useState(0)
   // urPal was slow during a task and suggests a key check-up; the island shows it once the task is over.
-  const [checkupOffered, setCheckupOffered] = useState(false)
   // Stop was pressed and the task hasn't ended yet.
   const [stopping, setStopping] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
@@ -125,8 +124,6 @@ export function useJarvis() {
             } else {
               appendMessage('jarvis', event.label, undefined, { progress: 'note' })
             }
-          } else if (event.type === 'checkup') {
-            setCheckupOffered(true)
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
           } else if (event.type === 'done') {
@@ -209,9 +206,8 @@ export function useJarvis() {
 
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
-  const clearCheckupOffer = useCallback(() => setCheckupOffered(false), [])
 
-  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, checkupOffered, clearCheckupOffer }
+  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt }
 }
 
 

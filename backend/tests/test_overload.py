@@ -38,7 +38,6 @@ class Overload(unittest.TestCase):
         # A fresh settings database: no saved model order, so models() is the built-in list.
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(answer_memory, "DATABASE", Path(folder) / "answers.sqlite3"))
-        self.suggest = self.enterContext(patch.object(agent.library, "suggest_checkup"))
         self.enterContext(patch.dict(agent.os.environ, {"JARVIS_MODEL": ""}))
         self.enterContext(patch.object(agent, "read_key", side_effect=lambda name: "k1" if name == "api_key.txt" else "k2"))
         self.enterContext(patch.object(agent.library, "count_request"))
@@ -151,14 +150,12 @@ class Overload(unittest.TestCase):
 
     def test_a_slow_reply_suggests_a_check_up(self):
         self.call(lambda request: answer())
-        self.suggest.assert_not_called()  # the first model answered at once
         def fake(request):
             if model_of(request) == FIRST:
                 raise overloaded(request.full_url)
             return answer()
         agent.BUSY_UNTIL.clear()
         self.call(fake)
-        self.suggest.assert_called_once()  # it had to skip a model
 
     def test_last_model_gets_the_full_wait(self):
         def fake(request):

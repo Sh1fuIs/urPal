@@ -183,8 +183,7 @@ export function SettingsParts({ parts, onChanged, onCheckup }: { parts: Settings
 function SettingsView({ part, data, setData, load, onChanged, onCheckup }: {
   part: SettingsPart; data: ConnectionsData; setData: (data: ConnectionsData) => void; load: () => void; onChanged: () => void; onCheckup: () => void
 }) {
-  return part === 'keys' ? <KeysSection data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup}
-      onSuggest={on => setData({ ...data, settings: { ...data.settings, checkup: on } })} />
+  return part === 'keys' ? <KeysSection data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup} />
     : part === 'apps' ? <AppsSection apps={data.apps} />
     : part === 'island' ? <IslandSection weather={data.settings.weather}
         onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
@@ -562,10 +561,9 @@ function PhoneSection({ info, onChange }: { info: RemoteInfo; onChange: (info: R
   )
 }
 
-function KeysSection({ data, onSaved, onCheckup, onSuggest }: {
-  data: ConnectionsData; onSaved: () => void; onCheckup: () => void; onSuggest: (on: boolean) => void
+function KeysSection({ data, onSaved, onCheckup }: {
+  data: ConnectionsData; onSaved: () => void; onCheckup: () => void
 }) {
-  const suggest = data.settings.checkup
   const [editing, setEditing] = useState<'main' | 'backup' | null>(null)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
@@ -598,13 +596,6 @@ function KeysSection({ data, onSaved, onCheckup, onSuggest }: {
     } catch {
       setState('offline')
     }
-  }
-
-  async function toggleSuggest() {
-    try {
-      await library('set_checkup', { on: !suggest })
-      onSuggest(!suggest)
-    } catch { /* the switch stays as it was */ }
   }
 
   async function removeBackup() {
@@ -644,16 +635,11 @@ function KeysSection({ data, onSaved, onCheckup, onSuggest }: {
           <div className="min-w-0 flex-1">
             <p className="font-bold">Key check-up</p>
             <p className="mt-0.5 text-xs font-semibold text-white/65">
-              Times every Gemini model on your key with one real-sized step each, and puts the best mix of fast and capable first. Suggested
-              when <Wordmark /> is slow, at most every 6 hours.
+              Times every Gemini model on your key with one real-sized step each, and puts the best mix of fast and capable first. Run it
+              after adding a new key, or when replies feel slow. It never runs by itself.
             </p>
           </div>
           <button type="button" className={chip} onClick={onCheckup}>Run</button>
-          <button type="button" role="switch" aria-checked={suggest} aria-label="Suggest a key check-up when urPal is slow" onClick={() => void toggleSuggest()}
-            className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
-              suggest ? 'bg-[#a5adff]' : 'bg-white/20')}>
-            <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', suggest ? 'translate-x-5.5' : 'translate-x-0.5')} />
-          </button>
         </div>
       </div>
     </Section>
