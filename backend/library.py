@@ -3,7 +3,9 @@
 Keys never leave this module: the page only ever sees the last four characters.
 """
 import ctypes
+import hashlib
 import subprocess
+import sys
 import json
 import os
 import sqlite3
@@ -358,7 +360,7 @@ def weather():
 RELEASES_API = "https://api.github.com/repos/Sh1fuIs/urPal/releases/latest"
 RELEASES_PAGE = "https://github.com/Sh1fuIs/urPal/releases/latest"
 UPDATE_TTL = 6 * 60 * 60
-update_cache = {"at": 0.0, "latest": None}
+update_cache = {"at": 0.0, "latest": None, "setup": None}
 update_lock = threading.Lock()
 
 
@@ -388,14 +390,159 @@ def update_check(force=False):
                 request = Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
                                                          "User-Agent": "urPal-update-check"})
                 with urlopen(request, timeout=6) as response:
-                    update_cache["latest"] = parse_version(json.loads(response.read(1_000_000))["tag_name"])
+                    release = json.loads(response.read(1_000_000))
+                update_cache["latest"] = parse_version(release["tag_name"])
+                update_cache["setup"] = setup_asset(release)
             except Exception:  # offline, rate-limited or an unexpected answer: just no popup this time
-                update_cache["latest"] = None
+                update_cache["latest"] = update_cache["setup"] = None
         latest = update_cache["latest"]
     if latest:
         info["latest"] = ".".join(map(str, latest))
         info["newer"] = latest > current
     return info
+
+
+SETUP_FROM = "https://github.com/Sh1fuIs/urPal/releases/download/"
+SETUP_MAX = 200 * 1024 * 1024
+# A private or hand-managed copy can turn "Update now" off by placing this file next to the backend.
+NO_SELF_UPDATE = Path(__file__).resolve().parent / "no-self-update.txt"
+
+
+def setup_asset(release):
+    """The release's urPal-Setup.exe, only from urPal's own GitHub releases and only with GitHub's SHA-256."""
+    for asset in release.get("assets") or []:
+        if not isinstance(asset, dict) or asset.get("name") != "urPal-Setup.exe":
+            continue
+        url, digest, size = asset.get("browser_download_url"), asset.get("digest"), asset.get("size")
+        if (isinstance(url, str) and url.startswith(SETUP_FROM) and "/../" not in url and isinstance(digest, str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and isinstance(size, int) and 0 < size <= SETUP_MAX):
+            return {"url": url, "sha256": digest[7:], "size": size}
+    return None
+
+
+def update_now():
+    """Downloads the newest urPal-Setup.exe, checks it against GitHub's SHA-256, then runs it with /S. Setup closes
+    urPal, updates it (key, history and settings are kept) and starts it again."""
+    if NO_SELF_UPDATE.exists():
+        return 409, {"message": "This copy of urPal is updated by hand. Download the new version from GitHub."}
+    info = update_check(force=True)
+    setup = update_cache["setup"]
+    if not info.get("newer"):
+        return 200, {"started": False, "message": "You already have the newest urPal."}
+    if not setup:
+        return 502, {"message": "urPal couldn't find the new Setup on GitHub. Try again later, or download it from GitHub."}
+    folder = agent.DATA / "updates"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("urPal-Setup-*.exe"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    target = folder / f"urPal-Setup-{info['latest']}.exe"
+    digest, size = hashlib.sha256(), 0
+    try:
+        with urlopen(Request(setup["url"], headers={"User-Agent": "urPal-update"}), timeout=60) as response, \
+                open(target, "wb") as out:
+            while chunk := response.read(1 << 16):
+                size += len(chunk)
+                if size > SETUP_MAX:
+                    raise ValueError("too big")
+                digest.update(chunk)
+                out.write(chunk)
+    except Exception:
+        target.unlink(missing_ok=True)
+        return 502, {"message": "The download didn't finish. Check your internet and try again."}
+    if size != setup["size"] or digest.hexdigest() != setup["sha256"]:
+        target.unlink(missing_ok=True)
+        return 502, {"message": "The download didn't match the one on GitHub, so urPal deleted it. Try again later."}
+    # Detached, so it keeps running when Setup closes urPal (and this backend) to replace its files.
+    subprocess.Popen([str(target), "/S"], cwd=str(folder), close_fds=True,
+                     creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    return 200, {"started": True, "version": info["latest"]}
+
+
+# The island's own choices (Quiet island, Move aside, where it's pinned...). They used to live only in the page's
+# browser storage, which is tied to the backend's port: a new port at every start meant they were forgotten.
+PREF_NAME = re.compile(r"urpal-[a-z-]{1,24}")
+PREF_VALUE = re.compile(r"[a-z0-9.]{0,10}")
+
+
+def prefs():
+    try:
+        saved = json.loads(answer_memory.setting("island_prefs", "{}"))
+    except ValueError:
+        saved = {}
+    return {k: v for k, v in saved.items() if isinstance(k, str) and PREF_NAME.fullmatch(k)
+            and isinstance(v, str) and PREF_VALUE.fullmatch(v)} if isinstance(saved, dict) else {}
+
+
+def set_prefs(changes):
+    """Saves {name: value}; an empty value forgets the choice."""
+    if not isinstance(changes, dict) or len(changes) > 20:
+        raise ValueError("Settings must be a short list.")
+    current = prefs()
+    for name, value in changes.items():
+        if not isinstance(name, str) or not PREF_NAME.fullmatch(name) or not isinstance(value, str) or not PREF_VALUE.fullmatch(value):
+            raise ValueError("That setting isn't one urPal knows.")
+        if value:
+            current[name] = value
+        else:
+            current.pop(name, None)
+    answer_memory.set_setting("island_prefs", json.dumps(current))
+    return current
+
+
+# Report a problem: the person sees and edits the log, then GitHub's own page opens with it filled in. Nothing is
+# sent by urPal itself.
+ISSUE_NEW = "https://github.com/Sh1fuIs/urPal/issues/new"
+REPORT_LOG_LIMIT = 3500
+LOG_HASH = re.compile(r" #[0-9a-f]{12}$")
+
+
+def private_text(text):
+    """Hides what identifies the person: their user folder, emails, phone-like and long numbers, keys and tokens."""
+    home = str(Path.home())
+    for form in {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}:
+        text = re.sub(re.escape(form), "%USERPROFILE%", text, flags=re.I)
+    name = os.environ.get("USERNAME", "")
+    if len(name) >= 3:
+        text = re.sub(rf"(?i)(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", "<user>", text)
+    text = re.sub(r"AIza[0-9A-Za-z_-]{20,}|\b(?:sk|ghp|gho|xox[abp])[-_][0-9A-Za-z_-]{12,}", "<key>", text)
+    text = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>", text)
+    text = re.sub(r"\+?\d[\d ()-]{7,}\d", "••••", text)
+    return text
+
+
+def task_log(task=None):
+    """The steps of one task from tasks.log (the last one, or the newest whose request starts with `task`)."""
+    try:
+        with open(agent.LOG, "rb") as log:
+            log.seek(0, 2)
+            log.seek(max(0, log.tell() - 400_000))
+            lines = log.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    starts = [i for i, line in enumerate(lines) if line[20:25] == "TASK "]
+    if task:
+        starts = [i for i in starts if lines[i][25:].startswith(str(task)[:80])] or starts
+    if not starts:
+        return ""
+    end = next((i for i in starts if i > starts[-1]), len(lines))
+    steps = [LOG_HASH.sub("", line[11:]) for line in lines[starts[-1]:end]]
+    text = private_text("\n".join(steps))
+    if len(text) > REPORT_LOG_LIMIT:
+        text = "(earlier steps cut)\n" + text[-REPORT_LOG_LIMIT:]
+    return text
+
+
+def report_problem(what, log):
+    from urllib.parse import urlencode
+    fields = {"template": "bug.yml", "title": ("Problem: " + what.strip().splitlines()[0])[:80] if what.strip() else "",
+              "expected": what.strip()[:1500], "version": ".".join(map(str, app_version())),
+              "windows": "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows 10",
+              "log": log.strip()[:REPORT_LOG_LIMIT + 40]}
+    webbrowser.open(ISSUE_NEW + "?" + urlencode({k: v for k, v in fields.items() if v}))
+    return {"opened": True}
 
 
 def glance():
@@ -443,6 +590,16 @@ def handle(payload):
         if action == "open_releases":
             webbrowser.open(RELEASES_PAGE)
             return 200, {"opened": True}
+        if action == "update_now":
+            return update_now()
+        if action == "prefs":
+            return 200, {"prefs": prefs()}
+        if action == "set_prefs":
+            return 200, {"prefs": set_prefs(payload.get("prefs"))}
+        if action == "report_log":
+            return 200, {"log": task_log(text("task", 200) or None)}
+        if action == "report_problem":
+            return 200, report_problem(text("what", 1500), text("log", REPORT_LOG_LIMIT + 40))
         if action == "glance":
             return 200, glance()
         if action == "tiles":

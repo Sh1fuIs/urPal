@@ -126,17 +126,18 @@ function AppBadge({ action }: { action: string }) {
 
 type ChatItem =
   | { kind: 'message'; message: JarvisMessage }
-  | { kind: 'task'; key: number; entries: JarvisMessage[]; start: number; end?: number; failed: boolean }
+  | { kind: 'task'; key: number; entries: JarvisMessage[]; start: number; end?: number; failed: boolean; request: string }
 
 /** Each task's progress updates and approval cards become one task card; everything else stays a bubble. */
 function groupTasks(messages: JarvisMessage[], isWorking: boolean): ChatItem[] {
   const items: ChatItem[] = []
   let task: Extract<ChatItem, { kind: 'task' }> | null = null
   let started = 0
+  let asked = ''
   for (const message of messages) {
     if (message.progress || message.approval) {
       if (!task) {
-        task = { kind: 'task', key: message.id, entries: [], start: started || message.at || 0, failed: false }
+        task = { kind: 'task', key: message.id, entries: [], start: started || message.at || 0, failed: false, request: asked }
         items.push(task)
       }
       task.entries.push(message)
@@ -147,6 +148,7 @@ function groupTasks(messages: JarvisMessage[], isWorking: boolean): ChatItem[] {
       task.failed = message.role === 'error'
       task = null
     }
+    if (message.role === 'user') asked = message.text
     if (message.role === 'user') started = message.at ?? 0
     items.push({ kind: 'message', message })
   }
@@ -288,7 +290,7 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
           groupTasks(messages, isWorking).map(item => {
             if (item.kind !== 'task') return bubble(item.message)
             const card = (
-              <TaskCard key={item.key} entries={item.entries} start={item.start} end={item.end} failed={item.failed}
+              <TaskCard key={item.key} entries={item.entries} start={item.start} end={item.end} failed={item.failed} request={item.request}
                 running={isWorking && item.end === undefined}
                 renderApproval={message => message === pending ? null : message.approval?.action === 'files'
                   ? <FileApprovalCard message={message} onReview={() => setSheetId(message.approval!.id)} />

@@ -1,5 +1,5 @@
 import {
-  Ban, Check, ChevronDown, CircleCheck, Clock, Hand, LoaderCircle, MessageSquareText, ShieldCheck, Sparkles, TriangleAlert,
+  Ban, Check, ChevronDown, CircleCheck, Clock, Flag, Hand, LoaderCircle, MessageSquareText, ShieldCheck, Sparkles, TriangleAlert,
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -7,6 +7,7 @@ import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { lookFor } from '@/lib/jarvis/steps'
 import { cn } from '@/lib/utils'
 import { Branded } from './wordmark'
+import { openReport } from './report-problem'
 
 type Row = {
   key: number
@@ -23,7 +24,9 @@ type Row = {
 }
 
 /** One task's progress in the Home chat: a timeline of the apps urPal used, ticked off as it goes. */
-export function TaskCard({ entries, start, end, running, failed, renderApproval }: {
+export function TaskCard({ entries, start, end, running, failed, request, renderApproval }: {
+  /** What was asked: "Report this" picks that task's log. */
+  request?: string
   entries: JarvisMessage[]
   start: number
   end?: number
@@ -49,9 +52,15 @@ export function TaskCard({ entries, start, end, running, failed, renderApproval 
         <span className="text-[14px] font-medium text-white/50 tabular-nums">
           {running ? `· ${elapsed}` : `· ${count} ${count === 1 ? 'step' : 'steps'}`}
         </span>
+        {failed && !running && (
+          <button type="button" onClick={() => openReport(request || undefined)}
+            className="ml-auto flex items-center gap-1 rounded-full border border-white/20 px-2.5 py-0.5 text-[12px] font-bold text-white/75 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-[#a5adff]">
+            <Flag className="size-3" strokeWidth={2.6} aria-hidden="true" /> Report this
+          </button>
+        )}
         <button type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}
           aria-label={open ? 'Hide steps' : 'Show steps'} title={open ? 'Hide steps' : 'Show steps'}
-          className="ml-auto grid size-7 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-[#a5adff]">
+          className={cn(failed && !running ? 'ml-1' : 'ml-auto', 'grid size-7 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-[#a5adff]')}>
           <ChevronDown className={cn('size-4 transition-transform duration-300', open && 'rotate-180')} strokeWidth={2.5} aria-hidden="true" />
         </button>
       </div>

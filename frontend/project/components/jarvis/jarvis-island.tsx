@@ -19,6 +19,8 @@ import { AutopilotPage, HistoryPage, QuotaCard, SettingsPage, SettingsParts, use
 import { LibraryGrid, TILES, type TileId } from './library-grid'
 import { PAL, PalEyes, type Mood } from './pal-eyes'
 import { StopButton } from './stop-button'
+import { ReportButton, ReportPanel } from './report-problem'
+import { useAway } from '@/lib/jarvis/away'
 import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
@@ -255,6 +257,16 @@ export function JarvisIsland() {
 
   // The red close button: on the open island's header, and sliding out of the closed island on hover.
   const [hovered, setHovered] = useState(false)
+  // Report a problem: undefined = closed, null = the last task's log, text = that task's (from "Report this" or the tray).
+  const [reportTask, setReportTask] = useState<string | null | undefined>(undefined)
+  useEffect(() => {
+    const show = (event: Event) => { setReportTask((event as CustomEvent).detail ?? null); setPage('home'); openIsland() }
+    window.addEventListener('urpal-report', show)
+    // The What's new tour's "Show me": open the settings page with the new switches.
+    const go = (event: Event) => { const to = (event as CustomEvent).detail; if (typeof to === 'string') setPage(to as Page); openIsland() }
+    window.addEventListener('urpal-open-page', go)
+    return () => { window.removeEventListener('urpal-report', show); window.removeEventListener('urpal-open-page', go) }
+  })
   const [quitting, setQuitting] = useState(false)
   // Quitting says goodbye slowly: an open island first shrinks back, Pal says "See you soon" letter by letter,
   // closes its eyes, and the island floats up into the edge of the screen. Then urPal quits.
@@ -478,6 +490,11 @@ export function JarvisIsland() {
   const kind = page === 'home' ? 'home' : page === 'library' ? 'library' : 'other'
   const openWidth = sheetOpen && page === 'home' ? PAGE_WIDTH.sheet : PAGE_WIDTH[kind]
 
+  if (page === 'home' && reportTask !== undefined) body = <ReportPanel task={reportTask} onClose={() => setReportTask(undefined)} />
+  useEffect(() => { if (!isOpen) setReportTask(undefined) }, [isOpen])
+  // Out of sight over a full-screen app, or until needed (Settings > On the island).
+  const away = useAway({ open: isOpen, hovered, needsYou: !!pendingApproval, working: status === 'working', intro: introPhase !== 'complete' })
+
   const header = page === 'library' ? null : (
     <div className="relative flex h-[60px] items-center gap-2 px-6">
       {isSubPage && (
@@ -498,6 +515,7 @@ export function JarvisIsland() {
         )}
       </button>
       {status === 'working' && <StopButton onStop={() => void stop()} stopping={stopping} className="ml-2" />}
+      {page === 'home' && <ReportButton className="ml-2" />}
       <QuitButton onQuit={quit} size={16} className="ml-3" />
       {page === 'home' && (
         <InfoTip title="Quit urPal" className="ml-1.5">
@@ -511,12 +529,12 @@ export function JarvisIsland() {
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       side === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} visible={!isOpen && !quitting && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} visible={!isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
       <div ref={mover} className={cn('relative flex', side === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
         <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen} data-side={side}
-          data-farewell={farewell || undefined}
+          data-farewell={farewell || undefined} data-away={away || undefined}
           onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />

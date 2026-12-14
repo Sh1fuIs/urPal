@@ -1,6 +1,7 @@
 import { Download, Sparkles, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { library, type UpdateInfo } from '@/lib/jarvis/library'
+import { useUpdateNow } from '@/lib/jarvis/update-now'
 
 /** Asks the backend once per launch whether a newer urPal is on GitHub. */
 export function useUpdate() {
@@ -14,6 +15,7 @@ export function useUpdate() {
 /** "Version x is available" under the closed island. Download opens the official Releases page in the browser. */
 export function UpdatePopup({ update, visible, side = 'top' }: { update: UpdateInfo | null; visible: boolean; side?: 'top' | 'left' }) {
   const [dismissed, setDismissed] = useState(false)
+  const updater = useUpdateNow()
   if (!update?.newer || !update.latest || dismissed || !visible) return null
   return (
     // An open <dialog> is part of the island's clickable area (see Launcher.cs).
@@ -37,16 +39,19 @@ export function UpdatePopup({ update, visible, side = 'top' }: { update: UpdateI
           </button>
         </div>
         <div className="mt-3 flex gap-2">
-          <button type="button" onClick={() => { void library('open_releases').catch(() => {}); setDismissed(true) }}
-            className="flex items-center gap-1.5 rounded-full bg-[#a5adff] px-4 py-2 text-sm font-extrabold text-[#0b0b10] hover:bg-[#c4c9ff] focus-visible:outline-2 focus-visible:outline-white">
-            <Download className="size-4" strokeWidth={2.6} aria-hidden="true" /> Download
+          <button type="button" disabled={updater.state === 'working' || updater.state === 'started'} onClick={() => void updater.start()}
+            className="flex items-center gap-1.5 rounded-full bg-[#a5adff] px-4 py-2 text-sm font-extrabold text-[#0b0b10] hover:bg-[#c4c9ff] focus-visible:outline-2 focus-visible:outline-white disabled:opacity-60">
+            <Download className="size-4" strokeWidth={2.6} aria-hidden="true" /> {updater.state === 'working' ? 'Downloading…' : 'Update now'}
           </button>
           <button type="button" onClick={() => setDismissed(true)}
             className="rounded-full bg-white/10 px-4 py-2 text-sm font-bold hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-white">
             Later
           </button>
         </div>
-        <p className="mt-2.5 text-[11px] font-semibold text-white/50">Opens the Releases page. Run the new Setup to update; your key and history are kept.</p>
+        <p className={'mt-2.5 text-[11px] font-semibold ' + (updater.state === 'error' ? 'text-[#ff8a8a]' : 'text-white/50')}>
+          {updater.message || 'Downloads the new version from urPal\'s GitHub page and installs it. Your key, history and settings are kept.'}
+          {updater.state === 'error' && <> <button type="button" className="underline" onClick={() => void library('open_releases').catch(() => {})}>Download it yourself</button></>}
+        </p>
       </div>
     </dialog>
   )

@@ -35,6 +35,8 @@ class Jarvis {
     static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("shell32.dll")]
+    static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")]
@@ -104,7 +106,12 @@ class Jarvis {
     // Runs in the page: hides the page background and reports the boxes of the island and of any
     // open dialog (in window pixels) as ""x,y,w,h,radius,topRadius;..."". The island hangs from the top
     // edge of the screen, so its top corners are square and only its bottom corners are round.
-    const string IslandScript = @"window.__urpalSide = function (side) {
+    const string IslandScript = @"window.__urpalScreen = function (full, edge) {
+  window.__urpalFull = full;
+  window.__urpalEdge = edge;
+  window.dispatchEvent(new CustomEvent('urpal-screen', { detail: { full: full, edge: edge } }));
+};
+window.__urpalSide = function (side) {
   window.__urpalWantSide = side;
   window.dispatchEvent(new CustomEvent('urpal-side', { detail: side }));
 };
@@ -137,7 +144,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!el || !window.chrome || !window.chrome.webview) return;
     var boxes = [box(el)];
     document.querySelectorAll('dialog[open]').forEach(function (d) { boxes.push(box(d)); });
-    var all = boxes.join(';');
+    // A hidden island (over a full-screen app, or until it's needed) has no shape at all.
+    var all = el.getAttribute('data-away') === 'true' ? 'none' : boxes.join(';');
     if (all !== last) { last = all; window.chrome.webview.postMessage(all); }
   }
   function watch() {
@@ -210,6 +218,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.Icon = tray.Icon;
                 tray.ContextMenuStrip = new ContextMenuStrip();
                 bool quitting = false;
+                // Report a problem: opens the island's report panel (the island itself may be what's stuck).
+                tray.ContextMenuStrip.Items.Add("Report a problem", null, delegate {
+                    if (view.CoreWebView2 != null) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-report'))");
+                });
                 tray.ContextMenuStrip.Items.Add("Quit urPal", null, delegate { quitting = true; window.Close(); });
                 // Only the tray's Quit and the red close button quit urPal: Alt+F4 meant for another app
                 // (WhatsApp, say) must not close the island. Windows shutting down still closes it.
@@ -263,6 +275,26 @@ document.addEventListener('DOMContentLoaded', function () {
                     buttonWasDown = down;
                 };
                 window.Shown += delegate { clicks.Start(); };
+                // A full-screen app in front (a game, a video, a presentation), and the pointer pushed against the top
+                // or left edge of the screen: the page hides the island over full-screen apps, and "Hide until I need
+                // it" brings the island back at the edge. Only Windows' own full-screen state and where the pointer is are read.
+                var screens = new System.Windows.Forms.Timer();
+                screens.Interval = 100;
+                string screenSent = null;
+                screens.Tick += delegate {
+                    if (view.CoreWebView2 == null) return;
+                    int state;
+                    bool full = SHQueryUserNotificationState(out state) == 0 && (state == 2 || state == 3 || state == 4);
+                    Rectangle whole = Screen.PrimaryScreen.Bounds;
+                    Point at = Cursor.Position;
+                    bool edge = whole.Contains(at) && (at.Y <= whole.Top + 1 || at.X <= whole.Left + 1);
+                    string now = (full ? "true" : "false") + "," + (edge ? "true" : "false");
+                    if (now == screenSent) return;
+                    screenSent = now;
+                    view.CoreWebView2.ExecuteScriptAsync("window.__urpalScreen && window.__urpalScreen(" + now + ")");
+                };
+                window.Shown += delegate { screens.Start(); };
+                window.FormClosed += delegate { screens.Stop(); };
                 window.FormClosed += delegate { clicks.Stop(); };
                 window.FormClosed += delegate { sides.Stop(); };
                 tray.Visible = true;
@@ -279,6 +311,12 @@ document.addEventListener('DOMContentLoaded', function () {
                             // The red close button: quits urPal, but only when urPal's own page asks.
                             if (text == "quit") {
                                 if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) { quitting = true; window.Close(); }
+                                return;
+                            }
+                            if (text == "none") {
+                                Region gone = window.Region;
+                                window.Region = new Region(Rectangle.Empty);
+                                if (gone != null) gone.Dispose();
                                 return;
                             }
                             using (var path = new GraphicsPath()) {
@@ -320,7 +358,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             }
                         };
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
-                        view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; };  // tell a reloaded page again
+                        view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; screenSent = null; };  // tell a reloaded page again
                         view.Source = address;
                     } catch (Exception e) {
                         if (!window.IsDisposed) {

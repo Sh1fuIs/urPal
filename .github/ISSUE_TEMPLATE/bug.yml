@@ -35,3 +35,9 @@ body:
     attributes:
       label: Windows
       options: [Windows 11, Windows 10]
+  - type: textarea
+    id: log
+    attributes:
+      label: Task log
+      description: urPal's report button fills this in with the steps it took (your user folder, emails, long numbers and keys hidden). Check it for anything private before submitting.
+      render: text

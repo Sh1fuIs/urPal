@@ -7,6 +7,7 @@ clicks Run on the approval card in the island.
 import ast
 import base64
 import datetime
+import shutil
 import hashlib
 import html
 import http.client
@@ -194,7 +195,11 @@ G. Before you reply, check that what you did matches the request: the right pers
 H. Know your limits: urPal can attach the user's files (attach_file, after clicking the attach or upload
    button), but can't sign in for the user, or download things unless the user asked to download them. When the
    user asks for a file, photo or video to go with a post or message, it isn't done without it: attach it before
-   posting or sending, and if that fails, ask the user before posting without it. If a request needs something no tool can do, say so in one sentence and offer
+   posting or sending, and if that fails, ask the user before posting without it. Files someone sent the user
+   in WhatsApp are already on the PC: get them with chat_files (copy=true) instead of scrolling the chat or
+   clicking Save As. To send several files in one chat, call send_files once (one card for all), then attach_file
+   and send each. Scroll a chat a few steps at a time: big jumps skip past what you
+   are looking for. If a request needs something no tool can do, say so in one sentence and offer
    the closest thing (send the link instead of the file). Never try to work around a missing tool by clicking
    around a page.
 I. A question ("can you...", "are you unable to...", "why did...") gets an answer, not actions, unless the user
@@ -408,6 +413,13 @@ TOOLS = [
          "steps": {"type": "integer", "description": "Wheel steps, 1-30 (about 3 lines each). Default 8."},
          "x": {"type": "integer", "description": "Where to scroll, 0-1000 across the screenshot (e.g. over the chat). Default 500."},
          "y": {"type": "integer", "description": "Where to scroll, 0-1000 down the screenshot. Default 500."}}}},
+    tool("send_files", "Before sending SEVERAL files one by one in the same chat or post window (e.g. 4 documents to a "
+         "friend on Discord), call this once with every file's full path: the user approves all of them on one card. "
+         "Then, in that window only, clicking its upload button, attach_file for those files and pressing Enter to "
+         "send each need no more cards. Anything else (another chat, another file, a warning) still asks. Still look "
+         "at each screenshot: if the chat or the file isn't what you expect, stop and tell the user.",
+         paths={"type": "array", "items": {"type": "string"}, "description": "Every file's full path, at most 10."},
+         window=string("The chat or post window the files go to, e.g. Discord (open the right chat first).")),
     tool("attach_file", "Attach or upload one of the user's own files (a video, photo or document) to a post, message "
          "or form in any app or site. First click its attach, upload, photo or video button with click_in_window, so "
          "the Windows file window opens (check the screenshot), then call this with the file's full path. urPal "
@@ -429,6 +441,14 @@ TOOLS = [
          "right after saving or downloading something to find where it really went (a Save As window can save into "
          "any folder), instead of guessing or saving again.",
          minutes={"type": "integer", "description": "How far back to look, in minutes (e.g. 10)."}),
+    tool("chat_files", "Read-only, no approval needed: files the user RECEIVED in WhatsApp (documents, PDFs, photos) "
+         "that WhatsApp has already downloaded to this PC, newest first. Use it to get files from a chat instead of "
+         "scrolling and clicking Save As. With copy=true they are copied into Downloads\\urPal received, and those "
+         "paths can be given to attach_file to send them on (Discord, Gmail...). WhatsApp doesn't record who sent "
+         "each file here, so match the names with what you saw in the chat.",
+         name=string("Part of the file name or an extension, e.g. 'History' or '.docx'. Empty for every file."),
+         days={"type": "integer", "description": "How far back, in days (default 14)."},
+         copy={"type": "boolean", "description": "Copy them into Downloads\\urPal received to attach or open them."}),
     tool("read_files", "Read-only, no approval needed: list a folder or read a text or Word file of the user's "
          "(Documents, Desktop, Downloads, files urPal saved in Documents\\urPal...). Use this, not run_powershell, to "
          "look at files. It can't read system folders, app data, or key and password files.",
@@ -815,7 +835,37 @@ def open_app(name, emit, prompt):
     subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
     answer_memory.record_action(prompt, f"Opened {pick['Name']}", {"app": pick["Name"]})
     opened(pick["Name"], "")
-    return {"ok": True, "opened": pick["Name"], "note": SEEN_NOTE}
+    window = wait_for_window(pick["Name"])
+    if window:
+        return {"ok": True, "opened": pick["Name"], "window": window["title"], "note": SEEN_NOTE}
+    return {"ok": True, "opened": pick["Name"], "note": (
+        f"{pick['Name']} was started, but its window hasn't appeared after {APP_START_WAIT} seconds. It may still be "
+        "updating or starting in the tray. Don't open it again: wait a moment and check list_windows.")}
+
+
+APP_START_WAIT = 30  # Discord's updater, Office and Teams can take this long before their window shows
+
+
+def wait_for_window(name, seconds=None):
+    """After opening an app, waits for its window (title or program name) to appear; None if it never does."""
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", name.casefold()) if w not in ("microsoft", "the", "app")]
+    queries = [name] + words[:1]
+    switch = stopping()
+    end = time.time() + (APP_START_WAIT if seconds is None else seconds)
+    while True:
+        for query in queries:
+            try:
+                hwnd = desktop_apps.find(query)
+            except Exception:  # noqa: BLE001 - a window closing mid-look
+                hwnd = None
+            if hwnd:
+                return desktop_apps.describe(hwnd)
+        if time.time() >= end:
+            return None
+        if switch is not None and switch.wait(0.5):
+            raise Stopped()
+        if switch is None:
+            time.sleep(0.5)
 
 
 # ---- Look before reporting ----------------------------------------------------------------------------------
@@ -935,6 +985,70 @@ def clean_reply(reply):
     return reply.strip() or "Done."
 
 
+BATCH_MINUTES = 15
+BATCH_CLICK_WORDS = re.compile(r"(?i)\b(upload|attach|add (a )?file|file|plus|\+)\b")
+
+
+def send_files(raw_paths, window, emit, prompt):
+    """One card for several files sent one by one in one window; the steps for them then need no more cards."""
+    paths = []
+    for raw in [str(p) for p in raw_paths][:10]:
+        try:
+            path = file_changes.resolve(raw, ROOT)
+        except file_changes.Refused as refused:
+            return {"ok": False, "error": str(refused).replace("changes", "attachments")}
+        if any(SECRET_PLACES.search(part) for part in path.parts) or path.name.casefold().startswith("api_key"):
+            return {"ok": False, "error": f"{path.name} holds keys or sign-in details, so urPal won't send it."}
+        if not path.is_file():
+            return {"ok": False, "error": f"{path} doesn't exist. Find the right paths first (chat_files or read_files)."}
+        if path not in paths:
+            paths.append(path)
+    if len(paths) < 2:
+        return {"ok": False, "error": "send_files is for two or more files. For one file, just use attach_file."}
+    hwnd = desktop_apps.find(window) if window else None
+    if not hwnd:
+        return {"ok": False, "error": f"No open window matches '{window}'. Open the chat the files go to first."}
+    title = desktop_apps.describe(hwnd)["title"].strip()
+    if not title:
+        return {"ok": False, "error": "That window has no title, so urPal can't tell which chat it is. Look at it first."}
+    names = "\n".join(f"{i}. {p.name} ({readable_size(p.stat().st_size)})" for i, p in enumerate(paths, 1))
+    if not ask_approval("attach", f"Send {len(paths)} files in {title[:60]}", names,
+                        f"Send these {len(paths)} files one by one in {title[:60]}? urPal will click upload, attach "
+                        "and press Enter for each, without asking again. It stops if the chat changes.",
+                        emit, confirm="Send all", always_ask=True):
+        return {"ok": False, "error": "The user did not approve sending these files. Don't retry; explain or ask."}
+    TASK.batch = {"window": title.casefold(), "files": {str(p).casefold() for p in paths}, "sends": len(paths),
+                  "clicks": len(paths) * 2, "until": time.time() + BATCH_MINUTES * 60}
+    answer_memory.record_action(prompt, f"Approved sending {len(paths)} files in {title[:60]}",
+                                {"window": title, "files": [str(p) for p in paths]})
+    return {"ok": True, "window": title, "files": [str(p) for p in paths], "note": (
+        "Approved. For each file: click the upload button, attach_file it, check the screenshot, press Enter. "
+        "These need no more cards while you stay in this chat.")}
+
+
+def batch_covers(action, title, detail):
+    """Whether a step is one the user already approved with send_files: same window, a listed file, within limits."""
+    batch = getattr(TASK, "batch", None)
+    if not batch or time.time() > batch["until"]:
+        return False
+    title_text, detail_text = str(title).casefold(), str(detail).casefold()
+    if action == "attach":
+        path = detail_text.split("\n", 1)[0].strip()
+        if path in batch["files"] and detail_text.rstrip().endswith("to " + batch["window"][:80]):
+            batch["files"].discard(path)
+            return True
+        return False
+    if not title_text.endswith(" in " + batch["window"][:60]):
+        return False
+    if action == "keys" and detail_text.strip() in ("enter", "return") and batch["sends"] > 0:
+        batch["sends"] -= 1
+        return True
+    if action == "click" and BATCH_CLICK_WORDS.search(detail_text) and batch["clicks"] > 0:
+        batch["clicks"] -= 1
+        return True
+    return False
+
+
 def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
     """Show a card in the island and wait for the user's click. True only if they approved.
     For an app the user put on Autopilot, it's approved straight away and noted in task history,
@@ -944,6 +1058,10 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
     declined = getattr(TASK, "declined", None)
     if declined is not None and kind in declined:
         return False
+    if not always_ask and batch_covers(action, title, detail):
+        log_line(f"DECISION batch (approved on one card) | {title} | {str(detail)[:300]}")
+        TASK.last_card = ""
+        return True
     app = app or autopilot.approval_app(action)
     if autopilot.is_trusted(app) and not always_ask:
         emit("status", label=f"Autopilot · {app[1]}")
@@ -1456,6 +1574,61 @@ SAVED_PLACES = ("Downloads", "Documents", "Desktop", "Pictures", "Videos", "Musi
 def is_save_dialog(window):
     """A Windows Save or Open window (not "Confirm Save As", which replaces a file)."""
     return bool(SAVE_DIALOG.match(str(window or "")))
+
+
+RECEIVED = "urPal received"
+
+
+def whatsapp_transfers():
+    """WhatsApp for Windows keeps the files it has downloaded under its app folder, one folder per week."""
+    packages = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Packages"
+    return sorted(packages.glob("*WhatsAppDesktop*/LocalState/sessions/*/transfers/*"))
+
+
+def chat_files(name="", days=14, copy=False, prompt=""):
+    """Files received in WhatsApp (already downloaded by it), newest first; with copy, copied to Downloads."""
+    want = (name or "").casefold().strip()
+    cutoff = time.time() - max(1, min(int(days or 14), 365)) * 86400
+    found = []
+    for folder in whatsapp_transfers():
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat()
+            except OSError:
+                continue
+            if (entry.is_file() and info.st_mtime >= cutoff and (not want or want in entry.name.casefold())
+                    and not entry.name.endswith(PARTIAL) and not SECRET_PLACES.search(entry.name)):
+                found.append((info.st_mtime, Path(entry.path), info.st_size))
+    found.sort(reverse=True)
+    found = found[:30]
+    if not found:
+        return {"ok": True, "files": [], "note": "WhatsApp hasn't downloaded any matching files. Open the chat so "
+                "WhatsApp downloads them (click a document's download arrow if it shows one), then try again."}
+    target = file_changes.HOME / "Downloads" / RECEIVED
+    files = []
+    for when, path, size in found:
+        item = {"name": path.name, "size": readable_size(size),
+                "received": datetime.datetime.fromtimestamp(when).strftime("%d %b %H:%M")}
+        if copy:
+            target.mkdir(parents=True, exist_ok=True)
+            dest = target / path.name
+            n = 2
+            while dest.exists() and dest.stat().st_size != size:
+                dest = target / f"{path.stem} ({n}){path.suffix}"
+                n += 1
+            if not dest.exists():
+                shutil.copy2(path, dest)
+            item["path"] = str(dest)
+        files.append(item)
+    if copy:
+        answer_memory.record_action(prompt, f"Copied {len(files)} WhatsApp files to Downloads", {"folder": str(target)})
+    return {"ok": True, "files": files, "note": (
+        "Copied into Downloads\\urPal received: give these paths to attach_file." if copy else
+        "Call again with copy=true to get paths you can attach.")}
 
 
 def recent_files(minutes=10, since=None, limit=25):
@@ -2186,6 +2359,9 @@ def dispatch(name, args, emit, prompt):
             emit("status", label="Finding the files that just arrived")
             files = recent_files(args.get("minutes") or 10)
             return {"ok": True, "files": files} if files else {"ok": True, "files": [], "note": "No new files there."}
+        if name == "chat_files":
+            emit("status", label="Finding files from WhatsApp")
+            return chat_files(text("name", 200), args.get("days") or 14, args.get("copy") is True, prompt)
         if name == "read_files":
             emit("status", label="Reading " + text("path", 300)[-60:])
             return read_files(text("path", 1000))
@@ -2281,6 +2457,9 @@ def dispatch(name, args, emit, prompt):
             direction = "up" if text("direction", 10).casefold() == "up" else "down"
             return scroll_window(text("window", 200), direction, int(args.get("steps") or 8),
                                  int(args.get("x", 500)), int(args.get("y", 500)), emit)
+        if name == "send_files":
+            raw = args.get("paths") if isinstance(args.get("paths"), list) else []
+            return send_files(raw, text("window", 200), emit, prompt)
         if name == "attach_file":
             return attach_file(text("path", 1000), text("window", 200), emit, prompt)
         if name == "click_in_window":
@@ -3234,6 +3413,7 @@ def _run(prompt, emit):
     TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
     TASK.unwanted_downloads = []
     TASK.declined = set()
+    TASK.batch = None
     TASK.final_held = set()
     TASK.unknown_chat = False
     TASK.spots = []

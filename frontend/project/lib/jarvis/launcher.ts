@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { loadPrefs, prefValue, setPrefValue } from './prefs'
 
 /** Where the island sits: hanging from the top of the screen, or on the left side when a window is under the top. */
 export type Side = 'top' | 'left'
@@ -22,7 +23,7 @@ export const QUIET = 'urpal-quiet'
 
 function read(key: string, fallback: boolean) {
   try {
-    const value = localStorage.getItem(key)
+    const value = prefValue(key)
     return value === null ? fallback : value === 'on'
   } catch {
     return fallback
@@ -35,12 +36,12 @@ export function usePref(key: string, fallback = true): [boolean, (on: boolean) =
   useEffect(() => {
     const update = () => setOn(read(key, fallback))
     update()
+    void loadPrefs()
     window.addEventListener('urpal-prefs', update)
     return () => window.removeEventListener('urpal-prefs', update)
   }, [key, fallback])
   return [on, (next: boolean) => {
-    try { localStorage.setItem(key, next ? 'on' : 'off') } catch { /* kept for this session only */ }
-    window.dispatchEvent(new Event('urpal-prefs'))
+    setPrefValue(key, next ? 'on' : 'off')
   }]
 }
 
@@ -65,15 +66,15 @@ export function usePin(): [Side | null, (side: Side | null) => void] {
   useEffect(() => {
     const update = () => {
       let value: string | null = null
-      try { value = localStorage.getItem(PIN) } catch { /* nothing kept */ }
+      value = prefValue(PIN)
       setPin(value === 'top' || value === 'left' ? value : null)
     }
     update()
+    void loadPrefs()
     window.addEventListener('urpal-prefs', update)
     return () => window.removeEventListener('urpal-prefs', update)
   }, [])
   return [pin, (side: Side | null) => {
-    try { if (side) localStorage.setItem(PIN, side); else localStorage.removeItem(PIN) } catch { /* this session only */ }
-    window.dispatchEvent(new Event('urpal-prefs'))
+    setPrefValue(PIN, side)
   }]
 }

@@ -57,7 +57,7 @@ Sending a message, running a command or changing a file waits for **your click**
 <td valign="top">
 
 ### 🏝️ Always there, never in the way
-A small island at the top of your screen, above every window. Hover or click when you need it; it stays out of sight otherwise. When a window's tabs or title bar are under it, it tucks away and only Pal's eyes wait on the left edge; click them and urPal slides out sideways.
+A small island at the top of your screen, above every window. Hover or click when you need it; it stays out of sight otherwise. When a window's tabs or title bar are under it, it tucks away and only Pal's eyes wait on the left edge; click them and urPal slides out sideways. It hides over full-screen games and videos, and with **Hide until I need it** it stays hidden until you push the mouse to the top edge.
 
 </td>
 <td valign="top">
@@ -146,7 +146,7 @@ While idle it cycles the weather, your battery and how much free Gemini quota is
 
 Working for you? A [⭐ star](https://github.com/Sh1fuIs/urPal/stargazers) is the best way to say thanks.
 
-Setup installs just for you, with **no admin prompt**. urPal shows up in the Start menu and in **Settings → Apps**, where you can uninstall it any time. To update, run the newest Setup: your key and history are kept.
+Setup installs just for you, with **no admin prompt**. urPal shows up in the Start menu and in **Settings → Apps**, where you can uninstall it any time. To update, press **Update now** when urPal says a new version is out, or run the newest Setup: your key, history and settings are kept.
 
 > Needs the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), already on most Windows 10/11 PCs. Python and everything else come bundled.
 
@@ -256,7 +256,7 @@ Gemini runs in a loop. It **researches** with web search and by reading pages, *
 - Your requests, recent conversation and the results of each step (including output of commands you approved) are sent to Gemini to plan tasks. When urPal looks at a window, a screenshot of that window is sent too. Research contacts the sites involved.
 - To type into apps and check messages, urPal briefly uses your clipboard and puts it back straight after.
 - The idle island shows weather from [wttr.in](https://wttr.in), which sees your internet address (roughly your city) about every 30 minutes. Turn it off in **Settings → Weather**.
-- Once every 6 hours at most, urPal asks GitHub which version is newest and shows a popup if there's an update. **Download** only opens the official Releases page; nothing is downloaded or installed by itself. Turn it off in **Settings → Updates**.
+- Once every 6 hours at most, urPal asks GitHub which version is newest and shows a popup if there's an update. Nothing is downloaded or installed until you press **Update now**: then urPal downloads Setup only from this repo's Releases, checks it against GitHub's checksum, and installs it. Turn the check off in **Settings → Updates**.
 - History and preferences stay in `%LOCALAPPDATA%\Jarvis`. Clear task history from the chat panel any time.
 
 Full details: [privacy policy](PRIVACY.md). Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
@@ -297,7 +297,7 @@ The WebView2 DLLs ship with the release, which also includes third-party notices
 
 ## 🤝 Feedback and contributing
 
-Found a bug or have an idea? [Open an issue](https://github.com/Sh1fuIs/urPal/issues/new/choose) with your prompt, what you expected and the last status message. Please remove personal info and API keys first. Want to send code? See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a bug? Click the **flag** in the open island (or **Report a problem** in the tray menu, or **Report this** on a task that failed). You read and edit the task's log first, then GitHub opens with it filled in, and you press Submit. Have an idea? [Open an issue](https://github.com/Sh1fuIs/urPal/issues/new/choose) with your prompt, what you expected and the last status message. Please remove personal info and API keys first. Want to send code? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 💜 Support urPal
 

@@ -3,6 +3,7 @@
   CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, FolderCheck, type LucideIcon } from 'lucide-react'
 import { renderSVG } from 'uqr'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type RemoteInfo, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
 import { AnimatePresence, motion } from 'motion/react'
@@ -11,6 +12,8 @@ import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PhoneIcon,
 import { Wordmark } from './wordmark'
 import { InfoTip } from './info-tip'
 import { MOVE_ASIDE, QUIET, usePin, usePref } from '@/lib/jarvis/launcher'
+import { FULLSCREEN, SUMMON } from '@/lib/jarvis/away'
+import { useUpdateNow } from '@/lib/jarvis/update-now'
 
 export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'phone' | 'contacts' | 'memory'
 
@@ -83,7 +86,7 @@ function useConnections() {
 const SETTINGS_TILES: { id: SettingsPart; label: string; icon: (props: { className?: string }) => ReactNode }[] = [
   { id: 'keys', label: 'Gemini keys', icon: KeyIcon },
   { id: 'apps', label: 'Apps', icon: PlugIcon },
-  { id: 'island', label: 'Weather', icon: WeatherIcon },
+  { id: 'island', label: 'Island', icon: WeatherIcon },
   { id: 'updates', label: 'Updates', icon: BellIcon },
   { id: 'phone', label: 'Phone', icon: PhoneIcon },
   { id: 'contacts', label: 'Contacts', icon: PersonIcon },
@@ -276,6 +279,12 @@ function AppsSection({ apps: initial }: { apps: ConnectionsData['apps'] }) {
 }
 
 /** What the closed island shows while idle. Weather is the only part that goes online, so it can be switched off. */
+const SEEN_SWITCHES = 'urpal-seen-hide'
+
+function NewPill() {
+  return <span className="rounded-full bg-[#ffd166] px-1.5 py-px text-[10px] font-extrabold tracking-wide text-[#0b0b10] uppercase">New</span>
+}
+
 function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (on: boolean) => void }) {
   const [saving, setSaving] = useState(false)
   async function toggle() {
@@ -289,7 +298,12 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
   }
   const [moveAside, setMoveAside] = usePref(MOVE_ASIDE)
   const [quiet, setQuiet] = usePref(QUIET, false)
+  const [overFull, setOverFull] = usePref(FULLSCREEN, true)
+  const [summon, setSummon] = usePref(SUMMON, false)
   const [pin, setPin] = usePin()
+  // "New" beside the switches added in 0.9.5, until this page has been seen once.
+  const [fresh] = useState(() => prefValue(SEEN_SWITCHES) !== '1')
+  useEffect(() => () => setPrefValue(SEEN_SWITCHES, '1'), [])
   return (
     <Section icon={CloudSun} color="#facc15" title="On the island"
       info="What the closed island shows while idle, and where it sits. Weather is the only part that goes online.">
@@ -318,6 +332,34 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
           className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
             quiet ? 'bg-[#a5adff]' : 'bg-white/20')}>
           <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', quiet ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+      <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-sm font-bold">Hide over full-screen apps{fresh && <NewPill />}</p>
+          <p className="mt-0.5 text-xs font-semibold text-white/65">Out of the way while a game, video or presentation fills the screen. It still shows when something needs you.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={overFull} aria-label="Hide over full-screen apps" onClick={() => setOverFull(!overFull)}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+            overFull ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', overFull ? 'translate-x-5.5' : 'translate-x-0.5')} />
+        </button>
+      </div>
+      <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-sm font-bold">
+            Hide until I need it{fresh && <NewPill />}
+            <InfoTip title="Hide until I need it" align="left">
+              The island stays out of sight while idle. Push the mouse against the top edge of the screen (or the left edge) and it
+              comes back; it hides again a moment after the mouse leaves it. It still shows while a task runs and when something needs you.
+            </InfoTip>
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-white/65">Push the mouse to the top edge of the screen to bring it back.</p>
+        </div>
+        <button type="button" role="switch" aria-checked={summon} aria-label="Hide until I need it" onClick={() => setSummon(!summon)}
+          className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+            summon ? 'bg-[#a5adff]' : 'bg-white/20')}>
+          <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', summon ? 'translate-x-5.5' : 'translate-x-0.5')} />
         </button>
       </div>
       <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
@@ -352,6 +394,7 @@ function IslandSection({ weather, onWeather }: { weather: boolean; onWeather: (o
 function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (on: boolean) => void }) {
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  const updater = useUpdateNow()
   useEffect(() => { library<UpdateInfo>('update_check').then(setInfo).catch(() => {}) }, [])
   async function checkNow() {
     setBusy(true)
@@ -377,13 +420,19 @@ function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (
           <span className={cn('ml-2 text-xs font-bold', info?.newer ? 'text-[#ffc46b]' : info?.latest ? 'text-[#6ee7a8]' : 'text-white/60')}>{state}</span>
         </p>
         {info?.newer && (
-          <button type="button" className={chip} onClick={() => void library('open_releases').catch(() => {})}>Download</button>
+          <button type="button" className={chip} disabled={updater.state === 'working' || updater.state === 'started'} onClick={() => void updater.start()}>
+            Update now</button>
         )}
       </div>
+      {updater.message && (
+        <p className={cn('mt-1 text-xs font-semibold', updater.state === 'error' ? 'text-[#ff8a8a]' : 'text-white/65')}>
+          {updater.message}{updater.state === 'error' && <> <button type="button" className="underline" onClick={() => void library('open_releases').catch(() => {})}>Download from GitHub</button></>}
+        </p>
+      )}
       <div className="mt-2 flex items-center gap-3">
         <p className="flex-1 text-xs font-semibold text-white/65">
           Check GitHub for a new version when <Wordmark /> starts. It only asks which version is newest; nothing is
-          downloaded or installed without you.
+          downloaded or installed until you press Update now.
         </p>
         <button type="button" role="switch" aria-checked={enabled} aria-label="Check for updates" onClick={() => void toggle()}
           className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
