@@ -207,6 +207,7 @@ urPal comes with a small Chrome extension that gives it **its own tabs in your C
 
 - **Set it up once:** open the library → **Settings → Apps → Chrome → Set up** and follow the steps (it shows the folder to load in `chrome://extensions` with **Developer mode** on and **Load unpacked**). The tile turns **Connected**.
 - **Updates itself:** when urPal updates, it tells the extension to reload with the new version.
+- **Watch it work:** open one of urPal's tabs and a purple cursor shows where it's clicking or typing, with a small note beside it (*Clicking Sign in*, *Typing in Search*).
 - **Background or front:** "check", "see" and "tell me" requests stay in urPal's tabs. "**Show me** …" requests end with the page brought to the front for you.
 - **Safe by design:** it only clicks and types in its own tabs, never types into password fields, and still asks before anything that can't be undone (**Post**, **Send**, **Delete**, **Buy**…). It talks only to urPal on your own PC (`127.0.0.1`), nowhere else.
 

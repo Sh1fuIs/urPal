@@ -109,6 +109,7 @@ async function open(url) {
     await chrome.tabGroups.update(groupId, { title: GROUP, color: 'purple', collapsed: true })
   }
   await settle(tab.id)
+  await point(tab, '', 'read')
   return read(await chrome.tabs.get(tab.id))
 }
 
@@ -182,8 +183,86 @@ function snapshot(limit) {
   return { title: document.title, url: location.href, text: text.slice(0, limit), truncated: text.length > limit, elements }
 }
 
+/** Shows urPal's purple cursor in its own tab, moving to the element with a short note beside it. Never blocks the
+ * job: a page that can't be scripted just gets no cursor. */
+async function point(tab, ref, verb, enter = false) {
+  try {
+    await inPage(tab, cursor, [ref, verb, enter])
+  } catch { /* chrome:// pages and the Web Store can't show it */ }
+}
+
+/** Runs in the page: the purple cursor and its note, in a shadow root so the page's styles can't touch it and
+ * pointer-events: none so it never gets in the way. Resolves once the cursor has arrived (and, for a click, pressed).
+ * It fades out by itself a few seconds after the last step. */
+function cursor(ref, verb, enter) {
+  const ID = 'urpal-cursor'
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  let host = document.getElementById(ID)
+  if (!host) {
+    host = document.createElement('div')
+    host.id = ID
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;transition:opacity .4s'
+    const root = host.attachShadow({ mode: 'open' })
+    root.innerHTML = `<style>
+      .glow{position:fixed;inset:0;box-shadow:inset 0 0 0 2px rgba(139,92,246,.6),inset 0 0 32px rgba(139,92,246,.3)}
+      .c{position:fixed;left:0;top:0;transition:transform ${still ? 0 : 0.55}s cubic-bezier(.22,.8,.3,1);will-change:transform}
+      .c svg{display:block;filter:drop-shadow(0 2px 6px rgba(76,29,149,.6))}
+      .tag{position:absolute;left:20px;top:22px;white-space:nowrap;max-width:280px;overflow:hidden;text-overflow:ellipsis;
+        font:600 12px/1.25 "Segoe UI",system-ui,sans-serif;color:#fff;background:linear-gradient(135deg,#8b5cf6,#6d28d9);
+        padding:5px 10px;border-radius:999px;box-shadow:0 4px 16px rgba(76,29,149,.45);letter-spacing:.1px}
+      .tag b{font-weight:800;color:#ede9fe}
+      .ring{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;
+        border:2px solid #a78bfa;background:rgba(167,139,250,.18);opacity:0}
+      .ring.go{animation:press .6s ease-out}
+      @keyframes press{from{transform:var(--at) scale(.3);opacity:1}to{transform:var(--at) scale(1.5);opacity:0}}
+    </style><div class="glow"></div><div class="ring"></div><div class="c"><svg width="24" height="26" viewBox="0 0 24 26" aria-hidden="true">
+      <path d="M3.5 2.5v17.2l4.7-4.3 3.1 7 3.2-1.4-3-6.9 6.5-.3z" fill="#8b5cf6" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/>
+    </svg><div class="tag"></div></div>`
+    document.documentElement.appendChild(host)
+    host.at = { x: innerWidth / 2, y: innerHeight / 3 }
+    const c = root.querySelector('.c')
+    c.style.transition = 'none'
+    c.style.transform = `translate(${host.at.x}px,${host.at.y}px)`
+    void c.offsetWidth
+    c.style.transition = ''
+  }
+  const root = host.shadowRoot
+  const c = root.querySelector('.c'), tag = root.querySelector('.tag'), ring = root.querySelector('.ring')
+  const el = ref ? document.querySelector(`[data-urpal-ref="${ref}"]`) : null
+  const name = el ? (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') ||
+    (el.labels && el.labels[0] ? el.labels[0].innerText : '') || el.title || '')
+    .trim().replace(/\s+/g, ' ').slice(0, 40) : ''
+  const note = verb === 'click' ? 'Clicking' : verb === 'type' ? (enter ? 'Typing and sending' : 'Typing') + (name ? ' in' : '') : 'Reading the page'
+  tag.textContent = note + ' '
+  if (name && verb !== 'read') {
+    const b = document.createElement('b')
+    b.textContent = name
+    tag.appendChild(b)
+  }
+  host.style.opacity = '1'
+  clearTimeout(host.hide)
+  host.hide = setTimeout(() => { host.style.opacity = '0' }, 3500)
+  if (el) {
+    el.scrollIntoView({ block: 'center' })
+    const box = el.getBoundingClientRect()
+    host.at = verb === 'type' ? { x: box.x + Math.min(28, box.width / 2), y: box.y + box.height / 2 }
+      : { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  c.style.transform = `translate(${host.at.x}px,${host.at.y}px)`
+  return new Promise(resolve => setTimeout(() => {
+    if (verb === 'click') {
+      ring.style.setProperty('--at', `translate(${host.at.x}px,${host.at.y}px)`)
+      ring.classList.remove('go')
+      void ring.offsetWidth
+      ring.classList.add('go')
+    }
+    resolve(true)
+  }, still ? 50 : 600))
+}
+
 async function click(tab, ref) {
   if (!REF.test(ref)) return { ok: false, error: 'Use a ref like e12 from the page snapshot.' }
+  await point(tab, ref, 'click')
   const [before] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
   const done = await inPage(tab, ref => {
     const el = document.querySelector(`[data-urpal-ref="${ref}"]`)
@@ -214,6 +293,7 @@ async function click(tab, ref) {
 
 async function type(tab, ref, text, enter) {
   if (!REF.test(ref)) return { ok: false, error: 'Use a ref like e12 from the page snapshot.' }
+  await point(tab, ref, 'type', enter)
   const done = await inPage(tab, (ref, text, enter) => {
     const el = document.querySelector(`[data-urpal-ref="${ref}"]`)
     if (!el) return { ok: false, error: 'That field is gone. Read the page again for fresh refs.' }
