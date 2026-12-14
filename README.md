@@ -209,6 +209,16 @@ urPal comes with a small Chrome extension that gives it **its own tabs in your C
 - **Background or front:** "check", "see" and "tell me" requests stay in urPal's tabs. "**Show me** …" requests end with the page brought to the front for you.
 - **Safe by design:** it only clicks and types in its own tabs, never types into password fields, and still asks before anything that can't be undone (**Post**, **Send**, **Delete**, **Buy**…). It talks only to urPal on your own PC (`127.0.0.1`), nowhere else.
 
+## 📱 urPal on your phone
+
+Send urPal tasks from your phone, from anywhere, and tap **Approve** or **Deny** on its cards while you're away from your PC. No app to install: it's a web page you open by scanning a QR code.
+
+- **Pair once:** open the library → **Settings → Phone → Connect a phone** and scan the QR code with your phone's camera.
+- **Follow along live:** tasks you start on the PC show up on the phone too, step by step.
+- **Notifications:** turn them on in the phone page's **⋯** menu, and your phone tells you when urPal needs your OK (on iPhone, add the page to your Home Screen first).
+- **End-to-end encrypted:** the key lives only in the QR code, on your PC and on your phone. Messages pass through a small relay that can't read them. Screenshots on approval cards are a separate switch, **off** by default.
+- **Nothing to set up:** urPal uses the urPal relay automatically, and it can't see your messages. Want your own relay? The steps are in [`remote/README.md`](remote/README.md).
+
 <details>
 <summary><b>🧠 How urPal decides what to do</b></summary>
 

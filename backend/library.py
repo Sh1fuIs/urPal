@@ -21,6 +21,7 @@ from urllib.request import Request, urlopen
 
 import agent
 import chrome_bridge
+import remote
 import answer_memory
 import autopilot
 
@@ -289,6 +290,7 @@ def connections():
         "settings": {"weather": answer_memory.setting("weather", "on") == "on",
                      "updates": answer_memory.setting("updates", "on") == "on",
                      "checkup": answer_memory.setting("checkup", "on") == "on"},
+        "remote": remote.info(),
     }
 
 
@@ -483,6 +485,8 @@ def handle(payload):
         if action == "add_memory":
             answer_memory.add_memory(text("note", 400))
             return 200, {"memories": answer_memory.memories()}
+        if isinstance(action, str) and action.startswith("remote_"):
+            return 200, remote.handle(action, payload)
         if action == "delete_memory":
             if type(payload.get("id")) is not int:
                 raise ValueError("Choose a note.")

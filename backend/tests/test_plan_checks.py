@@ -7,6 +7,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from urllib.error import URLError
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
 import planner

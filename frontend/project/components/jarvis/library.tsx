@@ -1,18 +1,19 @@
 ﻿import {
   AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, PlaneTakeoff, PlugZap, RotateCcw,
-  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Trash2, Users, X, type LucideIcon,
+  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, type LucideIcon,
 } from 'lucide-react'
+import { renderSVG } from 'uqr'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
+import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type RemoteInfo, type UpdateInfo } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
 import { AnimatePresence, motion } from 'motion/react'
 import { PAL, PalEyes } from './pal-eyes'
-import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PlaneIcon, PlugIcon, WeatherIcon } from './tile-icons'
+import { AppIcon, BellIcon, GearIcon, KeyIcon, NotesIcon, PersonIcon, PhoneIcon, PlaneIcon, PlugIcon, WeatherIcon } from './tile-icons'
 import { Wordmark } from './wordmark'
 import { InfoTip } from './info-tip'
 import { MOVE_ASIDE, QUIET, usePin, usePref } from '@/lib/jarvis/launcher'
 
-export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'contacts' | 'memory'
+export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'phone' | 'contacts' | 'memory'
 
 const ACCENT = '#a5adff'
 const card = 'glass'
@@ -85,6 +86,7 @@ const SETTINGS_TILES: { id: SettingsPart; label: string; icon: (props: { classNa
   { id: 'apps', label: 'Apps', icon: PlugIcon },
   { id: 'island', label: 'Weather', icon: WeatherIcon },
   { id: 'updates', label: 'Updates', icon: BellIcon },
+  { id: 'phone', label: 'Phone', icon: PhoneIcon },
   { id: 'contacts', label: 'Contacts', icon: PersonIcon },
   { id: 'memory', label: 'Memory', icon: NotesIcon },
 ]
@@ -100,6 +102,8 @@ function tileStatus(part: SettingsPart, data: ConnectionsData): { text: string; 
     }
     case 'island': return data.settings.weather ? { text: 'ON', tone: 'good' } : { text: 'Off', tone: 'plain' }
     case 'updates': return data.settings.updates ? { text: 'ON', tone: 'good' } : { text: 'Off', tone: 'plain' }
+    case 'phone': return !data.remote.available ? { text: 'Soon', tone: 'plain' }
+      : data.remote.phones.length ? { text: plural(data.remote.phones.length, 'phone'), tone: 'good' } : { text: 'Off', tone: 'plain' }
     case 'contacts': return count(data.contacts.length, 'contact')
     case 'memory': return count(data.memories.length, 'note')
   }
@@ -124,16 +128,17 @@ export function SettingsPage({ onChanged, onCheckup }: { onChanged: () => void; 
       </div>
       <p className="flex items-start gap-1.5 px-1 text-[12.5px] font-medium text-white/50">
         <ShieldCheck className="mt-px size-3.5 shrink-0" style={{ color: GREEN }} aria-hidden="true" />
-        Everything here stays on this PC. Tap a tile to change it.
+        {data.remote.phones.length ? 'Everything here stays on this PC. Only your paired phone sees your tasks, end-to-end encrypted.'
+          : 'Everything here stays on this PC. Tap a tile to change it.'}
       </p>
 
-      <div className="grid grid-cols-6 justify-items-center pt-2" role="tablist" aria-label="Settings">
+      <div className="grid grid-cols-7 justify-items-center pt-2" role="tablist" aria-label="Settings">
         {SETTINGS_TILES.map(tile => {
           const Icon = tile.icon
           const status = tileStatus(tile.id, data)
           const chosen = open === tile.id
           return (
-            <div key={tile.id} className="flex w-[96px] flex-col items-center gap-2">
+            <div key={tile.id} className="flex w-[88px] flex-col items-center gap-2">
               <button type="button" role="tab" aria-selected={chosen} aria-controls="settings-detail" onClick={() => setOpen(tile.id)}
                 aria-label={`${tile.label}: ${status.text}`} className="group rounded-[18px] focus-visible:outline-2 focus-visible:outline-[#a5adff]">
                 <span className={cn('block size-[60px] rounded-[15px] drop-shadow-[0_8px_12px_rgba(0,0,0,.55)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95',
@@ -183,6 +188,7 @@ function SettingsView({ part, data, setData, load, onChanged, onCheckup }: {
         onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
     : part === 'updates' ? <UpdatesSection enabled={data.settings.updates}
         onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
+    : part === 'phone' ? <PhoneSection info={data.remote} onChange={remote => setData({ ...data, remote })} />
     : part === 'contacts' ? <ContactsSection data={data} onChange={contacts => setData({ ...data, contacts })} />
     : <MemoriesSection data={data} onChange={memories => setData({ ...data, memories })} />
 }
@@ -386,6 +392,124 @@ function UpdatesSection({ enabled, onEnabled }: { enabled: boolean; onEnabled: (
           <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', enabled ? 'translate-x-5.5' : 'translate-x-0.5')} />
         </button>
       </div>
+    </Section>
+  )
+}
+
+/** The phone remote: pair a phone by QR code, see paired phones, and the screenshot switch (off by default). */
+function PhoneSection({ info, onChange }: { info: RemoteInfo; onChange: (info: RemoteInfo) => void }) {
+  const [pairing, setPairing] = useState<{ url: string; until: number } | null>(null)
+  const [error, setError] = useState('')
+  const [justPaired, setJustPaired] = useState('')
+  const [now, setNow] = useState(() => Date.now())
+  const known = info.phones.map(phone => phone.id).join()
+
+  // Online dots stay current, and a phone that scans the code shows up here by itself.
+  useEffect(() => {
+    let live = true
+    const timer = setInterval(() => {
+      setNow(Date.now())
+      library<RemoteInfo>('remote_info').then(next => {
+        if (!live) return
+        const added = next.phones.find(phone => !known.split(',').includes(phone.id))
+        if (added && pairing) { setPairing(null); setJustPaired(added.name) }
+        if (pairing && !next.pairing && !added) setPairing(null)
+        onChange(next)
+      }).catch(() => {})
+    }, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [known, pairing, onChange])
+
+  // Leaving this page takes the code away: it only works while you can see it.
+  useEffect(() => () => { void library('remote_cancel').catch(() => {}) }, [])
+
+  async function start() {
+    setError('')
+    setJustPaired('')
+    try {
+      const result = await library<{ url: string; expires: number }>('remote_pair')
+      setPairing({ url: result.url, until: Date.now() + result.expires * 1000 })
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+  }
+  async function cancel() {
+    setPairing(null)
+    onChange(await library<RemoteInfo>('remote_cancel').catch(() => info))
+  }
+  async function remove(id: string) {
+    onChange(await library<RemoteInfo>('remote_remove', { id }).catch(() => info))
+  }
+  async function screenshots() {
+    onChange(await library<RemoteInfo>('remote_screenshots', { on: !info.screenshots }).catch(() => info))
+  }
+  const left = pairing ? Math.max(0, Math.round((pairing.until - now) / 1000)) : 0
+
+  return (
+    <Section icon={Smartphone} color={ACCENT} title="Phone"
+      info="Use urPal from your phone, from anywhere: send tasks, follow them live and approve or deny steps. Your phone and this PC share a key from the QR code, and everything between them is end-to-end encrypted. urPal's relay passes the messages along but can't read them."
+      aside={info.available && !pairing ? <button type="button" className={chip} onClick={() => void start()}>Connect a phone</button> : undefined}>
+      {!info.available ? (
+        <p className="text-xs font-semibold text-white/65">The phone remote is coming in a later version of <Wordmark />.</p>
+      ) : pairing ? (
+        <div className="flex items-center gap-4">
+          <div className="size-[150px] shrink-0 rounded-xl bg-white p-2 [&_svg]:size-full" role="img" aria-label="QR code to pair your phone"
+            dangerouslySetInnerHTML={{ __html: renderSVG(pairing.url, { ecc: 'M', pixelSize: 6 }) }} />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold">Scan this with your phone&apos;s camera</p>
+            <p className="mt-1 text-xs font-semibold text-white/65">
+              It opens urPal&apos;s phone page, already paired. On iPhone, tap Share → Add to Home Screen to keep it like an app.
+            </p>
+            <p className="mt-2 flex items-center gap-1.5 text-xs font-bold text-[#a5adff]">
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+              {left ? `Waiting for your phone · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'This code expired'}
+            </p>
+            <div className="mt-2 flex gap-2">
+              {!left && <button type="button" className={chip} onClick={() => void start()}>New code</button>}
+              <button type="button" className={chip} onClick={() => void cancel()}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {justPaired && <p className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#6ee7a8]"><Check className="size-3.5" aria-hidden="true" />Paired with {justPaired}</p>}
+          {info.phones.length ? (
+            <ul className="flex flex-col gap-1.5">
+              {info.phones.map(phone => (
+                <li key={phone.id} className="flex items-center gap-2.5 rounded-xl bg-white/[0.05] px-3 py-2">
+                  <span className={cn('size-2 shrink-0 rounded-full', phone.online ? 'bg-[#6ee7a8] shadow-[0_0_6px_#6ee7a8]' : 'bg-white/30')} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">{phone.name}</span>
+                  <span className="text-[11px] font-semibold text-white/50">{phone.online ? 'Open now' : 'Paired'}</span>
+                  <button type="button" className="rounded-full p-1 text-white/60 hover:bg-white/10 hover:text-white" aria-label={`Remove ${phone.name}`}
+                    onClick={() => void remove(phone.id)}><X className="size-3.5" aria-hidden="true" /></button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs font-semibold text-white/65">
+              Send tasks from your phone, follow them live and approve steps from anywhere. Click Connect a phone and scan the code.
+            </p>
+          )}
+          {error && <p className="mt-2 text-xs font-bold text-[#f87171]">{error}</p>}
+        </>
+      )}
+      {info.available && (
+        <div className="mt-3 flex items-center gap-3 border-t border-white/10 pt-3">
+          <div className="min-w-0 flex-1">
+            <p className="flex items-center gap-2 text-sm font-bold">
+              Screenshots on approvals
+              <InfoTip title="Screenshots on approvals" align="left">
+                When urPal asks for your OK, your phone also gets a picture of the window in front, so you can see what you&apos;re
+                approving. It&apos;s end-to-end encrypted like everything else, but it leaves this PC, so it&apos;s off until you switch it on.
+              </InfoTip>
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-white/65">{info.screenshots ? 'Your phone sees the window each approval is about.' : 'Off: your phone gets each step in words only.'}</p>
+          </div>
+          <button type="button" role="switch" aria-checked={info.screenshots} aria-label="Screenshots on approvals" onClick={() => void screenshots()}
+            className={cn('relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff]',
+              info.screenshots ? 'bg-[#a5adff]' : 'bg-white/20')}>
+            <span className={cn('absolute top-0.5 left-0 size-5 rounded-full bg-white transition-transform', info.screenshots ? 'translate-x-5.5' : 'translate-x-0.5')} />
+          </button>
+        </div>
+      )}
     </Section>
   )
 }

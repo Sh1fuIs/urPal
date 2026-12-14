@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent
 import answer_memory

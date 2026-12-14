@@ -724,6 +724,41 @@ def leans_on_draft(reply):
     return bool(DRAFT_REFERENCE.search(reply))
 
 
+# Gemini sometimes writes its plan out loud before the answer ("I will inform the user about this."). That's a
+# note to itself, never something to show: it talks about "the user" instead of to them.
+SELF_TALK = re.compile(r"\b(?:I(?:'ll| will| should| need to| am going to|'m going to)|Let me|Now I(?:'ll| will)?)\s+(?:now\s+)?"
+                       r"(?:inform|tell|let|answer|reply to|respond to|update|notify|explain to|report (?:back )?to)"
+                       r"\s+the user\b[^.!?\n]*[.!?:]?", re.I)
+
+
+def answer_text(parts):
+    """The words of a Gemini answer meant for the user. Separate text parts are kept apart (never glued into
+    "...this.I've"), and a part, or the start of one, that is Gemini talking to itself about the user is left out."""
+    texts = []
+    for part in parts:
+        piece = part.get("text", "") if "text" in part and not part.get("thought") else ""
+        if not piece.strip():
+            continue
+        if texts and not re.search(r"[.!?:)\]\"'\n]\s*$", texts[-1]):
+            texts[-1] += piece  # a sentence split across parts is one sentence
+        else:
+            texts.append(piece)
+    texts = [x.strip() for x in texts]
+    kept = []
+    for text in texts:
+        cut = None
+        for match in SELF_TALK.finditer(text):
+            cut = match
+        if cut:
+            after = text[cut.end():].strip()
+            text = after  # everything up to and including the note to itself is its working, not the answer
+        if text:
+            kept.append(text)
+    if not kept and texts:
+        kept = [texts[-1]]
+    return "\n\n".join(kept).strip()
+
+
 def clean_reply(reply):
     """Strip things that aren't for the user: diff hunk headers and stray thought labels."""
     reply = re.sub(r"(?m)^\s*@@ [-+0-9, ]+ @@.*\n?", "", reply)
@@ -2299,7 +2334,7 @@ def reply_from(contents, prompt, emit, note=None):
         data = gemini({"contents": contents + [{"role": "user", "parts": [{"text": note}]}],
                        "generationConfig": {"temperature": 0.2}}, emit)
         parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-        said = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        said = answer_text(parts)
         if said:
             return said
     except Exception:
@@ -2461,7 +2496,7 @@ def _run(prompt, emit):
         parts = content.get("parts") or []
         contents.append(content)
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
-        said = "".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought")).strip()
+        said = answer_text(parts)
         said = re.sub(r"^_?thought(\s*\n|\s*$)", "", said).strip()  # some models leak a "thought" label
         if not calls and not said and candidate.get("finishReason") not in (None, "STOP") and broken < 3:
             # A broken tool call (MALFORMED_FUNCTION_CALL and the like) is Gemini's slip, not the end of the task:

@@ -4,7 +4,10 @@ export type KeyInfo = { set: boolean; ends: string }
 export type AppInfo = { id: string; name: string; ok: boolean; detail: string }
 export type Contact = { app: string; alias: string; address: string }
 export type Memory = { id: number; note: string }
-export type Connections = { keys: { main: KeyInfo; backup: KeyInfo }; apps: AppInfo[]; contacts: Contact[]; memories: Memory[]; settings: { weather: boolean; updates: boolean; checkup: boolean } }
+export type PairedPhone = { id: string; name: string; added: number; online: boolean }
+/** The phone remote (backend/remote.py): phones paired with this PC and whether one is being paired right now. */
+export type RemoteInfo = { available: boolean; phones: PairedPhone[]; screenshots: boolean; pairing: boolean }
+export type Connections = { keys: { main: KeyInfo; backup: KeyInfo }; apps: AppInfo[]; contacts: Contact[]; memories: Memory[]; settings: { weather: boolean; updates: boolean; checkup: boolean }; remote: RemoteInfo }
 export type CheckupState = 'ok' | 'slow' | 'busy' | 'quota' | 'unavailable' | 'key' | 'offline'
 export type CheckupInfo = { on: boolean; requests: number; models: string[]; wait: number }
 /** `chosen` goes first: the best mix of speed and capability (a Lite model counts as `handicap` seconds slower). */

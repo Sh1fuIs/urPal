@@ -22,6 +22,7 @@ import messaging
 import discord_dm
 import whatsapp_draft
 import answer_memory
+import remote
 import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +67,35 @@ def gemini(instruction, context, emit):
                 normalized.append([action, arg])
             reply["steps"] = normalized
     return reply
+
+
+def guarded(work, emit):
+    """Runs one task, turning what can go wrong into an error event the island (or the phone) can show."""
+    try:
+        work()
+    except sqlite3.Error:
+        emit("error", message="urPal could not access the local answer database. Check disk space and folder access.")
+    except HTTPError as error:
+        detail = {503: "Google is temporarily unavailable. Try again shortly.", 429: "Check your Gemini quota or retry later.", 403: "Check API key permissions.", 400: "Check your Gemini API key.", 404: "The requested model is unavailable."}.get(error.code, "Please try again.")
+        emit("error", message=f"Gemini returned HTTP {error.code}. {detail}")
+    except URLError as error:
+        if isinstance(error.reason, socket.gaierror):
+            emit("error", message="Windows could not find the Gemini server. Check your internet connection or DNS settings, then retry.")
+            return
+        emit("error", message=f"Gemini connection failed: {error.reason}")
+    except TimeoutError as error:
+        emit("error", message=f"Gemini connection failed: {getattr(error, 'reason', error)}")
+    except (BrokenPipeError, ConnectionResetError):
+        return
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+        emit("error", message="Gemini returned an unreadable plan. Try again.")
+    except ValueError as error:
+        emit("error", message=str(error))
+
+
+def run_prompt(prompt, emit):
+    """A task sent from a paired phone (see remote.py)."""
+    guarded(lambda: agent.run(prompt, emit), emit)
 
 
 def destination(step):
@@ -326,11 +356,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
-        def emit(kind, **fields):
+        def write(kind, **fields):
             self.wfile.write((json.dumps({"type": kind, **fields}) + "\n").encode())
             self.wfile.flush()
 
-        try:
+        # Paired phones follow the task too (remote.py).
+        emit, finish = remote.tap(write, prompt.strip(), source="pc")
+
+        def work():
             if is_answer:
                 saved = answer_memory.save(payload["id"], prompt.strip())
                 emit("answer_saved", id=saved["id"])
@@ -345,24 +378,11 @@ class Handler(SimpleHTTPRequestHandler):
                 execute(prompt, emit)
             else:
                 agent.run(prompt, emit)
-        except sqlite3.Error:
-            emit("error", message="urPal could not access the local answer database. Check disk space and folder access.")
-        except HTTPError as error:
-            detail = {503: "Google is temporarily unavailable. Try again shortly.", 429: "Check your Gemini quota or retry later.", 403: "Check API key permissions.", 400: "Check your Gemini API key.", 404: "The requested model is unavailable."}.get(error.code, "Please try again.")
-            emit("error", message=f"Gemini returned HTTP {error.code}. {detail}")
-        except URLError as error:
-            if isinstance(error.reason, socket.gaierror):
-                emit("error", message="Windows could not find the Gemini server. Check your internet connection or DNS settings, then retry.")
-                return
-            emit("error", message=f"Gemini connection failed: {error.reason}")
-        except TimeoutError as error:
-            emit("error", message=f"Gemini connection failed: {getattr(error, 'reason', error)}")
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
-            emit("error", message="Gemini returned an unreadable plan. Try again.")
-        except ValueError as error:
-            emit("error", message=str(error))
+
+        try:
+            guarded(work, emit)
+        finally:
+            finish()
 
 
 if __name__ == "__main__":
@@ -374,6 +394,7 @@ if __name__ == "__main__":
         print(url, flush=True)
         threading.Thread(target=library.startup_checkup, daemon=True).start()
         chrome_bridge.start()  # urPal's Chrome extension connects here
+        remote.start(run_prompt)  # paired phones (remote.py)
         server.serve_forever()
 
 

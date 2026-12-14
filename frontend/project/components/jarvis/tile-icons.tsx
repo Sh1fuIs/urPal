@@ -223,6 +223,22 @@ export function BellIcon({ className }: { className?: string }) {
   )
 }
 
+/** Phone remote: a phone with a signal. */
+export function PhoneIcon({ className }: { className?: string }) {
+  return (
+    <Frame from="#8b93ff" to="#3b3fb8" className={className} defs={p => <Vertical id={`${p.id}phone`} from="#ffffff" to="#dcdfff" y1={16} y2={86} />}>
+      {p => (
+        <g filter={url(p, 'shadow')}>
+          <rect x="31" y="17" width="34" height="66" rx="8" fill={url(p, 'phone')} />
+          <rect x="36" y="25" width="24" height="44" rx="3" fill="#4b50d6" />
+          <rect x="43" y="74" width="10" height="3" rx="1.5" fill="#4b50d6" />
+          <path d="M70 34 q8 8 0 16 M76 28 q14 14 0 28" fill="none" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" />
+        </g>
+      )}
+    </Frame>
+  )
+}
+
 /** Settings: a gear. */
 export function GearIcon({ className }: { className?: string }) {
   return (
