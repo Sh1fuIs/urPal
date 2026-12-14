@@ -4,6 +4,9 @@
 //   uninstall.exe  - no payload: removes urPal.
 //   urPal-Setup.exe - embeds the app as "payload.zip" and uninstall.exe, and installs for the current
 //                    user only (no admin): %LOCALAPPDATA%\Programs\urPal
+// Both run without any window when given /S (also /silent, /quiet or /verysilent), for package managers
+// like winget: "urPal-Setup.exe /S" installs or updates, keeping the key, history and settings, and
+// "uninstall.exe /uninstall /S" removes the app but keeps them. The exit code is 0 on success, 1 on failure.
 // On Windows the app is plain "urPal" (Start menu, Apps list, file names), so it's easy to search for;
 // the ur~Pal wordmark with its wave is only drawn inside the app and this setup window.
 // The Gemini key, history and settings stay in %LOCALAPPDATA%\Jarvis (the name from before the rename),
@@ -22,23 +25,34 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
-[assembly: AssemblyVersion("0.9.1.0")]
+[assembly: AssemblyVersion("0.9.2.0")]
 
 static class Setup {
+#if TESTROOT
+    // A test build (csc -define:TESTROOT) installs under its own name in the temp folder, so testing the
+    // installer never touches a real urPal install.
+    public const string Name = "urPal-installtest";
+#else
     public const string Name = "urPal";
-    public const string Version = "0.9.1";
+#endif
+    public const string Version = "0.9.2";
     public const string Exe = "urPal.exe";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     // Installs from before the rename: moved over (and cleaned up) by the next install.
     const string OldName = "E.A.S.Y-J.A.R.V.I.S";
 
+#if TESTROOT
+    static readonly string Programs = Path.Combine(Path.GetTempPath(), "urpal-installtest", "Programs");
+    public static readonly string DataDir = Path.Combine(Path.GetTempPath(), "urpal-installtest", "Jarvis");
+#else
     static readonly string Programs = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
-    public static readonly string InstallDir = Path.Combine(Programs, Name);
-    static readonly string OldInstallDir = Path.Combine(Programs, OldName);
     public static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jarvis");
+#endif
+    public static readonly string InstallDir = Path.Combine(Programs, Name);
+    static readonly string OldInstallDir = Path.Combine(Programs, OldName);
     public static readonly string KeyFile = Path.Combine(DataDir, "api_key.txt");
     static readonly string StartMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
     static readonly string Shortcut = Path.Combine(StartMenu, Name + ".lnk");
@@ -53,21 +67,49 @@ static class Setup {
             return stream != null ? new Icon(stream) : SystemIcons.Application;
     }
 
+    /// True when asked to run without any window (/S, /silent, /quiet or /verysilent, any case, - or /).
+    static bool Silent(string[] args) {
+        return args.Any(a => {
+            string s = a.TrimStart('/', '-').ToLowerInvariant();
+            return s == "s" || s == "silent" || s == "quiet" || s == "verysilent";
+        });
+    }
+
     [STAThread]
-    static void Main(string[] args) {
+    static int Main(string[] args) {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool hasPayload = Resource("payload.zip") != null;
+        bool silent = Silent(args);
         if (args.Length >= 2 && args[0] == "/remove") {         // second stage, running from %TEMP%
-            Remove(args.Length > 2 && args[2] == "all");
+            bool removed = Remove(args.Length > 2 && args[2] == "all", silent);
             DeleteSelfLater();
-            return;
+            return removed ? 0 : 1;
         }
-        if (!hasPayload || (args.Length > 0 && args[0] == "/uninstall")) {
-            AskAndUninstall();
-            return;
-        }
+        if (!hasPayload || (args.Length > 0 && args[0] == "/uninstall"))
+            return silent ? UninstallQuietly() : AskAndUninstall();
+        if (silent) return InstallQuietly();
         Application.Run(new SetupForm());
+        return 0;
+    }
+
+    /// Installs or updates with no window. An existing key, history and settings are kept, and so is an
+    /// update's start-with-Windows choice (a new install starts with Windows, as the setup window's default).
+    /// If urPal was running, it starts again once updated; a new install isn't started.
+    static int InstallQuietly() {
+        try {
+            bool atStartup = true;
+            if (Registry.CurrentUser.OpenSubKey(UninstallKey) != null)
+                using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
+                    atStartup = run != null && run.GetValue(Name) != null;
+            bool wasRunning = Running();
+            Install(null, atStartup, (text, percent) => { });
+            if (wasRunning)
+                Process.Start(new ProcessStartInfo(Path.Combine(InstallDir, Exe)) { WorkingDirectory = InstallDir });
+            return 0;
+        } catch (Exception) {
+            return 1;
+        }
     }
 
     // ---------- install ----------
@@ -91,6 +133,17 @@ static class Setup {
                 }
             }
         }
+    }
+
+    /// True when urPal's own program is running from the install folder.
+    static bool Running() {
+        string exe = Path.Combine(InstallDir, Exe);
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Exe))) {
+            try { if (string.Equals(process.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true; }
+            catch (Exception) { }
+            finally { process.Dispose(); }
+        }
+        return false;
     }
 
     static void Retry(Action action) {
@@ -167,6 +220,7 @@ static class Setup {
             entry.SetValue("InstallLocation", InstallDir);
             entry.SetValue("URLInfoAbout", "https://github.com/Sh1fuIs/urPal");
             entry.SetValue("UninstallString", "\"" + Path.Combine(InstallDir, "uninstall.exe") + "\" /uninstall");
+            entry.SetValue("QuietUninstallString", "\"" + Path.Combine(InstallDir, "uninstall.exe") + "\" /uninstall /S");
             entry.SetValue("NoModify", 1, RegistryValueKind.DWord);
             entry.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             entry.SetValue("EstimatedSize", (int)(FolderSize(InstallDir) / 1024), RegistryValueKind.DWord);
@@ -210,10 +264,10 @@ static class Setup {
 
     // ---------- uninstall ----------
 
-    static void AskAndUninstall() {
+    static int AskAndUninstall() {
         if (MessageBox.Show("Remove " + Name + " from this PC?", Name + " uninstall",
                             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-            return;
+            return 0;
         var everything = MessageBox.Show(
             "Also delete your saved Gemini key, chat history and settings?\n\n" +
             "Choose No to keep them for next time you install urPal.",
@@ -224,22 +278,51 @@ static class Setup {
         Process.Start(new ProcessStartInfo(copy, "/remove \"" + InstallDir + "\" " + (everything ? "all" : "keep")) {
             UseShellExecute = false
         });
+        return 0;
     }
 
-    static void Remove(bool everything) {
+    /// Removes urPal with no window, keeping the key, history and settings. Everything is gone before this
+    /// returns (a package manager checks right after that the app left Windows' Apps list), except this
+    /// running uninstaller itself and its folder, which a hidden command deletes a moment after it exits.
+    static int UninstallQuietly() {
+        string self = Assembly.GetExecutingAssembly().Location;
+        bool removed = Remove(false, true, self);
+        if (Directory.Exists(InstallDir))
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + InstallDir + "\"") {
+                CreateNoWindow = true, UseShellExecute = false
+            });
+        return removed ? 0 : 1;
+    }
+
+    /// `keep`: a file to leave in place (the running uninstaller, when it removes urPal itself).
+    static bool Remove(bool everything, bool silent, string keep = null) {
         try {
             StopApp();
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 if (run != null) run.DeleteValue(Name, false);
             Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
             if (File.Exists(Shortcut)) File.Delete(Shortcut);
-            if (Directory.Exists(InstallDir)) Retry(() => Directory.Delete(InstallDir, true));
+            if (Directory.Exists(InstallDir)) {
+                if (keep == null) Retry(() => Directory.Delete(InstallDir, true));
+                else Retry(() => {
+                    foreach (string file in Directory.GetFiles(InstallDir))
+                        if (!string.Equals(Path.GetFullPath(file), Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase)) {
+                            File.SetAttributes(file, FileAttributes.Normal);
+                            File.Delete(file);
+                        }
+                    foreach (string folder in Directory.GetDirectories(InstallDir)) Directory.Delete(folder, true);
+                });
+            }
             RemoveOldName();
             if (everything && Directory.Exists(DataDir)) Retry(() => Directory.Delete(DataDir, true));
-            MessageBox.Show(Name + " was removed." + (everything ? "" : "\nYour key and history are kept for next time."),
-                            Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!silent)
+                MessageBox.Show(Name + " was removed." + (everything ? "" : "\nYour key and history are kept for next time."),
+                                Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return true;
         } catch (Exception e) {
-            MessageBox.Show("urPal couldn't be fully removed: " + e.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!silent)
+                MessageBox.Show("urPal couldn't be fully removed: " + e.Message, Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
     }
 
