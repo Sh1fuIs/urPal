@@ -177,6 +177,9 @@ document.addEventListener('DOMContentLoaded', function () {
         SetProcessDPIAware();
         Application.EnableVisualStyles();
         string root = AppDomain.CurrentDomain.BaseDirectory;
+        // The same program installed as "Fast urPal.exe" is the Fast urPal app: its own name, and it opens in Fast mode.
+        bool fastApp = Path.GetFileNameWithoutExtension(Application.ExecutablePath).StartsWith("Fast", StringComparison.OrdinalIgnoreCase);
+        string appName = fastApp ? "Fast urPal" : "urPal";
         var info = new ProcessStartInfo(Path.Combine(root, @"backend\runtime\python.exe"), "-u \"backend/server.py\"");
         info.WorkingDirectory = root;
         info.UseShellExecute = false;
@@ -190,7 +193,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 throw new Exception("urPal could not start its local backend.");
             using (var window = new IslandWindow())
             using (var view = new WebView2()) {
-                window.Text = "urPal";
+                window.Text = appName;
                 // Float the island at the top of the screen, above other windows, with no frame.
                 // The window is cut to the island's shape (see WebMessageReceived below), so the
                 // island takes clicks and everything around it passes through to the desktop.
@@ -212,7 +215,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.Controls.Add(view);
                 // No taskbar button: urPal lives in the system tray, where it can be quit.
                 var tray = new NotifyIcon();
-                tray.Text = "urPal";
+                tray.Text = appName;
                 using (var logo = typeof(Jarvis).Assembly.GetManifestResourceStream("urpal.ico"))
                     tray.Icon = logo != null ? new Icon(logo, SystemInformation.SmallIconSize) : SystemIcons.Application;
                 window.Icon = tray.Icon;
@@ -222,7 +225,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 tray.ContextMenuStrip.Items.Add("Report a problem", null, delegate {
                     if (view.CoreWebView2 != null) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-report'))");
                 });
-                tray.ContextMenuStrip.Items.Add("Quit urPal", null, delegate { quitting = true; window.Close(); });
+                tray.ContextMenuStrip.Items.Add("Quit " + appName, null, delegate { quitting = true; window.Close(); });
                 // Only the tray's Quit and the red close button quit urPal: Alt+F4 meant for another app
                 // (WhatsApp, say) must not close the island. Windows shutting down still closes it.
                 window.FormClosing += (sender, e) => { if (!quitting && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
@@ -372,7 +375,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         };
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
                         view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; screenSent = null; };  // tell a reloaded page again
-                        view.Source = address;
+                        view.Source = fastApp ? new UriBuilder(address) { Query = "fast=1" }.Uri : address;
                         Buddy.Start(window, view);
                         ApprovalKeys.Pressed = which => {
                             if (view.CoreWebView2 != null)

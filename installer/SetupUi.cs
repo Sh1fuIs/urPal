@@ -16,12 +16,22 @@ static class Ui {
     public static float K = 1f;                                   // display scale (1 = 100%)
     public static int S(float value) { return (int)Math.Round(value * K); }
 
+#if FAST
+    // Fast urPal's Sunset look: orange to pink, white text (fast-mode.tsx's default look).
+    public static readonly Color Accent = Color.FromArgb(255, 122, 48);       // #ff7a30: Pal's eyes
+    public static readonly Color AccentHover = Color.FromArgb(255, 146, 84);
+    public static readonly Color AccentDown = Color.FromArgb(236, 100, 34);
+    public static readonly Color Ink = Color.White;                           // text on the accent
+    public static readonly Color Blue = Color.FromArgb(255, 150, 60);         // the glows: orange and pink
+    public static readonly Color Pink = Color.FromArgb(255, 84, 120);
+#else
     public static readonly Color Accent = Color.FromArgb(165, 173, 255);      // #a5adff: Pal's eyes
     public static readonly Color AccentHover = Color.FromArgb(196, 201, 255);
     public static readonly Color AccentDown = Color.FromArgb(140, 149, 245);
     public static readonly Color Ink = Color.FromArgb(17, 19, 42);            // text on the accent
     public static readonly Color Blue = Color.FromArgb(86, 176, 255);         // the wave and the rim
     public static readonly Color Pink = Color.FromArgb(255, 86, 128);
+#endif
     public static readonly Color Muted = Color.FromArgb(166, 170, 186);
     public static readonly Color Dim = Color.FromArgb(112, 116, 134);
     public static readonly Color Field = Color.FromArgb(27, 28, 39);          // the key box: solid, so its text box matches
@@ -810,20 +820,36 @@ class SetupForm : Form {
         var panel = NewPage();
         int w = panel.Width;
         var face = CenteredFace(panel, 0, Mood.Rest);
-        var title = Add(panel, new Heading("Meet ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
-        var sub = Add(panel, new Words("Your assistant that lives at the top of your screen. Ask for anything: it finds, opens, tidies and gets it done.",
-                                       Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
-        var chips = new[] { new Chip("Opens apps & sites", Ui.Blue), new Chip("Tidies your files", Ui.Accent), new Chip("Free Gemini key", Ui.Pink) };
-        int gap = Ui.S(8), row = -gap;
-        foreach (var chip in chips) row += chip.Width + gap;
-        int cx = (w - row) / 2;
-        foreach (var chip in chips) {
-            chip.Location = new Point(cx, sub.Bottom + Ui.S(18));
-            Add(panel, chip);
-            cx += chip.Width + gap;
+        int below;
+        if (Setup.Fast) {
+            // Fast urPal: what it is, then three lines on privacy.
+            var title = Add(panel, new Heading("Install Fast ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
+            var sub = Add(panel, new Words("An AI that works your Windows apps while you watch. Free, with your own Gemini key.",
+                                           Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
+            below = sub.Bottom + Ui.S(10);
+            foreach (var line in new[] { "Your key stays on this PC.",
+                                         "Only the window it works in is shared, and only during a task.",
+                                         "Sending, buying and deleting always wait for your OK." }) {
+                var words = Add(panel, new Words("•  " + line, Ui.Body(9.5f), Ui.Accent, Ui.S(46), below + Ui.S(4), w - Ui.S(92), true));
+                below = words.Bottom;
+            }
+        } else {
+            var title = Add(panel, new Heading("Meet ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
+            var sub = Add(panel, new Words("Your assistant that lives at the top of your screen. Ask for anything: it finds, opens, tidies and gets it done.",
+                                           Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
+            var chips = new[] { new Chip("Opens apps & sites", Ui.Blue), new Chip("Tidies your files", Ui.Accent), new Chip("Free Gemini key", Ui.Pink) };
+            int gap = Ui.S(8), row = -gap;
+            foreach (var chip in chips) row += chip.Width + gap;
+            int cx = (w - row) / 2;
+            foreach (var chip in chips) {
+                chip.Location = new Point(cx, sub.Bottom + Ui.S(18));
+                Add(panel, chip);
+                cx += chip.Width + gap;
+            }
+            below = chips[0].Bottom;
         }
         Add(panel, new Words("Version " + Setup.Version + " · free for personal use", Ui.Body(8.5f), Ui.Dim,
-                             0, chips[0].Bottom + Ui.S(16), w, true));
+                             0, below + Ui.S(16), w, true));
         var start = new PillButton("Get started", true, Ui.S(230));
         start.Location = new Point((w - start.Width) / 2, panel.Height - Ui.S(88));
         start.Click += delegate { ShowKey(); };
@@ -841,12 +867,16 @@ class SetupForm : Form {
         int x = Ui.S(32), w = Inner;
         var step = Step(panel, "STEP 1 OF 2");
         var title = Add(panel, new Words("Add your Gemini key", Ui.Title(19f), Color.White, x - Ui.S(1), step.Bottom + Ui.S(4), w, false));
-        var body = Add(panel, new Words("urPal thinks with Google's Gemini. A free key from Google AI Studio is all it needs, and it stays on this PC.",
+        var body = Add(panel, new Words(Setup.Name + " thinks with Google's Gemini. A free key from Google AI Studio is all it needs, and it stays on this PC.",
                                         Ui.Body(10.5f), Ui.Muted, x, title.Bottom + Ui.S(8), w, false));
         var get = new PillButton("Get a free key  ↗", false, Ui.S(184));
         get.Location = new Point(x - Ui.S(2), body.Bottom + Ui.S(16));
         get.Click += delegate { Process.Start("https://aistudio.google.com/apikey"); };
         panel.Controls.Add(get);
+        // How?: the three steps to get a key, on their own page; back here with what was typed kept.
+        var how = new PillButton("How?", false, Ui.S(96));
+        how.Location = new Point(get.Right + Ui.S(10), get.Top);
+        panel.Controls.Add(how);
 
         var box = new KeyBox(w) { Location = new Point(x, get.Bottom + Ui.S(22)) };
         box.Box.Text = key;
@@ -862,8 +892,30 @@ class SetupForm : Form {
         box.Box.TextChanged += delegate { check(); };
         check();
         next.Click += delegate { if (next.Enabled) { key = box.Box.Text.Trim(); ShowChoices(); } };
+        how.Click += delegate { key = box.Box.Text.Trim(); ShowHow(); };
         Footer(panel, back, next);
         Present(panel, box.Box);
+    }
+
+    void ShowHow() {
+        var panel = NewPage();
+        int x = Ui.S(32), w = Inner;
+        var step = Step(panel, "GET A FREE KEY");
+        var title = Add(panel, new Words("Three quick steps", Ui.Title(19f), Color.White, x - Ui.S(1), step.Bottom + Ui.S(4), w, false));
+        int y = title.Bottom + Ui.S(14);
+        foreach (var line in new[] { "1.  Press \"Get a free key\" and sign in with your Google account.",
+                                     "2.  Press \"Create API key\", then copy the key it shows.",
+                                     "3.  Come back here, paste it in the box and press Continue." }) {
+            var words = Add(panel, new Words(line, Ui.Body(10.5f), Ui.Muted, x, y, w, false));
+            y = words.Bottom + Ui.S(12);
+        }
+        Add(panel, new Words("It's free. The key is saved only on this PC.", Ui.Body(9f), Ui.Dim, x, y + Ui.S(4), w, false));
+        var get = new PillButton("Get a free key  ↗", false, Ui.S(184));
+        get.Click += delegate { Process.Start("https://aistudio.google.com/apikey"); };
+        var ok = new PillButton("Got it", true, Ui.S(156));
+        ok.Click += delegate { ShowKey(); };
+        Footer(panel, get, ok);
+        Present(panel, ok);
     }
 
     void ShowChoices() {
@@ -873,11 +925,11 @@ class SetupForm : Form {
         var title = Add(panel, new Words("A couple of choices", Ui.Title(19f), Color.White, x - Ui.S(1), step.Bottom + Ui.S(4), w, false));
         var startup = new Toggle("Start with Windows", "The island is there whenever your PC is on.", startWithWindows, w);
         startup.Location = new Point(x, title.Bottom + Ui.S(20));
-        var open = new Toggle("Open urPal when done", "It appears at the top of your screen.", openWhenDone, w);
+        var open = new Toggle("Open " + Setup.Name + " when done", "It appears at the top of your screen.", openWhenDone, w);
         open.Location = new Point(x, startup.Bottom + Ui.S(12));
         panel.Controls.Add(startup);
         panel.Controls.Add(open);
-        Add(panel, new Words("Installs just for you, no admin needed, in AppData\\Local\\Programs\\urPal. Your key and history stay on this PC.",
+        Add(panel, new Words("Installs just for you, no admin needed, in AppData\\Local\\Programs\\" + Setup.Name + ". Your key and history stay on this PC.",
                              Ui.Body(9f), Ui.Dim, x + Ui.S(4), open.Bottom + Ui.S(18), w - Ui.S(8), false));
 
         var back = new PillButton("Back", false, Ui.S(112));
@@ -893,7 +945,7 @@ class SetupForm : Form {
         var panel = NewPage();
         int w = panel.Width;
         var face = CenteredFace(panel, Ui.S(12), Mood.Think);
-        var title = Add(panel, new Heading("Installing ", "", Ui.Title(19f), 0, face.Bottom + Ui.S(4), w, true));
+        var title = Add(panel, new Heading(Setup.Fast ? "Installing Fast " : "Installing ", "", Ui.Title(19f), 0, face.Bottom + Ui.S(4), w, true));
         status = Add(panel, new Words("Getting ready…", Ui.Body(10f), Ui.Muted, 0, title.Bottom + Ui.S(6), w, true));
         bar = Add(panel, new Bar(Ui.S(300)) { Location = new Point((w - Ui.S(300)) / 2, status.Bottom + Ui.S(24)) });
         return panel;
@@ -940,11 +992,11 @@ class SetupForm : Form {
         var panel = NewPage();
         int w = panel.Width;
         var face = CenteredFace(panel, Ui.S(12), Mood.Happy);
-        var title = Add(panel, new Heading("", " is ready", Ui.Title(22f), 0, face.Bottom + Ui.S(4), w, true));
-        var body = Add(panel, new Words(openWhenDone ? "Look for the island at the top of your screen and ask it anything."
-                                                     : "Open it any time from the Start menu: search for urPal.",
+        var title = Add(panel, new Heading(Setup.Fast ? "Fast " : "", " is ready", Ui.Title(22f), 0, face.Bottom + Ui.S(4), w, true));
+        var body = Add(panel, new Words(openWhenDone ? (Setup.Fast ? "Hover Pal's orb at the top of your screen and ask it anything." : "Look for the island at the top of your screen and ask it anything.")
+                                                     : "Open it any time from the Start menu: search for " + Setup.Name + ".",
                                         Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
-        Add(panel, new Words("To quit, right-click urPal's eyes by the clock.", Ui.Body(9f), Ui.Dim,
+        Add(panel, new Words("To quit, right-click Pal's eyes by the clock, then Quit.", Ui.Body(9f), Ui.Dim,
                              0, body.Bottom + Ui.S(12), w, true));
         var finish = new PillButton("Finish", true, Ui.S(230));
         finish.Location = new Point((w - finish.Width) / 2, panel.Height - Ui.S(88));
@@ -962,7 +1014,7 @@ class SetupForm : Form {
         var face = CenteredFace(panel, Ui.S(4), Mood.Sad);
         var title = Add(panel, new Words("Setup couldn't finish", Ui.Title(19f), Color.White, 0, face.Bottom + Ui.S(2), w, true));
         var body = Add(panel, new Words(message, Ui.Body(10f), Ui.Problem, Ui.S(40), title.Bottom + Ui.S(8), w - Ui.S(80), true));
-        Add(panel, new Words("Close urPal if it's open, then try again.", Ui.Body(9.5f), Ui.Muted, 0, body.Bottom + Ui.S(10), w, true));
+        Add(panel, new Words("Close " + Setup.Name + " if it's open, then try again.", Ui.Body(9.5f), Ui.Muted, 0, body.Bottom + Ui.S(10), w, true));
         var quit = new PillButton("Close", false, Ui.S(112));
         quit.Click += delegate { Close(); };
         var retry = new PillButton("Try again", true, Ui.S(156));

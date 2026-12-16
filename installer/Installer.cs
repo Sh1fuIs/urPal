@@ -25,18 +25,32 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
+#if FAST
+[assembly: AssemblyVersion("0.1.0.0")]
+#else
 [assembly: AssemblyVersion("0.9.7.0")]
+#endif
 
 static class Setup {
 #if TESTROOT
     // A test build (csc -define:TESTROOT) installs under its own name in the temp folder, so testing the
     // installer never touches a real urPal install.
     public const string Name = "urPal-installtest";
+#elif FAST
+    // The Fast urPal app (csc -define:FAST): its own folder, Start-menu entry and exe; the exe's name makes it open in Fast mode.
+    public const string Name = "Fast urPal";
 #else
     public const string Name = "urPal";
 #endif
+#if FAST
+    public const string Version = "0.1.0";
+    public const string Exe = "Fast urPal.exe";
+    public static readonly bool Fast = true;
+#else
     public const string Version = "0.9.7";
     public const string Exe = "urPal.exe";
+    public static readonly bool Fast = false;
+#endif
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     // Installs from before the rename: moved over (and cleaned up) by the next install.
@@ -52,6 +66,8 @@ static class Setup {
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jarvis");
 #endif
     public static readonly string InstallDir = Path.Combine(Programs, Name);
+    // urPal and Fast urPal share the key, history and settings in DataDir: removing one never deletes them while the other stays.
+    static readonly string OtherInstallDir = Path.Combine(Programs, Fast ? "urPal" : "Fast urPal");
     static readonly string OldInstallDir = Path.Combine(Programs, OldName);
     public static readonly string KeyFile = Path.Combine(DataDir, "api_key.txt");
     static readonly string StartMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
@@ -232,6 +248,7 @@ static class Setup {
     /// settings are shared (DataDir) and stay. Best effort: a file Windows keeps locked is left behind
     /// rather than failing the install.
     static void RemoveOldName() {
+        if (Fast) return;  // the old name was classic urPal's; Fast urPal leaves it to that app
         try { if (File.Exists(OldShortcut)) File.Delete(OldShortcut); } catch (Exception) { }
         try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + OldName, false); } catch (Exception) { }
         try {
@@ -270,7 +287,7 @@ static class Setup {
             return 0;
         var everything = MessageBox.Show(
             "Also delete your saved Gemini key, chat history and settings?\n\n" +
-            "Choose No to keep them for next time you install urPal.",
+            "Choose No to keep them for next time you install " + Name + ".",
             Name + " uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
         // Windows can't delete a running program, so finish from a copy in the temp folder.
         string copy = Path.Combine(Path.GetTempPath(), "urpal-uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
@@ -314,7 +331,7 @@ static class Setup {
                 });
             }
             RemoveOldName();
-            if (everything && Directory.Exists(DataDir)) Retry(() => Directory.Delete(DataDir, true));
+            if (everything && Directory.Exists(DataDir) && !Directory.Exists(OtherInstallDir)) Retry(() => Directory.Delete(DataDir, true));
             if (!silent)
                 MessageBox.Show(Name + " was removed." + (everything ? "" : "\nYour key and history are kept for next time."),
                                 Name, MessageBoxButtons.OK, MessageBoxIcon.Information);

@@ -16,6 +16,8 @@ import { PalEyes, type Mood } from './pal-eyes'
 
 /** Fast urPal is on (the small orange island instead of the usual one). */
 export const FAST_ON = 'urpal-fast'
+/** Opened by the Fast urPal app (Fast urPal.exe adds ?fast=1, see Launcher.cs): it starts in Fast mode. */
+export const FAST_APP = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('fast')
 /** The user said Continue on the sharing card once: later switches go straight to the loading bolts. */
 export const FAST_OK = 'urpal-fast-ok'
 export const FAST_LOOK = 'urpal-fast-look'
@@ -390,8 +392,9 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   {/* Top row: Pal's eyes (back to Classic), the quota, the look and Report. The ask box is its own oval
                       below, with send or the mic, so neither row is crowded. */}
                   <div className="flex h-[48px] items-center gap-2.5 pr-3.5 pl-[5.5px]">
-                  <button type="button" title="Back to classic urPal" aria-label={open ? 'Back to classic urPal' : 'Open Fast urPal'}
-                    onClick={event => { if (open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
+                  {/* In the Fast urPal app (FAST_APP) Pal's eyes are only Pal: there is no Classic to go back to. */}
+                  <button type="button" title={FAST_APP ? 'Fast urPal' : 'Back to classic urPal'} aria-label={open && !FAST_APP ? 'Back to classic urPal' : 'Open Fast urPal'}
+                    onClick={event => { if (!FAST_APP && open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
                     className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/10">
                     <span className="grid scale-[1.25] place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
                   </button>

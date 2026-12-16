@@ -1,0 +1,52 @@
+"""Fast urPal as its own app: the exe's name opens Fast mode, its tray quits it, its installer asks for the key."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import library
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def text(path):
+    return (REPO / path).read_text(encoding="utf-8")
+
+
+class FastApp(unittest.TestCase):
+    def test_launcher_opens_fast_mode_by_its_name_and_quits_from_the_tray(self):
+        launcher = text("backend/Launcher.cs")
+        self.assertIn('StartsWith("Fast"', launcher)
+        self.assertIn('Query = "fast=1"', launcher)
+        self.assertIn('Items.Add("Quit " + appName', launcher)
+
+    def test_island_starts_in_fast_mode_without_a_way_back_to_classic(self):
+        fast = text("frontend/project/components/jarvis/fast-mode.tsx")
+        self.assertIn("has('fast')", fast)
+        self.assertIn("!FAST_APP && open", fast)  # Pal's eyes don't leave Fast mode in the Fast app
+        self.assertIn("FAST_APP", text("frontend/project/components/jarvis/jarvis-island.tsx"))
+
+    def test_installer_key_screen_has_three_buttons_and_keeps_shared_data(self):
+        ui = text("installer/SetupUi.cs")
+        for button in ('"Get a free key  ↗"', '"How?"', '"Continue"'):
+            self.assertIn(button, ui)
+        self.assertIn("https://aistudio.google.com/apikey", ui)
+        setup = text("installer/Installer.cs")
+        self.assertIn('Name = "Fast urPal"', setup)
+        self.assertIn('Exe = "Fast urPal.exe"', setup)
+        self.assertIn("!Directory.Exists(OtherInstallDir)", setup)  # uninstalling one keeps the other's key
+
+    def test_build_refuses_a_key_in_the_shipped_app(self):
+        build = text("installer/build.ps1")
+        self.assertIn("is not empty. Remove the key first.", build)
+        self.assertIn("-define:FAST", build)
+
+    def test_a_fast_release_tag_never_offers_classic_users_an_update(self):
+        self.assertIsNone(library.parse_version("fast-v0.1.0"))
+
+
+if __name__ == "__main__":
+    unittest.main()

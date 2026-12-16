@@ -25,7 +25,7 @@ import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
 import { VOICE_PROMPT } from '@/lib/jarvis/backend'
-import { FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
+import { FAST_APP, FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 
 const GREETING_DELAY_MS = 350
@@ -265,6 +265,21 @@ export function JarvisIsland() {
     window.setTimeout(() => setFastLoading(false), FAST_LOADING_MS)
   }
 
+  // The Fast urPal app (Fast urPal.exe, Launcher.cs) opens with ?fast=1: straight into Fast mode, after the
+  // sharing card if it was never agreed to. The 'Fast urPal is now the default' card isn't shown there.
+  useEffect(() => {
+    if (!FAST_APP || introPhase !== 'complete') return
+    let live = true
+    void loadPrefs().then(() => {
+      if (!live || prefValue(FAST_ON) === 'on') return
+      if (prefValue(FAST_OK) === 'on') return setFastOn(true)
+      setPage('home')
+      openIsland()
+      setFastAsk(true)
+    })
+    return () => { live = false }
+  }, [introPhase])
+
   // The voice shortcut (Ctrl+Alt+M, ApprovalKeys.cs, from any app): voice mode on, or off again. Classic urPal moves to Fast first.
   const voiceKey = useRef(() => {})
   voiceKey.current = () => {
@@ -286,7 +301,7 @@ export function JarvisIsland() {
   // Fast urPal is the default: once per version (at most FAST_ASK_LIMIT times), the card asks to use it.
   const version = update?.current
   useEffect(() => {
-    if (!version || introPhase !== 'complete') return
+    if (!version || introPhase !== 'complete' || FAST_APP) return
     let live = true
     void loadPrefs().then(() => {
       if (!live || !fastIntroDue(prefValue, version)) return
