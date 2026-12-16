@@ -220,6 +220,13 @@ STATE = {"screenshots": False, "phones": []}
 
 # ---------- a minimal WebSocket client (RFC 6455), enough for the relay ----------
 
+def tls():
+    """A checked TLS connection that refuses TLS 1.0 and 1.1, whatever Python's defaults are."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 class Socket:
     GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -228,7 +235,7 @@ class Socket:
         secure = parts.scheme in ("wss", "https")
         port = parts.port or (443 if secure else 80)
         raw = socket.create_connection((parts.hostname, port), timeout=timeout)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parts.hostname) if secure else raw
+        self.sock = tls().wrap_socket(raw, server_hostname=parts.hostname) if secure else raw
         self.lock = threading.Lock()
         self.buffer = b""
         nonce = base64.b64encode(secrets.token_bytes(16))
