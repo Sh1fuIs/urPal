@@ -24,6 +24,9 @@ import { useAway } from '@/lib/jarvis/away'
 import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
+import { VOICE_PROMPT } from '@/lib/jarvis/backend'
+import { FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
+import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 
 const GREETING_DELAY_MS = 350
 const GREETING_DURATION_MS = 2600
@@ -36,6 +39,8 @@ const SLEEP_AFTER_MS = 10 * 60_000
 /** After a slow task, the check-up suggestion waits this long once the answer shows, so it can be read first. */
 /** After Approve, the card shows "Approved" for this long before the island shrinks back while the task goes on. */
 const APPROVED_HOLD_MS = 700
+/** After Continue on the Fast urPal card, how long the bolts zip across the small island before its prompt box shows. */
+const FAST_LOADING_MS = 1400
 /** Moving between the top and the left edge: it tucks into the edge it's on, then slides out of the other one. */
 const TUCK_MS = 220
 const SLIDE_MS = 420
@@ -88,8 +93,18 @@ const SETTINGS_PAGES: Partial<Record<Page, SettingsPart>> = {
 }
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice } = useJarvis()
   const [page, setPage] = useState<Page>('home')
+  // Fast urPal (fast-mode.tsx, backend live_mode.py): the small orange island; its tasks go over Gemini Live.
+  const [fastOn, setFastOn] = usePref(FAST_ON, false)
+  const [fastOk, setFastOk] = usePref(FAST_OK, false)
+  const [fastLook] = useFastLook()
+  const [fastAsk, setFastAsk] = useState(false)
+  const [fastLoading, setFastLoading] = useState(false)
+  // After an update: the card saying Fast urPal is now the default (fastIntroDue says when).
+  const [fastIntro, setFastIntro] = useState(false)
+  const fastCardRef = useRef(false)
+  fastCardRef.current = fastAsk || fastIntro
   // A file-change sheet is open: the island widens so the sheet can lie on its side, in two panes.
   const [sheetOpen, setSheetOpen] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -197,7 +212,7 @@ export function JarvisIsland() {
   }, [pendingApproval])
 
   function scheduleCloseWhenIdle(delay = IDLE_CLOSE_DELAY_MS) {
-    if (isPointerInsideRef.current || isComposerFocusedRef.current || pendingApprovalRef.current || checkupRef.current) return
+    if (isPointerInsideRef.current || isComposerFocusedRef.current || pendingApprovalRef.current || checkupRef.current || fastCardRef.current) return
     // Typing in a settings field or picking from a list keeps the island open.
     const active = document.activeElement
     if (active && active.closest('.urpal-region') && active.matches('input, textarea, select')) return
@@ -232,6 +247,75 @@ export function JarvisIsland() {
       revealTimer.current = window.setTimeout(revealResult, COMPLETION_HOLD_MS)
     } else {
       revealResult()
+    }
+  }
+
+  // Fast urPal: the sharing card the first time, then the bolts, then the small island.
+  function askFast() {
+    if (fastOk) enterFast()
+    else setFastAsk(true)
+  }
+
+  function enterFast() {
+    setFastAsk(false)
+    setFastOk(true)
+    closeIsland()
+    setFastLoading(true)
+    setFastOn(true)
+    window.setTimeout(() => setFastLoading(false), FAST_LOADING_MS)
+  }
+
+  // The voice shortcut (Ctrl+Alt+M, ApprovalKeys.cs, from any app): voice mode on, or off again. Classic urPal moves to Fast first.
+  const voiceKey = useRef(() => {})
+  voiceKey.current = () => {
+    if (voice) return void stop()
+    if (status === 'working' || pendingApproval) return
+    if (!fastOn) {
+      if (!fastOk) return
+      closeIsland()
+      setFastOn(true)
+    }
+    void send(VOICE_PROMPT, undefined, 'voice')
+  }
+  useEffect(() => {
+    const pressed = (event: Event) => { if ((event as CustomEvent).detail === 'voice') voiceKey.current() }
+    window.addEventListener('urpal-approval-key', pressed)
+    return () => window.removeEventListener('urpal-approval-key', pressed)
+  }, [])
+
+  // Fast urPal is the default: once per version (at most FAST_ASK_LIMIT times), the card asks to use it.
+  const version = update?.current
+  useEffect(() => {
+    if (!version || introPhase !== 'complete') return
+    let live = true
+    void loadPrefs().then(() => {
+      if (!live || !fastIntroDue(prefValue, version)) return
+      setFastIntro(true)
+      setPage('home')
+      openIsland()
+    })
+    return () => { live = false }
+  }, [version, introPhase])
+
+  function keepClassic() {
+    setFastIntro(false)
+    setPrefValue(FAST_NO, String(Number(prefValue(FAST_NO) || 0) + 1))
+    if (version) setPrefValue(FAST_ASKED, version)
+    setFastOn(false)
+  }
+
+  function useFastDefault() {
+    setFastIntro(false)
+    if (version) setPrefValue(FAST_ASKED, version)
+    enterFast()
+  }
+
+  // Pal's eyes on the small island: back to the usual one, opened at Home when the full answer is wanted.
+  function leaveFast(open: boolean) {
+    setFastOn(false)
+    if (open) {
+      setPage('home')
+      openIsland()
     }
   }
 
@@ -458,6 +542,7 @@ export function JarvisIsland() {
       onComposerFocusChange={handleComposerFocusChange}
       onSheetChange={setSheetOpen}
       glance={glanceItems}
+      modePill={<ModePill onFast={askFast} />}
       quota={quota}
     />
   )
@@ -519,16 +604,23 @@ export function JarvisIsland() {
     </div>
   )
 
+  // Fast urPal always hangs from the top: it's small enough to stay out of the way there.
+  const at: Side = fastOn ? 'top' : side
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
-      side === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} visible={!isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
-      <div ref={mover} className={cn('relative flex', side === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
+      at === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
+      <UpdatePopup update={update} side={side} visible={!fastOn && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      <div ref={mover} className={cn('relative flex', at === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
-        <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen} data-side={side}
-          data-farewell={farewell || undefined} data-away={away || undefined}
+        <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen && !fastOn} data-side={at}
+          data-fast={fastOn || undefined} data-farewell={farewell || undefined} data-away={away || undefined}
           onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
+          {fastOn ? (
+            <FastIsland look={fastLook} loading={fastLoading} status={status} activity={activity} stopping={stopping} messages={messages}
+              quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)}
+              onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
+          ) : (<>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />
           <motion.div
@@ -562,8 +654,8 @@ export function JarvisIsland() {
                       <>
                         {/* The page and the check-up card share one grid cell: the island fits whichever is taller,
                             and the page blurs behind the card. Only urPal blurs, never the desktop. */}
-                        <motion.div className="[grid-area:1/1]" inert={checkup !== null}
-                          animate={checkup ? { filter: 'blur(14px)', opacity: 0.4, scale: 0.97 } : { filter: 'blur(0px)', opacity: 1, scale: 1 }}
+                        <motion.div className="[grid-area:1/1]" inert={checkup !== null || fastAsk || fastIntro}
+                          animate={checkup || fastAsk || fastIntro ? { filter: 'blur(14px)', opacity: 0.4, scale: 0.97 } : { filter: 'blur(0px)', opacity: 1, scale: 1 }}
                           transition={FADE}>
                           {header}
                           {body}
@@ -572,6 +664,13 @@ export function JarvisIsland() {
                           {checkup && (
                             <div key="checkup" className="z-10 grid place-items-center p-5 [grid-area:1/1]">
                               <KeyCheckup suggested={checkup === 'suggested'} onClose={closeCheckup} />
+                            </div>
+                          )}
+                          {(fastAsk || fastIntro) && !checkup && (
+                            <div key="fast" className="z-10 grid place-items-center p-5 [grid-area:1/1]">
+                              {fastIntro
+                                ? <FastConsent intro onCancel={keepClassic} onContinue={useFastDefault} />
+                                : <FastConsent onCancel={() => setFastAsk(false)} onContinue={enterFast} />}
                             </div>
                           )}
                         </AnimatePresence>
@@ -608,6 +707,7 @@ export function JarvisIsland() {
               </AnimatePresence>
             </div>
           </motion.div>
+          </>)}
         </div>
 
         {dropHint && (
@@ -617,7 +717,7 @@ export function JarvisIsland() {
           </dialog>
         )}
         <AnimatePresence>
-          {isOpen && (
+          {isOpen && !fastOn && (
             <motion.div key="tabs" className={cn('flex gap-5', side === 'left' ? 'ml-4 flex-col' : 'mt-4')}
               initial={{ opacity: 0, filter: 'blur(6px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.14 } }} transition={FADE}>

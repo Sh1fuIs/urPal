@@ -309,6 +309,19 @@ document.addEventListener('DOMContentLoaded', function () {
                         view.CoreWebView2.WebMessageReceived += (sender, message) => {
                             string text = message.TryGetWebMessageAsString() ?? "";
                             // The red close button: quits urPal, but only when urPal's own page asks.
+                            // The buddy (Buddy.cs): the flower by your pointer and the purple cursor while urPal works.
+                            if (text.StartsWith("buddy ")) {
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) Buddy.Message(text);
+                                return;
+                            }
+                            // Ctrl+Alt+Enter / Ctrl+Alt+Backspace for the waiting approval card (ApprovalKeys.cs).
+                            if (text.StartsWith("keys approval ")) {
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) {
+                                    string got = ApprovalKeys.Message(text);
+                                    view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-keys',{detail:'" + got + "'}))");
+                                }
+                                return;
+                            }
                             if (text == "quit") {
                                 if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) { quitting = true; window.Close(); }
                                 return;
@@ -360,6 +373,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
                         view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; screenSent = null; };  // tell a reloaded page again
                         view.Source = address;
+                        Buddy.Start(window, view);
+                        ApprovalKeys.Pressed = which => {
+                            if (view.CoreWebView2 != null)
+                                view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-key',{detail:'" + which + "'}))");
+                        };
                     } catch (Exception e) {
                         if (!window.IsDisposed) {
                             MessageBox.Show(window, e.Message, "urPal startup");

@@ -1,0 +1,939 @@
+"""Fast urPal (live_mode.py): one task over Gemini Live, clicks through the name finder, hand-over to normal urPal."""
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent
+import live_mode
+
+quiet = lambda *a, **k: None  # noqa: E731
+import marks
+PICTURE = marks.encode(40, 30, bytearray(b"\x80" * 40 * 30 * 3))  # a grey 40x30 frame
+WINDOW = 111
+
+
+def control(kind, name, x, y):
+    return {"kind": kind, "name": name, "value": "", "password": False, "enabled": True, "x": x, "y": y}
+
+
+def call(tool, **args):
+    return {"toolCall": {"functionCalls": [{"id": tool + "1", "name": tool, "args": args}]}}
+
+
+class FakeLive:
+    """Plays Gemini's side from a script; None in the script is a moment of silence."""
+
+    def __init__(self, script):
+        self.script = [{"setupComplete": {}}] + list(script)
+        self.texts, self.frames, self.answers, self.sound, self.closed = [], [], [], [], False
+        self.ws = SimpleNamespace(close=self.close)
+
+    def close(self):
+        self.closed = True
+
+    def next(self, timeout):
+        if self.script:
+            item = self.script.pop(0)
+            if item is not None:
+                return item
+        time.sleep(timeout)
+        return None
+
+    def text(self, words):
+        self.texts.append(words)
+
+    def frame(self, png):
+        self.frames.append(png)
+
+    def answer(self, responses):
+        self.answers.append(responses)
+
+    def audio(self, pcm):
+        self.sound.append(pcm)
+
+
+class FastSetup(unittest.TestCase):
+    """A Fast task with Gemini, the window and the clicks faked."""
+
+    def setUp(self):
+        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "FIRST_WAIT": 0.3, "FRAME_GAP": 0.005}
+        for name, value in fast.items():
+            self.start(patch.object(live_mode, name, value))
+        self.start(patch.object(agent, "read_key", return_value="test-key"))
+        self.start(patch.object(live_mode, "front_window", return_value=WINDOW))
+        self.start(patch.object(live_mode, "usable", return_value=True))
+        self.start(patch.object(live_mode, "shown", return_value=True))  # tests never ask the real screen
+        self.start(patch.object(live_mode.ui_tree, "names_at", return_value=[]))  # nor what is at a spot
+        self.start(patch.object(live_mode.ui_tree, "focus_info", return_value=None))  # nor where the cursor is
+        self.captured = []
+        self.start(patch.object(live_mode.desktop_apps, "_capture", side_effect=lambda hwnd, width, region=None:
+                                (self.captured.append(hwnd) or (PICTURE if region else b"png"), None)))
+        self.start(patch.object(live_mode.desktop_apps, "describe", return_value={"title": "Documents - File Explorer", "app": "explorer"}))
+        self.finished = []
+        self.start(patch.object(agent, "finish", side_effect=lambda prompt, reply, emit, **k: self.finished.append(reply)))
+        self.normal = []
+        self.start(patch.object(agent, "_run", side_effect=lambda prompt, emit, note=None: self.normal.append(note)))
+        self.clicks = []
+        self.start(patch.object(agent, "click_in_window", side_effect=lambda where, x, y, label, double, emit, prompt:
+                                self.clicks.append((label, x, y, double)) or {"ok": True}))
+        self.controls = []
+        self.start(patch.object(agent, "visible_controls", side_effect=lambda hwnd: self.controls))
+
+    def start(self, patcher):
+        started = patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
+
+    def fast(self, prompt, script):
+        live = FakeLive(script)
+        with patch.object(live_mode, "Live", return_value=live):
+            live_mode.run(prompt, quiet)
+        return live
+
+
+class FastTask(FastSetup):
+    def test_a_click_by_name_lands_on_the_named_control_not_the_guessed_point(self):
+        self.controls = [control("treeitem", "Downloads", 80, 300)]
+        live = self.fast("open downloads", [call("click", name="Downloads", x=90, y=410), call("done", reply="Opened Downloads.")])
+        self.assertEqual(self.clicks, [("Downloads", 80, 300, False)])
+        self.assertEqual(self.finished, ["Opened Downloads."])
+        self.assertEqual(live.answers[0][0]["response"]["clicked"], "by name")
+        self.assertTrue(live.closed)
+
+    def test_a_named_thing_listed_far_from_where_it_is_seen_gets_a_close_up_not_a_click(self):
+        # Windows lists one far from where Gemini sees it: neither place is trusted blind.
+        self.controls = [control("link", "CORE AMONG US IN REAL LIFE", 300, 40)]
+        live = self.fast("play it", [call("click", name="CORE AMONG US IN REAL LIFE", x=310, y=620), None,
+                                     call("done", reply="Playing.")])
+        self.assertEqual(self.clicks, [])
+        self.assertIn("close-up", live.answers[0][0]["response"]["closeup"])
+
+    def test_a_name_that_isnt_listed_gets_a_close_up_then_the_spot_picked_in_it_is_clicked(self):
+        self.controls = [control("button", "Back", 20, 40)]
+        live = self.fast("press play", [call("click", name="Play", x=420, y=610),
+                                        call("click", name="Play", closeup_x=750, closeup_y=250),
+                                        call("done", reply="Playing.")])
+        # The close-up spans 310-530 across and 500-720 down: 750 and 250 in it are 475, 555 on the frame.
+        self.assertEqual(self.clicks, [("Play", 475, 555, False)])
+        self.assertEqual(live.answers[1][0]["response"]["clicked"], "at the spot you picked in the close-up")
+        closeup = [f for f in live.frames if f.startswith(b"\x89PNG")]
+        self.assertTrue(closeup)  # the close-up went to Gemini as a frame, with its red cross
+
+    def test_no_name_and_no_point_is_an_error_not_a_click(self):
+        live = self.fast("press play", [call("click", name="Play", x=5000, y=-3), call("done", reply="Couldn't.")])
+        self.assertEqual(self.clicks, [])
+        self.assertFalse(live.answers[0][0]["response"]["ok"])
+
+    def test_the_task_is_sent_after_gemini_has_seen_the_window(self):
+        live = self.fast("open downloads", [None, call("done", reply="Done.")])
+        self.assertTrue(live.texts[0].startswith("open downloads"))
+        self.assertEqual(set(self.captured), {WINDOW})  # only the window being worked in is ever captured
+
+    def test_no_frames_are_sent_while_an_action_runs(self):
+        seen = {}
+
+        def slow_click(where, x, y, label, double, emit, prompt):
+            seen["before"] = len(live.frames)
+            time.sleep(0.08)
+            seen["after"] = len(live.frames)
+            return {"ok": True}
+
+        self.controls = [control("button", "Play", 420, 610)]
+        live = FakeLive([call("click", name="Play", x=420, y=610), call("done", reply="Playing.")])
+        with patch.object(agent, "click_in_window", side_effect=slow_click), patch.object(live_mode, "Live", return_value=live):
+            live_mode.run("press play", quiet)
+        self.assertEqual(seen["before"], seen["after"])
+
+    def test_a_question_about_the_screen_is_answered_in_words(self):
+        said = {"serverContent": {"outputTranscription": {"text": "It's your Documents folder."}, "turnComplete": True}}
+        self.fast("what is this window", [said])
+        self.assertEqual(self.finished, ["It's your Documents folder."])
+
+    def test_gemini_handing_over_tells_normal_urpal_what_was_already_done(self):
+        self.controls = [control("treeitem", "Downloads", 80, 300)]
+        self.fast("zip my downloads", [call("click", name="Downloads", x=80, y=300), call("use_normal", reason="zipping files")])
+        self.assertEqual(self.finished, [])
+        self.assertEqual(len(self.normal), 1)
+        self.assertIn("zipping files", self.normal[0])
+        self.assertIn("Downloads", self.normal[0])
+
+    def test_a_session_that_goes_quiet_is_nudged_then_handed_over(self):
+        live = self.fast("open downloads", [call("click", name="Downloads", x=80, y=300)])
+        nudges = [t for t in live.texts if t.startswith("Look at the newest frame")]
+        self.assertEqual(len(nudges), live_mode.QUIET_LIMIT)
+        self.assertIn("stopped answering", self.normal[0])
+
+    def test_a_session_that_never_starts_is_handed_over(self):
+        self.fast("open downloads", [])
+        self.assertIn("didn't start", self.normal[0])
+        self.assertIn("Nothing was done", self.normal[0])
+
+    def test_live_that_wont_connect_hands_over(self):
+        with patch.object(live_mode, "Live", side_effect=ConnectionError("Gemini Live refused: 403")):
+            live_mode.run("open downloads", quiet)
+        self.assertIn("didn't connect", self.normal[0])
+
+    def test_tasks_for_people_go_straight_to_normal_urpal(self):
+        with patch.object(live_mode, "Live") as live:
+            live_mode.run("send Sam a message on WhatsApp saying hi", quiet)
+        live.assert_not_called()  # nothing is streamed for it
+        self.assertIn("for a person", self.normal[0])
+
+    def test_a_word_or_two_with_no_action_is_answered_not_acted_on(self):
+        for words in ("jo", "test", "youtube?", "lol nice"):
+            self.normal.clear()
+            with patch.object(live_mode, "Live") as live:
+                live_mode.run(words, quiet)
+            live.assert_not_called()  # nothing is streamed, nothing is typed
+            self.assertIn("not a task", self.normal[0], words)
+
+    def test_a_short_request_with_an_action_still_runs_fast(self):
+        for words in ("open downloads", "pause", "scroll down", "next tab"):
+            self.assertFalse(live_mode.not_a_task(words), words)
+        self.assertTrue(live_mode.not_a_task("hmm ok"))
+        self.assertFalse(live_mode.not_a_task("what is on my screen"))  # longer: Live answers questions in words
+
+
+    def test_a_website_or_its_search_is_opened_by_address_and_the_browser_becomes_the_window(self):
+        opened = []
+        fronts = iter([WINDOW, WINDOW, WINDOW, WINDOW, 333])  # the browser comes to the front a moment after opening
+        began = time.time()
+        with patch.object(agent, "open_in_browser", side_effect=lambda url, label, emit, prompt: (opened.append(url), {"ok": True})[1]), \
+             patch.object(live_mode, "front_window", side_effect=lambda: next(fronts, 333)), \
+             patch.object(live_mode.desktop_apps, "find", return_value=333), \
+             patch.object(live_mode, "is_browser", return_value=True):
+            live = self.fast("search core on youtube", [call("open_url", url="www.youtube.com/results?search_query=core"),
+                                                         call("done", reply="Here are the results.")])
+        self.assertEqual(opened, ["https://www.youtube.com/results?search_query=core"])
+        self.assertLess(time.time() - began, 1.5)  # it saw the browser come up, not the 3 s limit
+        self.assertEqual(self.finished, ["Here are the results."])
+
+    def test_a_follow_up_gets_the_recent_conversation(self):
+        made = []
+        with patch.object(agent, "HISTORY", [("open yt", "YouTube is open."), (live_mode.VOICE_PROMPT, "x")]), \
+             patch.object(live_mode, "Live", side_effect=lambda key, voice=False, context="": (made.append(context), FakeLive([call("done", reply="Searched.")]))[1]):
+            live_mode.run("search core", quiet)
+        self.assertIn("The user asked: open yt / You answered: YouTube is open.", made[0])
+        self.assertNotIn(live_mode.VOICE_PROMPT, made[0])  # the voice placeholder isn't a request
+
+    def test_no_history_adds_nothing(self):
+        with patch.object(agent, "HISTORY", []):
+            self.assertEqual(live_mode.recent_context(), "")
+
+    def test_the_session_is_told_the_history_and_to_work_by_hand(self):
+        sent = []
+        with patch.object(live_mode, "Socket", return_value=SimpleNamespace(send=sent.append)), patch.object(live_mode.threading, "Thread"):
+            live_mode.Live("test-key", context="\n\nRecent conversation: open yt")
+        text = sent[0]["setup"]["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("Recent conversation: open yt", text)
+        self.assertIn("Commands are only for opening things", text)
+        self.assertIn("not on Google", text)
+
+    def test_opening_a_site_with_the_browser_already_in_front_doesnt_wait_out_the_limit(self):
+        titles = iter(["YouTube - Google Chrome", "YouTube - Google Chrome", "core - YouTube - Google Chrome"])
+        with patch.object(agent, "open_in_browser", return_value={"ok": True}), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: {"title": next(titles, "core - YouTube"), "app": "chrome"}):
+            task = live_mode.Task("open youtube", quiet)
+            began = time.time()
+            task.act("open_url", {"url": "https://www.youtube.com"})
+        self.assertLess(time.time() - began, 0.5)  # the new tab's title showed: no 3 s wait
+        self.assertEqual(task.hwnd, WINDOW)
+
+    def test_even_a_title_that_doesnt_change_is_only_waited_on_briefly(self):
+        with patch.object(agent, "open_in_browser", return_value={"ok": True}), \
+             patch.object(live_mode, "is_browser", return_value=True):
+            task = live_mode.Task("open youtube", quiet)
+            began = time.time()
+            task.act("open_url", {"url": "https://www.youtube.com"})
+        self.assertLess(time.time() - began, live_mode.SAME_WINDOW_WAIT + 0.4)
+
+    def test_gemini_hears_the_window_title_after_each_action_to_check_it_worked(self):
+        self.controls = [control("treeitem", "Downloads", 100, 200)]
+        live = self.fast("open the downloads folder", [call("click", name="Downloads", x=100, y=200), None,
+                                                       call("done", reply="Downloads is open.")])
+        self.assertEqual(live.answers[0][0]["response"]["title_now"], "Documents - File Explorer")
+
+    def test_a_guess_after_a_close_up_is_clicked_and_flagged_never_a_second_close_up(self):
+        live = self.fast("play the video", [call("click", name="CORE AMONG US IN REAL LIFE", x=300, y=400),
+                                            call("click", name="CORE AMONG US IN REAL LIFE", x=320, y=410), None,
+                                            call("done", reply="Playing.")])
+        self.assertEqual(self.clicks, [("CORE AMONG US IN REAL LIFE", 320, 410, False)])
+        clicked = live.answers[1][0]["response"]["clicked"]
+        self.assertIn("unconfirmed", clicked)
+        self.assertIn("CORE AMONG US IN REAL LIFE", clicked)
+
+    def test_gemini_is_told_ok_isnt_proof(self):
+        self.assertIn("Never call done just because an action went through", live_mode.SYSTEM)
+
+    def test_a_site_that_opens_behind_another_app_is_worked_on_in_the_browser_not_the_app_in_front(self):
+        # Claude (WINDOW) stays in front; Chrome (444) opened the site behind it.
+        apps = {WINDOW: {"title": "urPal github - Claude", "app": "claude"}, 444: {"title": "YouTube - Google Chrome", "app": "chrome"}}
+        fronted = []
+        with patch.object(agent, "open_in_browser", return_value={"ok": True}), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: apps[h]), \
+             patch.object(live_mode.desktop_apps, "all_windows", return_value=[WINDOW, 444]), \
+             patch.object(live_mode.desktop_apps, "bring_to_front", side_effect=lambda h: fronted.append(h) or True):
+            task = live_mode.Task("open youtube", quiet)
+            task.act("open_url", {"url": "https://www.youtube.com"})
+        self.assertEqual(task.hwnd, 444)
+        self.assertEqual(fronted, [444])  # brought forward: the user asked to see it
+
+    def test_with_no_browser_to_be_found_it_says_so_and_keeps_away_from_the_app_in_front(self):
+        with patch.object(agent, "open_in_browser", return_value={"ok": True}), \
+             patch.object(live_mode, "BROWSER_WAIT", 0.2), patch.object(live_mode, "SAME_WINDOW_WAIT", 0.05), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "urPal github - Claude", "app": "claude"}), \
+             patch.object(live_mode.desktop_apps, "all_windows", return_value=[WINDOW]):
+            task = live_mode.Task("open youtube", quiet)
+            result = task.act("open_url", {"url": "https://www.youtube.com"})
+        self.assertIn("no browser window", result["note"])
+
+    def test_after_enter_loads_a_page_gemini_sees_it_only_once_it_has_drawn(self):
+        titles = iter(["YouTube", "YouTube", "lofi music - YouTube"])
+        task = live_mode.Task("search", quiet)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode, "PAGE_DRAW", 0.3), \
+             patch.object(task, "title", side_effect=lambda: next(titles, "lofi music - YouTube")):
+            began = time.time()
+            task.settle("type_text", {"text": "lofi music", "enter": True}, "YouTube")
+        self.assertGreaterEqual(time.time() - began, 0.3)
+
+    def test_a_click_that_loads_nothing_waits_only_briefly(self):
+        task = live_mode.Task("pause", quiet)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value="video - YouTube"):
+            began = time.time()
+            task.settle("click", {"name": "Pause"}, "video - YouTube")
+        self.assertLess(time.time() - began, live_mode.PAGE_START + 0.3)
+
+    def test_desktop_apps_and_typing_without_enter_dont_wait_for_pages(self):
+        task = live_mode.Task("type", quiet)
+        with patch.object(live_mode, "is_browser", return_value=False):
+            began = time.time()
+            task.settle("click", {"name": "Downloads"}, "x")
+        with patch.object(live_mode, "is_browser", return_value=True):
+            task.settle("type_text", {"text": "hi"}, "x")
+        self.assertLess(time.time() - began, 0.2)
+
+    def test_a_long_name_gemini_cut_short_is_clicked_by_name_near_where_its_seen(self):
+        items = [{"kind": "link", "name": "Synthedelic Chillwave Radio Lofi Radio | Space Waves Lofi - Spaceship Vibes 3 hours", "x": 560, "y": 470, "enabled": True},
+                 {"kind": "link", "name": "Synthedelic Chillwave Radio Lofi Radio | Space Waves Lofi - Spaceship Vibes 3 hours", "x": 560, "y": 900, "enabled": True}]
+        item = live_mode.near_named(items, "Synthedelic Chillwave Radio Lofi Radio | Space Waves Lofi - Spaceship V", 557, 481)
+        self.assertEqual((item["x"], item["y"]), (560, 470))  # the one where it's seen, not the far copy
+
+    def test_a_short_or_far_name_is_never_matched_by_its_start(self):
+        items = [{"kind": "button", "name": "Search settings", "x": 500, "y": 50, "enabled": True},
+                 {"kind": "link", "name": "Lofi Girl - beats to relax", "x": 900, "y": 900, "enabled": True}]
+        self.assertIsNone(live_mode.near_named(items, "Search", 500, 50))  # too short to guess from
+        self.assertIsNone(live_mode.near_named(items, "Lofi Girl - beats", 100, 100))  # far from where it's seen
+
+    def test_after_an_unconfirmed_click_gemini_is_told_to_check_what_opened(self):
+        out = live_mode.tell({"ok": True, "clicked": "unconfirmed: nothing called 'x' is on screen"}, None, "Avengers - YouTube")
+        self.assertIn("Avengers - YouTube", out["check"])
+        self.assertNotIn("check", live_mode.tell({"ok": True, "clicked": "by name"}, None, "lofi - YouTube"))
+
+    def test_a_numbered_thing_is_clicked_exactly_where_windows_has_it(self):
+        self.controls = [dict(control("link", "cozy winter music lofi to study", 450, 520), rect=(100, 380, 800, 420))]
+        self.start(patch.object(live_mode.desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)))
+        live = self.fast("open it", [call("click", mark=1, name="cozy winter music", x=10, y=10),
+                                     call("done", reply="Opened.")])
+        self.assertEqual(self.clicks, [("cozy winter music lofi to study", 450, 520, False)])
+        self.assertIn("number 1", live.answers[0][0]["response"]["clicked"])
+
+    def test_a_number_thats_not_on_screen_is_an_error_not_a_click(self):
+        live = self.fast("open it", [call("click", mark=7, name="Pause"), call("done", reply="Couldn't.")])
+        self.assertEqual(self.clicks, [])
+        self.assertIn("no number 7", live.answers[0][0]["response"]["error"])
+
+    def test_a_number_from_a_frame_a_moment_old_is_found_by_its_name(self):
+        task = live_mode.Task("pause", quiet)
+        task.marks = [{3: control("button", "Pause (k)", 30, 770)}, {3: control("link", "Avengers trailer", 500, 300)}]
+        self.assertEqual(task.marked(3, "Pause")["name"], "Pause (k)")
+        self.assertEqual(task.marked(3, "")["name"], "Avengers trailer")  # no name: the newest frame's
+
+    def test_the_list_has_clickable_things_only_never_backdrops_disabled_or_doubles(self):
+        box = (0, 0, 1000, 1000)
+        items = [dict(control("document", "YouTube", 500, 500), rect=(0, 0, 1000, 1000)),
+                 dict(control("button", "Search", 600, 50), rect=(580, 30, 620, 70)),
+                 dict(control("link", "Whole page", 500, 450), rect=(0, 0, 1000, 900)),  # a backdrop
+                 dict(dict(control("button", "Off", 100, 100), enabled=False), rect=(90, 90, 110, 110)),
+                 dict(control("link", "cozy winter music", 300, 400), rect=(200, 380, 400, 420)),
+                 dict(control("link", "cozy winter music", 305, 402), rect=(205, 382, 405, 422)),  # listed twice
+                 dict(control("textbox", "Search box", 400, 52), rect=(300, 30, 560, 70))]
+        chosen = live_mode.pick_marks(items, box)
+        self.assertEqual([(n, i["name"]) for n, i in chosen], [(1, "Search box"), (2, "Search"), (3, "cozy winter music")])
+
+    def test_gemini_gets_the_list_as_text_with_the_task_and_after_each_action(self):
+        self.start(patch.object(live_mode.desktop_apps, "visible_rect", return_value=(0, 0, 1000, 1000)))
+        self.controls = [dict(control("link", "cozy winter music lofi", 300, 400), rect=(200, 380, 400, 420))]
+        live = self.fast("open the video", [call("click", mark=1, name="cozy winter music"), None, call("done", reply="Opened.")])
+        self.assertIn('1: link "cozy winter music lofi" at 300,400', live.texts[0])
+        self.assertIn("cozy winter music lofi", live.answers[0][0]["response"]["on_screen"])
+        self.assertEqual(self.clicks, [("cozy winter music lofi", 300, 400, False)])
+        self.assertEqual(live.frames[0], b"png")  # frames are plain: nothing drawn on them
+
+    def test_in_a_browser_only_the_web_page_gets_numbers_never_the_browsers_own_buttons(self):
+        items = [dict(control("button", "Open Gemini in Chrome", 900, 20), rect=(880, 5, 920, 35)),
+                 dict(control("tabitem", "YouTube", 100, 10), rect=(50, 0, 150, 20)),
+                 dict(control("document", "YouTube", 500, 500), rect=(0, 80, 1000, 1000)),
+                 dict(control("document", "Gemini side panel", 900, 500), rect=(800, 80, 1000, 1000)),
+                 dict(control("link", "cozy winter music", 300, 400), rect=(200, 380, 400, 420))]
+        with patch.object(live_mode, "is_browser", return_value=True):
+            kept = live_mode.in_view(WINDOW, items)
+        self.assertEqual([i["name"] for i in kept if i["kind"] != "document"], ["cozy winter music"])
+
+    def test_things_hidden_under_another_window_get_no_number(self):
+        items = [dict(control("button", "Save", 100, 100), rect=(90, 90, 110, 110)),
+                 dict(control("button", "Hidden", 900, 900), rect=(890, 890, 910, 910))]
+        with patch.object(live_mode, "shown", side_effect=lambda hwnd, x, y: x < 500):
+            self.assertEqual([i["name"] for i in live_mode.in_view(WINDOW, items)], ["Save"])
+
+    def test_a_number_whose_name_doesnt_fit_what_gemini_means_is_not_clicked(self):
+        task = live_mode.Task("open it", quiet)
+        task.marks = [{2: control("button", "Open Gemini in Chrome", 900, 20)}]
+        with patch.object(task, "where", return_value="YouTube"):
+            result = task.act("click", {"mark": 2, "name": "lofi hip hop radio video"})
+        self.assertEqual(self.clicks, [])
+        self.assertIn("Open Gemini in Chrome", result["error"])
+        self.assertTrue(live_mode.fits("cozy winter music", "cozy winter music lofi to study / relax to"))
+        self.assertTrue(live_mode.fits("Pause", "Pause (k)"))
+        self.assertFalse(live_mode.fits("Video title", "Open Gemini in Chrome"))
+
+    def test_the_same_step_failing_again_and_again_ends_the_task_with_the_reason(self):
+        live = self.fast("open the video", [call("click", mark=83, name="Thumbnail")] * 10)
+        self.assertEqual(len(self.finished), 1)
+        self.assertIn("failed 6 times in a row", self.finished[0])
+        warned = [a[0]["response"].get("next", "") for a in live.answers]
+        self.assertIn("Don't repeat it", warned[2])
+
+    def test_failed_attempts_count_toward_the_action_limit(self):
+        with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "FAIL_STOP", 99):
+            self.fast("open it", [call("click", mark=83, name="x")] * 6)
+        self.assertIn("too long", self.normal[0])
+
+    def test_a_session_that_goes_quiet_is_replaced_by_a_fresh_one_that_carries_on(self):
+        self.controls = [control("button", "Downloads", 80, 300)]
+        first = FakeLive([call("click", name="Downloads", x=80, y=300)])  # then silence
+        second = FakeLive([call("done", reply="Downloads is open.")])
+        with patch.object(live_mode, "QUIET_LIMIT", 1), patch.object(live_mode, "Live", side_effect=[first, second]):
+            live_mode.run("open downloads", quiet)
+        self.assertEqual(self.finished, ["Downloads is open."])
+        self.assertEqual(self.normal, [])  # normal urPal was never needed
+        self.assertTrue(first.closed)
+        self.assertIn("You are continuing this task", second.texts[0])
+        self.assertIn("click", second.texts[0])  # it knows what was already done
+
+    def test_a_closed_session_is_replaced_too(self):
+        first = FakeLive([{"_closed": "1011 internal error"}])
+        second = FakeLive([call("done", reply="Done.")])
+        with patch.object(live_mode, "Live", side_effect=[first, second]):
+            live_mode.run("open downloads", quiet)
+        self.assertEqual(self.finished, ["Done."])
+
+    def test_after_enter_the_results_are_waited_for_longer_than_after_a_click(self):
+        task = live_mode.Task("search", quiet)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value="YouTube"), \
+             patch.object(live_mode, "SEARCH_START", 0.3), patch.object(live_mode, "PAGE_START", 0.05):
+            began = time.time()
+            task.settle("type_text", {"text": "cold brew", "enter": True}, "YouTube")
+            searched = time.time() - began
+            began = time.time()
+            task.settle("click", {"mark": 3}, "YouTube")
+            clicked = time.time() - began
+        self.assertGreaterEqual(searched, 0.3)
+        self.assertLess(clicked, 0.2)
+
+    def test_gemini_is_told_to_do_every_part_and_say_what_it_couldnt(self):
+        self.assertIn("do every one, in the order asked", live_mode.SYSTEM)
+        self.assertIn("if one couldn't be done, say which", live_mode.SYSTEM)
+
+    def test_only_keys_that_could_send_or_destroy_get_a_card(self):
+        search = control("combobox", "Search", 400, 50)
+        self.assertEqual(live_mode.card_for([("enter",)], search), "")  # Enter in a search box it typed into
+        self.assertEqual(live_mode.card_for([("k",)], None), "")
+        self.assertEqual(live_mode.card_for([("alt", "left")], None), "")
+        self.assertEqual(live_mode.card_for([("enter",)], None), "")  # Enter never asks: messages go to normal urPal
+        self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Choose starting point", 400, 900)), "")
+        self.assertIn("for good", live_mode.card_for([("shift", "delete")], None))
+        self.assertIn("send", live_mode.card_for([("ctrl", "enter")], search))
+        # Where Enter can't send anything: a rename in File Explorer, a sum in Calculator, a new line in Notepad.
+        rename = control("textbox", "New folder", 300, 300)
+        self.assertEqual(live_mode.card_for([("enter",)], rename, "explorer.exe"), "")
+        self.assertEqual(live_mode.card_for([("enter",)], None, "calculatorapp.exe"), "")
+        self.assertEqual(live_mode.card_for([("alt", "f4")], None, "photos.exe"), "")  # nothing to lose
+        self.assertIn("unsaved", live_mode.card_for([("alt", "f4")], None, "notepad.exe"))  # there is
+        self.assertIn("for good", live_mode.card_for([("shift", "delete")], None, "explorer.exe"))
+        self.assertIn("command", live_mode.card_for([("enter",)], None, "windowsterminal.exe"))  # it runs a command
+
+    def test_enter_after_typing_a_search_just_searches_with_no_card(self):
+        self.controls = [control("combobox", "Search", 400, 50)]
+        pressed, asked = [], []
+        with patch.object(agent, "type_in_window", return_value={"ok": True}), \
+             patch.object(live_mode.desktop_apps, "press", side_effect=lambda h, c: pressed.append(c) or {"ok": True}), \
+             patch.object(agent, "press_keys", side_effect=lambda *a, **k: asked.append(a) or {"ok": True}):
+            self.fast("search cold brew", [call("type_text", text="cold brew", into="Search", enter=True), None,
+                                           call("done", reply="Searched.")])
+        self.assertEqual(pressed, [[("enter",)]])
+        self.assertEqual(asked, [])
+
+    def test_enter_after_typing_in_any_box_asks_nothing(self):
+        self.controls = [control("textbox", "Message", 400, 900)]
+        asked = []
+        with patch.object(agent, "type_in_window", return_value={"ok": True}), \
+             patch.object(agent, "press_keys", side_effect=lambda *a, **k: asked.append(a) or {"ok": True}):
+            self.fast("type hi", [call("type_text", text="hi", into="Message", enter=True), None, call("done", reply="Done.")])
+        self.assertEqual(asked, [])
+
+    def test_urpals_cursor_is_on_screen_from_the_start_and_follows_a_newly_opened_app(self):
+        events = []
+        self.start(patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (h + x, y)))
+        self.start(patch.object(live_mode.desktop_apps, "find", return_value=222))
+        live = FakeLive([call("open_app", name="Calculator"), None, call("done", reply="Open.")])
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(agent, "open_app", return_value={"ok": True, "window": "Calculator"}):
+            live_mode.run("open calculator", lambda kind, **data: events.append((kind, data)))
+        pointers = [d for k, d in events if k == "pointer"]
+        self.assertEqual(pointers[0], {"label": "Looking at your screen", "x": WINDOW + 500, "y": 500})
+        self.assertEqual(pointers[1], {"label": "Opened Calculator", "x": 222 + 500, "y": 500})
+
+    def test_after_a_search_opens_a_new_page_gemini_is_told_not_to_search_again(self):
+        answer = live_mode.tell({"ok": True}, None, "Mount Everest - Wikipedia", "Wikipedia")
+        self.assertIn("Don't search again", answer["check"])
+        self.assertNotIn("check", live_mode.tell({"ok": True}, None, "Wikipedia", "Wikipedia"))
+        self.assertNotIn("check", live_mode.tell({"ok": True}, None, "Mount Everest - Wikipedia"))
+
+    def test_enter_in_a_search_box_found_only_by_focus_asks_nothing(self):
+        self.start(patch.object(live_mode.ui_tree, "focused_box", return_value={"kind": "textbox", "name": "Search Wikipedia"}))
+        self.start(patch.object(agent, "visible_controls", return_value=[]))
+        pressed = self.start(patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}))
+        ask = self.start(patch.object(agent, "press_keys", return_value={"ok": True}))
+        live = FakeLive([call("type_text", text="Mount Everest", into="Search Wikipedia", enter=True), None,
+                         call("done", reply="Searched.")])
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}):
+            live_mode.run("search wikipedia for mount everest", lambda kind, **data: None)
+        ask.assert_not_called()
+        pressed.assert_called()
+
+    def test_enter_where_the_focus_is_any_box_asks_nothing(self):
+        self.start(patch.object(live_mode.ui_tree, "focused_box", return_value={"kind": "textbox", "name": "Type a message"}))
+        self.start(patch.object(agent, "visible_controls", return_value=[]))
+        self.start(patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}))
+        ask = self.start(patch.object(agent, "press_keys", return_value={"ok": False, "error": "Not approved."}))
+        live = FakeLive([call("type_text", text="hi", into="message", enter=True), None, call("done", reply="Stopped.")])
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}):
+            live_mode.run("write hi in the box", lambda kind, **data: None)
+        ask.assert_not_called()
+
+    def test_a_listed_item_that_moved_away_is_not_clicked(self):
+        # Enter opened Documents after the list was made: number 24's spot now holds another folder.
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        self.start(patch.object(live_mode.desktop_apps, "screen_point", return_value=(100, 100)))
+        documents = control("listitem", "Documents", 300, 300)
+        with patch.object(live_mode.ui_tree, "names_at", return_value=["Date modified", "autoanswer", "Items View"]):
+            self.assertEqual(task.moved_away(documents), "Date modified")
+        with patch.object(live_mode.ui_tree, "names_at", return_value=["Date modified", "Documents", "Items View"]):
+            self.assertEqual(task.moved_away(documents), "")
+        with patch.object(live_mode.ui_tree, "names_at", return_value=[]):  # Windows can't say: click as listed
+            self.assertEqual(task.moved_away(documents), "")
+
+    def cursor_line(self, focus, front=True):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        rename = dict(control("textbox", "New folder", 300, 300), rect=(280, 290, 380, 310))
+        folder = dict(control("listitem", "autoanswer", 300, 400), rect=(280, 390, 380, 410))
+        chosen = [(1, folder), (2, rename)]
+        with patch.object(live_mode, "front_window", return_value=WINDOW if front else 999), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value=focus):
+            return task.cursor(chosen, (0, 0, 1000, 1000))
+
+    def test_the_list_says_which_box_has_the_cursor_so_a_rename_is_typed_straight_in(self):
+        line, at = self.cursor_line({"kind": 50004, "name": "New folder", "rect": (282, 292, 378, 308), "text": True})
+        self.assertEqual(at, 2)
+        self.assertIn("number 2", line)
+
+    def test_a_focused_file_is_not_a_place_to_type(self):
+        line, at = self.cursor_line({"kind": 50007, "name": "autoanswer", "rect": (280, 390, 380, 410), "text": False})
+        self.assertIsNone(at)
+        self.assertIn("not in a text box", line)
+
+    def test_a_box_with_the_cursor_that_isnt_listed_is_named(self):
+        line, at = self.cursor_line({"kind": 50004, "name": "Search", "rect": (600, 50, 700, 70), "text": True})
+        self.assertIsNone(at)
+        self.assertIn('"Search"', line)
+
+    def test_nothing_is_said_about_the_cursor_of_a_window_behind(self):
+        self.assertEqual(self.cursor_line({"kind": 50004, "name": "x", "rect": (282, 292, 378, 308), "text": True},
+                                          front=False), ("", None))
+
+    def test_the_marked_box_shows_in_the_list(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        rename = dict(control("textbox", "New folder", 300, 300), rect=(280, 290, 380, 310))
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "visible_rect", return_value=(0, 0, 1000, 1000)), \
+             patch.object(agent, "visible_controls", return_value=[rename]), \
+             patch.object(live_mode, "in_view", side_effect=lambda h, items: items), \
+             patch.object(task, "cursor", return_value=("cursor: in number 1; type_text with no into types there", 1)):
+            text = task.listing()
+        self.assertTrue(text.startswith("cursor: in number 1"))
+        self.assertIn('1: textbox "New folder" at 300,300 (has the cursor)', text)
+
+    def test_a_number_next_to_the_named_folder_clicks_the_named_one(self):
+        # Gemini said "urPal test" with the number of the "urPal" folder beside it.
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        urpal = dict(control("listitem", "urPal", 300, 500), rect=(0, 0, 0, 0))
+        new = dict(control("listitem", "urPal test", 300, 540), rect=(0, 0, 0, 0))
+        task.marks = [{77: urpal, 78: new}]
+        clicked = []
+        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a: clicked.append(target) or {"ok": True}):
+            result = task.click("Documents", {"mark": 77, "name": "urPal test", "double": True})
+        self.assertEqual(clicked, ["urPal test"])
+        self.assertIn("78", result["clicked"])
+
+    def test_a_number_whose_name_is_the_one_said_is_clicked_as_given(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        task.marks = [{77: control("listitem", "urPal", 300, 500), 78: control("listitem", "urPal test", 300, 540)}]
+        clicked = []
+        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a: clicked.append(target) or {"ok": True}):
+            task.click("Documents", {"mark": 77, "name": "urPal"})
+        self.assertEqual(clicked, ["urPal"])
+
+    def test_file_explorers_row_cells_dont_crowd_out_the_files(self):
+        row = dict(control("listitem", "urPal test", 450, 600), rect=(200, 590, 900, 610))
+        name_cell = dict(control("textbox", "Name", 300, 600), rect=(200, 590, 400, 610))
+        date_cell = dict(control("textbox", "Date modified", 500, 600), rect=(400, 590, 600, 610), readonly=True)
+        rename = dict(control("textbox", "urPal test", 300, 600), rect=(205, 592, 395, 608))
+        search = dict(control("textbox", "Search Documents", 800, 100), rect=(700, 90, 900, 110))
+        names = [(i["kind"], i["name"]) for _, i in live_mode.pick_marks([row, name_cell, date_cell, rename, search])]
+        self.assertIn(("listitem", "urPal test"), names)
+        self.assertIn(("textbox", "urPal test"), names)  # a rename box stays
+        self.assertIn(("textbox", "Search Documents"), names)
+        self.assertNotIn(("textbox", "Name"), names)
+        self.assertNotIn(("textbox", "Date modified"), names)
+
+    def test_an_action_sent_again_straight_away_is_held_once(self):
+        # Calculator: Gemini sent every key twice (+ + 1 1 ... = =), and the sum came out wrong.
+        done = []
+        plus = call("click", mark=42, name="Plus")
+        live = FakeLive([plus, plus, None, call("done", reply="Done.")])
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(live_mode.Task, "act", side_effect=lambda name, args: done.append(args["name"]) or {"ok": True}):
+            live_mode.run("press plus", lambda kind, **data: None)
+        self.assertEqual(done, ["Plus"])
+        self.assertIn("held", live.answers[1][0]["response"])
+
+    def test_a_real_second_press_goes_through_when_sent_again(self):
+        done = []
+        four = call("click", mark=34, name="Four")
+        live = FakeLive([four, four, four, None, call("done", reply="44")])
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(live_mode.Task, "act", side_effect=lambda name, args: done.append(args["name"]) or {"ok": True}):
+            live_mode.run("type 44", lambda kind, **data: None)
+        self.assertEqual(done, ["Four", "Four"])  # the first repeat held, the one after it done
+
+    def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):
+        task = live_mode.Task("open youtube and search lofi", lambda *a, **k: None)
+        task.titles = {live_mode.tab_name("lofi hip hop - YouTube - Google Chrome")}
+        with patch.object(live_mode, "is_browser", return_value=True), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("tabitem", "(83) Lofi Girl - YouTube")]):
+            self.assertIn("user's own tabs", task.off_limits(500, 20))
+        with patch.object(live_mode, "is_browser", return_value=True), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("tabitem", "(83) lofi hip hop - YouTube")]):
+            self.assertEqual(task.off_limits(500, 20), "")  # the tab this task worked in
+        task.prompt = "switch to my other tab"
+        with patch.object(live_mode, "is_browser", return_value=True), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("tabitem", "Lofi Girl - YouTube")]):
+            self.assertEqual(task.off_limits(500, 20), "")  # the task asks for tabs
+
+    def test_an_ad_is_never_clicked_nor_listed(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        with patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("text", "Sponsored"), ("group", "")]):
+            self.assertIn("ad", task.off_limits(500, 500))
+        with patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("button", "Pause (k)"), ("group", "Sponsored")]):
+            self.assertEqual(task.off_limits(500, 500), "")  # a playing ad's own Pause button
+
+    def test_a_listed_button_covered_by_a_label_is_pressed_by_its_name(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.marks = [{15: {"kind": "button", "name": "Pause (k)", "x": 300, "y": 600}}]
+        with patch.object(live_mode.ui_tree, "names_at", return_value=["Sponsored"]), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("text", "Sponsored")]), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "press_named", return_value="Pause (k)") as named, \
+             patch.object(agent, "click_in_window") as mouse:
+            result = task.click("YouTube", {"mark": 15, "name": "Pause (k)"})
+        self.assertTrue(result["ok"])
+        named.assert_called_once()
+        mouse.assert_not_called()
+        items = [{"kind": "link", "name": "AI Music Video Generator", "value": "https://www.googleadservices.com/pagead/aclk?x",
+                  "x": 100, "y": 100, "rect": (0, 0, 10, 10)},
+                 {"kind": "link", "name": "Sponsored", "value": "", "x": 100, "y": 120, "rect": (0, 0, 10, 10)},
+                 {"kind": "link", "name": "best of lofi hip hop", "value": "https://www.youtube.com/watch?v=1",
+                  "x": 100, "y": 300, "rect": (0, 0, 10, 10)}]
+        self.assertEqual([i["name"] for _, i in live_mode.pick_marks(items)], ["best of lofi hip hop"])
+
+    def test_a_tab_that_just_opened_lists_nothing_from_the_browser_itself(self):
+        items = [{"kind": "tabitem", "name": "Lofi Girl - YouTube", "x": 1, "y": 1, "rect": (0, 0, 50, 20)}]
+        with patch.object(live_mode, "is_browser", return_value=True):
+            self.assertEqual(live_mode.in_view(5, items), [])
+
+    def test_the_same_site_is_not_opened_twice(self):
+        self.assertEqual(live_mode.site_page("youtube.com"), live_mode.site_page("https://www.youtube.com/"))
+        self.assertNotEqual(live_mode.site_page("youtube.com"), live_mode.site_page("youtube.com/results?q=a"))
+        task = live_mode.Task("open youtube", lambda *a, **k: None)
+        task.opened = {live_mode.site_page("youtube.com")}
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(agent, "open_in_browser") as opener:
+            result = task.act("open_url", {"url": "https://www.youtube.com"})
+        opener.assert_not_called()
+        self.assertIn("Already open", result["note"])
+        task.prompt = "open youtube in a new tab"
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode, "front_window", return_value=None), \
+             patch.object(agent, "open_in_browser", return_value={"ok": False}) as opener:
+            task.act("open_url", {"url": "youtube.com"})
+        opener.assert_called_once()
+
+    def test_the_cursor_goes_where_typing_and_keys_go(self):
+        events = []
+        with patch.object(live_mode.ui_tree, "focus_info", return_value={"rect": (100, 200, 300, 240), "text": True}):
+            live_mode.point_at_focus(lambda kind, **d: events.append((kind, d)), "Typing hi")
+        self.assertEqual(events, [("pointer", {"label": "Typing hi", "x": 200, "y": 220})])
+        events.clear()
+        with patch.object(live_mode.ui_tree, "focus_info", return_value=None):
+            live_mode.point_at_focus(lambda kind, **d: events.append((kind, d)), "Pressing k")
+        self.assertEqual(events, [("pointer", {"label": "Pressing k"})])
+
+    def test_with_fallback_off_a_failure_stops_instead_of_going_to_classic(self):
+        with patch.object(live_mode, "no_fallback", return_value=True), \
+             patch.object(agent, "_run") as classic, patch.object(agent, "finish", return_value="r") as finish:
+            live_mode.to_normal("p", lambda *a, **k: None, "Gemini Live stopped answering", ["opened YouTube"])
+            classic.assert_not_called()
+            self.assertIn("stopped", finish.call_args[0][1])
+            live_mode.to_normal("p", lambda *a, **k: None, "it's for a person", [], failure=False)
+            classic.assert_called_once()  # routing, not a fallback
+
+    def test_a_fresh_session_gets_the_api_key_not_the_last_action(self):
+        # The repeat guard's (name, args) once shared the name "key" with the API key: every fresh session after an
+        # action sent the action as the key, and Google refused it ("1007 API key not valid").
+        import inspect
+        source = inspect.getsource(live_mode.run)
+        self.assertEqual(source.count("api_key = "), 1)
+        self.assertNotIn("Live(key", source)
+
+    def test_a_rename_with_hidden_extensions_drops_the_extension(self):
+        box = {"text": True, "kind": "textbox", "name": "", "rect": (0, 0, 9, 9)}
+        with patch.object(live_mode, "extensions_hidden", return_value=True):
+            self.assertEqual(live_mode.file_name_as_shown("python-facts.txt", box), "python-facts")
+            self.assertEqual(live_mode.file_name_as_shown("agent-test-01", box), "agent-test-01")  # a folder
+            self.assertEqual(live_mode.file_name_as_shown("notes.txt", None), "notes.txt")  # no box: untouched
+        with patch.object(live_mode, "extensions_hidden", return_value=False):
+            self.assertEqual(live_mode.file_name_as_shown("python-facts.txt", box), "python-facts.txt")
+
+    def test_a_slow_part_of_an_action_is_logged_by_name(self):
+        logged = []
+        with patch.object(agent, "log_line", side_effect=logged.append), patch.object(live_mode, "SLOW", 0.01):
+            with live_mode.timed("typing"):
+                time.sleep(0.03)
+            with live_mode.timed("fast part"):
+                pass
+        self.assertEqual(len(logged), 1)
+        self.assertTrue(logged[0].startswith("FAST slow: typing"))
+
+    def test_no_key_says_so(self):
+        with patch.object(agent, "read_key", return_value=""), self.assertRaises(ValueError):
+            live_mode.run("open downloads", quiet)
+
+    def test_an_app_it_opens_becomes_the_window_worked_in(self):
+        with patch.object(agent, "open_app", return_value={"ok": True, "window": "Settings"}), \
+             patch.object(live_mode.desktop_apps, "find", return_value=222):
+            self.fast("open settings", [call("open_app", name="Settings"), call("done", reply="Opened.")])
+        self.assertIn(222, self.captured)
+
+    def test_a_window_that_comes_to_the_front_during_an_action_is_followed(self):
+        self.controls = [control("button", "Save", 50, 50)]
+        fronts = iter([WINDOW, WINDOW, 333])  # at the start, before the click, after it: the click opened a dialog
+        with patch.object(live_mode, "front_window", side_effect=lambda: next(fronts, 333)):
+            live = self.fast("save it", [call("click", name="Save", x=50, y=50), call("done", reply="Saved.")])
+        self.assertIn(333, self.captured)
+        self.assertEqual(live.answers[0][0]["response"]["window_now"], "Documents - File Explorer")
+
+    def test_too_many_actions_hand_over(self):
+        self.controls = [control("button", "Next", 500, 500)]
+        with patch.object(live_mode, "MAX_ACTIONS", 3):
+            self.fast("click next forever", [call("click", name="Next", x=500, y=500)] * 5)
+        self.assertEqual(len(self.clicks), 3)
+        self.assertIn("too long", self.normal[0])
+
+
+class FrontWait(unittest.TestCase):
+    def test_a_window_already_in_front_is_clicked_without_waiting(self):
+        apps = live_mode.desktop_apps
+        with patch.object(apps.user32, "GetForegroundWindow", return_value=WINDOW), \
+             patch.object(apps.keys, "focus") as focus, patch.object(apps.time, "sleep") as sleep:
+            self.assertTrue(apps.bring_to_front(WINDOW))
+        focus.assert_not_called()
+        sleep.assert_not_called()
+
+    def test_a_window_behind_is_brought_forward_and_given_time(self):
+        apps = live_mode.desktop_apps
+        fronts = iter([999, WINDOW])
+        with patch.object(apps.user32, "GetForegroundWindow", side_effect=lambda: next(fronts)), \
+             patch.object(apps.keys, "focus", return_value=True) as focus, patch.object(apps.time, "sleep") as sleep:
+            self.assertTrue(apps.bring_to_front(WINDOW))
+        focus.assert_called_once_with(WINDOW)
+        sleep.assert_called_once()
+
+
+class Routing(unittest.TestCase):
+    def test_only_a_fast_request_runs_in_fast_mode(self):
+        with patch.object(live_mode, "run") as fast, patch.object(agent, "_run") as normal:
+            agent.run("open downloads", quiet, fast=True)
+            agent.run("open downloads", quiet)
+        self.assertEqual(fast.call_count, 1)
+        self.assertEqual(normal.call_count, 1)
+
+    def test_a_hand_over_note_goes_with_the_request(self):
+        seen = {}
+
+        def answer(body, emit, **k):
+            seen["parts"] = body["contents"][-1]["parts"]
+            return {"candidates": [{"content": {"parts": [{"text": "Hi."}]}, "finishReason": "STOP"}]}
+
+        with patch.object(agent, "gemini", side_effect=answer), patch.object(agent, "finish"), \
+             patch.object(agent, "HISTORY", []):
+            agent._run("hello", quiet, note="(Fast urPal handed this over.)")
+        self.assertEqual(seen["parts"][1]["text"], "(Fast urPal handed this over.)")
+
+
+def said(words):
+    return {"serverContent": {"inputTranscription": {"text": words}}}
+
+
+class FakeMic:
+    """The microphone: one piece of sound when it starts; fails to open when broken."""
+    opened = []
+
+    def __init__(self, on_sound, broken=False):
+        self.on_sound, self.broken, self.stopped = on_sound, broken, False
+        FakeMic.opened.append(self)
+
+    def start(self):
+        if self.broken:
+            raise OSError("the microphone didn't open (waveIn error 2)")
+        self.on_sound(b"\0\0" * 160)
+
+    def stop(self):
+        self.stopped = True
+
+
+class VoiceMode(FastSetup):
+    """Voice mode: one Live session that listens, task after task, until it's turned off or Gemini closes it."""
+    CLOSED = {"_closed": "1000 session over"}
+
+    def voice(self, script, broken=False, stop_after=None):
+        FakeMic.opened = []
+        live, events, kept = FakeLive(script), [], []
+        emit = lambda kind, **fields: events.append((kind, fields))  # noqa: E731
+        checks = [0]
+
+        def check_stop():
+            checks[0] += 1
+            if stop_after is not None and checks[0] > stop_after:
+                raise agent.Stopped()
+
+        with patch.object(live_mode, "Live", return_value=live), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, broken)), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))), \
+             patch.object(agent, "check_stop", side_effect=check_stop):
+            live_mode.run(live_mode.VOICE_PROMPT, emit, voice=True)
+        self.assertTrue(live.closed)
+        if FakeMic.opened and not broken:
+            self.assertTrue(FakeMic.opened[0].stopped)
+        return live, events, kept
+
+    def test_what_is_said_is_the_task_and_is_shown_as_it_is_heard(self):
+        live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it
+        self.assertTrue(live.sound)
+        self.assertIn(("heard", {"text": "open settings", "turn": 1}), events)
+        self.assertIn(("said", {"text": "Settings is open."}), events)
+        self.assertEqual(kept, [("open settings", "Settings is open.")])  # the history keeps the words
+
+    def test_it_keeps_listening_for_the_next_task_until_the_session_ends(self):
+        live, events, kept = self.voice([said("open settings"), call("done", reply="Settings is open."),
+                                         None, None, said("now open bluetooth"), call("done", reply="Bluetooth is open."),
+                                         self.CLOSED])
+        self.assertEqual(kept, [("open settings", "Settings is open."), ("now open bluetooth", "Bluetooth is open.")])
+        self.assertIn(("heard", {"text": "now open bluetooth", "turn": 2}), events)
+        self.assertEqual([r[0]["response"] for r in live.answers if r and r[0]["name"] == "done"], [{"ok": True}] * 2)
+        self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
+        self.assertIn("Turn voice on again", dict(events[-2:])["said"]["text"])
+        self.assertEqual(self.finished, [])  # no single-task reply: voice mode ends quietly
+
+    def test_talking_mid_task_steers_it(self):
+        live, events, kept = self.voice([said("open settings"), call("press", keys="win+i"), None,
+                                         said(" no, the bluetooth page"), call("done", reply="Bluetooth is open."), self.CLOSED])
+        self.assertEqual(kept, [("open settings no, the bluetooth page", "Bluetooth is open.")])
+
+    def test_noise_gemini_doesnt_act_on_is_dropped_and_listening_goes_on(self):
+        with patch.object(live_mode, "FIRST_WAIT", 0.02):
+            live, events, kept = self.voice([said("hmm")] + [None] * 20
+                                            + [said("open settings"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(kept, [("open settings", "Settings is open.")])
+        self.assertEqual(self.normal, [])
+
+    def test_the_key_again_turns_it_off_quietly(self):
+        live, events, kept = self.voice([], stop_after=5)
+        self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
+        self.assertNotIn("said", dict(events))
+        self.assertEqual(self.finished, [])
+
+    def test_a_microphone_that_wont_open_says_how_to_fix_it(self):
+        live, events, kept = self.voice([], broken=True)
+        self.assertIn("Microphone", dict(events)["said"]["text"])
+        self.assertEqual(events[-1][1]["label"], "Voice off")
+
+    def test_short_or_for_people_checks_dont_block_a_spoken_task(self):
+        live, events, kept = self.voice([said("youtube"), call("done", reply="Here it is."), self.CLOSED])
+        self.assertEqual(self.normal, [])
+        self.assertEqual(kept, [("youtube", "Here it is.")])
+
+    def test_sentences_heard_in_pieces_get_their_spaces(self):
+        self.assertEqual(live_mode.join_heard("search core", "Open YouTube."), "search core Open YouTube.")
+        self.assertEqual(live_mode.join_heard("Scroll down.", "play it"), "Scroll down. play it")
+        self.assertEqual(live_mode.join_heard("open", " settings"), "open settings")
+        self.assertEqual(live_mode.join_heard("sett", "ings"), "settings")  # a word split in two stays one word
+
+    def test_voice_mode_asks_gemini_to_catch_the_first_word_and_wait_through_pauses(self):
+        sent = []
+        socket = SimpleNamespace(send=sent.append)
+        with patch.object(live_mode, "Socket", return_value=socket), patch.object(live_mode.threading, "Thread"):
+            live_mode.Live("test-key", voice=True)
+            live_mode.Live("test-key")
+        listening = sent[0]["setup"]["realtimeInputConfig"]["automaticActivityDetection"]
+        self.assertEqual(listening["startOfSpeechSensitivity"], "START_SENSITIVITY_HIGH")
+        self.assertGreaterEqual(listening["prefixPaddingMs"], 200)
+        self.assertGreaterEqual(listening["silenceDurationMs"], 600)
+        self.assertNotIn("realtimeInputConfig", sent[1]["setup"])  # typed tasks are unchanged
+
+    def test_handing_over_passes_the_words_heard(self):
+        live, events, kept = self.voice([said("email my boss"), call("use_normal", reason="a message to a person")])
+        self.assertEqual(len(self.normal), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

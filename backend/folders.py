@@ -6,11 +6,17 @@ install or change settings still ask every time (agent.risky), wherever they wor
 
 Only the user's own folders can be trusted: never their whole user folder, a drive, Windows, Program Files,
 AppData, urPal's own folders, or a folder of keys and sign-in details.
+
+urPal's folder, Documents\\urPal, is trusted from the start: it's where urPal keeps what it makes and saves for the
+user, arranged in PARTS, so that work never stops for a card.
 """
 import json
 import os
 import re
 from pathlib import Path
+
+import ctypes
+import uuid
 
 import answer_memory
 import file_changes
@@ -60,6 +66,53 @@ def safe_folder(raw):
     return path
 
 
+PARTS = {"Received": "files saved from WhatsApp, Discord and other chats",
+         "Made": "documents, notes and summaries urPal wrote",
+         "Downloads": "files urPal downloaded for a task",
+         "Sorted": "files the user asked urPal to organise, in a folder per kind"}
+DOCUMENTS = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"  # FOLDERID_Documents
+
+
+def _documents():
+    """The user's Documents folder wherever it was moved (OneDrive moves it), if it's in their user folder."""
+    try:
+        found = ctypes.c_wchar_p()
+        guid = uuid.UUID(DOCUMENTS).bytes_le
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.c_char_p(guid), 0, None, ctypes.byref(found)) != 0:
+            return None
+        path = Path(found.value)
+        ctypes.windll.ole32.CoTaskMemFree(found)
+        return path if inside(path, file_changes.HOME) else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def urpal_folder(make=False):
+    """urPal's own folder, Documents\\urPal. Where earlier notes already are wins, so nothing is left behind; else the
+    real Documents folder. With make, it's created with its PARTS."""
+    folder = file_changes.HOME / "Documents" / "urPal"
+    if not folder.exists():
+        moved = _documents()
+        if moved is not None:
+            folder = moved / "urPal"
+    if make:
+        for name in PARTS:
+            (folder / name).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def part(name):
+    """One of urPal's folders (Received, Made, Downloads, Sorted), created if needed."""
+    return urpal_folder(make=True) / name
+
+
+def describe_home():
+    """A line for Gemini: where urPal's folder is and what goes where."""
+    folder = urpal_folder()
+    return (f"urPal's own folder is {folder} (trusted: commands that only work inside it run without a card). "
+            + "; ".join(f"{name}\\: {what}" for name, what in PARTS.items()) + ".")
+
+
 def trusted():
     try:
         found = json.loads(answer_memory.setting(SETTING, "[]"))
@@ -106,7 +159,7 @@ def covering(code):
     paths = paths_in(code)
     if not paths:
         return None
-    for folder in trusted():
+    for folder in [str(urpal_folder())] + trusted():
         if all(inside(p, folder) for p in paths):
             return folder
     return None

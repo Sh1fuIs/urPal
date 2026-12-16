@@ -6,6 +6,7 @@ clicks Run on the approval card in the island.
 """
 import ast
 import base64
+import ctypes
 import datetime
 import shutil
 import hashlib
@@ -31,6 +32,7 @@ import answer_memory
 import autopilot
 import chrome_bridge
 import desktop_apps
+import ui_tree
 import library
 import desktop_keys
 import documents
@@ -156,6 +158,8 @@ def first_answer(current, racing, hedge, switch, poll=0.1):
 
 HEDGE_AFTER = 8  # seconds a model may think before the next model is asked as well (the first answer wins)
 BUSY_UNTIL = {}  # model -> time until which it's tried last (busy, out of quota or not answering)
+IMAGE_DETAIL = "MEDIA_RESOLUTION_MEDIUM"  # 560 tokens a screenshot instead of 1,120; look_at_window zooms for small text
+OPTIONAL_SETTINGS = {"thinkingConfig", "mediaResolution"}  # dropped for a model that refuses them
 OVERLOAD_SKIP = 120  # seconds a busy model (overloaded, erroring or not answering) goes to the back
 FALLBACK_WAIT = 30  # seconds to wait on a model that has a fallback; the last model gets 90
 TOTAL_WAIT = 120  # seconds one call may spend across every model before giving up
@@ -266,8 +270,16 @@ Tools:
   where they send at once. Their result says whether the message went ("sent"): go by that.
   If research gives only search results, read the most promising pages with read_page before acting.
 - Get to the right place directly: a link or deep link (open_whatsapp_chat, open_url, open_app) beats
-  navigating by hand. Never press keys or click blind: look_at_window first, act on what you can see,
-  then look again to confirm it worked.
+  navigating by hand. Never press keys or click blind: read_window first (fast, no screenshot: every
+  button, box, list item and its exact x,y), or look_at_window when read_window lists little or you need
+  to see pictures. Act on what you found, then read or look again to confirm it worked.
+- Be quick: when you're sure of the next few steps in one window, put them all in ONE reply (several tool calls:
+  e.g. click the search box, type_in_window the name, press_keys enter). They run in order, you see the window
+  once after the last, and a step that fails stops the rest. Don't batch across windows or past a step whose
+  result you need to see first.
+- Shortcuts beat clicking through menus: open_link for app places (ms-settings:bluetooth, spotify:search:...),
+  Ctrl+K to jump to a chat in Discord and Slack, Ctrl+F to search chats in WhatsApp, Ctrl+L for a browser's
+  address bar, Ctrl+N for a new chat or document, Alt+Tab never (use the window name instead).
 - Reading a screen: a screenshot only shows what's visible. When asked to check or read a chat, page or
   document, scroll_window to read enough of it (the latest messages are at the bottom of a chat; scroll
   up for earlier ones) before concluding, and never claim nothing else exists unless you scrolled and
@@ -282,7 +294,8 @@ Tools:
   it). To put text into a window that's already open (a chat box, a form, the open document), use
   list_windows to pick the window, then type_in_window. It checks the text arrived and tells you if not.
   For shortcuts or Enter use press_keys, and to click something you can see use click_in_window
-  (the user approves both). Use look_at_window to see a window, and scroll_window to read more of it.
+  (the user approves both). Use read_window to read a window (look_at_window to see it), and scroll_window
+  to reach more of it.
 - Never simulate typing, key presses, clicks or pastes with run_powershell or run_python (SendKeys,
   keybd_event, pyautogui and so on): urPal's own window has the focus, so they go nowhere.
 - Only say you did something in an app if a tool confirmed it (verified: true) or you saw it with
@@ -291,7 +304,12 @@ Tools:
   run_python. Put all the changes for one job in one call: the user sees every file on one sheet (old and
   new for edits) and approves once. For an edit, read the file first (read_files) and give its complete new
   text. Edited files are backed up and deleted files go to the
-  Recycle Bin; tell the user so. create_file is still the quick way to write a new note in Documents\\urPal.
+  Recycle Bin; tell the user so. create_file is still the quick way to write a new note (it goes in
+  Documents\\urPal\\Made).
+- urPal's folder: save what you make or fetch for the user there, never loose in Downloads or on the Desktop:
+  downloads for a task in its Downloads folder, files the user asks you to organise in Sorted, one folder per
+  kind (Documents, Pictures, PDFs...), named so they make sense. Commands that only work inside it run without a
+  card. Tell the user where things went.
 - run_powershell and run_python are for everything else (reading files, folders, system info, settings,
   automation). A command that only looks (lists, reads, searches, sorts, counts) runs at once; any other waits
   for the user to click Run, so give a plain-language explanation and the smallest command that does the job.
@@ -348,6 +366,10 @@ def string(description):
     return {"type": "string", "description": description}
 
 
+PLAN_LIMIT = 8  # commands in one run_plan
+HANDS_ON_LIMIT = 8  # steps in one hands_on chain
+
+
 def tool(tool_name, description, **params):
     return {"name": tool_name, "description": description,
             "parameters": {"type": "object", "properties": params, "required": list(params)}}
@@ -402,9 +424,24 @@ TOOLS = [
          window=string("Part of the window title or app name."),
          keys=string("Keys: combos joined with +, steps separated by commas. No Windows key."),
          explanation=string("One plain-language sentence: what the keys will do.")),
-    tool("look_at_window", "Take a screenshot of a window and see it, to check a result or read what's on screen. "
-         "Positions in it run from x=0 (left) to 1000 (right) and y=0 (top) to 1000 (bottom).",
+    tool("open_link", "Open an app's own link to go straight to a place, instead of clicking through it: a Settings "
+         "page (ms-settings:bluetooth, ms-settings:display...), a Discord channel (discord://...), a Spotify search "
+         "(spotify:search:...), a new email (mailto:name@example.com?subject=...), a Teams or Zoom meeting link. "
+         "It only opens the place: nothing is sent or changed. For WhatsApp chats use open_whatsapp_chat; for web "
+         "pages, open_url.", link=string("The link, e.g. ms-settings:bluetooth or spotify:search:lofi.")),
+    tool("read_window", "Fast and free, no screenshot: list what's in a window, as Windows reports it to screen "
+         "readers: its buttons, text boxes (with what's typed in them), links, list items (chats, files, messages) and "
+         "text, top to bottom, each with the x,y to click it (0-1000, same as click_in_window). Use this FIRST to find "
+         "something to click or to read a window, and click the exact x,y it gives. Use look_at_window when this lists "
+         "little or nothing (games, videos, apps that draw everything themselves) or when you need to see pictures.",
          window=string("Part of the window title or app name.")),
+    {"name": "look_at_window", "description": "Take a screenshot of a window and see it, to check a result or read "
+     "what's on screen. Positions in it run from x=0 (left) to 1000 (right) and y=0 (top) to 1000 (bottom). The picture "
+     "is medium detail: for small text, zoom into a part with zoom=[x1, y1, x2, y2].",
+     "parameters": {"type": "object", "required": ["window"], "properties": {
+         "window": string("Part of the window title or app name."),
+         "zoom": {"type": "array", "items": {"type": "integer"},
+                  "description": "Optional close-up: [x1, y1, x2, y2] from 0 to 1000 across the window."}}}},
     {"name": "scroll_window", "description": "Scroll a window up or down to read more of it, then see the new screenshot. Safe: only scrolls.",
      "parameters": {"type": "object", "required": ["window", "direction"], "properties": {
          "window": string("Part of the window title or app name."),
@@ -442,17 +479,17 @@ TOOLS = [
          minutes={"type": "integer", "description": "How far back to look, in minutes (e.g. 10)."}),
     tool("chat_files", "Read-only, no approval needed: files the user RECEIVED in WhatsApp (documents, PDFs, photos) "
          "that WhatsApp has already downloaded to this PC, newest first. Use it to get files from a chat instead of "
-         "scrolling and clicking Save As. With copy=true they are copied into Downloads\\urPal received, and those "
+         "scrolling and clicking Save As. With copy=true they are copied into Documents\\urPal\\Received, and those "
          "paths can be given to attach_file to send them on (Discord, Gmail...). WhatsApp doesn't record who sent "
          "each file here, so match the names with what you saw in the chat.",
          name=string("Part of the file name or an extension, e.g. 'History' or '.docx'. Empty for every file."),
          days={"type": "integer", "description": "How far back, in days (default 14)."},
-         copy={"type": "boolean", "description": "Copy them into Downloads\\urPal received to attach or open them."}),
+         copy={"type": "boolean", "description": "Copy them into Documents\\urPal\\Received to attach or open them."}),
     tool("read_files", "Read-only, no approval needed: list a folder or read a text or Word file of the user's "
          "(Documents, Desktop, Downloads, files urPal saved in Documents\\urPal...). Use this, not run_powershell, to "
          "look at files. It can't read system folders, app data, or key and password files.",
          path=string("A folder or file, e.g. Documents\\urPal, Desktop or Documents\\urPal\\notes.txt.")),
-    tool("create_file", "Create a new file in Documents\\urPal (never overwrites) and open it: a text file "
+    tool("create_file", "Create a new file in Documents\\urPal\\Made (never overwrites) and open it: a text file "
          "(.txt, .md, .csv, .html...) or a real Word document (.docx). For Word, write the content as text with "
          "# headings, - bullets and **bold**; it's turned into proper Word formatting. Spreadsheets: use .csv "
          "(opens in Excel). urPal can't make .xlsx, .pptx or .pdf files.",
@@ -469,7 +506,37 @@ TOOLS = [
                  "path": string("Full path, e.g. C:\\Users\\name\\Desktop\\notes.txt (or relative to the home folder)."),
                  "content": string("create and edit: the complete text the file should contain afterwards.")}}},
          "explanation": string("One plain-language sentence: what the changes do and why.")}}},
-    tool("run_powershell", "Run a PowerShell command on the PC after the user approves it. Returns its output.",
+    tool("run_plan", "Run SEVERAL PowerShell commands that do one job, in order, after the user approves the whole "
+         "plan once: they see every step, numbered, on one card. Steps that only look run without asking; a risky "
+         "step (deletes, downloads, installs, changes settings) still gets its own card when its turn comes. The plan "
+         "stops at the first step that fails. Use it instead of several run_powershell calls.",
+         explanation=string("One plain-language sentence: what the whole plan does and why."),
+         steps={"type": "array", "description": f"The commands in order (at most {PLAN_LIMIT}).",
+                "items": {"type": "object", "properties": {
+                    "command": string("One PowerShell command or short script."),
+                    "explanation": string("What this step does, in a few plain words.")},
+                    "required": ["command", "explanation"]}}),
+    tool("hands_on", "Do a short chain of steps in a desktop app by the NAMES of what to click, in one go, while the "
+         "user watches: urPal finds each by name (as read_window lists them), moves the visible cursor there, clicks, "
+         "and waits for the next one to show before going on. Much faster than one click per reply. Use it in File "
+         "Explorer, Settings, Office and most apps (e.g. click 'Downloads', then open 'History.docx'). It stops and "
+         "says what it sees if a name isn't there or several things have it. Apps that don't list their controls "
+         "(Discord, games) need look_at_window and click_in_window instead.",
+         window=string("Title or app name of the window to work in, e.g. File Explorer or Settings."),
+         steps={"type": "array", "description": f"The steps in order (at most {HANDS_ON_LIMIT}).",
+                "items": {"type": "object", "properties": {
+                    "do": {"type": "string", "enum": ["click", "open", "double_click", "type", "keys", "wait_for"],
+                           "description": "click: one click. open: open it (a double-click for a file or folder in "
+                           "a list, one click for anything else). type: type text, into the named box if a name is "
+                           "given. keys: press keys, e.g. ctrl+a or enter. wait_for: wait until the named thing shows."},
+                    "name": string("The visible name, as read_window shows it, e.g. Downloads, Bluetooth or Save. "
+                                   "Empty for keys, or to type where the cursor already is."),
+                    "text": string("For type: the text. For keys: the keys. Otherwise empty."),
+                    "window": string("Only if this step is in another window (Word after opening a .docx, say); "
+                                     "otherwise empty.")},
+                    "required": ["do", "name"]}}),
+    tool("run_powershell", "Run a PowerShell command on the PC after the user approves it. Returns its output. For a "
+         "job that needs several commands, use run_plan so the user approves them together.",
          command=string("The PowerShell command or script."),
          explanation=string("One plain-language sentence: what it does and why.")),
     tool("run_python", "Run a Python 3.12 script (standard library only) after the user approves it. Returns its output.",
@@ -631,10 +698,10 @@ def ask_models(body, emit, quiet, budget):
                             time.sleep(random.uniform(1, 2))
                             continue
                         break
-                    if error.code == 400 and "thinkingConfig" in body.get("generationConfig", {}) and attempt == 0:
-                        # This model doesn't take the thinking setting: ask again without it.
+                    if error.code == 400 and attempt == 0 and OPTIONAL_SETTINGS & set(body.get("generationConfig", {})):
+                        # This model doesn't take the thinking or image-detail setting: ask again without them.
                         body = dict(body, generationConfig={k: v for k, v in body["generationConfig"].items()
-                                                            if k != "thinkingConfig"})
+                                                            if k not in OPTIONAL_SETTINGS})
                         continue
                     if error.code == 404 and not final:
                         BUSY_UNTIL[model] = time.time() + 1800  # not offered to this key
@@ -833,17 +900,41 @@ def open_app(name, emit, prompt):
     opened(pick["Name"], "")
     window = wait_for_window(pick["Name"])
     if window:
-        return {"ok": True, "opened": pick["Name"], "window": window["title"], "note": SEEN_NOTE}
+        # Windows often leaves an app opened by a background program behind the window in use: put it in front.
+        shown = bring_up(window["hwnd"])
+        return dict({"ok": True, "opened": pick["Name"], "window": window["title"], "note": SEEN_NOTE},
+                    **({} if shown else {"behind": "Windows kept it behind the window in use; it's open in the taskbar."}))
     return {"ok": True, "opened": pick["Name"], "note": (
         f"{pick['Name']} was started, but its window hasn't appeared after {APP_START_WAIT} seconds. It may still be "
         "updating or starting in the tray. Don't open it again: wait a moment and check list_windows.")}
 
 
+def bring_up(hwnd):
+    """Brings a window urPal opened to the front, restored if it was minimized. True if it's in front."""
+    try:
+        if desktop_apps.user32.IsIconic(hwnd):
+            desktop_apps.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        return bool(desktop_apps.bring_to_front(hwnd))
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+
+
 APP_START_WAIT = 30  # Discord's updater, Office and Teams can take this long before their window shows
 
 
+SPLASH = re.compile(r"(?i)\b(updater|updating|update|installer|installing|setup|splash|loading|starting|launching)\b")
+
+
+def real_window(title, app_name):
+    """An app's own window, not the updater, installer or splash screen it shows first (Discord Updater, say). A word
+    that's part of the app's own name doesn't count."""
+    words = {w.casefold() for w in SPLASH.findall(title or "")} - set(re.findall(r"[a-z]+", app_name.casefold()))
+    return not words
+
+
 def wait_for_window(name, seconds=None):
-    """After opening an app, waits for its window (title or program name) to appear; None if it never does."""
+    """After opening an app, waits for its window (title or program name) to appear; None if it never does. An
+    updater or splash window doesn't count: urPal waits for the real one."""
     words = [w for w in re.findall(r"[a-z0-9]{3,}", name.casefold()) if w not in ("microsoft", "the", "app")]
     queries = [name] + words[:1]
     switch = stopping()
@@ -855,7 +946,9 @@ def wait_for_window(name, seconds=None):
             except Exception:  # noqa: BLE001 - a window closing mid-look
                 hwnd = None
             if hwnd:
-                return desktop_apps.describe(hwnd)
+                window = desktop_apps.describe(hwnd)
+                if real_window(window.get("title", ""), name):
+                    return dict(window, hwnd=hwnd)
         if time.time() >= end:
             return None
         if switch is not None and switch.wait(0.5):
@@ -1256,6 +1349,74 @@ def pitfalls(command):
     return " ".join(note for pattern, note in PITFALLS if pattern.search(command or "")) or None
 
 
+def plan_card(commands, notes, risky_steps):
+    """The card's text: every step, numbered, with its command under it."""
+    lines = []
+    for index, (command, note) in enumerate(zip(commands, notes)):
+        flag = "  (asks again: risky)" if index in risky_steps else ""
+        shown = " ".join(command.split())
+        lines.append(f"{index + 1}. {note or 'Step ' + str(index + 1)}{flag}\n   "
+                     + (shown[:400] + " ..." if len(shown) > 400 else shown))
+    return "\n".join(lines)
+
+
+def run_plan(steps, explanation, emit, prompt):
+    """Several commands for one job, approved together on one card and run in order. A step that only looks needs
+    no approval; a risky one is asked again on its own when its turn comes; the first failure stops the rest."""
+    steps = [s for s in steps if isinstance(s, dict) and str(s.get("command") or "").strip()]
+    if not steps:
+        return {"ok": False, "error": "No commands given."}
+    if len(steps) > PLAN_LIMIT:
+        return {"ok": False, "error": f"At most {PLAN_LIMIT} steps in one plan: split the job, or do more per step."}
+    commands = [str(s["command"]).strip()[:20000] for s in steps]
+    notes = [" ".join(str(s.get("explanation") or "").split())[:200] for s in steps]
+    for command in commands:
+        if FAKE_INPUT.search(command):
+            return {"ok": False, "error": NO_FAKE_INPUT}
+        if SHOWS_SECRETS.search(command):
+            log_line("REFUSED shows saved passwords | run_plan")
+            return {"ok": False, "error": NO_SECRETS}
+    risky_steps = {i for i, command in enumerate(commands) if risky(command)}
+    looks = {i for i, command in enumerate(commands) if i not in risky_steps and reads_only(command)}
+    to_approve = [i for i in range(len(commands)) if i not in risky_steps and i not in looks
+                  and not folders.covering(commands[i])]
+    title = f"PowerShell plan · {len(commands)} steps"
+    if to_approve:
+        offered = folders.offer("\n".join(commands[i] for i in to_approve))
+        if not ask_approval("powershell", title, plan_card(commands, notes, risky_steps), explanation, emit,
+                            confirm="Run all", **({"trust_folder": offered} if offered else {})):
+            return {"ok": False, "error": DECLINED.format("plan")}
+    else:
+        log_line(f"DECISION plan (no card: it only looks or works in a trusted folder) | {title}")
+    done = []
+    for index, command in enumerate(commands):
+        check_stop()
+        label = f"Step {index + 1} of {len(commands)}"
+        if index in risky_steps and not ask_approval(
+                "powershell", f"{label} · PowerShell command", command, RISKY_NOTE + (notes[index] or explanation),
+                emit, always_ask=True, risk=risk_label(command)):
+            done.append({"step": index + 1, "what": notes[index], "ok": False, "error": "The user cancelled this step."})
+            break
+        emit("status", label=f"{label} · {notes[index] or 'running'}"[:80])
+        encoded = base64.b64encode(command.encode("utf-16-le")).decode()
+        result = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                             emit, label, cwd=folders.covering(command))
+        done.append({"step": index + 1, "what": notes[index], "ok": result["ok"],
+                     "output": str(result.get("output") or result.get("error") or "")[:3000]})
+        answer_memory.record_action(prompt, f"Ran plan step {index + 1}: {notes[index]}"[:120],
+                                    {"command": command, "ok": result["ok"]})
+        if not result["ok"]:
+            break
+    finished = len(done) == len(commands) and all(step["ok"] for step in done)
+    answer = {"ok": finished, "steps": done}
+    if not finished:
+        left = len(commands) - len(done)
+        answer["note"] = (f"Step {len(done)} didn't work, so the {left} step{'s' if left != 1 else ''} after it didn't "
+                          "run. Fix what went wrong, then send what's left as a new plan (the user approves it again)."
+                          if left else f"Step {len(done)} didn't work.")
+    return answer
+
+
 def run_python(code, explanation, emit, prompt):
     approved, folder = approve_code("python", "Python script", code, explanation, emit)
     if not approved:
@@ -1533,6 +1694,15 @@ def point(args):
     return (x, y) if 0 <= x <= 1000 and 0 <= y <= 1000 else None
 
 
+def focus_already_in(hwnd, at):
+    """True if the box at `at` (0-1000 across hwnd) already has the keyboard focus."""
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, at[0], at[1])
+        return ui_tree.focus_box_at(sx, sy)
+    except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+        return False
+
+
 def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False):
     hwnd, error = target_window(query, emit)
     if error:
@@ -1540,7 +1710,10 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     if desktop_apps.is_terminal(hwnd):
         return {"ok": False, "error": "Typing into a terminal could run commands. Use run_powershell instead."}
     emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
-    if at and not new_document:
+    show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50])
+    if at and not new_document and focus_already_in(hwnd, at):
+        log_line("TYPED where the focus already is: no click (it would undo what's highlighted)")
+    elif at and not new_document:
         clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
         if not clicked.get("ok"):
             return with_screenshot(hwnd, clicked, 0.2)
@@ -1572,7 +1745,7 @@ def is_save_dialog(window):
     return bool(SAVE_DIALOG.match(str(window or "")))
 
 
-RECEIVED = "urPal received"
+RECEIVED = "Received"  # in urPal's folder, Documents\\urPal
 
 
 def whatsapp_transfers():
@@ -1604,7 +1777,7 @@ def chat_files(name="", days=14, copy=False, prompt=""):
     if not found:
         return {"ok": True, "files": [], "note": "WhatsApp hasn't downloaded any matching files. Open the chat so "
                 "WhatsApp downloads them (click a document's download arrow if it shows one), then try again."}
-    target = file_changes.HOME / "Downloads" / RECEIVED
+    target = folders.part(RECEIVED) if copy else None  # only made when something is saved in it
     files = []
     for when, path, size in found:
         item = {"name": path.name, "size": readable_size(size),
@@ -1621,9 +1794,9 @@ def chat_files(name="", days=14, copy=False, prompt=""):
             item["path"] = str(dest)
         files.append(item)
     if copy:
-        answer_memory.record_action(prompt, f"Copied {len(files)} WhatsApp files to Downloads", {"folder": str(target)})
+        answer_memory.record_action(prompt, f"Copied {len(files)} WhatsApp files to urPal's folder", {"folder": str(target)})
     return {"ok": True, "files": files, "note": (
-        "Copied into Downloads\\urPal received: give these paths to attach_file." if copy else
+        f"Copied into {target}: give these paths to attach_file." if copy else
         "Call again with copy=true to get paths you can attach.")}
 
 
@@ -1684,6 +1857,7 @@ def press_keys(query, keys_text, explanation, emit, prompt):
         return error
     shown = ", ".join("+".join(combo) for combo in combos)
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    show_buddy(emit, "Pressing " + shown)
     stuck = clicking_streak("keys", window, exe)
     if stuck:
         return stuck
@@ -1713,8 +1887,63 @@ def press_keys(query, keys_text, explanation, emit, prompt):
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
+def press_in(hwnd, x, y, double=False, name=""):
+    """Presses the button, link or menu item at (x, y) through Windows, only if that point is really this window's
+    (not another window on top of it). When nothing pressable is there (a player's buttons hide while the mouse is
+    away; a preview covers the spot), the control named exactly `name` is pressed instead, found in the window.
+    Its name, or None so the caller clicks with the mouse instead."""
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, x, y)
+        on_top = desktop_apps.user32.GetAncestor(desktop_apps.user32.WindowFromPoint(desktop_apps.POINT(sx, sy)), 2)
+    except (ValueError, OSError, ctypes.ArgumentError):
+        return None
+    ui_tree.LAST_MISS = ""
+    pressed = None
+    if not on_top or (int(on_top) != int(hwnd) and not desktop_apps.own_popup(on_top, hwnd)):
+        ui_tree.LAST_MISS = "another window is on top of the spot"
+    else:
+        pressed = ui_tree.press_at(sx, sy, double) if double else ui_tree.press_at(sx, sy)
+    if not pressed and name and not double:
+        pressed = ui_tree.press_named(hwnd, str(name), sx, sy)  # about 40 ms, only when the spot didn't work
+        if pressed:
+            log_line(f"PRESSED by name (the spot had {ui_tree.LAST_MISS or 'nothing'}) | {str(name)[:60]}")
+    return pressed
+
+
+def thinking_level(struggling):
+    """How hard Gemini thinks before each step. "low" answers in about half the time of "high" and is enough for
+    ordinary steps; after a step that failed or went in circles, the next one gets "high"."""
+    return "high" if struggling else "low"
+
+
+POINT_LEAD = 0.25  # seconds the buddy's purple cursor shows the spot before urPal clicks it
+
+
+def show_buddy(emit, label, hwnd=None, x=None, y=None):
+    """Shows the buddy's purple cursor, with what urPal is doing, at the spot it's about to act on (x, y from 0 to 1000
+    across the window). Without a spot only the label changes. The buddy is drawn outside screenshots and lets clicks
+    through, so it never gets in the way of the click it announces."""
+    at = {}
+    if hwnd is not None and x is not None and y is not None:
+        try:
+            sx, sy = desktop_apps.screen_point(hwnd, x, y)
+            at = {"x": int(sx), "y": int(sy)}
+        except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+            at = {}
+    emit("pointer", label=" ".join(str(label).split())[:80], **at)
+    if at:
+        time.sleep(POINT_LEAD)
+
+
+BATCHABLE = {"click_in_window", "type_in_window", "press_keys", "scroll_window", "attach_file", "hands_on"}
+
+
 def with_screenshot(hwnd, result, wait=0.8):
-    """Attach a fresh screenshot so Gemini sees what an action did."""
+    """Attach a fresh screenshot so Gemini sees what an action did. When more steps of the same reply follow, the
+    picture waits for the last of them: one screenshot per reply instead of one per step."""
+    if getattr(TASK, "more_after", False):
+        time.sleep(min(wait, 0.3))
+        return dict(result, note="Done. The next step of your reply runs now; you'll see the window after the last one.")
     TASK.unchecked_typing = False
     time.sleep(wait)
     try:
@@ -1731,6 +1960,17 @@ def scroll_window(query, direction, steps, x, y, emit):
     if error:
         return error
     emit("status", label=f"Scrolling {direction} in " + desktop_keys.title(hwnd)[:50])
+    show_buddy(emit, f"Scrolling {direction}", hwnd, x if x is not None else 500, y if y is not None else 500)
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, x if x is not None else 500, y if y is not None else 500)
+        moved = ui_tree.scroll_at(sx, sy, direction == "up")
+    except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+        moved = None
+    if moved:  # scrolled through Windows: the user's mouse stayed where it was
+        log_line(f"SCROLLED through Windows | {direction} | {desktop_keys.title(hwnd)[:60]}")
+        return with_screenshot(hwnd, {"ok": True, "window": desktop_keys.title(hwnd)}, 0.3)
+    if moved is False and steps:  # it can scroll there, but it's at the end already
+        log_line(f"SCROLL end reached | {direction} | {desktop_keys.title(hwnd)[:60]}")
     result = desktop_apps.scroll(hwnd, direction, steps, x, y)
     return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
 
@@ -2005,6 +2245,14 @@ def chrome_tool(name, args, emit, prompt):
         if name == "chrome_show":
             emit("status", label="Showing the page")
             result = chrome_bridge.call("show", timeout=10, tab=tab)
+            if not (isinstance(result, dict) and result.get("ok")):
+                log_line(f"CHROME show failed: {str(result.get('error') if isinstance(result, dict) else result)[:120]} | "
+                         f"extension {chrome_bridge.running_version()} folder {chrome_bridge.folder_version()}")
+                title = str(((getattr(TASK, "chrome_refs", None) or {}).get(tab) or {}).get("title") or "")
+                hwnd = (desktop_apps.find(title[:50]) if title else None) or desktop_apps.find("Google Chrome")
+                if hwnd and bring_up(hwnd):
+                    result = {"ok": True, "tab": tab, "note": "Chrome is in front. If another tab shows, the page is in "
+                              "urPal's tab group."}
             if isinstance(result, dict) and result.get("ok"):
                 TASK.chrome_shown = True
                 answer_memory.record_action(prompt, "Showed a Chrome page", {"tab": tab})
@@ -2087,6 +2335,16 @@ def real_link(href, page_url):
 RISKY_WORDS = 4  # a button's action is in its first few words; later words describe things ("We post new videos")
 
 
+LOSS_WINDOW = re.compile(r"(?i)\b(replace|overwrite|delete|remove|discard|erase|format|permanently)\b")
+LOSS_YES = re.compile(r"(?i)^\s*(yes|ok|replace|overwrite|continue|delete|remove|discard|erase|move|skip)\b")
+
+
+def confirms_loss(window, target):
+    """Yes / OK / Replace in a window that asks before replacing, overwriting or deleting ("Confirm Folder
+    Replace", "Replace or Skip Files"): the click that does it, so it gets a card like any other risky click."""
+    return bool(LOSS_WINDOW.search(str(window or "")) and LOSS_YES.search(str(target or "")))
+
+
 def risky_click(target, kind=""):
     """The thing clicked says it does something that can't be undone. A link only goes to another page, so it never
     is; for a button, only the start of its name counts, so a card that merely mentions "post" isn't a Post button."""
@@ -2126,6 +2384,7 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    risky = risky_click(target) or confirms_loss(window, target)
     stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck
@@ -2134,7 +2393,7 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     unused = getattr(TASK, "unused_approvals", None)
     if unused is None:
         unused = TASK.unused_approvals = set()
-    if risky_click(target):
+    if risky:
         place = window.casefold()
         typed = tuple(getattr(TASK, "typed", None) or [])
         if typed and (place, typed) in getattr(TASK, "sent", set()):
@@ -2148,13 +2407,13 @@ def click_in_window(query, x, y, target, double, emit, prompt):
                 "still sending: wait a few seconds and look again. To check it went through, look at where it ends up "
                 "(the profile, the sent folder, the chat). If it really failed, tell the user what the page says "
                 "instead of clicking again. Otherwise move on to the next item.")}, 3)
-    if risky_click(target) and getattr(TASK, "unchecked_typing", False):
+    if risky and getattr(TASK, "unchecked_typing", False):
         TASK.unchecked_typing = False
         return with_screenshot(hwnd, {"ok": False, "error": (
             "Not clicked yet: you typed since you last saw this window. Check the attached screenshot first: every "
             "required field filled (title, community or board, recipient), nothing typed twice or in the wrong box, "
             "no typos, and the button enabled. Fix anything that's off, then click again.")}, 0.2)
-    if risky_click(target) and key not in unused:
+    if risky and key not in unused:
         stop, warning = final_hold(prompt, f"click {target[:60]} in {window[:60]}", ("click", window.casefold()), emit)
         if stop:
             return stop
@@ -2165,11 +2424,18 @@ def click_in_window(query, x, y, target, double, emit, prompt):
     spot = same_spot(exe or window, x, y)
     if spot:
         return with_screenshot(hwnd, spot, 0.2)
+    show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y)
     clicked_at = time.time()
-    result = desktop_apps.click(hwnd, x, y, double)
+    pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
+    if pressed:  # a button, link or menu item: pressed through Windows, no mouse, no focus needed
+        log_line(f"PRESSED through Windows | {pressed[:80]}")
+        result = {"ok": True, "pressed": pressed[:80]}
+    else:
+        log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST_MISS or 'not this window at the spot'}")
+        result = desktop_apps.click(hwnd, x, y, double)
     if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
         result = note_saved(result, clicked_at)
-    if risky_click(target):
+    if risky:
         (unused.add if not result.get("ok") else unused.discard)(key)
         if result.get("ok") and getattr(TASK, "typed", None):  # it sent what was typed: a repeat would duplicate it
             done_here = getattr(TASK, "final_clicked", None)
@@ -2201,15 +2467,316 @@ def open_whatsapp_chat(phone, emit, prompt):
     return with_screenshot(hwnd, {"ok": True, "note": "Look at the screenshot to confirm the right chat opened."}, 2.5)
 
 
-def look_at_window(query, emit):
+LINK_SCHEMES = ("ms-settings:", "discord:", "spotify:", "mailto:", "msteams:", "zoommtg:", "zoomus:", "slack:",
+                "ms-photos:", "ms-clock:", "ms-windows-store:", "steam://open/", "obsidian:", "notion:", "vscode:")
+
+
+def open_link(link, emit, prompt):
+    link = link.strip()
+    if not link.casefold().startswith(LINK_SCHEMES) or any(c in link for c in '\r\n"<>'):
+        return {"ok": False, "error": "urPal only opens app links that go to a place (ms-settings:, discord:, spotify:, "
+                "mailto:, msteams:, zoommtg:, slack:...). Use open_url for web pages and open_app for apps."}
+    emit("status", label="Opening " + link[:60])
+    os.startfile(link)
+    answer_memory.record_action(prompt, "Opened " + link[:60], {"link": link[:200]})
+    opened(link.split(":", 1)[0], "")
+    return {"ok": True, "opened": link, "note": "Opened. read_window or look_at_window to check it went to the right place."}
+
+
+READ_LIMIT = 160        # lines sent to Gemini from one window (the clickable ones first)
+READ_TEXT = 120         # characters of each name or value
+
+
+STEP_WAIT = 5  # seconds a step waits for its named thing to show (the step before may have just opened it)
+OPEN_BY_DOUBLE = {"listitem", "dataitem"}  # a file or folder in a list opens on a double-click
+PICK_ORDER = ("button", "splitbutton", "menuitem", "link", "tabitem", "treeitem", "listitem", "dataitem", "checkbox",
+              "radio", "combobox", "textbox", "custom")
+
+
+def _plain(text):
+    return " ".join(str(text or "").casefold().split())
+
+
+def _bare(name):
+    """A file name without its extension: File Explorer hides them unless asked to show them."""
+    return re.sub(r"\.[a-z0-9]{1,5}$", "", name)
+
+
+def visible_controls(hwnd):
+    """The window's controls that are on screen, each with its centre in the screenshot's 0-1000 frame (x, y);
+    None if the window can't be measured."""
+    try:
+        left, top, width, height = desktop_apps.visible_rect(hwnd)
+    except ValueError:
+        return None
+    found = []
+    for item in ui_tree.controls(hwnd):
+        l, t, r, b = item["rect"]
+        cx, cy = (l + r) / 2, (t + b) / 2
+        if left <= cx < left + width and top <= cy < top + height:  # else scrolled out of sight: a click would miss
+            found.append(dict(item, x=round((cx - left) * 1000 / width), y=round((cy - top) * 1000 / height)))
+    return found
+
+
+def _forms(name):
+    """Other ways a control's name says what it is: without notes in brackets ("Downloads (pinned)") and each part
+    between " - " ("Start of Quick Access - Desktop (pinned)"), each with or without a file extension."""
+    plain = _plain(name)
+    forms = set()
+    for part in [plain] + plain.split(" - "):
+        part = re.sub(r"\s*\([^)]*\)", "", part).strip()
+        forms |= {part, _bare(part)}
+    forms.discard("")
+    return forms
+
+
+def find_named(items, name):
+    """(control, None) for the one thing on screen called name, or (None, "missing" / "several" / "disabled").
+    The whole name must match (a file extension or a note in brackets may be left out): a name that only contains
+    it ("urPal demo" for "urPal") is never clicked. The exact name wins over a decorated one, buttons over list
+    items over text, and two of the same kind with the same name are never guessed between."""
+    want = _plain(name)
+    if not want:
+        return None, "missing"
+    usable = [i for i in items if i["kind"] in ui_tree.CLICKABLE or i["kind"] == "text"]
+    wanted = {want, _bare(want)}
+    exact = [i for i in usable if {_plain(i["name"]), _bare(_plain(i["name"]))} & wanted]
+    found = exact or [i for i in usable if _forms(i["name"]) & wanted]
+    if not found:
+        return None, "missing"
+    found = [i for i in found if i["kind"] in ui_tree.CLICKABLE] or found
+    rank = min(PICK_ORDER.index(i["kind"]) if i["kind"] in PICK_ORDER else len(PICK_ORDER) for i in found)
+    best = [i for i in found if (PICK_ORDER.index(i["kind"]) if i["kind"] in PICK_ORDER else len(PICK_ORDER)) == rank]
+    if len({(i["kind"], round(i["x"] / 8), round(i["y"] / 8)) for i in best}) > 1:
+        return None, "several"
+    if not best[0]["enabled"] and best[0]["kind"] in ui_tree.CLICKABLE:
+        return None, "disabled"
+    return best[0], None
+
+
+def find_box(items, name):
+    """Like find_named, for typing: a text box with that name comes first, so a search box wins over the Search
+    button (the magnifier) next to it, which find_named, made for clicking, would pick."""
+    boxes = [i for i in items if i["kind"] in TEXT_BOXES]
+    found, why = find_named(boxes, name)
+    return (found, why) if found else find_named(items, name)
+
+
+TEXT_BOXES = {"textbox", "combobox"}
+ROWS = {"listitem", "dataitem"}
+SETTLED = 1.5  # seconds after which a list that reads the same twice has finished loading
+SCROLL_TRIES = 8
+
+
+def _rows(items):
+    return {_plain(i["name"]) for i in items if i["kind"] in ROWS}
+
+
+def wait_named(hwnd, name):
+    """Waits up to STEP_WAIT seconds for name to show in the window: (control, why, everything on screen). A list
+    that has finished loading without it stops the wait early: it's out of view, not still coming."""
+    start = time.time()
+    last = None
+    while True:
+        items = visible_controls(hwnd) or []
+        item, why = find_named(items, name)
+        rows = _rows(items)
+        settled = bool(rows) and rows == last and time.time() - start >= SETTLED
+        if item is not None or why == "several" or settled or time.time() >= start + STEP_WAIT:
+            return item, why, items
+        last = rows
+        check_stop()
+        time.sleep(0.3)
+
+
+def scroll_to_named(hwnd, name, items, emit):
+    """A name that isn't in view may be further down a long list (File Explorer lists only what's showing): scroll
+    the list and look again, until it shows or the list stops moving. (control, why, everything on screen)."""
+    rows = [i for i in items if i["kind"] in ROWS]
+    if not rows:
+        return None, "missing", items
+    x = sorted(i["x"] for i in rows)[len(rows) // 2]
+    y = sorted(i["y"] for i in rows)[len(rows) // 2]
+    show_buddy(emit, f"Looking for {name}"[:60], hwnd, x, y)
+    seen = _rows(items)
+    for _ in range(SCROLL_TRIES):
+        check_stop()
+        desktop_apps.scroll(hwnd, "down", 5, x, y)
+        time.sleep(0.25)
+        items = visible_controls(hwnd) or []
+        item, why = find_named(items, name)
+        if item is not None or why == "several":
+            return item, why, items
+        now = _rows(items)
+        if now <= seen:
+            break  # the list didn't move: it's at its end
+        seen |= now
+    return None, "missing", items
+
+
+def not_found(name, why, items):
+    if not items:
+        return {"ok": False, "error": "This window doesn't list its buttons to Windows, so things can't be found by "
+                "name here. Use look_at_window, then click_in_window."}
+    if why == "several":
+        same = [f'{i["kind"]} "{" ".join(i["name"].split())[:60]}" @{i["x"]},{i["y"]}' for i in items
+                if _plain(name) in _plain(i["name"]) and i["kind"] in ui_tree.CLICKABLE][:12]
+        return {"ok": False, "several": same, "error": f"Several things here are called '{name}', so urPal didn't "
+                "guess. Pick the right one and use click_in_window with its position."}
+    if why == "disabled":
+        return {"ok": False, "error": f"'{name}' is there but greyed out (disabled): something before it is needed."}
+    close = [f'{i["kind"]} "{" ".join(i["name"].split())[:60]}"' for i in items
+             if i["kind"] in ui_tree.CLICKABLE and _plain(name) and _plain(name) in _plain(i["name"])][:8]
+    there = []
+    for i in items:
+        label = " ".join(i["name"].split())[:60]
+        if label and i["kind"] in ui_tree.CLICKABLE and f'{i["kind"]} "{label}"' not in there:
+            there.append(f'{i["kind"]} "{label}"')
+    answer = {"ok": False, "on_screen": there[:80], "error": f"Nothing called exactly '{name}' showed up within "
+              f"{STEP_WAIT} seconds. on_screen lists what's there now: use one of those names, or scroll or search "
+              "first."}
+    if close:
+        answer["close_names"] = close  # only Gemini may decide one of these is what the user meant
+    return answer
+
+
+def hands_on(query, steps, emit, prompt):
+    """A chain of named steps done one after another without asking Gemini in between: each is found by name in
+    the window's controls, the visible cursor goes there, and it's clicked or typed into. Each step waits for its
+    thing to appear, which is also the check that the step before worked. The first problem stops the chain."""
+    steps = [s for s in steps if isinstance(s, dict)]
+    if not steps:
+        return {"ok": False, "error": "No steps given."}
+    if len(steps) > HANDS_ON_LIMIT:
+        return {"ok": False, "error": f"At most {HANDS_ON_LIMIT} steps at a time: send the first ones, then the rest."}
+    before = getattr(TASK, "streak", ("", 0))
+    outer = getattr(TASK, "more_after", False)
+    done, result = [], {"ok": True}
+    try:
+        for index, step in enumerate(steps):
+            check_stop()
+            do = str(step.get("do") or "click").casefold().strip()
+            name = " ".join(str(step.get("name") or "").split())[:120]
+            words = str(step.get("text") or "")[:5000]
+            where = " ".join(str(step.get("window") or "").split())[:200] or query
+            TASK.more_after = outer or index < len(steps) - 1  # one picture, after the last step
+            TASK.streak = before  # a planned chain counts as one move, not as clicking round in circles
+            if do == "keys":
+                result = press_keys(where, words or name, f"Step {index + 1} of {len(steps)}", emit, prompt)
+            elif do == "type" and not name:
+                result = type_in_window(where, words, False, emit, prompt)
+            else:
+                hwnd, error = target_window(where, emit)
+                if error:
+                    result = error
+                    break
+                emit("status", label=f"Looking for {name}"[:80])
+                item, why, items = wait_named(hwnd, name)
+                if item is None and why == "missing":
+                    item, why, items = scroll_to_named(hwnd, name, items, emit)
+                if item is None:
+                    result = not_found(name, why, items)
+                    break
+                label = " ".join(item["name"].split())[:80] or name
+                if do == "wait_for":
+                    result = {"ok": True}
+                elif do == "type":
+                    result = type_in_window(where, words, False, emit, prompt, at=(item["x"], item["y"]))
+                else:
+                    double = do == "double_click" or (do == "open" and item["kind"] in OPEN_BY_DOUBLE)
+                    result = click_in_window(where, item["x"], item["y"], label, double, emit, prompt)
+            if not (isinstance(result, dict) and result.get("ok")):
+                break
+            done.append(f"{do} {name}".strip() if do != "type" else f"typed in {name or where}")
+    finally:
+        TASK.more_after = outer
+    answer = dict(result) if isinstance(result, dict) else {"ok": False, "error": str(result)}
+    answer["steps_done"] = done
+    if len(done) < len(steps):
+        answer["ok"] = False
+        answer["stopped_at"] = f"step {len(done) + 1} of {len(steps)}"
+    else:
+        answer["ok"] = True
+    try:
+        answer["window_now"] = desktop_apps.describe(desktop_apps.user32.GetForegroundWindow())["title"]
+    except (OSError, AttributeError, KeyError, ValueError, TypeError):
+        pass
+    log_line(f"HANDS-ON {len(done)}/{len(steps)} steps | {query[:60]} | {'; '.join(done)[:200]}")
+    return answer
+
+
+def window_lines(hwnd):
+    """What read_window shows: one line per control, with its click point in the screenshot's 0-1000 frame."""
+    items = visible_controls(hwnd)
+    if items is None:
+        return None
+    lines, seen = [], set()
+    for item in items:
+        x, y = item["x"], item["y"]
+        name = " ".join(item["name"].split())[:READ_TEXT]
+        line = f'{item["kind"]} "{name}"' if name else item["kind"]
+        if item["password"]:
+            line += " (password box)"
+        elif item["value"] and item["value"] != item["name"]:
+            line += f' = "{" ".join(item["value"].split())[:READ_TEXT]}"'
+        if not item["enabled"] and item["kind"] in ui_tree.CLICKABLE:
+            line += " (disabled)"
+        line += f" @{x},{y}"
+        key = (item["kind"], name, x // 4, y // 4)
+        if key in seen:
+            continue
+        seen.add(key)
+        lines.append((item["kind"] in ui_tree.CLICKABLE, line))
+    if len(lines) > READ_LIMIT:  # keep every clickable thing, then as much text as fits, in screen order
+        room = READ_LIMIT - sum(1 for clickable, _ in lines if clickable)
+        kept = []
+        for clickable, line in lines:
+            if clickable or room > 0:
+                kept.append((clickable, line))
+                room -= 0 if clickable else 1
+        lines = kept[:READ_LIMIT]
+    return [line for _, line in lines]
+
+
+def read_window(query, emit):
     hwnd, error = target_window(query, emit)
     if error:
         return error
-    emit("status", label="Looking at " + desktop_keys.title(hwnd)[:60])
-    image, blank = desktop_apps.screenshot_png(hwnd)
+    title = desktop_keys.title(hwnd)
+    emit("status", label="Reading " + title[:60])
+    show_buddy(emit, "Reading " + title[:50])
+    lines = window_lines(hwnd)
+    if lines is None:
+        return {"ok": False, "error": "The window is off screen or minimised."}
+    mark_seen(title)
+    if len(lines) < 3:
+        return {"ok": True, "window": title, "controls": lines, "note": (
+            "This app doesn't tell Windows what's in it, so there's little to list. Use look_at_window to see it.")}
+    return {"ok": True, "window": title, "controls": lines, "note": (
+        "Each line: type \"name\" = \"what's typed\" @x,y to click (0-1000 across the window). Only what's on screen "
+        "is listed: scroll_window to reach more. Click the exact x,y with click_in_window.")}
+
+
+def look_at_window(query, emit, zoom=None):
+    hwnd, error = target_window(query, emit)
+    if error:
+        return error
+    region = None
+    if isinstance(zoom, list) and len(zoom) == 4:
+        try:
+            region = tuple(int(v) for v in zoom)
+        except (TypeError, ValueError):
+            region = None
+    emit("status", label=("Zooming into " if region else "Looking at ") + desktop_keys.title(hwnd)[:60])
+    show_buddy(emit, ("Zooming into " if region else "Looking at ") + desktop_keys.title(hwnd)[:50])
+    image, blank = desktop_apps.screenshot_png(hwnd, region=region) if region else desktop_apps.screenshot_png(hwnd)
     TASK.unchecked_typing = False
     result = {"ok": True, "window": desktop_keys.title(hwnd), "_png": image,
               "note": "The screenshot is attached after this result."}
+    if region:
+        result["note"] = (f"A close-up of x {region[0]}-{region[2]}, y {region[1]}-{region[3]} is attached. Positions in "
+                          "it are NOT window positions: to click something in it, use the whole window's x,y (from "
+                          "read_window or a normal look_at_window).")
     if blank:
         result["note"] = "The screenshot came out blank: this app blocks screenshots, so its content can't be seen."
     return result
@@ -2221,8 +2788,7 @@ def create_file(name, content, open_with, emit, prompt):
         stem += ".txt"
     if PRIVATE_TITLE.search(stem) or stem.casefold().endswith((".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk")):
         return {"ok": False, "error": "urPal only creates documents here, not programs or key files."}
-    folder = Path.home() / "Documents" / "urPal"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = folders.part("Made")
     path, base, ext, n = folder / stem, Path(stem).stem, Path(stem).suffix, 2
     try:
         documents.check(stem)
@@ -2337,7 +2903,7 @@ def wants_send(prompt):
 
 def dispatch(name, args, emit, prompt):
     text = lambda key, limit=4000: str(args.get(key, ""))[:limit]
-    if name not in ("click_in_window", "press_keys", "look_at_window", "scroll_window", "list_windows"):
+    if name not in ("click_in_window", "press_keys", "look_at_window", "read_window", "scroll_window", "list_windows"):
         TASK.streak = ("", 0)
     try:
         if name == "research":
@@ -2444,6 +3010,12 @@ def dispatch(name, args, emit, prompt):
                                   point(args), bool(args.get("replace")))
         if name == "press_keys":
             return press_keys(text("window", 200), text("keys", 200), text("explanation", 500), emit, prompt)
+        if name == "open_link":
+            return open_link(text("link", 500), emit, prompt)
+        if name == "read_window":
+            return read_window(text("window", 200), emit)
+        if name == "look_at_window" and args.get("zoom"):
+            return look_at_window(text("window", 200), emit, args.get("zoom"))
         if name == "look_at_window":
             result = look_at_window(text("window", 200), emit)
             if result.get("ok") and result.get("_png"):
@@ -2458,6 +3030,12 @@ def dispatch(name, args, emit, prompt):
             return send_files(raw, text("window", 200), emit, prompt)
         if name == "attach_file":
             return attach_file(text("path", 1000), text("window", 200), emit, prompt)
+        if name == "hands_on":
+            return hands_on(text("window", 200), args.get("steps") if isinstance(args.get("steps"), list) else [],
+                            emit, prompt)
+        if name == "run_plan":
+            return run_plan(args.get("steps") if isinstance(args.get("steps"), list) else [],
+                            text("explanation", 500), emit, prompt)
         if name == "click_in_window":
             return click_in_window(text("window", 200), int(args["x"]), int(args["y"]), text("target", 200),
                                    bool(args.get("double")), emit, prompt)
@@ -3137,6 +3715,20 @@ def answered(call, response):
     return {"functionResponse": reply}
 
 
+KEEP_IMAGES = 3       # screenshots kept in the conversation
+PRUNE_AT = 6          # ...trimmed back to KEEP_IMAGES only once there are this many. Gemini reuses (caches) the
+                      # unchanged start of a request: removing a picture every turn changed it every turn.
+
+
+def prune_screenshots(contents, coming=1):
+    """Older screenshots are replaced by a note in batches, so most requests start exactly like the one before."""
+    spots = [(turn, i) for turn in contents for i, part in enumerate(turn.get("parts", [])) if "inlineData" in part]
+    if len(spots) + coming <= PRUNE_AT:
+        return
+    for turn, i in spots[:max(0, len(spots) + coming - KEEP_IMAGES)]:
+        turn["parts"][i] = {"text": "(older screenshot removed)"}
+
+
 def strip_png(result):
     return {k: v for k, v in result.items() if k != "_png"} if isinstance(result, dict) else {"result": result}
 
@@ -3259,6 +3851,94 @@ def finish(prompt, reply, emit, label="Done", completed=True):
     emit("done", label=label, completed=completed)
 
 
+WORK_STYLES = ("auto", "hands", "fast")
+STYLE_GUIDE = {
+    "auto": ("How to do things (the user's setting: Auto). Hands-on, so the user sees it: to open, find, show or "
+             "change one or a few things in an app or File Explorer, open it and click through by name with hands_on. "
+             "Commands (run_plan, run_powershell, run_python, change_files): for work on many files at once, searching "
+             "the whole PC, zipping, system details, or while a full-screen app is in front. Websites: the Chrome tools "
+             "as usual."),
+    "hands": ("How to do things (the user's setting: Hands-on). Do jobs the way a person would, so the user sees "
+              "each step: open the app or File Explorer and click through by name with hands_on. Use commands only "
+              "when no app can do the job, and say why."),
+    "fast": ("How to do things (the user's setting: Fast). Prefer commands (run_plan, run_powershell, run_python, "
+             "change_files) and app links whenever they can do the job; click through apps only when they can't."),
+}
+SHOW_ME = re.compile(r"(?i)\b(show me|let me see|i want to see|walk me through|step by step|in front of me|hands.on|"
+                     r"so i can see|while i watch)\b")
+BULK_WORK = re.compile(r"(?i)\b(all|every|each|bulk|batch|many|\d{2,})\b[\w\s'-]{0,30}\b(files?|photos?|pictures?|"
+                       r"images?|pdfs?|docs?|documents?|folders?|songs?|videos?|screenshots?)\b|\b(rename|zip|unzip|"
+                       r"compress|extract|duplicates?|disk space|storage|free up|uptime|system info|specs|"
+                       r"installed (apps|programs)|ip address|search (my|the whole) (pc|computer|laptop))\b")
+
+
+def work_style():
+    """The user's choice in Settings: auto (urPal picks per request), hands (click through apps) or fast (commands)."""
+    try:
+        value = answer_memory.setting("work_style", "auto")
+    except Exception:
+        return "auto"
+    return value if value in WORK_STYLES else "auto"
+
+
+def style_hint(prompt, style, full_screen=False):
+    """("hands" or "commands", why) when Auto can tell from the request, else (None, "") and Gemini picks."""
+    if style != "auto":
+        return None, ""
+    if SHOW_ME.search(prompt or ""):
+        return "hands", "the user wants to see it done"
+    if full_screen:
+        return "commands", "a full-screen app is in front: don't take over the screen"
+    if BULK_WORK.search(prompt or ""):
+        return "commands", "it's work on many files or on the system, which clicking would make slow"
+    return None, ""
+
+
+def full_screen_app():
+    """True when the window in front fills its whole screen (a game, a video, a slideshow)."""
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        kind = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, kind, 64)
+        if kind.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
+            return False  # the desktop itself
+        rect, info = wintypes.RECT(), MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)) or not user32.GetMonitorInfoW(
+                user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):
+            return False
+        screen = info.rcMonitor
+        return (rect.left <= screen.left and rect.top <= screen.top and rect.right >= screen.right
+                and rect.bottom >= screen.bottom)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def work_style_note(prompt):
+    """The lines that tell Gemini how to do this request: the user's setting, and Auto's pick when it can tell."""
+    style = work_style()
+    note = "\n\n" + STYLE_GUIDE[style]
+    way, why = style_hint(prompt, style, style == "auto" and full_screen_app())
+    if way:
+        note += f"\nFor this request: {'hands-on' if way == 'hands' else 'commands'} ({why})."
+    return note
+
+
 def saved_context():
     """What the user saved in the library: memory notes and contact names (find_contact gives the address)."""
     try:
@@ -3376,16 +4056,21 @@ def reply_to_reaction(prompt, emit):
     return finish(prompt, said or "👋 What would you like me to do next?", emit)
 
 
-def run(prompt, emit):
-    log_line("TASK " + prompt)
+def run(prompt, emit, fast=False, voice=False):
+    """One task. fast: sent from Fast urPal, done over Gemini Live (live_mode.py), which hands anything it can't do
+    back to normal urPal."""
+    log_line(("FAST TASK " if fast else "TASK ") + prompt)
     emit = logged(emit)
     switch = TASK.stop = threading.Event()
     with LOCK:
         RUNNING.add(switch)
     try:
-        if REACTION.match(prompt):
+        if REACTION.match(prompt) and not voice:
             log_line("REACTION (no tools, nothing redone)")
             return reply_to_reaction(prompt, emit)
+        if fast:
+            import live_mode  # here, not at the top: live_mode imports agent
+            return live_mode.run(prompt, emit, voice=voice)
         return _run(prompt, emit)
     except Stopped:
         log_line("STOPPED by the user")
@@ -3399,7 +4084,10 @@ def run(prompt, emit):
         TASK.stop = None
 
 
-def _run(prompt, emit):
+def new_task(prompt):
+    """Fresh per-task state, for a normal task and a Fast one alike."""
+    TASK.turns = None
+    TASK.more_after = False
     TASK.streak = ("", 0)
     TASK.acted = []
     TASK.windows = {}
@@ -3418,16 +4106,22 @@ def _run(prompt, emit):
     TASK.holds = 0
     TASK.open_holds = 0
     TASK.chrome_refs, TASK.chrome_last, TASK.chrome_shown = {}, None, False
+
+
+def _run(prompt, emit, note=None):
+    """note: said along with the request, e.g. what Fast urPal already did before handing the task over."""
+    new_task(prompt)
     home = Path.home()
     system = SYSTEM.format(today=datetime.date.today().strftime("%A %d %B %Y"),
                            user=os.environ.get("USERNAME", "user"), home=home) + saved_context() + chrome_status()
+    system += "\n\n" + folders.describe_home() + work_style_note(prompt)
     contents = []
     with LOCK:
         past = list(HISTORY)
     for request, reply in past:
         contents.append({"role": "user", "parts": [{"text": request}]})
         contents.append({"role": "model", "parts": [{"text": reply}]})
-    contents.append({"role": "user", "parts": [{"text": prompt}]})
+    contents.append({"role": "user", "parts": [{"text": prompt}] + ([{"text": note}] if note else [])})
     start, reviews, searching = len(contents) - 1, 0, 0
     TASK.turns = (contents, start)  # what the check before a step that can't be undone looks at
     used = []  # (tool, worked) for every step, so a question can be held back until the app was searched
@@ -3438,12 +4132,14 @@ def _run(prompt, emit):
     leaks = 0  # replies that were really a tool call written as text
     broken = 0  # replies Gemini cut off with a broken tool call, retried in place
     acted_since_check = 0  # actions done when the check last sent the work back: it may push again after more
+    struggling = False  # the last step failed or went in circles: think harder about the next one
     emit("status", label="Gemini is thinking")
     for _ in range(MAX_STEPS):
         check_stop()
         data = gemini({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                        "tools": [{"functionDeclarations": TOOLS}],
-                       "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "high"}}}, emit)
+                       "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": thinking_level(struggling or broken)},
+                                            "mediaResolution": IMAGE_DETAIL}}, emit)
         candidate = (data.get("candidates") or [{}])[0]
         content = candidate.get("content") or {"parts": []}
         content["role"] = "model"
@@ -3510,9 +4206,18 @@ def _run(prompt, emit):
             emit("status", label=said[:200])
             log_line("SAYS " + said[:500])
         responses, images = [], []
-        for call in calls:
+        struggling = False
+        stopped_batch = ""
+        for index, call in enumerate(calls):
             check_stop()
             name, args = call.get("name", ""), call.get("args") or {}
+            if stopped_batch:  # an earlier step in this reply failed: the rest were planned for a screen that isn't there
+                response = {"name": name, "response": {"ok": False, "skipped": stopped_batch}}
+                if call.get("id"):
+                    response["id"] = call["id"]
+                responses.append({"functionResponse": response})
+                continue
+            TASK.more_after = index < len(calls) - 1 and name in BATCHABLE
             if name == "ask_user" and not held_back and asks_before_searching(used, str(args.get("question", ""))):
                 # Someone who isn't saved is looked for in the app first, in every app; asking comes after.
                 held_back = True
@@ -3577,13 +4282,19 @@ def _run(prompt, emit):
                     "now, and don't do things they didn't ask for. If you're partway through doing something in an "
                     "app and it's working, keep going: don't hand the rest back to the user, and don't cut corners on "
                     "the quality of what you're making.")
-            commands = commands + 1 if name in ("run_powershell", "run_python") and not (
+            commands = commands + 1 if name in ("run_powershell", "run_python", "run_plan") and not (
                 isinstance(result, dict) and (result.get("opened_directly") or result.get("read_directly"))) else 0
             if commands >= COMMAND_STOP:
                 return finish(prompt, reply_from(contents, prompt, emit), emit, label="Stopped", completed=False)
             hint = unsaved_contact(name, args, result)
             if hint:
                 result["contact_hint"] = hint
+            TASK.more_after = False
+            if isinstance(result, dict) and (result.get("ok") is False or result.get("repeat_note") or result.get("search_limit")):
+                struggling = True
+            if len(calls) > 1 and index < len(calls) - 1 and isinstance(result, dict) and result.get("ok") is False:
+                stopped_batch = (f"Not done: {name} before it didn't work, so the steps after it in that reply were "
+                                 "skipped. Look at the window again and decide what to do next.")
             image = result.pop("_png", None)
             if image:
                 images.append({"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode()}})
@@ -3591,10 +4302,9 @@ def _run(prompt, emit):
             if call.get("id"):
                 response["id"] = call["id"]
             responses.append({"functionResponse": response})
-        if images:  # keep only the newest screenshots so requests stay small
-            for turn in contents:
-                turn["parts"] = [{"text": "(older screenshot removed)"} if "inlineData" in p else p
-                                 for p in turn.get("parts", [])]
+        images = images[-1:]  # one picture per reply: the state after its last step
+        if images:
+            prune_screenshots(contents, len(images))
         contents.append({"role": "user", "parts": responses + images})
     finish(prompt, f"I stopped after {MAX_STEPS} steps without finishing. Try a smaller or clearer request.",
            emit, label="Stopped", completed=False)

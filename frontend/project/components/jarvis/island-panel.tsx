@@ -10,8 +10,9 @@ import type { Quota } from '@/lib/jarvis/library'
 import { lookFor } from '@/lib/jarvis/steps'
 import { ArrowUp, Play, Send, TriangleAlert, UserPlus, X, FolderCheck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
+import { approvalKeysHint, useApprovalKeys } from '@/lib/jarvis/approval-keys'
 import { cn } from '@/lib/utils'
 import { Branded, Wordmark } from './wordmark'
 
@@ -25,6 +26,8 @@ type IslandPanelProps = {
   onSheetChange?: (open: boolean) => void
   /** Weather, battery and Gemini quota, shown as glass cards while nothing is running. */
   glance: GlanceItem[]
+  /** Normal | Fast urPal, under the glance cards on Home. */
+  modePill?: ReactNode
   /** Today's Gemini quota, shown beside the prompt box so it's in view during a conversation. */
   quota?: Quota | null
 }
@@ -43,7 +46,7 @@ function folderName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).pop() || path
 }
 
-function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
+export function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide: IslandPanelProps['onDecide'] }) {
   const [sending, setSending] = useState(false)
   // Buttons wake up after a moment, so a click meant for something else as the card appears can't approve it.
   const [armed, setArmed] = useState(false)
@@ -59,6 +62,9 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
     await onDecide(approval.id, decision)
     setSending(false)
   }
+  const risky = !!approval.risk
+  const keys = useApprovalKeys(armed && !decided && !sending, risky, decision => void choose(decision))
+  const keysHint = approvalKeysHint(keys, risky)
   return (
     <div className="glass w-full p-4">
       <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-white/60 uppercase">
@@ -95,6 +101,7 @@ function ApprovalCard({ message, onDecide }: { message: JarvisMessage; onDecide:
           </button>
         </div>
       )}
+      {!decided && keysHint && <p className="mt-1.5 text-center text-[11px] font-semibold text-white/45">{keysHint}</p>}
       {!decided && approval.trust_folder && (
         <button type="button" disabled={sending || !armed} onClick={() => void choose('trust')} title={approval.trust_folder}
           className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full bg-[#6ee7a8]/15 px-4 py-2 text-[13px] font-bold text-[#6ee7a8] ring-1 ring-[#6ee7a8]/35 hover:bg-[#6ee7a8]/25 disabled:opacity-50">
@@ -162,7 +169,7 @@ const BUBBLE_STYLE_BY_ROLE: Record<JarvisMessage['role'], string> = {
   error: 'self-start px-1 text-rose-300',
 }
 
-export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange, onDecide, onSheetChange, glance, quota }: IslandPanelProps) {
+export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange, onDecide, onSheetChange, glance, modePill, quota }: IslandPanelProps) {
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -277,6 +284,7 @@ export function IslandPanel({ messages, isWorking, onSend, onComposerFocusChange
           {glance.length > 0 && (
             <div className="flex items-center gap-10 px-1">{glance.map(item => <GlanceCard key={item.kind} item={item} />)}</div>
           )}
+          {modePill}
           <div className="flex flex-wrap gap-2">
             {IDEAS.map(idea => (
               <button key={idea} type="button" onClick={() => { setDraft(idea); inputRef.current?.focus() }}

@@ -203,7 +203,9 @@ function cursor(ref, verb, enter) {
     host.id = ID
     host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;transition:opacity .4s'
     const root = host.attachShadow({ mode: 'open' })
-    root.innerHTML = `<style>
+    // Built from elements, never from an HTML string: YouTube, Gmail and other sites with Trusted Types refuse those.
+    const style = document.createElement('style')
+    style.textContent = `
       .glow{position:fixed;inset:0;box-shadow:inset 0 0 0 2px rgba(139,92,246,.6),inset 0 0 32px rgba(139,92,246,.3)}
       .c{position:fixed;left:0;top:0;transition:transform ${still ? 0 : 0.55}s cubic-bezier(.22,.8,.3,1);will-change:transform}
       .c svg{display:block;filter:drop-shadow(0 2px 6px rgba(76,29,149,.6))}
@@ -215,9 +217,18 @@ function cursor(ref, verb, enter) {
         border:2px solid #a78bfa;background:rgba(167,139,250,.18);opacity:0}
       .ring.go{animation:press .6s ease-out}
       @keyframes press{from{transform:var(--at) scale(.3);opacity:1}to{transform:var(--at) scale(1.5);opacity:0}}
-    </style><div class="glow"></div><div class="ring"></div><div class="c"><svg width="24" height="26" viewBox="0 0 24 26" aria-hidden="true">
-      <path d="M3.5 2.5v17.2l4.7-4.3 3.1 7 3.2-1.4-3-6.9 6.5-.3z" fill="#8b5cf6" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/>
-    </svg><div class="tag"></div></div>`
+    `
+    const part = cls => { const d = document.createElement('div'); d.className = cls; return d }
+    const c0 = part('c')
+    const NS = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(NS, 'svg')
+    for (const [k, v] of [['width', '24'], ['height', '26'], ['viewBox', '0 0 24 26'], ['aria-hidden', 'true']]) svg.setAttribute(k, v)
+    const path = document.createElementNS(NS, 'path')
+    for (const [k, v] of [['d', 'M3.5 2.5v17.2l4.7-4.3 3.1 7 3.2-1.4-3-6.9 6.5-.3z'], ['fill', '#8b5cf6'], ['stroke', '#fff'],
+      ['stroke-width', '1.7'], ['stroke-linejoin', 'round']]) path.setAttribute(k, v)
+    svg.appendChild(path)
+    c0.append(svg, part('tag'))
+    root.append(style, part('glow'), part('ring'), c0)
     document.documentElement.appendChild(host)
     host.at = { x: innerWidth / 2, y: innerHeight / 3 }
     const c = root.querySelector('.c')

@@ -60,6 +60,7 @@ class RealDocuments(unittest.TestCase):
 
     def test_create_file_makes_a_word_file_word_can_open(self):
         with patch.object(agent.Path, "home", return_value=self.folder), \
+             patch.object(agent.file_changes, "HOME", self.folder), \
              patch.object(agent.os, "startfile", create=True), \
              patch.object(agent.subprocess, "Popen"), \
              patch.object(agent.answer_memory, "record_action"):
@@ -69,7 +70,8 @@ class RealDocuments(unittest.TestCase):
         self.assertTrue(zipfile.is_zipfile(result["path"]))
         self.assertFalse(refused["ok"])
         self.assertIn(".csv", refused["error"])
-        self.assertFalse((self.folder / "Documents" / "urPal" / "stats.xlsx").exists())
+        self.assertFalse((self.folder / "Documents" / "urPal" / "Made" / "stats.xlsx").exists())
+        self.assertEqual(Path(result["path"]).parent, self.folder / "Documents" / "urPal" / "Made")
 
     def test_approved_file_changes_make_real_word_files_too(self):
         target = self.folder / "Documents" / "plan.docx"

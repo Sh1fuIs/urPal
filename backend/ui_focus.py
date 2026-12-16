@@ -10,6 +10,9 @@ EDIT, DOCUMENT = 50004, 50030
 # Things a click would set off: never clicked while looking for a text box.
 CONTROLS = {50000, 50002, 50003, 50005, 50011, 50013, 50019, 50031, 50015, 50024}  # button, checkbox, combo box,
 # link, menu item, radio button, tab, split button, slider, tree item
+# Never a text box, even with a value that can be changed: a file or folder in File Explorer has one (its name, for
+# renaming), and typing there jumps to a file by its letters, then Enter opens it.
+NOT_TEXT = (CONTROLS - {50003}) | {50007, 50029}  # the controls above (not a combo box), list item, data item
 NAME, VALUE_PATTERN, READ_ONLY, PASSWORD = 30005, 30043, 30046, 30019
 VT_BOOL, VT_BSTR = 11, 8
 
@@ -73,8 +76,11 @@ def _kind(element):
 def _takes_text(element):
     """True for a box you can type in (an edit control, or a value that can be changed), False for something whose
     value is read-only (a web page itself), None when it can't be told (Word's page, an app's own canvas)."""
-    if _kind(element) == EDIT:
+    kind = _kind(element)
+    if kind == EDIT:
         return True
+    if kind in NOT_TEXT:
+        return False
     if _flag(element, VALUE_PATTERN):
         return not _flag(element, READ_ONLY)
     return None

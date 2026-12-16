@@ -386,7 +386,8 @@ class Handler(SimpleHTTPRequestHandler):
             elif os.environ.get("JARVIS_CLASSIC"):
                 execute(prompt, emit)
             else:
-                agent.run(prompt, emit)
+                # "voice": a spoken Fast task (the microphone, live_mode.py); its prompt is only a placeholder.
+                agent.run(prompt, emit, fast=payload.get("mode") in ("fast", "voice"), voice=payload.get("mode") == "voice")
 
         try:
             guarded(work, emit)

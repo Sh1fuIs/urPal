@@ -36,6 +36,26 @@ class IslandSettings(unittest.TestCase):
             self.assertNotEqual(code, 200, bad)
         self.assertEqual(library.prefs(), {})
 
+    def test_choices_saved_at_the_same_moment_are_all_kept(self):
+        # Turning on Fast urPal saves two choices in one click; each save used to read, change and write the whole
+        # set, so the slower one wiped out the other.
+        import threading
+        import time
+        real = library.answer_memory.set_setting
+
+        def slow(name, value):
+            time.sleep(0.05)
+            real(name, value)
+
+        names = [f"urpal-same-{letter}" for letter in "abcdefgh"]
+        with patch.object(library.answer_memory, "set_setting", side_effect=slow):
+            saves = [threading.Thread(target=library.set_prefs, args=({name: "on"},)) for name in names]
+            for save in saves:
+                save.start()
+            for save in saves:
+                save.join()
+        self.assertEqual(library.prefs(), {name: "on" for name in names})
+
 
 class ReportAProblem(unittest.TestCase):
     def test_private_details_are_hidden(self):

@@ -1,10 +1,10 @@
 ﻿import {
   AtSign, Ban, Brain, Check, Gauge, History, Home, KeyRound, LoaderCircle, Mail, MessageCircle, PlaneTakeoff, PlugZap, RotateCcw,
-  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, FolderCheck, type LucideIcon } from 'lucide-react'
+  CloudSun, Send, ShieldCheck, Download, RefreshCw, Search, Smartphone, Trash2, Users, X, FolderCheck, MousePointer2, type LucideIcon } from 'lucide-react'
 import { renderSVG } from 'uqr'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { prefValue, setPrefValue } from '@/lib/jarvis/prefs'
-import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type RemoteInfo, type UpdateInfo } from '@/lib/jarvis/library'
+import { library, type Connections as ConnectionsData, type AutopilotApp, type AutopilotState, type PastTask, type Quota, type RemoteInfo, type UpdateInfo, type WorkStyle } from '@/lib/jarvis/library'
 import { cn } from '@/lib/utils'
 import { AnimatePresence, motion } from 'motion/react'
 import { PAL, PalEyes } from './pal-eyes'
@@ -14,6 +14,7 @@ import { InfoTip } from './info-tip'
 import { MOVE_ASIDE, QUIET, usePin, usePref } from '@/lib/jarvis/launcher'
 import { FULLSCREEN, SUMMON } from '@/lib/jarvis/away'
 import { useUpdateNow } from '@/lib/jarvis/update-now'
+import { FastLookPicker } from './fast-mode'
 
 export type SettingsPart = 'keys' | 'apps' | 'island' | 'updates' | 'phone' | 'contacts' | 'memory'
 
@@ -184,9 +185,20 @@ function SettingsView({ part, data, setData, load, onChanged, onCheckup }: {
   part: SettingsPart; data: ConnectionsData; setData: (data: ConnectionsData) => void; load: () => void; onChanged: () => void; onCheckup: () => void
 }) {
   return part === 'keys' ? <KeysSection data={data} onSaved={() => { load(); onChanged() }} onCheckup={onCheckup} />
-    : part === 'apps' ? <AppsSection apps={data.apps} />
-    : part === 'island' ? <IslandSection weather={data.settings.weather}
-        onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
+    : part === 'apps' ? (
+      <div className="flex flex-col gap-3">
+        <WorkStyleSection style={data.settings.work_style ?? 'auto'} folder={data.settings.folder ?? ''}
+          onStyle={style => setData({ ...data, settings: { ...data.settings, work_style: style } })} />
+        <AppsSection apps={data.apps} />
+      </div>
+    )
+    : part === 'island' ? (
+      <div className="flex flex-col gap-3">
+        <IslandSection weather={data.settings.weather}
+          onWeather={on => { setData({ ...data, settings: { ...data.settings, weather: on } }); onChanged() }} />
+        <FastLookPicker />
+      </div>
+    )
     : part === 'updates' ? <UpdatesSection enabled={data.settings.updates}
         onEnabled={on => setData({ ...data, settings: { ...data.settings, updates: on } })} />
     : part === 'phone' ? <PhoneSection info={data.remote} onChange={remote => setData({ ...data, remote })} />
@@ -209,6 +221,49 @@ function CopyText({ text }: { text: string }) {
       <code className="min-w-0 flex-1 select-all break-all rounded-lg bg-white/[0.08] px-2 py-1 text-xs text-white">{text}</code>
       <button type="button" className={chip} onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
     </span>
+  )
+}
+
+const WORK_STYLES: { id: WorkStyle; label: string; text: string }[] = [
+  { id: 'auto', label: 'Auto', text: 'urPal picks for each request: it clicks through apps when you would want to see it, and uses commands for work on many files.' },
+  { id: 'hands', label: 'Hands-on', text: 'urPal clicks through apps and File Explorer with its purple cursor, so you see every step.' },
+  { id: 'fast', label: 'Fast', text: 'urPal uses commands whenever it can. Quicker, but you see less of what it does.' },
+]
+
+function WorkStyleSection({ style, folder, onStyle }: { style: WorkStyle; folder: string; onStyle: (style: WorkStyle) => void }) {
+  const [saving, setSaving] = useState(false)
+  async function choose(next: WorkStyle) {
+    if (next === style) return
+    setSaving(true)
+    try {
+      await library('set_work_style', { style: next })
+      onStyle(next)
+    } catch { /* the choice stays as it was */ } finally {
+      setSaving(false)
+    }
+  }
+  const current = WORK_STYLES.find(option => option.id === style) ?? WORK_STYLES[0]
+  return (
+    <Section icon={MousePointer2} color="#a5adff" title="How urPal does things"
+      info="Hands-on is a little slower than commands, but you watch every move. Commands that change something still ask first.">
+      <div role="radiogroup" aria-label="How urPal does things" className="flex gap-1 rounded-full bg-white/10 p-1">
+        {WORK_STYLES.map(option => (
+          <button key={option.id} type="button" role="radio" aria-checked={style === option.id} disabled={saving}
+            onClick={() => void choose(option.id)}
+            className={cn('flex-1 rounded-full px-3 py-1.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-[#a5adff] disabled:opacity-50',
+              style === option.id ? 'bg-[#a5adff] text-[#11132a]' : 'text-white/75 hover:bg-white/10')}>
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs font-semibold text-white/65">{current.text}</p>
+      {folder && (
+        <p className="mt-3 border-t border-white/10 pt-3 text-xs font-semibold text-white/65">
+          What urPal makes and saves goes in <span className="font-bold break-all text-white/90">{folder}</span>, in
+          Received, Made, Downloads and Sorted. Commands that only work in that folder run without asking.
+        </p>
+      )}
+    </Section>
   )
 }
 

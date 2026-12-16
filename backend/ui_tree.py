@@ -1,0 +1,552 @@
+"""Reads what's in a window without a screenshot: its buttons, text boxes, list items, links and text, with their
+names and positions, from Windows UI Automation (the same thing screen readers use, built into Windows, called with
+plain ctypes). One cached request fetches everything at once, so even a big window takes a fraction of a second.
+Apps that draw everything themselves (games, video) have nothing to list; then the caller uses a screenshot."""
+import ctypes
+import threading
+import time
+
+from ui_focus import GUID, VARIANT, _automation, _method, _release
+
+oleaut32 = ctypes.OleDLL("oleaut32")
+oleaut32.SysFreeString.argtypes = [ctypes.c_void_p]
+oleaut32.SysFreeString.restype = None
+
+# UI Automation property ids
+BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, HELP = 30001, 30003, 30005, 30010, 30022, 30019, 30045, 30013
+READ_ONLY = 30046  # a value that can't be changed: File Explorer's Date modified, Type and Size cells
+DESCENDANTS = 4
+
+KINDS = {50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox", 50004: "textbox", 50005: "link",
+         50006: "image", 50007: "listitem", 50008: "list", 50009: "menu", 50011: "menuitem", 50012: "progress",
+         50013: "radio", 50014: "scrollbar", 50015: "slider", 50016: "spinner", 50018: "tab", 50019: "tabitem",
+         50020: "text", 50021: "toolbar", 50023: "tree", 50024: "treeitem", 50025: "custom", 50026: "group",
+         50028: "datagrid", 50029: "dataitem", 50030: "document", 50031: "splitbutton", 50032: "window",
+         50033: "pane", 50034: "header", 50035: "headeritem", 50036: "table"}
+# Worth listing: things to click or type in, and text to read. Containers (panes, groups) are skipped.
+USEFUL = {"button", "checkbox", "combobox", "textbox", "link", "listitem", "menuitem", "radio", "slider", "spinner",
+          "tabitem", "text", "treeitem", "splitbutton", "dataitem", "headeritem", "document", "image", "custom"}
+CLICKABLE = USEFUL - {"text", "image", "document"}
+MAX_ELEMENTS = 3000   # read at most this many from Windows (a huge web page has tens of thousands)
+WAIT = 2.5            # seconds; an app that doesn't answer by then is treated as having nothing to list
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def _cache_request(auto):
+    request = ctypes.c_void_p()
+    _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY):
+        _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
+    return request
+
+
+def _cached_variant(element, prop):
+    value = VARIANT()
+    _method(element, 12, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))  # GetCachedPropertyValue
+    return value
+
+
+def _text(element, prop):
+    value = _cached_variant(element, prop)
+    try:
+        if value.vt == 8 and value.val:  # VT_BSTR
+            return ctypes.wstring_at(ctypes.c_void_p(value.val)).strip()
+        return ""
+    finally:
+        if value.vt == 8 and value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+
+
+def _number(element, prop):
+    value = _cached_variant(element, prop)
+    return value.val & 0xFFFFFFFF if value.vt == 3 else None  # VT_I4
+
+
+def _flag(element, prop):
+    value = _cached_variant(element, prop)
+    return value.vt == 11 and value.val & 0xFFFF == 0xFFFF  # VT_BOOL true
+
+
+def _bounds(element):
+    rect = RECT()
+    _method(element, 75, ctypes.POINTER(RECT))(element, ctypes.byref(rect))  # get_CachedBoundingRectangle
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _read(hwnd):
+    auto = _automation()
+    root, request, condition, found = ctypes.c_void_p(), None, ctypes.c_void_p(), ctypes.c_void_p()
+    items = []
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return []
+        request = _cache_request(auto)
+        _method(auto, 18, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(condition))  # ControlViewCondition
+        _method(root, 8, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, DESCENDANTS, condition, request, ctypes.byref(found))  # FindAllBuildCache
+        if not found:
+            return []
+        count = ctypes.c_int()
+        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+        for index in range(min(count.value, MAX_ELEMENTS)):
+            element = ctypes.c_void_p()
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
+            try:
+                kind = KINDS.get(_number(element, CONTROL_TYPE), "")
+                if kind not in USEFUL or _flag(element, OFFSCREEN):
+                    continue
+                left, top, right, bottom = _bounds(element)
+                if right - left < 2 or bottom - top < 2:
+                    continue
+                name = _text(element, NAME)
+                password = _flag(element, PASSWORD)
+                value = "" if password else _text(element, VALUE)
+                if not name and not value and kind not in ("textbox", "document"):
+                    continue
+                items.append({"kind": kind, "name": name, "value": value, "password": password,
+                              "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
+                              "readonly": _flag(element, READ_ONLY)})
+            finally:
+                _release(element)
+        return items
+    finally:
+        for ptr in (found, condition, request, root):
+            _release(ptr)
+
+
+WOKEN = set()       # windows whose app has already built its full list (Chromium/Electron apps build it lazily)
+WAKE_TRIES, WAKE_GAP = 6, 0.4
+
+
+def _once(hwnd, wait):
+    box = {}
+
+    def go():
+        try:
+            box["items"] = _read(hwnd)
+        except OSError:
+            box["items"] = []
+    helper = threading.Thread(target=go, daemon=True, name="urPal read window")
+    helper.start()
+    helper.join(wait)
+    return box.get("items") or []
+
+
+def _asleep(items):
+    """Chromium and Electron apps (Chrome, Discord, WhatsApp, Slack, VS Code) list only their title bar until a
+    screen-reader-style request has reached them, then build the rest within a second or two."""
+    return any(item["kind"] == "document" for item in items) and len(items) < 15
+
+
+def controls(hwnd, wait=WAIT):
+    """The window's buttons, fields, links, list items and text, top to bottom: [{"kind", "name", "value",
+    "password", "enabled", "rect": (left, top, right, bottom) in screen pixels}]. [] if Windows can't say in time."""
+    items = _once(hwnd, wait)
+    if hwnd not in WOKEN:
+        for _ in range(WAKE_TRIES):
+            if not _asleep(items):
+                break
+            time.sleep(WAKE_GAP)
+            items = _once(hwnd, wait)
+        if not _asleep(items):
+            WOKEN.add(hwnd)
+    items.sort(key=lambda item: (item["rect"][1] // 8, item["rect"][0]))
+    return items
+
+
+# ---- Pressing a button through Windows -----------------------------------------------------------------------
+# A button, link or menu item can be pressed through UI Automation's Invoke, the way screen readers do: the mouse
+# doesn't move and the window doesn't need the focus. Anything else (a text box, a chat in a list, a canvas) is left
+# to a real click, which the caller does when this returns None.
+
+INVOKABLE = {50000, 50005, 50011, 50031}   # button, link, menu item, split button
+INVOKE_PATTERN = 10000
+IID_INVOKE = "{fb377fbe-8ea6-46d5-9c73-6499642d3059}"
+# Web pages often don't offer Invoke on a link or button, but do offer the accessibility "default action", which is
+# the same as a click there. Tabs, checkboxes and radio buttons only have that. Never list items: in File Explorer
+# their default action opens the file, where a click only selects it.
+LEGACY_PATTERN = 10018
+IID_LEGACY = "{828055ad-355b-4435-86d5-3b51c14a9b1b}"
+DEFAULT_ACTION = {50000, 50005, 50011, 50031, 50002, 50013, 50019}  # those four, checkbox, radio, tab item
+# Files and folders (File Explorer's list, its left pane, a grid's rows): a click selects one (SelectionItem, which in
+# the left pane also goes there) and a double-click opens one (its default action is Open). Both without the mouse.
+SELECTABLE = {50007, 50024, 50029}  # list item, tree item, data item
+OPENABLE = {50007, 50029}           # list item, data item
+FOCUSABLE = {50004}                  # text box (edit): a click there only puts the cursor in it
+SELECTION_PATTERN = 10010
+IID_SELECTION = "{A8EFA66A-0FDA-421A-9194-38021F3578EA}"
+LAST_MISS = ""  # why the last press couldn't be done without the mouse, for the log
+PRESS_WAIT = 2.0
+# How far up from the spot to look for what a click there would press. A real click goes to the nearest link or
+# button around the spot, however deep: YouTube's thumbnail sits 5-7 boxes inside its link, so 4 used the mouse.
+PRESS_DEPTH = 10
+
+
+def _name(element):
+    text = ctypes.c_void_p()
+    _method(element, 23, ctypes.POINTER(ctypes.c_void_p))(element, ctypes.byref(text))  # get_CurrentName
+    try:
+        return ctypes.wstring_at(text).strip() if text else ""
+    finally:
+        if text:
+            oleaut32.SysFreeString(text)
+
+
+def _enabled(element):
+    flag = ctypes.c_int()
+    _method(element, 28, ctypes.POINTER(ctypes.c_int))(element, ctypes.byref(flag))  # get_CurrentIsEnabled
+    return bool(flag.value)
+
+
+def _pattern(element, pattern_id, iid):
+    pattern = ctypes.c_void_p()
+    _method(element, 14, ctypes.c_int, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))(
+        element, pattern_id, ctypes.byref(GUID(iid)), ctypes.byref(pattern))  # GetCurrentPatternAs
+    return pattern
+
+
+def _run(element, pattern_id, iid, method):
+    """Runs one method of one of the element's patterns; False if it doesn't have that pattern."""
+    pattern = _pattern(element, pattern_id, iid)
+    if not pattern:
+        return False
+    try:
+        _method(pattern, method)(pattern)
+        return True
+    finally:
+        _release(pattern)
+
+
+def _select_old_way(element):
+    """Selects (and focuses) an item through the older accessibility interface, for lists that don't offer the
+    newer Select. False if it doesn't have that either."""
+    pattern = _pattern(element, LEGACY_PATTERN, IID_LEGACY)
+    if not pattern:
+        return False
+    try:
+        _method(pattern, 3, ctypes.c_long)(pattern, 3)  # Select(SELFLAG_TAKEFOCUS | SELFLAG_TAKESELECTION)
+        return True
+    finally:
+        _release(pattern)
+
+
+def _press(x, y, double=False):
+    global LAST_MISS
+    from ui_focus import POINT, _kind, _parent
+    auto = _automation()
+    element = ctypes.c_void_p()
+    _method(auto, 7, POINT, ctypes.POINTER(ctypes.c_void_p))(auto, POINT(int(x), int(y)), ctypes.byref(element))
+    seen = []
+    box = None  # a text box at the spot, focused if nothing around it is pressed instead
+    try:
+        for _ in range(PRESS_DEPTH):  # the text or picture inside a link or button, then the link or button itself
+            if not element:
+                break
+            kind = _kind(element)
+            seen.append(str(kind))
+            if not double and kind in FOCUSABLE and box is None and _enabled(element):
+                # A text box: if nothing around it takes the click (a file's row, a link), the click only puts the
+                # cursor in it, which Windows does without the mouse. Kept until the walk ends.
+                box, element = element, _parent(element)
+                continue
+            if double and kind in OPENABLE:
+                if _run(element, LEGACY_PATTERN, IID_LEGACY, 4):  # DoDefaultAction: Open
+                    return _name(element) or "the item"
+                LAST_MISS = f"{kind} can't be opened without the mouse"
+                return None
+            if double and kind in DEFAULT_ACTION:
+                LAST_MISS = f"double-click on {kind}"
+                return None
+            if not double and kind in SELECTABLE:
+                if _run(element, SELECTION_PATTERN, IID_SELECTION, 3):  # Select
+                    return _name(element) or "the item"
+                if _select_old_way(element):  # File Explorer's Home page has only this
+                    return _name(element) or "the item"
+                LAST_MISS = f"{kind} can't be selected without the mouse"
+                return None
+            if kind in DEFAULT_ACTION:
+                if not _enabled(element):
+                    LAST_MISS = f"disabled {kind}"
+                    return None
+                name = _name(element) or "the button"
+                if kind in INVOKABLE:
+                    pattern = _pattern(element, INVOKE_PATTERN, IID_INVOKE)
+                    if pattern:
+                        try:
+                            _method(pattern, 3)(pattern)  # Invoke
+                            return name
+                        finally:
+                            _release(pattern)
+                pattern = _pattern(element, LEGACY_PATTERN, IID_LEGACY)
+                if pattern:
+                    try:
+                        _method(pattern, 4)(pattern)  # DoDefaultAction
+                        return name
+                    finally:
+                        _release(pattern)
+                LAST_MISS = f"{kind} '{name[:40]}' has no press"
+                return None
+            parent = _parent(element)
+            _release(element)
+            element = parent
+        if box is not None:
+            _method(box, 3)(box)  # SetFocus
+            return _name(box) or "the box"
+        LAST_MISS = "nothing pressable at the spot (" + "<".join(seen) + ")"
+        return None
+    finally:
+        _release(element)
+        _release(box)
+
+
+def focused_box():
+    """The box that has the keyboard focus, as {"kind", "name"} like a visible_controls item (kind "combobox" or
+    "textbox"), or None if Windows can't say. Used when a box couldn't be found by the name Gemini gave it."""
+    from ui_focus import _kind
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        if not element:
+            return None
+        return {"kind": "combobox" if _kind(element) == 50003 else "textbox", "name": _name(element) or ""}
+    except OSError:
+        return None
+    finally:
+        _release(element)
+
+
+def names_at(x, y):
+    """The names of the thing at screen pixel (x, y) and of the two things it sits in (text in a link in a list
+    item...), to check it's still what a list said was there; [] if Windows can't say. Not further out: those are
+    whole views ("Shell Folder View"), whose names prove nothing."""
+    from ui_focus import POINT, _parent
+    element = ctypes.c_void_p()
+    names = []
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(
+            _automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(3):
+            if not element:
+                break
+            names.append(_name(element))
+            parent = _parent(element)
+            _release(element)
+            element = parent
+    except OSError:
+        return []
+    finally:
+        _release(element)
+    return [name for name in names if name]
+
+
+def things_at(x, y):
+    """[(kind, name)] of the thing at screen pixel (x, y) and the two things it sits in; [] if Windows can't say.
+    About 8 ms: used to check a click isn't on another tab or an ad."""
+    from ui_focus import POINT, _kind, _parent
+    element = ctypes.c_void_p()
+    found = []
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(
+            _automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(3):
+            if not element:
+                break
+            found.append((KINDS.get(_kind(element), ""), _name(element)))
+            parent = _parent(element)
+            _release(element)
+            element = parent
+    except OSError:
+        return []
+    finally:
+        _release(element)
+    return found
+
+
+SCROLL_PATTERN = 10004
+IID_SCROLL = "{88f4d42a-e881-459d-a77c-73bbbb7e02dc}"
+
+
+def _scroll(x, y, up):
+    """Scrolls the list or page at screen pixel (x, y) one screenful through Windows: no mouse, so the user's
+    pointer never jumps. True if it moved, False if nothing there scrolls (or it's already at the end)."""
+    from ui_focus import POINT, _parent
+    element = ctypes.c_void_p()
+    _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)),
+                                                                        ctypes.byref(element))
+    try:
+        for _ in range(12):  # from the thing under the point out to the list or page that scrolls
+            if not element:
+                return False
+            pattern = _pattern(element, SCROLL_PATTERN, IID_SCROLL)
+            if pattern:
+                try:
+                    able, before, after = ctypes.c_int(), ctypes.c_double(), ctypes.c_double()
+                    _method(pattern, 10, ctypes.POINTER(ctypes.c_int))(pattern, ctypes.byref(able))  # VerticallyScrollable
+                    if able.value:
+                        _method(pattern, 6, ctypes.POINTER(ctypes.c_double))(pattern, ctypes.byref(before))
+                        _method(pattern, 3, ctypes.c_int, ctypes.c_int)(pattern, 2, 0 if up else 3)  # a page up or down
+                        _method(pattern, 6, ctypes.POINTER(ctypes.c_double))(pattern, ctypes.byref(after))
+                        return abs(after.value - before.value) > 0.01
+                finally:
+                    _release(pattern)
+            parent = _parent(element)
+            _release(element)
+            element = parent
+        return False
+    finally:
+        _release(element)
+
+
+def scroll_at(x, y, up):
+    """_scroll, given at most PRESS_WAIT seconds (an app that hangs is scrolled with the mouse instead). None if it
+    couldn't be done without the mouse."""
+    box = {}
+
+    def go():
+        try:
+            box["moved"] = _scroll(x, y, up)
+        except OSError:
+            box["moved"] = None
+    helper = threading.Thread(target=go, daemon=True, name="urPal scroll")
+    helper.start()
+    helper.join(PRESS_WAIT)
+    return None if helper.is_alive() else box.get("moved")
+
+
+def focus_info():
+    """The thing with the keyboard focus: {"kind": its control type, "name", "rect": screen pixels, "text": True if
+    typing goes into it}; None if Windows can't say."""
+    from ui_focus import _kind, _takes_text
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        if not element:
+            return None
+        box = RECT()
+        _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(box))  # get_CurrentBoundingRectangle
+        return {"kind": _kind(element), "name": _name(element), "rect": (box.left, box.top, box.right, box.bottom),
+                "text": bool(_takes_text(element))}
+    except OSError:
+        return None
+    finally:
+        _release(element)
+
+
+def focus_box_at(x, y):
+    """True if the keyboard focus is in a text box that covers screen pixel (x, y): typing there needs no click
+    first, and a click would undo what's highlighted in it (the name File Explorer selects for a rename)."""
+    from ui_focus import _takes_text
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        if not element or not _takes_text(element):
+            return False
+        box = RECT()
+        _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(box))  # get_CurrentBoundingRectangle
+        return box.left <= x < box.right and box.top <= y < box.bottom
+    except OSError:
+        return False
+    finally:
+        _release(element)
+
+
+_bstr = ctypes.windll.oleaut32.SysAllocString
+_bstr.argtypes, _bstr.restype = [ctypes.c_wchar_p], ctypes.c_void_p
+
+
+def _press_named(hwnd, name, x, y):
+    """Presses the control named exactly `name` in hwnd, the one nearest screen pixel (x, y), found by its name in
+    the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved."""
+    from ui_focus import NAME, _kind
+    auto = _automation()
+    root, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    value = VARIANT()
+    value.vt, value.val = 8, _bstr(name) or 0  # VT_BSTR
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return None
+        _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
+            auto, NAME, value, ctypes.byref(condition))  # CreatePropertyCondition
+        _method(root, 6, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, DESCENDANTS, condition, ctypes.byref(found))  # FindAll
+        if not found:
+            return None
+        count = ctypes.c_int()
+        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+        best, best_gap = None, None
+        for index in range(min(count.value, 20)):
+            element = ctypes.c_void_p()
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
+            kind = _kind(element)
+            if kind not in DEFAULT_ACTION or not _enabled(element):
+                _release(element)
+                continue
+            rect = RECT()
+            _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(rect))  # get_CurrentBoundingRectangle
+            gap = abs((rect.left + rect.right) / 2 - x) + abs((rect.top + rect.bottom) / 2 - y)
+            if best_gap is None or gap < best_gap:
+                if best:
+                    _release(best[0])
+                best, best_gap = (element, kind), gap
+            else:
+                _release(element)
+        if not best:
+            return None
+        element, kind = best
+        try:
+            if kind in INVOKABLE and _run(element, INVOKE_PATTERN, IID_INVOKE, 3):  # Invoke
+                return name
+            if _run(element, LEGACY_PATTERN, IID_LEGACY, 4):  # DoDefaultAction
+                return name
+            return None
+        finally:
+            _release(element)
+    finally:
+        if value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+        for ptr in (found, condition, root):
+            _release(ptr)
+
+
+def press_named(hwnd, name, x, y):
+    """Like press_at, but finds the control by its exact name in the window (nearest the spot). Its name, or None."""
+    if not name or len(name) > 300:
+        return None
+    box = {}
+
+    def go():
+        try:
+            box["name"] = _press_named(hwnd, name, x, y)
+        except (OSError, ctypes.ArgumentError):
+            box["name"] = None
+    helper = threading.Thread(target=go, daemon=True, name="urPal press by name")
+    helper.start()
+    helper.join(PRESS_WAIT)
+    if helper.is_alive():
+        return name
+    return box.get("name")
+
+
+def press_at(x, y, double=False):
+    """Presses the button, link or menu item at screen pixel (x, y) through Windows, without the mouse. Its name if
+    it was pressed; None if there's no such control there (or Windows can't say), so the caller clicks instead.
+    Invoke can wait until a dialog it opens is closed: after PRESS_WAIT seconds it counts as pressed, so the caller
+    never clicks a second time."""
+    box = {}
+
+    def go():
+        try:
+            box["name"] = _press(x, y, double)
+        except OSError:
+            box["name"] = None
+    helper = threading.Thread(target=go, daemon=True, name="urPal press")
+    helper.start()
+    helper.join(PRESS_WAIT)
+    if helper.is_alive():
+        return "the button"
+    return box.get("name")

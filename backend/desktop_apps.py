@@ -64,6 +64,11 @@ for i in range(10):
     keys.VK.setdefault(str(i), 0x30 + i)
 for i in range(1, 13):
     keys.VK["f" + str(i)] = 0x70 + i - 1
+# The punctuation keys (US layout), and the symbols typed with shift on them: "1 2 + 1 4 4 =" works in one call.
+keys.VK.update({"=": 0xBB, "-": 0xBD, ".": 0xBE, "/": 0xBF, ";": 0xBA, "'": 0xDE, "[": 0xDB, "]": 0xDD,
+                "\\": 0xDC, "`": 0xC0})
+SHIFTED = {"+": "=", "_": "-", ">": ".", "?": "/", ":": ";", '"': "'", "{": "[", "}": "]", "|": "\\", "~": "`",
+           "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
 
 
 class RECT(ctypes.Structure):
@@ -114,8 +119,15 @@ def wait_for(query, seconds=10):
 def parse_keys(text):
     """'ctrl+s, enter' -> [('ctrl', 's'), ('enter',)]. Unknown keys raise ValueError."""
     combos = []
-    for part in re.split(r"[,;]\s*|\s+then\s+", text.strip().casefold()):
+    for part in re.split(r",\s*|\s+then\s+|\s+", text.strip().casefold()):
         if not part:
+            continue
+        if part in SHIFTED:  # "+", "@", "*": typed with shift
+            combos.append(("shift", SHIFTED[part]))
+            continue
+        if part not in keys.VK and "+" not in part and all(c in keys.VK or c in SHIFTED for c in part):
+            # "144": one key after another
+            combos.extend(("shift", SHIFTED[c]) if c in SHIFTED else (c,) for c in part)
             continue
         names = tuple(n.strip().replace("control", "ctrl").replace("return", "enter")
                       for n in part.split("+"))
@@ -146,6 +158,8 @@ def screen_locked():
 
 
 def bring_to_front(hwnd):
+    if user32.GetForegroundWindow() == hwnd:
+        return True  # already in front: no focus change, so nothing to wait for (most clicks)
     if not keys.focus(hwnd):
         return False
     time.sleep(0.3)
@@ -170,10 +184,12 @@ def type_into(hwnd, text, new_document=False, replace=False):
     import ui_focus
     if ui_focus.focus_is_password():  # Windows marks the box as a password field: never typed, never logged
         return {"ok": False, "password_field": True, "window": name, "error": PASSWORD_FIELD}
+    in_box = True if new_document else ui_focus.focus_in_text_box()
     if not new_document:
-        if ui_focus.focus_in_text_box() is False:  # (None: Windows can't tell, so paste as before)
+        if in_box is False:  # (None: Windows can't tell, so paste as before)
             return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
-                    "box's x and y so it's clicked first."}
+                    "box's x and y so it's clicked first. An app with no text box (Calculator) takes typing as key "
+                    "presses: use press_keys with the characters."}
     saved = keys.get_clipboard()
     try:
         keys.set_clipboard(text)
@@ -187,11 +203,12 @@ def type_into(hwnd, text, new_document=False, replace=False):
         time.sleep(0.6)
     finally:
         keys.set_clipboard(saved)
-    # Read the text back: the focused control's own text if it's a classic text box, otherwise
-    # select all + copy. Apps that allow neither get a screenshot for Gemini to check.
+    # Read the text back: the focused control's own text if it's a classic text box, otherwise select all + copy,
+    # but only when Windows says the cursor is in a text box: anywhere else (a web page Windows can't see into)
+    # Ctrl+A would select the whole page. Those get a screenshot for Gemini to check.
     tidy = lambda s: " ".join((s or "").split())
     seen = control_text(hwnd)
-    if seen is None or tidy(text) not in tidy(seen):
+    if in_box and (seen is None or tidy(text) not in tidy(seen)):
         copied = keys.focused_text()
         keys.tap("ctrl", "end")
         seen = copied if copied is not None else seen
@@ -475,21 +492,27 @@ def scroll(hwnd, direction, steps=5, x=500, y=500):
     return _at_mouse(hwnd, x, y, act)
 
 
-def screenshot_png(hwnd, max_width=1600):
-    """PNG of the window's area of the screen, after bringing it to the front."""
+def screenshot_png(hwnd, max_width=1600, region=None):
+    """PNG of the window's area of the screen, after bringing it to the front. With region (x1, y1, x2, y2 from 0 to
+    1000 across the window), only that part, at full detail: a zoom for small text."""
     with jarvis_hidden():
-        return _screenshot(hwnd, max_width)
+        return _screenshot(hwnd, max_width, region)
 
 
-def _screenshot(hwnd, max_width):
+def _screenshot(hwnd, max_width, region=None):
     bring_to_front(hwnd)
     time.sleep(0.3)
     with clear_view(hwnd):
-        return _capture(hwnd, max_width)
+        return _capture(hwnd, max_width, region)
 
 
-def _capture(hwnd, max_width):
+def _capture(hwnd, max_width, region=None):
     left, top, width, height = visible_rect(hwnd)
+    if region:
+        x1, y1, x2, y2 = (min(max(int(v), 0), 1000) for v in region)
+        x1, x2, y1, y2 = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)
+        left, top = left + width * x1 // 1000, top + height * y1 // 1000
+        width, height = max(8, width * (x2 - x1) // 1000), max(8, height * (y2 - y1) // 1000)
     scale = min(1.0, max_width / width)
     out_w, out_h = max(1, int(width * scale)), max(1, int(height * scale))
 

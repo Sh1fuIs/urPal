@@ -36,6 +36,13 @@ def folder_version():
         return ""
 
 
+_running = [""]  # the extension version Chrome said it runs, in its last poll
+
+
+def running_version():
+    return _running[0]
+
+
 def outdated(running):
     """Chrome runs an older copy than urPal's folder holds, and it wasn't asked to reload in the last minute.
     (Chrome loads a folder extension once; after a urPal update it has to be told to load the new files.)"""
@@ -112,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/bridge/poll" or not self.allowed():
             return self.reply(403)
         _last_poll[0] = time.time()
-        if outdated(self.headers.get("X-urPal-Version", "")):
+        _running[0] = self.headers.get("X-urPal-Version", "")
+        if outdated(_running[0]):
             return self.reply(200, {"id": "reload", "cmd": "reload", "args": {}})
         job = _next_job()
         _last_poll[0] = time.time()

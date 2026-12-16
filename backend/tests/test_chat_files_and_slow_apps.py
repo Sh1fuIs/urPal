@@ -62,7 +62,7 @@ class FilesFromWhatsApp(unittest.TestCase):
             first = agent.chat_files("docx", copy=True)
             again = agent.chat_files("docx", copy=True)
         paths = sorted(f["path"] for f in first["files"])
-        self.assertTrue(all(Path(p).parent == self.home / "Downloads" / "urPal received" for p in paths))
+        self.assertTrue(all(Path(p).parent == self.home / "Documents" / "urPal" / "Received" for p in paths))
         self.assertEqual(Path(paths[1]).read_bytes(), b"History .docx")
         self.assertEqual(sorted(f["path"] for f in again["files"]), paths)  # the same file isn't copied twice
 

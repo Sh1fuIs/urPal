@@ -1,0 +1,288 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.WinForms;
+
+// The buddy: while urPal works, a purple cursor with a label ("Clicking Send") shows where it's about to click, type
+// or scroll, on any app. With Fast urPal on, it's an orange cursor and pill with Pal's eyes and spinning sparks: the
+// task's updates show next to the spot being worked on, and it only moves when urPal acts, never with your mouse. It only appears when urPal acts on the screen and hides when the task ends. It's drawn in a
+// window that lets every click through, never takes focus and is left out of screenshots, so it never gets in the way.
+static class Buddy {
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr item);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr item);
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Sz { public int W, H; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
+    [DllImport("user32.dll")]
+    static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, ref Pt at, ref Sz size, IntPtr source, ref Pt from, int key, ref Blend blend, int flags);
+
+    static readonly Color Petal = Color.FromArgb(0x7F, 0x77, 0xDD), Deep = Color.FromArgb(0x53, 0x4A, 0xB7);
+    // Fast urPal's look: an orange pill with Pal's eyes and two sparks chasing round its edge.
+    static readonly Color Ink = Color.FromArgb(0x2A, 0x12, 0x00), Peel = Color.FromArgb(0xFF, 0x8C, 0x00),
+        Zest = Color.FromArgb(0xFF, 0xA2, 0x28);
+    const double SparkTurn = 1400;  // ms for the sparks to go once round
+
+    // A see-through, click-through window drawn with per-pixel alpha: never activated, always on top, not in screenshots.
+    class Layer : Form {
+        public Layer() {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
+            Size = new Size(1, 1);
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get {
+                CreateParams p = base.CreateParams;
+                p.ExStyle |= 0x80000 | 0x20 | 0x80 | 0x8000000 | 0x8;  // LAYERED, TRANSPARENT, TOOLWINDOW, NOACTIVATE, TOPMOST
+                return p;
+            }
+        }
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            SetWindowDisplayAffinity(Handle, 0x11);  // WDA_EXCLUDEFROMCAPTURE: Gemini's screenshots never show it
+        }
+        public void Draw(Bitmap image, int x, int y) {
+            IntPtr screen = GetDC(IntPtr.Zero), memory = CreateCompatibleDC(screen);
+            IntPtr bits = image.GetHbitmap(Color.FromArgb(0)), old = SelectObject(memory, bits);
+            try {
+                Pt at = new Pt { X = x, Y = y }, from = new Pt();
+                Sz size = new Sz { W = image.Width, H = image.Height };
+                Blend blend = new Blend { Op = 0, Flags = 0, Alpha = 255, Format = 1 };  // AC_SRC_ALPHA
+                UpdateLayeredWindow(Handle, screen, ref at, ref size, memory, ref from, 0, ref blend, 2);  // ULW_ALPHA
+            } finally {
+                SelectObject(memory, old);
+                DeleteObject(bits);
+                DeleteDC(memory);
+                ReleaseDC(IntPtr.Zero, screen);
+            }
+        }
+        public void KeepOnTop() { SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+    }
+
+    static Layer ghost;
+    static Timer clock;
+    static float scale = 1;
+    static bool working, shown;
+    static PointF ghostAt, ghostTo, drawnAt;
+    static string label = "", drawnLabel = null;
+    static Bitmap ghostImage;
+    static DateTime heard = DateTime.Now, pointed = DateTime.MinValue;
+    static int ticks;
+    static bool fast;            // "buddy style fast": Fast urPal is on
+    static RectangleF pillBox;   // where the label pill sits in ghostImage (the sparks run round its edge)
+    static Bitmap frame;         // ghostImage plus this moment's sparks and eyes
+    const double Linger = 8;  // seconds the cursor stays after urPal's last click, type or scroll
+
+    public static void Start(Form owner, WebView2 page) {
+        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+        ghost = new Layer();
+        clock = new Timer();
+        clock.Interval = 15;
+        clock.Tick += delegate { Tick(); };
+        clock.Start();
+        owner.FormClosed += delegate { clock.Stop(); ghost.Close(); };
+    }
+
+    // Messages from the page: "buddy work", "buddy idle", "buddy point X Y label" (X Y are screen pixels, or "- -"
+    // when only the label changes).
+    public static void Message(string text) {
+        string[] part = text.Split(new[] { ' ' }, 5);
+        if (part.Length < 2 || ghost == null) return;
+        heard = DateTime.Now;
+        if (part[1] == "work") working = true;
+        else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; drawnLabel = null; }
+        else if (part[1] == "idle") { working = false; shown = false; }
+        else if (part[1] == "point" && part.Length == 5) {
+            working = true;
+            label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
+            int x, y;
+            if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
+                if (!shown) ghostAt = new PointF(x, y);  // appears right where urPal acts
+                ghostTo = new PointF(x, y);
+                shown = true;
+                pointed = DateTime.Now;
+            }
+        }
+    }
+
+    static void Tick() {
+        ticks++;
+        // A page that went away mid-task never says "idle"; and between actions the cursor doesn't hang around.
+        if (working && (DateTime.Now - heard).TotalSeconds > 120) { working = false; shown = false; }
+        // Fast urPal keeps its cursor on screen for the whole task, where it last acted, so it never blinks out between
+        // steps (typing, keys, a slow page); classic urPal's hides a while after its last click.
+        if (shown && !fast && (DateTime.Now - pointed).TotalSeconds > Linger) shown = false;
+        if (!working || !shown) {
+            if (ghost.Visible) ghost.Hide();
+            drawnLabel = null;
+            return;
+        }
+        ghostAt.X += (ghostTo.X - ghostAt.X) * 0.45f;  // quick: most of the way in about 60 ms
+        ghostAt.Y += (ghostTo.Y - ghostAt.Y) * 0.45f;
+        if (Math.Abs(ghostTo.X - ghostAt.X) < 0.5f && Math.Abs(ghostTo.Y - ghostAt.Y) < 0.5f) ghostAt = ghostTo;
+        bool relabel = label != drawnLabel || ghostImage == null;
+        if (relabel) {
+            if (ghostImage != null) ghostImage.Dispose();
+            ghostImage = fast ? Orange(label) : Ghost(label);
+            drawnLabel = label;
+            if (frame != null) { frame.Dispose(); frame = null; }
+        }
+        bool appearing = !ghost.Visible;
+        if (appearing) ghost.Show();  // Show moves the window to the form's own spot: draw (and place) it after
+        bool spin = fast && ticks % 2 == 0;  // the sparks move at about 30 frames a second
+        if (relabel || appearing || spin || ghostAt != drawnAt) {
+            int tip = (int)(3 * scale);
+            ghost.Draw(fast ? Sparks() : ghostImage, (int)Math.Round(ghostAt.X) - tip, (int)Math.Round(ghostAt.Y) - tip);
+            drawnAt = ghostAt;
+        }
+        if (ticks % 30 == 0) ghost.KeepOnTop();
+    }
+
+    // Fast urPal: an orange cursor and pill, with room on the pill's left for Pal's eyes (drawn each frame, they blink).
+    static Bitmap Orange(string text) {
+        float k = scale * 1.35f;
+        using (Font font = new Font("Segoe UI Semibold", 12.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel)) {
+            SizeF words;
+            using (Bitmap probe = new Bitmap(1, 1)) using (Graphics g = Graphics.FromImage(probe))
+                words = g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic);
+            float padL = 28 * scale, padR = 12 * scale, padY = 7 * scale, left = 16 * k, top = 15 * k;
+            float pillW = words.Width + padL + padR, pillH = words.Height + padY * 2;
+            int width = (int)Math.Ceiling(left + pillW + 5 * scale), height = (int)Math.Ceiling(top + pillH + 5 * scale);
+            pillBox = new RectangleF(left, top, pillW, pillH);
+            Bitmap image = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(image)) {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                using (GraphicsPath pill = Stadium(pillBox)) {
+                    using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(0, top), new PointF(0, top + pillH), Zest, Peel))
+                        g.FillPath(paint, pill);
+                    using (Pen track = new Pen(Color.FromArgb(110, 255, 214, 160), 2.2f * scale)) g.DrawPath(track, pill);
+                }
+                using (SolidBrush ink = new SolidBrush(Ink))
+                    g.DrawString(text, font, ink, left + padL, top + padY, StringFormat.GenericTypographic);
+                float o = 3 * scale - k;  // puts the tip at (3, 3) * scale
+                PointF[] arrow = {
+                    new PointF(o + 1 * k, o + 1 * k), new PointF(o + 1 * k, o + 16 * k), new PointF(o + 5 * k, o + 12 * k),
+                    new PointF(o + 8 * k, o + 19 * k), new PointF(o + 11 * k, o + 18 * k), new PointF(o + 8 * k, o + 11 * k),
+                    new PointF(o + 14 * k, o + 11 * k) };
+                using (SolidBrush fill = new SolidBrush(Peel)) g.FillPolygon(fill, arrow);
+                using (Pen edge = new Pen(Color.White, 1.4f * scale)) { edge.LineJoin = LineJoin.Round; g.DrawPolygon(edge, arrow); }
+            }
+            return image;
+        }
+    }
+
+    static GraphicsPath Stadium(RectangleF box) {
+        GraphicsPath path = new GraphicsPath();
+        float d = box.Height;
+        path.AddArc(box.Left, box.Top, d, d, 90, 180);
+        path.AddArc(box.Right - d, box.Top, d, d, 270, 180);
+        path.CloseFigure();
+        return path;
+    }
+
+    // A point on the pill's edge, `along` pixels clockwise from the start of its top straight.
+    static PointF Edge(float along) {
+        float r = pillBox.Height / 2, flat = Math.Max(0, pillBox.Width - pillBox.Height), arc = (float)Math.PI * r;
+        float round = 2 * flat + 2 * arc;
+        along = ((along % round) + round) % round;
+        float cy = pillBox.Top + r, leftX = pillBox.Left + r, rightX = pillBox.Right - r;
+        if (along < flat) return new PointF(leftX + along, pillBox.Top);
+        along -= flat;
+        if (along < arc) { double a = -Math.PI / 2 + along / r; return new PointF(rightX + r * (float)Math.Cos(a), cy + r * (float)Math.Sin(a)); }
+        along -= arc;
+        if (along < flat) return new PointF(rightX - along, pillBox.Bottom);
+        along -= flat;
+        double b = Math.PI / 2 + along / r;
+        return new PointF(leftX + r * (float)Math.Cos(b), cy + r * (float)Math.Sin(b));
+    }
+
+    // This moment of the orange pill: two sparks with fading tails on opposite sides of the edge, and Pal's eyes.
+    static Bitmap Sparks() {
+        if (frame == null) frame = new Bitmap(ghostImage.Width, ghostImage.Height, PixelFormat.Format32bppArgb);
+        double now = DateTime.Now.TimeOfDay.TotalMilliseconds;
+        float r = pillBox.Height / 2, round = 2 * Math.Max(0, pillBox.Width - pillBox.Height) + 2 * (float)Math.PI * r;
+        float head = (float)(now % SparkTurn / SparkTurn) * round, tail = round * 0.22f;
+        using (Graphics g = Graphics.FromImage(frame)) {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(ghostImage, 0, 0);
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            const int Steps = 18;
+            for (int spark = 0; spark < 2; spark++) {
+                float at = head + spark * round / 2;
+                for (int i = 0; i < Steps; i++) {
+                    int alpha = (int)(255 * Math.Pow(1 - i / (double)Steps, 1.6));
+                    using (Pen pen = new Pen(Color.FromArgb(alpha, 255, 255, 255), 2.4f * scale)) {
+                        pen.StartCap = pen.EndCap = LineCap.Round;
+                        g.DrawLine(pen, Edge(at - tail * i / Steps), Edge(at - tail * (i + 1) / Steps));
+                    }
+                }
+            }
+            bool blink = now % 4000 > 3860;
+            float eyeW = 3.4f * scale, eyeH = (blink ? 1.4f : 8f) * scale, eyeY = pillBox.Top + r - eyeH / 2;
+            using (SolidBrush ink = new SolidBrush(Ink))
+                for (int eye = 0; eye < 2; eye++) {
+                    float x = pillBox.Left + 11 * scale + eye * 6.4f * scale;
+                    using (GraphicsPath bar = new GraphicsPath()) {
+                        bar.AddArc(x, eyeY, eyeW, eyeW, 180, 180);
+                        bar.AddArc(x, eyeY + eyeH - eyeW, eyeW, eyeW, 0, 180);
+                        bar.CloseFigure();
+                        g.FillPath(ink, bar);
+                    }
+                }
+        }
+        return frame;
+    }
+
+    // The purple cursor and its label pill. The arrow's tip is 3 px in from the top-left corner.
+    static Bitmap Ghost(string text) {
+        float k = scale * 1.35f;
+        using (Font font = new Font("Segoe UI Semibold", 12.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel)) {
+            SizeF words;
+            using (Bitmap probe = new Bitmap(1, 1)) using (Graphics g = Graphics.FromImage(probe))
+                words = g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic);
+            float padX = 10 * scale, padY = 5 * scale, left = 16 * k, top = 15 * k;
+            float pillW = words.Width + padX * 2, pillH = words.Height + padY * 2;
+            int width = (int)Math.Ceiling(left + pillW + 4 * scale), height = (int)Math.Ceiling(top + pillH + 4 * scale);
+            Bitmap image = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(image)) {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                using (GraphicsPath pill = new GraphicsPath()) {
+                    float d = pillH;
+                    pill.AddArc(left, top, d, d, 90, 180);
+                    pill.AddArc(left + pillW - d, top, d, d, 270, 180);
+                    pill.CloseFigure();
+                    using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(left, 0), new PointF(left + pillW, 0), Deep, Petal))
+                        g.FillPath(paint, pill);
+                    using (Pen rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f)) g.DrawPath(rim, pill);
+                }
+                using (SolidBrush ink = new SolidBrush(Color.White))
+                    g.DrawString(text, font, ink, left + padX, top + padY, StringFormat.GenericTypographic);
+                float o = 3 * scale - k;  // puts the tip at (3, 3) * scale
+                PointF[] arrow = {
+                    new PointF(o + 1 * k, o + 1 * k), new PointF(o + 1 * k, o + 16 * k), new PointF(o + 5 * k, o + 12 * k),
+                    new PointF(o + 8 * k, o + 19 * k), new PointF(o + 11 * k, o + 18 * k), new PointF(o + 8 * k, o + 11 * k),
+                    new PointF(o + 14 * k, o + 11 * k) };
+                using (SolidBrush fill = new SolidBrush(Petal)) g.FillPolygon(fill, arrow);
+                using (Pen edge = new Pen(Color.White, 1.4f * scale)) { edge.LineJoin = LineJoin.Round; g.DrawPolygon(edge, arrow); }
+            }
+            return image;
+        }
+    }
+}

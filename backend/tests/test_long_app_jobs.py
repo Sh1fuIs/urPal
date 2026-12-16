@@ -436,7 +436,9 @@ class Thinking(unittest.TestCase):
                          lambda *a, **k: None)
         self.assertIn("thinkingConfig", bodies[0]["generationConfig"])
         self.assertNotIn("thinkingConfig", bodies[1]["generationConfig"])
-        self.assertIn('"thinkingLevel": "high"', open(agent.__file__, encoding="utf-8").read())
+        source = open(agent.__file__, encoding="utf-8").read()
+        self.assertIn('"thinkingLevel": thinking_level(struggling or broken)', source)  # low; high after trouble
+        self.assertEqual(agent.thinking_level(True), "high")
         self.assertIn("Think like a careful expert", agent.SYSTEM if hasattr(agent, "SYSTEM") else
                       open(agent.__file__, encoding="utf-8").read())
 

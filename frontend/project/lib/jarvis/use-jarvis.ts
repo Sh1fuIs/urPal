@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
+import { postToLauncher } from './launcher'
 import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
 import { stepLabel } from './steps'
 
@@ -15,6 +16,9 @@ export function useJarvis() {
   const [status, setStatus] = useState<JarvisStatus>('idle')
   const [activity, setActivity] = useState('')
   const [messages, setMessages] = useState<JarvisMessage[]>([])
+  // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
+  const [voice, setVoice] = useState<{ heard: string; said: string } | null>(null)
+  const voiceTurn = useRef(0)
   const [steps, setSteps] = useState<TaskStep[]>([])
   const [startedAt, setStartedAt] = useState(0)
   const [finishedAt, setFinishedAt] = useState(0)
@@ -39,26 +43,60 @@ export function useJarvis() {
   }, [])
 
   const send = useCallback(
-    async (prompt: string, questionId?: string) => {
+    async (prompt: string, questionId?: string, fast: boolean | 'voice' = false) => {
       requestRef.current?.abort()
       const controller = new AbortController()
       requestRef.current = controller
 
       window.clearTimeout(resetTimerRef.current)
-      appendMessage('user', prompt)
+      // Voice mode: each spoken task becomes its own message once it's heard.
+      if (fast === 'voice') {
+        voiceTurn.current = 0
+        setVoice({ heard: '', said: '' })
+      } else {
+        setVoice(null)
+        appendMessage('user', prompt)
+      }
       setActivity('Listening')
       setStatus('working')
       setStopping(false)
       setSteps([])
       setStartedAt(Date.now())
       setFinishedAt(0)
+      postToLauncher('buddy work')  // the buddy leaves your cursor and shows where urPal acts
 
       let completed = false
       let hasSettled = false
       try {
-        for await (const event of sendPrompt(prompt, controller.signal, questionId)) {
+        for await (const event of sendPrompt(prompt, controller.signal, questionId, fast)) {
           if (controller.signal.aborted) return
 
+          if (event.type === 'heard') {
+            const words = event.text
+            const turn = event.turn ?? 1
+            setVoice({ heard: words, said: '' })
+            if (turn !== voiceTurn.current) {
+              voiceTurn.current = turn
+              appendMessage('user', words)
+            } else {
+              setMessages(current => {
+                const at = current.findLastIndex(message => message.role === 'user')
+                return at < 0 ? current : current.map((message, index) => index === at ? { ...message, text: words } : message)
+              })
+            }
+            continue
+          }
+          if (event.type === 'said') {
+            const words = event.text
+            appendMessage('jarvis', words)
+            setVoice(current => ({ heard: current?.heard ?? '', said: words }))
+            continue
+          }
+          if (event.type === 'pointer') {
+            const at = typeof event.x === 'number' && typeof event.y === 'number' ? `${Math.round(event.x)} ${Math.round(event.y)}` : '- -'
+            postToLauncher(`buddy point ${at} ${event.label.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
+            continue
+          }
           if (event.type === 'answer_saved' || event.type === 'answered') {
             setMessages(current => current.map(message => {
               const fix = message.help?.fix
@@ -93,6 +131,8 @@ export function useJarvis() {
               return [...current, { id: nextMessageId, role: 'jarvis', text: undoEvent.explanation, approval, at: Date.now() }]
             })
           } else if (event.type === 'approval_result') {
+            // The card is answered: "Waiting for your approval" no longer says what's happening.
+            setActivity(current => /^Waiting for your approval/.test(current) ? (event.decision === 'cancel' || event.decision === 'timeout' ? 'Cancelled' : 'Working') : current)
             setMessages(current => current.map(message =>
               message.approval?.id === event.id
                 ? { ...message, approval: { ...message.approval, decision: event.decision } }
@@ -144,6 +184,11 @@ export function useJarvis() {
         if (controller.signal.aborted) return
         appendMessage('error', CONNECTION_ERROR_TEXT)
         settleStatus('error', ERROR_VISIBLE_MS)
+      } finally {
+        if (requestRef.current === controller) {
+          postToLauncher('buddy idle')  // back to your cursor
+          setVoice(null)
+        }
       }
     },
     [appendMessage, settleStatus],
@@ -207,7 +252,7 @@ export function useJarvis() {
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
 
-  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt }
+  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice }
 }
 
 

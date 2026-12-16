@@ -258,7 +258,8 @@ def connections():
         "memories": answer_memory.memories(),
         "settings": {"weather": answer_memory.setting("weather", "on") == "on",
                      "updates": answer_memory.setting("updates", "on") == "on",
-                     "checkup": answer_memory.setting("checkup", "on") == "on"},
+                     "checkup": answer_memory.setting("checkup", "on") == "on",
+                     "work_style": agent.work_style(), "folder": str(folders.urpal_folder())},
         "remote": remote.info(),
     }
 
@@ -431,6 +432,9 @@ def update_now():
 # browser storage, which is tied to the backend's port: a new port at every start meant they were forgotten.
 PREF_NAME = re.compile(r"urpal-[a-z-]{1,24}")
 PREF_VALUE = re.compile(r"[a-z0-9.]{0,10}")
+# Two choices saved at once (Fast urPal saves two in one click) each read, change and write the whole set: without
+# this lock the second write wiped out the first.
+PREFS_LOCK = threading.Lock()
 
 
 def prefs():
@@ -446,15 +450,17 @@ def set_prefs(changes):
     """Saves {name: value}; an empty value forgets the choice."""
     if not isinstance(changes, dict) or len(changes) > 20:
         raise ValueError("Settings must be a short list.")
-    current = prefs()
     for name, value in changes.items():
         if not isinstance(name, str) or not PREF_NAME.fullmatch(name) or not isinstance(value, str) or not PREF_VALUE.fullmatch(value):
             raise ValueError("That setting isn't one urPal knows.")
-        if value:
-            current[name] = value
-        else:
-            current.pop(name, None)
-    answer_memory.set_setting("island_prefs", json.dumps(current))
+    with PREFS_LOCK:
+        current = prefs()
+        for name, value in changes.items():
+            if value:
+                current[name] = value
+            else:
+                current.pop(name, None)
+        answer_memory.set_setting("island_prefs", json.dumps(current))
     return current
 
 
@@ -579,6 +585,12 @@ def handle(payload):
                          "models": agent.models(), "wait": CHECKUP_WAIT}
         if action == "checkup":
             return 200, checkup()
+        if action == "set_work_style":
+            style = payload.get("style")
+            if style not in agent.WORK_STYLES:
+                return 400, {"error": "Choose auto, hands or fast."}
+            answer_memory.set_setting("work_style", style)
+            return 200, {"style": style}
         if action == "set_checkup":
             answer_memory.set_setting("checkup", "on" if payload.get("on") is True else "off")
             return 200, {"on": payload.get("on") is True}

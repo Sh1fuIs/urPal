@@ -3,6 +3,7 @@ import { motion } from 'motion/react'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import type { Approval, FileChange, JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
+import { approvalKeysHint, useApprovalKeys } from '@/lib/jarvis/approval-keys'
 import { Wordmark } from './wordmark'
 
 type Side = 'old' | 'new'
@@ -48,6 +49,10 @@ export function FileSheet({ approval, onDecide, onClose }: { approval: Approval;
     await onDecide(approval.id, decision)
     setSending(false)
   }
+  // Deleting a file is never approved with a key: it needs a click.
+  const risky = !!approval.risk || changes.some(change => change.action === 'delete')
+  const keys = useApprovalKeys(armed && !sending && !approval.decision, risky, decision => void choose(decision))
+  const keysHint = approvalKeysHint(keys, risky)
 
   function handleKey(event: KeyboardEvent) {
     if (event.key !== 'Escape') return
@@ -93,6 +98,7 @@ export function FileSheet({ approval, onDecide, onClose }: { approval: Approval;
               {approval.confirm || 'Apply'}
             </button>
           </div>
+          {keysHint && <p className="mt-1.5 shrink-0 text-center text-[11px] font-semibold text-white/45">{keysHint}</p>}
         </div>
 
         {/* The hinge between the two screens. */}
