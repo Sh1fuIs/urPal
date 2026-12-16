@@ -16,22 +16,12 @@ static class Ui {
     public static float K = 1f;                                   // display scale (1 = 100%)
     public static int S(float value) { return (int)Math.Round(value * K); }
 
-#if FAST
-    // Fast urPal's Sunset look: orange to pink, white text (fast-mode.tsx's default look).
-    public static readonly Color Accent = Color.FromArgb(255, 122, 48);       // #ff7a30: Pal's eyes
-    public static readonly Color AccentHover = Color.FromArgb(255, 146, 84);
-    public static readonly Color AccentDown = Color.FromArgb(236, 100, 34);
-    public static readonly Color Ink = Color.White;                           // text on the accent
-    public static readonly Color Blue = Color.FromArgb(255, 150, 60);         // the glows: orange and pink
-    public static readonly Color Pink = Color.FromArgb(255, 84, 120);
-#else
     public static readonly Color Accent = Color.FromArgb(165, 173, 255);      // #a5adff: Pal's eyes
     public static readonly Color AccentHover = Color.FromArgb(196, 201, 255);
     public static readonly Color AccentDown = Color.FromArgb(140, 149, 245);
     public static readonly Color Ink = Color.FromArgb(17, 19, 42);            // text on the accent
     public static readonly Color Blue = Color.FromArgb(86, 176, 255);         // the wave and the rim
     public static readonly Color Pink = Color.FromArgb(255, 86, 128);
-#endif
     public static readonly Color Muted = Color.FromArgb(166, 170, 186);
     public static readonly Color Dim = Color.FromArgb(112, 116, 134);
     public static readonly Color Field = Color.FromArgb(27, 28, 39);          // the key box: solid, so its text box matches
@@ -820,34 +810,19 @@ class SetupForm : Form {
         var panel = NewPage();
         int w = panel.Width;
         var face = CenteredFace(panel, 0, Mood.Rest);
-        int below;
-        if (Setup.Fast) {
-            // Fast urPal: what it is, then three lines on privacy.
-            var title = Add(panel, new Heading("Install Fast ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
-            var sub = Add(panel, new Words("An AI that works your Windows apps while you watch. Free, with your own Gemini key.",
-                                           Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
-            below = sub.Bottom + Ui.S(10);
-            foreach (var line in new[] { "Your key stays on this PC.",
-                                         "Only the window it works in is shared, and only during a task.",
-                                         "Sending, buying and deleting always wait for your OK." }) {
-                var words = Add(panel, new Words("•  " + line, Ui.Body(9.5f), Ui.Accent, Ui.S(46), below + Ui.S(4), w - Ui.S(92), true));
-                below = words.Bottom;
-            }
-        } else {
-            var title = Add(panel, new Heading("Meet ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
-            var sub = Add(panel, new Words("Your assistant that lives at the top of your screen. Ask for anything: it finds, opens, tidies and gets it done.",
-                                           Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
-            var chips = new[] { new Chip("Opens apps & sites", Ui.Blue), new Chip("Tidies your files", Ui.Accent), new Chip("Free Gemini key", Ui.Pink) };
-            int gap = Ui.S(8), row = -gap;
-            foreach (var chip in chips) row += chip.Width + gap;
-            int cx = (w - row) / 2;
-            foreach (var chip in chips) {
-                chip.Location = new Point(cx, sub.Bottom + Ui.S(18));
-                Add(panel, chip);
-                cx += chip.Width + gap;
-            }
-            below = chips[0].Bottom;
+        var title = Add(panel, new Heading("Meet ", "", Ui.Title(23f), 0, face.Bottom + Ui.S(2), w, true));
+        var sub = Add(panel, new Words("Your assistant that lives at the top of your screen. Ask for anything: it finds, opens, tidies and gets it done.",
+                                       Ui.Body(10.5f), Ui.Muted, Ui.S(46), title.Bottom + Ui.S(6), w - Ui.S(92), true));
+        var chips = new[] { new Chip("Opens apps & sites", Ui.Blue), new Chip("Tidies your files", Ui.Accent), new Chip("Free Gemini key", Ui.Pink) };
+        int gap = Ui.S(8), row = -gap;
+        foreach (var chip in chips) row += chip.Width + gap;
+        int cx = (w - row) / 2;
+        foreach (var chip in chips) {
+            chip.Location = new Point(cx, sub.Bottom + Ui.S(18));
+            Add(panel, chip);
+            cx += chip.Width + gap;
         }
+        int below = chips[0].Bottom;
         Add(panel, new Words("Version " + Setup.Version + " · free for personal use", Ui.Body(8.5f), Ui.Dim,
                              0, below + Ui.S(16), w, true));
         var start = new PillButton("Get started", true, Ui.S(230));

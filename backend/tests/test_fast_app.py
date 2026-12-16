@@ -30,10 +30,14 @@ class FastApp(unittest.TestCase):
         self.assertIn("FAST_APP", text("frontend/project/components/jarvis/jarvis-island.tsx"))
 
     def test_installer_key_screen_has_three_buttons_and_keeps_shared_data(self):
-        ui = text("installer/SetupUi.cs")
-        for button in ('"Get a free key  ↗"', '"How?"', '"Continue"'):
-            self.assertIn(button, ui)
-        self.assertIn("https://aistudio.google.com/apikey", ui)
+        for ui in (text("installer/SetupUi.cs"), text("installer/FastSetupUi.cs")):
+            for button in ('"How?"', '"Continue"', "https://aistudio.google.com/apikey"):
+                self.assertIn(button, ui)
+        fast = text("installer/FastSetupUi.cs")  # the approved Sunset card
+        for part in ('"Install Fast urPal"', '"Cancel"', '"Install"', "0xFF, 0x8A, 0x4C"):
+            self.assertIn(part, fast)
+        self.assertIn("new FastSetupForm()", text("installer/Installer.cs"))
+        self.assertIn("FastSetupUi.cs", text("installer/build.ps1"))
         setup = text("installer/Installer.cs")
         self.assertIn('Name = "Fast urPal"', setup)
         self.assertIn('Exe = "Fast urPal.exe"', setup)

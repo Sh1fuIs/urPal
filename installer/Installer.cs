@@ -105,7 +105,11 @@ static class Setup {
         if (!hasPayload || (args.Length > 0 && args[0] == "/uninstall"))
             return silent ? UninstallQuietly() : AskAndUninstall();
         if (silent) return InstallQuietly();
+#if FAST
+        Application.Run(new FastSetupForm());
+#else
         Application.Run(new SetupForm());
+#endif
         return 0;
     }
 
@@ -184,19 +188,19 @@ static class Setup {
     }
 
     public static void Install(string key, bool startWithWindows, Action<string, int> report) {
-        report("Closing urPal if it's running…", 4);
+        report("Closing " + Name + " if it's running…", 4);
         StopApp();
         if (Directory.Exists(InstallDir)) {
             report("Removing the old version…", 10);
             Empty(InstallDir);
         }
-        report("Copying urPal…", 15);
+        report("Copying " + Name + "…", 15);
         Directory.CreateDirectory(InstallDir);
         using (var zip = new ZipArchive(Resource("payload.zip"), ZipArchiveMode.Read)) {
             string root = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
             int done = 0, total = Math.Max(1, zip.Entries.Count);
             foreach (var entry in zip.Entries) {
-                if (++done % 8 == 0) report("Copying urPal…", 15 + 70 * done / total);
+                if (++done % 8 == 0) report("Copying " + Name + "…", 15 + 70 * done / total);
                 string target = Path.GetFullPath(Path.Combine(InstallDir, entry.FullName.Replace('/', '\\')));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     continue;                                   // never write outside the install folder
@@ -221,7 +225,7 @@ static class Setup {
         report("Tidying up the old name…", 91);
         RemoveOldName();
 
-        report("Adding urPal to the Start menu…", 95);
+        report("Adding " + Name + " to the Start menu…", 95);
         string exe = Path.Combine(InstallDir, Exe);
         MakeShortcut(Shortcut, exe);
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey)) {
