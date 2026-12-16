@@ -160,8 +160,8 @@ function FastQuota({ quota }: { quota: Quota }) {
   const low = left <= 10
   return (
     <span title={quotaTitle(quota)} aria-label={`${left}% of today's Gemini quota left`} role="img"
-      className={cn('fast-reveal flex shrink-0 items-center gap-1 text-[12.5px] font-bold tabular-nums', low ? 'text-[#9b1c1c]' : 'text-[var(--fast-soft)]')}>
-      <svg viewBox="0 0 18 18" className="size-[21px] -rotate-90" aria-hidden="true">
+      className={cn('fast-reveal flex shrink-0 items-center gap-1 text-[14px] font-bold tabular-nums', low ? 'text-[#9b1c1c]' : 'text-[var(--fast-soft)]')}>
+      <svg viewBox="0 0 18 18" className="size-[24px] -rotate-90" aria-hidden="true">
         <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
         <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"
           strokeDasharray={ring} strokeDashoffset={ring * (1 - left / 100)} className="transition-[stroke-dashoffset] duration-700" />
@@ -356,7 +356,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
               ) : view === 'working' ? (
                 <div>
                   <div className="flex h-[48px] items-center gap-2.5 pr-2 pl-[5.5px]">
-                    <span className="grid size-8 shrink-0 place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
+                    <span className="grid size-9 shrink-0 place-items-center"><span className="scale-[1.25]"><PalEyes mood={mood} color="currentColor" /></span></span>
                     <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
                     {began > 0 && <span className="fast-reveal shrink-0 text-[11px] font-bold tabular-nums text-[var(--fast-soft)]">
                       {Math.max(0, Math.round((Date.now() - began) / 1000))}s</span>}
@@ -390,20 +390,20 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   <div className="flex h-[48px] items-center gap-2.5 pr-3.5 pl-[5.5px]">
                   <button type="button" title="Back to classic urPal" aria-label={open ? 'Back to classic urPal' : 'Open Fast urPal'}
                     onClick={event => { if (open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
-                    className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <PalEyes mood={mood} color="currentColor" />
+                    className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <span className="scale-[1.25]"><PalEyes mood={mood} color="currentColor" /></span>
                   </button>
-                    <span className="fast-reveal min-w-0 flex-1 truncate text-[13px] font-semibold opacity-80">Fast urPal</span>
+                    <span className="fast-reveal min-w-0 flex-1 truncate text-[15px] font-semibold opacity-85">Fast urPal</span>
                   {quota && <FastQuota quota={quota} />}
                   <button type="button" onClick={nextLook} tabIndex={open ? 0 : -1}
                     aria-label={`Change look (now ${FAST_LOOKS.find(option => option.id === look)?.name})`} title="Change look"
-                    className="fast-reveal grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <span aria-hidden="true" className="size-4 rounded-full ring-2 ring-current/60"
+                    className="fast-reveal grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <span aria-hidden="true" className="size-[19px] rounded-full ring-2 ring-current/60"
                       style={{ background: FAST_LOOKS.find(option => option.id === look)?.swatch }} />
                   </button>
                   <button type="button" onClick={() => openReport()} aria-label="Report a problem" title="Report a problem" tabIndex={open ? 0 : -1}
-                    className="fast-reveal grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <Flag aria-hidden="true" className="size-4" strokeWidth={2.6} />
+                    className="fast-reveal grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <Flag aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
                   </button>
                   </div>
                   {open && (
