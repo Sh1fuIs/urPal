@@ -669,6 +669,14 @@ class FastTask(FastSetup):
         self.assertTrue(result["ok"])
         self.assertTrue(named.call_args.kwargs["rows"])
 
+    def test_the_same_text_typed_again_straight_away_is_refused(self):
+        # Notepad got the whole plan twice: a "better" version typed right after the first one.
+        first = "Kyoto Weekend Plan\n\nSaturday: Kyoto Station to Fushimi Inari"
+        again = "Kyoto Weekend Plan\n\nSaturday: Fushimi Inari, about 5 min"
+        live = self.fast("write a plan in notepad", [call("type_text", text=first), call("type_text", text=again),
+                                                     call("done", reply="Done.")])
+        self.assertIn("would be in twice", json.dumps(live.answers))
+
     def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):
         task = live_mode.Task("open youtube and search lofi", lambda *a, **k: None)
         task.titles = {live_mode.tab_name("lofi hip hop - YouTube - Google Chrome")}

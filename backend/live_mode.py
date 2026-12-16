@@ -119,6 +119,8 @@ SYSTEM = (
     "anything that isn't clicking and typing in apps: working on many files at once, commands, looking things up on the web, writing documents, and any message, email or "
     "post to a person. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
     "a single word, chat), don't act at all: answer them in words. "
+    "Once the screen shows what a part of the task asked for, stop changing it (no other travel modes, no removing "
+    "and adding again): read what you need from it and go on to the next part. "
     "Commands are only for opening things: open_app for an app, open_url for a website that isn't open yet (also when it says \"in Chrome\": never open_app a browser to type an address; a fresh browser window can stop on its profile picker). Everything "
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
@@ -479,6 +481,11 @@ def join_heard(heard, words):
     return heard + words
 
 
+def first_line(text):
+    """The first line with words in it, as a duplicate check compares it."""
+    return next((" ".join(line.split()).casefold() for line in str(text or "").splitlines() if line.strip()), "")
+
+
 def is_browser(hwnd):
     """True for a web browser's window (Chrome, Edge, Firefox and others)."""
     try:
@@ -711,6 +718,13 @@ class Task:
         agent.check_stop()
         agent.TASK.more_after = True  # no screenshot after each action: Gemini sees the video
         agent.TASK.streak = ("", 0)  # many clicks in one window are normal here; MAX_ACTIONS bounds the task
+        typed_last, self.typed_last = getattr(self, "typed_last", None), None
+        if name == "type_text" and typed_last and not args.get("into") and typed_last == (self.hwnd, first_line(args.get("text"))):
+            # Notepad got the whole plan twice: Gemini typed a better version straight after the first, which only
+            # adds to what's there.
+            return {"ok": False, "error": "Not typed: you just typed text that starts the same way here, so it would "
+                    "be in twice. To replace it, press ctrl+a first and then type the new text; if it's already right, "
+                    "go on."}
         if name == "open_url":
             url = str(args.get("url") or "").strip()[:2000]
             if url and "://" not in url:
@@ -754,6 +768,8 @@ class Task:
                 at = (item["x"], item["y"]) if item else None
             if not into and program_of(self.hwnd) == "explorer.exe":
                 text = file_name_as_shown(text, ui_tree.focus_info())
+            if not into and len(text) > 20:
+                self.typed_last = (self.hwnd, first_line(text))
             if at:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
             else:
