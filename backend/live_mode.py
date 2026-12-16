@@ -57,6 +57,9 @@ BROWSER_WAIT = 3  # after open_url: seconds for the browser to come to the front
 PAGE_START = 0.6  # browser: seconds after a click for a new page to start loading (its title changes)
 SLOW = 1.5  # seconds: a part of one action that takes longer is logged by name, to find where time goes
 REPEAT_GAP = 0.4
+# Clicks on the same named thing in a row before the next one is refused: Google Maps' "Search" was clicked 6 times
+# with nothing changing (30 s lost). Pressing a key twice (44) still works; press_keys is for more.
+SAME_CLICKS = 2
 RESTART_TRIES, RESTART_GAP = 3, 2.0  # a refused fresh session is tried once more before normal urPal takes over  # seconds: the same action again sooner than this after it was done is Gemini repeating itself
 SEARCH_START = 1.5  # after Enter, which nearly always loads something (a search): longer, so the results are seen
 PAGE_DRAW = 0.7  # then for it to show, before Gemini looks
@@ -1177,6 +1180,7 @@ def run(prompt, emit, voice=False):
                 point_at(emit, task.hwnd, "Looking at your screen")
         asked, acted, turn_began = time.time(), False, time.time()
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
+        streak_on, streak = "", 0  # the named thing clicked last, and how many times in a row
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
                 emit("said", text=reply)
@@ -1268,6 +1272,14 @@ def run(prompt, emit, voice=False):
                     continue
                 if name not in ("done", "use_normal"):
                     last_call, held = None, None
+                aim = str(args.get("name") or "").strip().lower() if name == "click" else ""
+                if aim and aim == streak_on and streak >= SAME_CLICKS:
+                    agent.log_line(f"FAST same click refused | {aim[:60]} x{streak}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {
+                        "ok": False, "error": f"Not clicked: '{args.get('name')}' was just clicked {streak} times in a "
+                        "row and that didn't get you further. Don't click it again. Look at the newest frame and try "
+                        "another way: pick a suggestion from the list, press Enter in the box, or use another button."}})
+                    continue
                 if name == "done":
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
@@ -1291,6 +1303,8 @@ def run(prompt, emit, voice=False):
                 finally:
                     task.busy = False
                 worked = isinstance(result, dict) and result.get("ok")
+                # Only clicks that worked make a streak: a retry of a failed one is left to FAIL_STOP.
+                streak_on, streak = (aim, streak + 1 if aim == streak_on else 1) if aim and worked else ("", 0)
                 if worked:  # only an action that worked is a repeat when sent again at once; a retry of one that
                     last_call = key  # failed is Gemini's choice (and FAIL_STOP ends a loop of them)
                     in_message.add(key)

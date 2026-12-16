@@ -1,4 +1,5 @@
 """Fast urPal (live_mode.py): one task over Gemini Live, clicks through the name finder, hand-over to normal urPal."""
+import json
 import sys
 import time
 import unittest
@@ -640,6 +641,14 @@ class FastTask(FastSetup):
             live_mode.run("type 44", lambda kind, **data: None)
         self.assertEqual(done, ["Four", "Four"])  # the first repeat held, the one after it done
 
+    def test_the_same_button_clicked_again_and_again_is_refused(self):
+        # Google Maps: "Search" clicked 6 times in a row, nothing changing, 30 s lost.
+        done = []
+        with patch.object(live_mode.Task, "act", side_effect=lambda name, args: done.append(args["name"]) or {"ok": True}):
+            live = self.fast("click search in maps", [call("click", mark=14 + i, name="Search") for i in range(4)])
+        self.assertEqual(done, ["Search", "Search"])
+        self.assertIn("Don't click it again", json.dumps(live.answers))
+
     def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):
         task = live_mode.Task("open youtube and search lofi", lambda *a, **k: None)
         task.titles = {live_mode.tab_name("lofi hip hop - YouTube - Google Chrome")}
@@ -773,7 +782,7 @@ class FastTask(FastSetup):
 
     def test_too_many_actions_hand_over(self):
         self.controls = [control("button", "Next", 500, 500)]
-        with patch.object(live_mode, "MAX_ACTIONS", 3):
+        with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "SAME_CLICKS", 99):
             self.fast("click next forever", [call("click", name="Next", x=500, y=500)] * 5)
         self.assertEqual(len(self.clicks), 3)
         self.assertIn("too long", self.normal[0])
