@@ -407,7 +407,10 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   </button>
                   </div>
                   {open && (
-                    <div className="fast-reveal mx-4 mt-0.5 mb-3.5 flex items-end gap-2 rounded-[22px] bg-black/10 py-1 pr-1 pl-[18px]">
+                    // Padding, not margins, around the oval: the orb's height is measured from this content, and a
+                    // margin at the bottom wasn't counted, so the oval sat on the orb's edge, under its round corners.
+                    <div className="px-5 pt-1 pb-[18px]">
+                    <div className="fast-reveal flex items-end gap-2 rounded-[22px] bg-black/10 py-1 pr-1 pl-[18px]">
                   <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
                     maxLength={4000} tabIndex={open ? 0 : -1}
                     onKeyDown={event => {
@@ -431,6 +434,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                       <Mic aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
                     </button>
                   )}
+                    </div>
                     </div>
                   )}
                 </form>
