@@ -408,7 +408,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   </div>
                   {open && (
                     // A tiny padding under the oval lifts it off the orb's edge (padding counts in the orb's height).
-                    <div className="pb-1.5">
+                    <div className="pb-0.5">
                     <div className="fast-reveal mx-4 mt-0.5 mb-3.5 flex items-end gap-2 rounded-[22px] bg-black/10 py-1 pr-1 pl-[18px]">
                   <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
                     maxLength={4000} tabIndex={open ? 0 : -1}
