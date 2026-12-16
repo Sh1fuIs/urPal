@@ -182,6 +182,7 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 22  // px: the box's padding above and below
 const ORB = 48
+const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
 
@@ -221,6 +222,25 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   }, [longDraft])
   const pending = messages.find(message => message.approval && !message.approval.decision)
   const voiceKey = useVoiceKey()
+  // While a task runs the orb grows a little downward: the last two steps under the current one, and the seconds.
+  const [steps, setSteps] = useState<string[]>([])
+  const [began, setBegan] = useState(0)
+  const [, tick] = useState(0)
+  const lastActivity = useRef('')
+  useEffect(() => {
+    if (status !== 'working') return
+    setSteps([])
+    setBegan(Date.now())
+    lastActivity.current = ''
+    const clock = window.setInterval(() => tick(n => n + 1), 1000)
+    return () => window.clearInterval(clock)
+  }, [status])
+  useEffect(() => {
+    if (status !== 'working' || !activity || activity === lastActivity.current) return
+    const was = lastActivity.current
+    lastActivity.current = activity
+    if (was) setSteps(list => [...list, was].slice(-STEPS_SHOWN))
+  }, [activity, status])
 
   // The orange buddy by the spot urPal works on, only while Fast urPal is on.
   useEffect(() => {
@@ -253,6 +273,12 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     return () => watch.disconnect()
   }, [])
   useEffect(() => () => window.clearTimeout(leaving.current), [])
+
+  /** The theme dot: the next look, kept in Settings like the picker there. */
+  function nextLook() {
+    const at = FAST_LOOKS.findIndex(option => option.id === look)
+    setPrefValue(FAST_LOOK, FAST_LOOKS[(at + 1) % FAST_LOOKS.length].id)
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -328,13 +354,27 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   </div>
                 </div>
               ) : view === 'working' ? (
-                <div className="flex h-[43px] items-center gap-2.5 pr-1 pl-[5.5px]">
-                  <span className="grid size-8 shrink-0 place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
-                  <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
-                  <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop"
-                    className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full disabled:opacity-50">
-                    <Square aria-hidden="true" className="size-3.5 fill-current" />
-                  </button>
+                <div>
+                  <div className="flex h-[43px] items-center gap-2.5 pr-1 pl-[5.5px]">
+                    <span className="grid size-8 shrink-0 place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
+                    <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
+                    {began > 0 && <span className="fast-reveal shrink-0 text-[11px] font-bold tabular-nums text-[var(--fast-soft)]">
+                      {Math.max(0, Math.round((Date.now() - began) / 1000))}s</span>}
+                    <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop"
+                      className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full disabled:opacity-50">
+                      <Square aria-hidden="true" className="size-3.5 fill-current" />
+                    </button>
+                  </div>
+                  {open && steps.length > 0 && (
+                    <div className="fast-reveal pr-3 pb-2.5 pl-[47.5px]">
+                      {steps.map((step, index) => (
+                        <p key={`${index}-${step}`} className="flex items-center gap-1.5 truncate text-[12px] leading-5 font-medium opacity-65">
+                          <Check aria-hidden="true" className="size-3 shrink-0" strokeWidth={3} />
+                          <span className="truncate">{step}</span>
+                        </p>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (<>
                 {view === 'reply' && (
@@ -361,6 +401,12 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     }}
                     className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[11px] text-[14px] leading-[21px] font-medium outline-none" />
                   {quota && <FastQuota quota={quota} />}
+                  <button type="button" onClick={nextLook} tabIndex={open ? 0 : -1}
+                    aria-label={`Change look (now ${FAST_LOOKS.find(option => option.id === look)?.name})`} title="Change look"
+                    className="fast-reveal grid size-7 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <span aria-hidden="true" className="size-3.5 rounded-full ring-2 ring-current/60"
+                      style={{ background: FAST_LOOKS.find(option => option.id === look)?.swatch }} />
+                  </button>
                   <button type="button" onClick={() => openReport()} aria-label="Report a problem" title="Report a problem" tabIndex={open ? 0 : -1}
                     className="fast-reveal grid size-7 shrink-0 place-items-center rounded-full hover:bg-black/10">
                     <Flag aria-hidden="true" className="size-3.5" strokeWidth={2.6} />
