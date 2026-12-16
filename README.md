@@ -18,7 +18,13 @@ Free, open source, and runs on your own free Gemini key.
 
 <br><br>
 
-<a href="https://cdn.jsdelivr.net/gh/Sh1fuIs/urPal@main/docs/media/fast-urpal-concept.mp4"><img src="docs/media/fast-video-thumbnail.png" width="820" alt="Meet Fast urPal: click to watch the concept video"></a>
+
+</div>
+
+https://github.com/user-attachments/assets/de47d2dd-4076-4c8f-9878-519c7dd89e03
+
+<div align="center">
+
 
 <sub><i>Concept animation of how Fast urPal looks and works.</i></sub>
 
