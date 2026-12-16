@@ -458,7 +458,7 @@ _bstr = ctypes.windll.oleaut32.SysAllocString
 _bstr.argtypes, _bstr.restype = [ctypes.c_wchar_p], ctypes.c_void_p
 
 
-def _press_named(hwnd, name, x, y):
+def _press_named(hwnd, name, x, y, rows=False):
     """Presses the control named exactly `name` in hwnd, the one nearest screen pixel (x, y), found by its name in
     the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved."""
     from ui_focus import NAME, _kind
@@ -483,7 +483,9 @@ def _press_named(hwnd, name, x, y):
             element = ctypes.c_void_p()
             _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
             kind = _kind(element)
-            if kind not in DEFAULT_ACTION or not _enabled(element):
+            # rows: a web page's list rows too (a search box's suggestions), whose default action is a click. Not in
+            # File Explorer, where a row's default action opens it.
+            if (kind not in DEFAULT_ACTION and not (rows and kind in SELECTABLE)) or not _enabled(element):
                 _release(element)
                 continue
             rect = RECT()
@@ -513,7 +515,7 @@ def _press_named(hwnd, name, x, y):
             _release(ptr)
 
 
-def press_named(hwnd, name, x, y):
+def press_named(hwnd, name, x, y, rows=False):
     """Like press_at, but finds the control by its exact name in the window (nearest the spot). Its name, or None."""
     if not name or len(name) > 300:
         return None
@@ -521,7 +523,7 @@ def press_named(hwnd, name, x, y):
 
     def go():
         try:
-            box["name"] = _press_named(hwnd, name, x, y)
+            box["name"] = _press_named(hwnd, name, x, y, rows)
         except (OSError, ctypes.ArgumentError):
             box["name"] = None
     helper = threading.Thread(target=go, daemon=True, name="urPal press by name")

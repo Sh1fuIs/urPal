@@ -655,6 +655,20 @@ class FastTask(FastSetup):
         self.assertFalse(agent.risky_click(address, "textbox"))
         self.assertTrue(agent.risky_click("Block user", "button"))
 
+    def test_a_suggestion_that_moved_is_pressed_by_name_in_a_browser(self):
+        # Google Maps redrew its suggestions while typing: 4 clicks refused as "the screen changed", 15 s lost.
+        task = live_mode.Task("directions in maps", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        task.marks = [{25: {"kind": "listitem", "name": "Kinkaku-ji Temple", "x": 300, "y": 400}}]
+        with patch.object(live_mode.ui_tree, "names_at", return_value=["Nijo Castle"]), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("listitem", "Nijo Castle")]), \
+             patch.object(live_mode, "is_browser", return_value=True), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(live_mode.ui_tree, "press_named", return_value="Kinkaku-ji Temple") as named:
+            result = task.click("Maps", {"mark": 25, "name": "Kinkaku-ji Temple"})
+        self.assertTrue(result["ok"])
+        self.assertTrue(named.call_args.kwargs["rows"])
+
     def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):
         task = live_mode.Task("open youtube and search lofi", lambda *a, **k: None)
         task.titles = {live_mode.tab_name("lofi hip hop - YouTube - Google Chrome")}

@@ -815,7 +815,7 @@ class Task:
                 # Something sits over its spot (an ad's label over a player's buttons): pressed by its exact name.
                 try:
                     pressed = ui_tree.press_named(self.hwnd, item["name"], *desktop_apps.screen_point(
-                        self.hwnd, item["x"], item["y"]))
+                        self.hwnd, item["x"], item["y"]), rows=is_browser(self.hwnd))
                 except Exception:  # noqa: BLE001 - can't: said below
                     pressed = None
                 if pressed:
