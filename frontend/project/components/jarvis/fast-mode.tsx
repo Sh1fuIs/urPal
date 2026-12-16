@@ -195,6 +195,9 @@ const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.
 export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
+  // More: the whole reply (or error) opens right here in the orb, scrolling if it's long; it stays until Less.
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => setExpanded(false), [reply])
   const [hover, setHover] = useState(false)
   const [height, setHeight] = useState(ORB)
   const lastStatus = useRef(status)
@@ -264,10 +267,10 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   // The reply goes after a while, then the orb shrinks back. Its own effect: the messages changing later (the answer
   // being saved) must not cancel the timer. It waits while the pointer is on the orb or a new task is being typed.
   useEffect(() => {
-    if (!reply || hover || draft) return
+    if (!reply || hover || draft || expanded) return
     const timer = window.setTimeout(() => setReply(null), REPLY_HOLD_MS)
     return () => window.clearTimeout(timer)
-  }, [reply, hover, draft])
+  }, [reply, hover, draft, expanded])
 
   useEffect(() => {
     const box = content.current
@@ -382,10 +385,11 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                 </div>
               ) : (<>
                 {view === 'reply' && (
-                  <div className="flex items-center gap-2.5 pt-2.5 pr-2 pb-0.5 pl-[47.5px]">
-                    <p className="line-clamp-3 min-w-0 flex-1 text-[13.5px] leading-snug font-medium" aria-live="polite">{reply!.text}</p>
-                    <button type="button" onClick={() => onNormal(true)}
-                      className="fast-button shrink-0 rounded-full px-3 py-1.5 text-[12px] font-bold">More</button>
+                  <div className={cn('flex gap-2.5 pt-2.5 pr-2 pb-0.5 pl-[47.5px]', expanded ? 'items-start' : 'items-center')}>
+                    <p className={cn('min-w-0 flex-1 text-[13.5px] leading-snug font-medium',
+                      expanded ? 'max-h-[260px] overflow-y-auto pr-1 whitespace-pre-wrap select-text' : 'line-clamp-3')} aria-live="polite">{reply!.text}</p>
+                    <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}
+                      className="fast-button shrink-0 rounded-full px-3 py-1.5 text-[12px] font-bold">{expanded ? 'Less' : 'More'}</button>
                   </div>
                 )}
                 <form onSubmit={submit}>
