@@ -82,7 +82,7 @@ class FastSetup(unittest.TestCase):
         self.normal = []
         self.start(patch.object(agent, "_run", side_effect=lambda prompt, emit, note=None: self.normal.append(note)))
         self.clicks = []
-        self.start(patch.object(agent, "click_in_window", side_effect=lambda where, x, y, label, double, emit, prompt:
+        self.start(patch.object(agent, "click_in_window", side_effect=lambda where, x, y, label, double, emit, prompt, **k:
                                 self.clicks.append((label, x, y, double)) or {"ok": True}))
         self.controls = []
         self.start(patch.object(agent, "visible_controls", side_effect=lambda hwnd: self.controls))
@@ -594,7 +594,7 @@ class FastTask(FastSetup):
         new = dict(control("listitem", "urPal test", 300, 540), rect=(0, 0, 0, 0))
         task.marks = [{77: urpal, 78: new}]
         clicked = []
-        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a: clicked.append(target) or {"ok": True}):
+        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a, **k: clicked.append(target) or {"ok": True}):
             result = task.click("Documents", {"mark": 77, "name": "urPal test", "double": True})
         self.assertEqual(clicked, ["urPal test"])
         self.assertIn("78", result["clicked"])
@@ -604,7 +604,7 @@ class FastTask(FastSetup):
         task.hwnd = WINDOW
         task.marks = [{77: control("listitem", "urPal", 300, 500), 78: control("listitem", "urPal test", 300, 540)}]
         clicked = []
-        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a: clicked.append(target) or {"ok": True}):
+        with patch.object(agent, "click_in_window", side_effect=lambda w, x, y, target, *a, **k: clicked.append(target) or {"ok": True}):
             task.click("Documents", {"mark": 77, "name": "urPal"})
         self.assertEqual(clicked, ["urPal"])
 
@@ -648,6 +648,12 @@ class FastTask(FastSetup):
             live = self.fast("click search in maps", [call("click", mark=14 + i, name="Search") for i in range(4)])
         self.assertEqual(done, ["Search", "Search"])
         self.assertIn("Don't click it again", json.dumps(live.answers))
+
+    def test_a_text_box_holding_an_address_is_never_a_risky_button(self):
+        # Google Maps' start box: "..., Block 1, ..." asked for a card, as if it were a Block button.
+        address = "Some Office, Block 1, Survey No 13"
+        self.assertFalse(agent.risky_click(address, "textbox"))
+        self.assertTrue(agent.risky_click("Block user", "button"))
 
     def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):
         task = live_mode.Task("open youtube and search lofi", lambda *a, **k: None)

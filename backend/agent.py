@@ -2348,7 +2348,8 @@ def confirms_loss(window, target):
 def risky_click(target, kind=""):
     """The thing clicked says it does something that can't be undone. A link only goes to another page, so it never
     is; for a button, only the start of its name counts, so a card that merely mentions "post" isn't a Post button."""
-    if str(kind or "").casefold() in ("a", "link"):
+    # A text box is typed into, never an action: Google Maps' start box held an address with "Block 1" in it.
+    if str(kind or "").casefold() in ("a", "link", "textbox", "edit", "combobox", "searchbox"):
         return False
     lead = " ".join(str(target or "").split()[:RISKY_WORDS])
     return bool(RISKY_CLICK.search(lead))
@@ -2379,12 +2380,12 @@ def same_spot(app, x, y):
     return None
 
 
-def click_in_window(query, x, y, target, double, emit, prompt):
+def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     hwnd, error = target_window(query, emit)
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    risky = risky_click(target) or confirms_loss(window, target)
+    risky = risky_click(target, kind) or confirms_loss(window, target)
     stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck

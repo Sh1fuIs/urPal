@@ -119,7 +119,7 @@ SYSTEM = (
     "anything that isn't clicking and typing in apps: working on many files at once, commands, looking things up on the web, writing documents, and any message, email or "
     "post to a person. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
     "a single word, chat), don't act at all: answer them in words. "
-    "Commands are only for opening things: open_app for an app, open_url for a website that isn't open yet. Everything "
+    "Commands are only for opening things: open_app for an app, open_url for a website that isn't open yet (also when it says \"in Chrome\": never open_app a browser to type an address; a fresh browser window can stop on its profile picker). Everything "
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
     "front (the window title says which), not on Google, unless the user names another site. To type into a box, give "
@@ -830,7 +830,7 @@ class Task:
             if blocked:
                 return {"ok": False, "error": blocked}
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
-                                           double, self.emit, self.prompt)
+                                           double, self.emit, self.prompt, kind=item.get("kind", ""))
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'")
         near_x, near_y = grid(args.get("closeup_x")), grid(args.get("closeup_y"))
         if self.closeup and near_x is not None and near_y is not None:
