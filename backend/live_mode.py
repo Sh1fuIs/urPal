@@ -96,8 +96,6 @@ def not_a_task(prompt):
     return len(words) <= 2 and not ACTION_WORDS.search(prompt)
 
 
-FOR_PEOPLE = re.compile(r"(?i)\b(message|msg|dm|whatsapp|discord|e-?mail|mail|send|reply|invite|post|tweet|call)\b")
-
 SYSTEM = (
     "You are urPal in Fast mode, working for the user in one Windows app window. You see that window as live video, "
     "one frame a second: the newest frame is how it is now. Do the user's task with the tools, one action at a time, "
@@ -115,9 +113,9 @@ SYSTEM = (
     "asked a question about what's on screen, answer it with done. If the frame shows no useful window, open the app "
     "you need with open_app. Making a folder, a text file or a note by hand (File Explorer's New folder, Notepad and "
     "its Save as) is clicking and typing in apps: do it yourself, never hand it over. In an app with no text box "
-    "(Calculator), type with press_keys: \"1991-1956=\" presses each key. Call use_normal straight away for "
-    "anything that isn't clicking and typing in apps: working on many files at once, commands, looking things up on the web, writing documents, and any message, email or "
-    "post to a person. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
+    "(Calculator), type with press_keys: \"1991-1956=\" presses each key. Do every task yourself on "
+    "screen, messages, emails and posts too: write it, then press Send or Post; that click waits for the user's OK "
+    "on a card, so never stop before it or hand the task on. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
     "a single word, chat), don't act at all: answer them in words. "
     "Once the screen shows what a part of the task asked for, stop changing it (no other travel modes, no removing "
     "and adding again): read what you need from it and go on to the next part. "
@@ -178,9 +176,6 @@ TOOLS = [{"functionDeclarations": [
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "done", "description": "The task is finished, or it can't be done: what to tell the user.",
      "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING"}}, "required": ["reply"]}},
-    {"name": "use_normal", "description": "Hand the task to normal urPal (many files at once, commands, "
-     "web research, messages to people). Not for making one folder or file by hand: do that on screen.",
-     "parameters": {"type": "OBJECT", "properties": {"reason": {"type": "STRING"}}, "required": ["reason"]}},
 ]}]
 
 
@@ -677,8 +672,8 @@ class Task:
             time.sleep(0.05)
 
     def keys(self, where, text, box):
-        """Presses keys. Fast urPal works on screen for the user, and anything for a person goes to normal urPal before
-        it starts, so only a key that could send or destroy something gets a card: Enter anywhere but a search box
+        """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
+        something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter anywhere but a search box
         it just typed into (it could send a message), and the RISKY ones. Ordinary keys (k to pause, alt+left,
         arrows) and Enter to search just happen; once every one asked, even Enter in YouTube's search box."""
         try:
@@ -1091,9 +1086,6 @@ def run(prompt, emit, voice=False):
     agent.new_task(prompt)
     if not voice and not_a_task(prompt):
         return to_normal(prompt, emit, "not a task on the screen (normal urPal answers it in words)", [], failure=False)
-    if not voice and FOR_PEOPLE.search(prompt):
-        return to_normal(prompt, emit, "it's for a person (normal urPal drafts it and asks before sending)", [],
-                         failure=False)
     api_key = agent.read_key("api_key.txt")
     if not api_key:
         raise ValueError(agent.NO_KEY)
@@ -1169,7 +1161,6 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
-    routed = False
     restarts = 0
     try:
         png = task.picture()  # Gemini has the window in front of it before it hears the task
@@ -1283,7 +1274,7 @@ def run(prompt, emit, voice=False):
                         "its result reached you, so it was held. Look at the newest frame. Only if you really mean to "
                         "do it a second time (like pressing 4 twice for 44), send it again."}})
                     continue
-                if name not in ("done", "use_normal"):
+                if name != "done":
                     last_call, held = None, None
                 aim = str(args.get("name") or "").strip().lower() if name == "click" else ""
                 if aim and aim == streak_on and streak >= SAME_CLICKS:
@@ -1296,10 +1287,6 @@ def run(prompt, emit, voice=False):
                 if name == "done":
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
-                    break
-                if name == "use_normal":  # Gemini routes a task that isn't for Fast: not a failure
-                    handover = str(args.get("reason") or "it needs normal urPal")[:200]
-                    routed = True
                     break
                 with task.sending:
                     task.busy, task.hold = True, False
@@ -1375,7 +1362,7 @@ def run(prompt, emit, voice=False):
     agent.log_line(f"FAST finished in {time.time() - started:.1f}s, {len(task.done)} actions"
                    + (f", handed over: {handover}" if handover else ""))
     if handover is not None:
-        return to_normal(task.prompt, emit, handover, task.done, failure=not routed)
+        return to_normal(task.prompt, emit, handover, task.done)
     if voice:
         return voice_over(emit, ended)
     return agent.finish(prompt, reply, emit)

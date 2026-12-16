@@ -157,14 +157,6 @@ class FastTask(FastSetup):
         self.fast("what is this window", [said])
         self.assertEqual(self.finished, ["It's your Documents folder."])
 
-    def test_gemini_handing_over_tells_normal_urpal_what_was_already_done(self):
-        self.controls = [control("treeitem", "Downloads", 80, 300)]
-        self.fast("zip my downloads", [call("click", name="Downloads", x=80, y=300), call("use_normal", reason="zipping files")])
-        self.assertEqual(self.finished, [])
-        self.assertEqual(len(self.normal), 1)
-        self.assertIn("zipping files", self.normal[0])
-        self.assertIn("Downloads", self.normal[0])
-
     def test_a_session_that_goes_quiet_is_nudged_then_handed_over(self):
         live = self.fast("open downloads", [call("click", name="Downloads", x=80, y=300)])
         nudges = [t for t in live.texts if t.startswith("Look at the newest frame")]
@@ -184,11 +176,12 @@ class FastTask(FastSetup):
         self.assertIn("didn't connect", self.finished[0])
         self.assertEqual(self.normal, [])
 
-    def test_tasks_for_people_go_straight_to_normal_urpal(self):
-        with patch.object(live_mode, "Live") as live:
-            live_mode.run("send Sam a message on WhatsApp saying hi", quiet)
-        live.assert_not_called()  # nothing is streamed for it
-        self.assertIn("for a person", self.normal[0])
+    def test_tasks_for_people_stay_in_fast_mode(self):
+        # Sending and posting are done in Fast mode: the Send or Post click waits on a card, so there's no hand-off.
+        self.fast("post about urPal on reddit", [call("done", reply="Posted.")])
+        self.assertEqual(self.normal, [])
+        self.assertEqual(self.finished, ["Posted."])
+        self.assertNotIn("use_normal", json.dumps(live_mode.TOOLS))
 
     def test_a_word_or_two_with_no_action_is_answered_not_acted_on(self):
         for words in ("jo", "test", "youtube?", "lol nice"):
@@ -970,9 +963,9 @@ class VoiceMode(FastSetup):
         self.assertGreaterEqual(listening["silenceDurationMs"], 600)
         self.assertNotIn("realtimeInputConfig", sent[1]["setup"])  # typed tasks are unchanged
 
-    def test_handing_over_passes_the_words_heard(self):
-        live, events, kept = self.voice([said("email my boss"), call("use_normal", reason="a message to a person")])
-        self.assertEqual(len(self.normal), 1)
+    def test_a_spoken_message_task_stays_in_voice_mode(self):
+        live, events, kept = self.voice([said("email my boss"), call("done", reply="Drafted."), self.CLOSED])
+        self.assertEqual(self.normal, [])
 
 
 if __name__ == "__main__":
