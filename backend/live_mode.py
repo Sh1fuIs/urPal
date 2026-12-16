@@ -1058,15 +1058,11 @@ def tell(result, moved, title="", searched_from=""):
     return out
 
 
-def no_fallback():
-    """True when the file Jarvis\\fast_no_fallback exists: a Fast task that fails stops and says why, instead of
-    going to classic urPal (for testing Fast urPal on its own). Routing a task that was never for Fast (an answer
-    in words, a message for a person) still goes to classic urPal."""
-    return (Path(os.environ.get("LOCALAPPDATA", "")) / "Jarvis" / "fast_no_fallback").exists()
-
-
 def to_normal(prompt, emit, why, done, failure=True):
-    if failure and no_fallback():
+    """No fallback: a Fast task that fails (after the Live session's own restarts) stops and says why; it never
+    goes on in classic urPal. Routing a task that was never for Fast (an answer in words, a message for a person)
+    still goes to classic urPal: failure=False."""
+    if failure:
         agent.log_line(f"FAST stopped (no fallback): {why}")
         reply = (f"Fast urPal stopped: {why}."
                  + (f" Done before that: {'; '.join(done)}." if done else " Nothing was done yet."))
@@ -1173,6 +1169,7 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
+    routed = False
     restarts = 0
     try:
         png = task.picture()  # Gemini has the window in front of it before it hears the task
@@ -1300,8 +1297,9 @@ def run(prompt, emit, voice=False):
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
                     break
-                if name == "use_normal":
+                if name == "use_normal":  # Gemini routes a task that isn't for Fast: not a failure
                     handover = str(args.get("reason") or "it needs normal urPal")[:200]
+                    routed = True
                     break
                 with task.sending:
                     task.busy, task.hold = True, False
@@ -1377,7 +1375,7 @@ def run(prompt, emit, voice=False):
     agent.log_line(f"FAST finished in {time.time() - started:.1f}s, {len(task.done)} actions"
                    + (f", handed over: {handover}" if handover else ""))
     if handover is not None:
-        return to_normal(task.prompt, emit, handover, task.done)
+        return to_normal(task.prompt, emit, handover, task.done, failure=not routed)
     if voice:
         return voice_over(emit, ended)
     return agent.finish(prompt, reply, emit)

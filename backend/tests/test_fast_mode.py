@@ -169,17 +169,20 @@ class FastTask(FastSetup):
         live = self.fast("open downloads", [call("click", name="Downloads", x=80, y=300)])
         nudges = [t for t in live.texts if t.startswith("Look at the newest frame")]
         self.assertEqual(len(nudges), live_mode.QUIET_LIMIT)
-        self.assertIn("stopped answering", self.normal[0])
+        self.assertIn("stopped answering", self.finished[0])  # no fallback: it stops and says why
+        self.assertEqual(self.normal, [])
 
     def test_a_session_that_never_starts_is_handed_over(self):
         self.fast("open downloads", [])
-        self.assertIn("didn't start", self.normal[0])
-        self.assertIn("Nothing was done", self.normal[0])
+        self.assertIn("didn't start", self.finished[0])
+        self.assertIn("Nothing was done", self.finished[0])
+        self.assertEqual(self.normal, [])
 
     def test_live_that_wont_connect_hands_over(self):
         with patch.object(live_mode, "Live", side_effect=ConnectionError("Gemini Live refused: 403")):
             live_mode.run("open downloads", quiet)
-        self.assertIn("didn't connect", self.normal[0])
+        self.assertIn("didn't connect", self.finished[0])
+        self.assertEqual(self.normal, [])
 
     def test_tasks_for_people_go_straight_to_normal_urpal(self):
         with patch.object(live_mode, "Live") as live:
@@ -414,7 +417,7 @@ class FastTask(FastSetup):
     def test_failed_attempts_count_toward_the_action_limit(self):
         with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "FAIL_STOP", 99):
             self.fast("open it", [call("click", mark=83, name="x")] * 6)
-        self.assertIn("too long", self.normal[0])
+        self.assertIn("too long", self.finished[0])
 
     def test_a_session_that_goes_quiet_is_replaced_by_a_fresh_one_that_carries_on(self):
         self.controls = [control("button", "Downloads", 80, 300)]
@@ -754,9 +757,8 @@ class FastTask(FastSetup):
             live_mode.point_at_focus(lambda kind, **d: events.append((kind, d)), "Pressing k")
         self.assertEqual(events, [("pointer", {"label": "Pressing k"})])
 
-    def test_with_fallback_off_a_failure_stops_instead_of_going_to_classic(self):
-        with patch.object(live_mode, "no_fallback", return_value=True), \
-             patch.object(agent, "_run") as classic, patch.object(agent, "finish", return_value="r") as finish:
+    def test_a_failure_stops_instead_of_going_to_classic(self):
+        with patch.object(agent, "_run") as classic, patch.object(agent, "finish", return_value="r") as finish:
             live_mode.to_normal("p", lambda *a, **k: None, "Gemini Live stopped answering", ["opened YouTube"])
             classic.assert_not_called()
             self.assertIn("stopped", finish.call_args[0][1])
@@ -813,7 +815,8 @@ class FastTask(FastSetup):
         with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "SAME_CLICKS", 99):
             self.fast("click next forever", [call("click", name="Next", x=500, y=500)] * 5)
         self.assertEqual(len(self.clicks), 3)
-        self.assertIn("too long", self.normal[0])
+        self.assertIn("too long", self.finished[0])
+        self.assertEqual(self.normal, [])
 
 
 class FrontWait(unittest.TestCase):
