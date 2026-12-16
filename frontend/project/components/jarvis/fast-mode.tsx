@@ -180,7 +180,7 @@ const ROOMY_WIDTH = 470  // px: the orb while a long request is typed
 const WIDEN_MS = 520  // the orb's width transition (OPEN), and a little more
 const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
-const BOX_PAD = 14  // px: the box's padding above and below
+const BOX_PAD = 12  // px: the box's padding above and below
 const ORB = 48
 const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
@@ -356,7 +356,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
               ) : view === 'working' ? (
                 <div>
                   <div className="flex h-[48px] items-center gap-2.5 pr-2 pl-[5.5px]">
-                    <span className="grid size-9 shrink-0 place-items-center"><span className="scale-[1.25]"><PalEyes mood={mood} color="currentColor" /></span></span>
+                    <span className="grid size-9 shrink-0 place-items-center"><span className="grid scale-[1.25] place-items-center"><PalEyes mood={mood} color="currentColor" /></span></span>
                     <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
                     {began > 0 && <span className="fast-reveal shrink-0 text-[11px] font-bold tabular-nums text-[var(--fast-soft)]">
                       {Math.max(0, Math.round((Date.now() - began) / 1000))}s</span>}
@@ -391,7 +391,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   <button type="button" title="Back to classic urPal" aria-label={open ? 'Back to classic urPal' : 'Open Fast urPal'}
                     onClick={event => { if (open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
                     className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <span className="scale-[1.25]"><PalEyes mood={mood} color="currentColor" /></span>
+                    <span className="grid scale-[1.25] place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
                   </button>
                     <span className="fast-reveal min-w-0 flex-1 truncate text-[15px] font-semibold opacity-85">Fast urPal</span>
                   {quota && <FastQuota quota={quota} />}
@@ -407,7 +407,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   </button>
                   </div>
                   {open && (
-                    <div className="fast-reveal mx-3 mb-3 flex items-end gap-2 rounded-[24px] bg-black/10 py-1.5 pr-1.5 pl-4">
+                    <div className="fast-reveal mx-4 mt-0.5 mb-3.5 flex items-end gap-2 rounded-[22px] bg-black/10 py-1 pr-1 pl-[18px]">
                   <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
                     maxLength={4000} tabIndex={open ? 0 : -1}
                     onKeyDown={event => {
@@ -417,7 +417,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                         event.currentTarget.form?.requestSubmit()
                       }
                     }}
-                    className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[7px] text-[14px] leading-[21px] font-medium outline-none" />
+                    className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[6px] text-[13.5px] leading-[21px] font-medium outline-none" />
                   {draft.trim() ? (
                     <button type="submit" aria-label="Send" tabIndex={open ? 0 : -1}
                       className="fast-reveal fast-button grid size-[39px] shrink-0 place-items-center rounded-full">
