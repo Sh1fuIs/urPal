@@ -37,8 +37,8 @@ export function fastIntroDue(get: (key: string) => string | null, version: strin
 
 export type FastLook = 'citrus' | 'sunset' | 'tangerine' | 'peach'
 export const FAST_LOOKS: { id: FastLook; name: string; swatch: string }[] = [
-  { id: 'citrus', name: 'Citrus pop', swatch: '#ff8c00' },
   { id: 'sunset', name: 'Sunset', swatch: 'linear-gradient(90deg,#ff7a30,#ff5478)' },
+  { id: 'citrus', name: 'Citrus pop', swatch: '#ff8c00' },
   { id: 'tangerine', name: 'Tangerine dusk', swatch: 'linear-gradient(90deg,#ff8c00,#ff5e62)' },
   { id: 'peach', name: 'Peach pop', swatch: 'linear-gradient(90deg,#ff9628,#ff708c)' },
 ]
@@ -47,13 +47,13 @@ const LOOK_IDS = new Set<string>(FAST_LOOKS.map(look => look.id))
 /** How long a finished task's reply stays on the small island before it goes back to the prompt box. */
 const REPLY_HOLD_MS = 9000
 
-/** The chosen look (Settings > Fast urPal look); Citrus pop until another is picked. */
+/** The chosen look (Settings > Fast urPal look); Sunset until another is picked. */
 export function useFastLook(): [FastLook, (look: FastLook) => void] {
-  const [look, setLook] = useState<FastLook>('citrus')
+  const [look, setLook] = useState<FastLook>('sunset')
   useEffect(() => {
     const update = () => {
       const saved = prefValue(FAST_LOOK)
-      setLook(saved && LOOK_IDS.has(saved) ? saved as FastLook : 'citrus')
+      setLook(saved && LOOK_IDS.has(saved) ? saved as FastLook : 'sunset')
     }
     update()
     void loadPrefs()
