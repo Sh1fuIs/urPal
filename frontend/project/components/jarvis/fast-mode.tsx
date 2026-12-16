@@ -182,6 +182,7 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 12  // px: the box's padding above and below
 const ORB = 48
+const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode)/i
 const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
@@ -253,7 +254,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     const was = lastStatus.current
     lastStatus.current = status
     if (was !== 'working' || (status !== 'done' && status !== 'error')) return
-    const last = [...messages].reverse().find(message => message.role !== 'user')
+    // Voice mode's own status ("Listening…") is not an answer: it showed as the reply once voice was turned off.
+    const last = [...messages].reverse().find(message => message.role !== 'user' && !VOICE_STATUS.test(message.text ?? ''))
     if (last) setReply(last)
   }, [status, messages])
 
