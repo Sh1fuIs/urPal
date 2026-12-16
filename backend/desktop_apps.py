@@ -37,6 +37,13 @@ gdi32.DeleteDC.argtypes = [H]
 
 # urPal's own windows (the old name too, for a copy that is still running from before the rename).
 JARVIS = {"urpal.exe", "e.a.s.y-j.a.r.v.i.s.exe"}
+
+
+def is_urpal(program):
+    """One of urPal's own programs: urPal.exe, Fast urPal.exe (any name ending in urpal.exe) or the old name."""
+    program = (program or "").casefold()
+    return program in JARVIS or program.endswith("urpal.exe")
+
 SKIP_TITLES = {"program manager", "pop-uphost", "windows input experience"}
 # A window Windows keeps but doesn't show (a suspended Store app's frame, another desktop's window) is "cloaked".
 # Those are skipped, not windows by their title: the real Settings app is called "Settings" too.
@@ -78,7 +85,7 @@ class RECT(ctypes.Structure):
 def all_windows():
     """Visible app windows, front-most first (Windows lists them in stacking order)."""
     found = []
-    for hwnd in keys.windows(lambda t, p: p not in JARVIS and t.strip().casefold() not in SKIP_TITLES):
+    for hwnd in keys.windows(lambda t, p: not is_urpal(p) and t.strip().casefold() not in SKIP_TITLES):
         if cloaked(hwnd):
             continue
         rect = RECT()
@@ -316,7 +323,7 @@ def screen_point(hwnd, x, y):
 @contextlib.contextmanager
 def jarvis_hidden():
     """Hide urPal's own windows for a moment so they don't cover what's being looked at or clicked."""
-    own = keys.windows(lambda t, p: p in JARVIS)
+    own = keys.windows(lambda t, p: is_urpal(p))
     for hwnd in own:
         user32.ShowWindow(hwnd, 0)          # SW_HIDE
     try:
@@ -357,7 +364,7 @@ def blockers(hwnd, point=None):
             over = other.left < rect.right and other.right > rect.left and other.top < rect.bottom and other.bottom > rect.top
         if (over and user32.IsWindowVisible(above) and not user32.IsIconic(above) and ex & 0x8
                 and not ex & (0x20 | 0x80) and style & 0x20000 and theirs.value != me.value
-                and keys.program(above) not in JARVIS and class_name(above) not in SHELL):
+                and not is_urpal(keys.program(above)) and class_name(above) not in SHELL):
             found.append(above)
         above = user32.GetWindow(above, 3)
     return found

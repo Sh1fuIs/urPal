@@ -48,6 +48,14 @@ class FastApp(unittest.TestCase):
         self.assertIn("is not empty. Remove the key first.", build)
         self.assertIn("-define:FAST", build)
 
+    def test_the_fast_app_never_works_in_its_own_window(self):
+        # Fast urPal.exe's island was taken for the window to work in ("window: Fast urPal" in the log).
+        import desktop_apps
+        for program in ("urpal.exe", "fast urpal.exe", "Fast urPal.exe", "e.a.s.y-j.a.r.v.i.s.exe"):
+            self.assertTrue(desktop_apps.is_urpal(program), program)
+        for program in ("chrome.exe", "explorer.exe", "", None):
+            self.assertFalse(desktop_apps.is_urpal(program), program)
+
     def test_a_fast_release_tag_never_offers_classic_users_an_update(self):
         self.assertIsNone(library.parse_version("fast-v0.1.0"))
 

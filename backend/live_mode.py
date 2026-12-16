@@ -112,7 +112,11 @@ SYSTEM = (
     "When the task is finished, call done with a short reply for the user (one or two sentences). If the user only "
     "asked a question about what's on screen, answer it with done. If the frame shows no useful window, open the app "
     "you need with open_app. Making a folder, a text file or a note by hand (File Explorer's New folder, Notepad and "
-    "its Save as) is clicking and typing in apps: do it yourself, never hand it over. In an app with no text box "
+    "its Save as) is clicking and typing in apps: do it yourself, never hand it over. So is saving a file from a page "
+    "(right-click it and pick Save as, or a video player's menu and Download; Chrome saves to the Downloads folder) "
+    "and attaching one (the page's Upload or Attach button, then type the file's full path into the Open box). "
+    "When the task is about a page (a GitHub project, an article), read that page first and use what it says. "
+    "Never tell the user you can't do something before trying it on screen. In an app with no text box "
     "(Calculator), type with press_keys: \"1991-1956=\" presses each key. Do every task yourself on "
     "screen, messages, emails and posts too: write it, then press Send or Post; that click waits for the user's OK "
     "on a card, so never stop before it or hand the task on. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
@@ -323,6 +327,15 @@ LOCAL_ONLY = {"explorer.exe", "notepad.exe", "mspaint.exe", "calculatorapp.exe",
 NOTHING_TO_LOSE = {"explorer.exe", "calculatorapp.exe", "systemsettings.exe", "taskmgr.exe", "photos.exe"}
 TERMINALS = {"windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
              "openconsole.exe", "wsl.exe", "bash.exe", "mintty.exe"}
+# Enter can't send anything in these: a rename, a sum, a new line.
+ENTER_IS_LOCAL = NOTHING_TO_LOSE | {"notepad.exe"}
+# A box whose Enter searches, goes somewhere or picks a name: no card. Any other box (a title, a message, a comment)
+# may send or post what was typed, so Enter there waits for the user's OK.
+SEARCH_BOX = re.compile(r"(?i)search|find|filter|query|look ?up|address|url|go to|jump|where|destination|"
+                        r"starting point|location|zoom|path|community|subreddit|recipient|\bto\b")
+# Told after a click that changed nothing on screen (a menu that doesn't open from a click, a dead button).
+NOTHING_CHANGED = ("Nothing on screen changed after that click. Don't click it again: try another way, like typing "
+                   "the name into its box and picking it from the list, or pressing Enter or the arrow keys.")
 STORE_APPS = {"calculator": "calculatorapp.exe", "settings": "systemsettings.exe", "photos": "photos.exe"}
 
 
@@ -417,10 +430,14 @@ def card_for(combos, box, program=""):
             continue
         if tuple(combo) in RISKY:
             return RISKY[tuple(combo)]
-    if program in TERMINALS and any(combo[-1] == "enter" for combo in combos):
+    enter = any(tuple(combo) == ("enter",) for combo in combos)
+    if program in TERMINALS and enter:
         return "runs the command typed in the terminal"
-    # Otherwise never Enter: anything for a person (a message, an email, a post) goes to normal urPal before Fast mode starts,
-    # so here Enter only searches, confirms a name or opens something. A card for it was only in the way.
+    # Fast urPal does messages and posts itself: Enter in a box that isn't for searching (a title, a message, a
+    # comment) may send or post it. Enter in a search or address box, or in a local app, just happens.
+    if enter and box and program not in ENTER_IS_LOCAL and box.get("kind") != "combobox" \
+            and not SEARCH_BOX.search(str(box.get("name") or "")):
+        return "Enter may send or post what was typed"
     return ""
 
 
@@ -673,14 +690,16 @@ class Task:
 
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
-        something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter anywhere but a search box
-        it just typed into (it could send a message), and the RISKY ones. Ordinary keys (k to pause, alt+left,
-        arrows) and Enter to search just happen; once every one asked, even Enter in YouTube's search box."""
+        something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter in a box that isn't
+        for searching (card_for), and the RISKY ones. Ordinary keys (k to pause, alt+left, arrows) and Enter to
+        search just happen; once every one asked, even Enter in YouTube's search box."""
         try:
             combos = desktop_apps.parse_keys(text)
         except ValueError as error:
             return {"ok": False, "error": str(error)}
         point_at_focus(self.emit, "Pressing " + text[:40])
+        if box is None and any(tuple(combo) == ("enter",) for combo in combos):
+            box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         why = card_for(combos, box, program_of(self.hwnd))
         if why:
             return agent.press_keys(where, text, f"Fast urPal: {why}", self.emit, self.prompt)
@@ -1161,6 +1180,7 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
+    last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
     restarts = 0
     try:
         png = task.picture()  # Gemini has the window in front of it before it hears the task
@@ -1178,7 +1198,8 @@ def run(prompt, emit, voice=False):
             task.idle = True
             emit("status", label="Listening")
         else:
-            live.text(f"{prompt}\n\non_screen:\n{task.listing()}")
+            last_screen = task.listing()
+            live.text(f"{prompt}\n\non_screen:\n{last_screen}")
             emit("status", label="Looking at your screen")
             if task.hwnd:
                 point_at(emit, task.hwnd, "Looking at your screen")
@@ -1341,7 +1362,12 @@ def run(prompt, emit, voice=False):
                 continue
             if responses and closeup is None:
                 with timed("listing the window"):
-                    responses[-1]["response"]["on_screen"] = task.listing()
+                    screen = task.listing()
+                last = responses[-1]
+                last["response"]["on_screen"] = screen
+                if last["name"] == "click" and last["response"].get("ok") and screen == last_screen:
+                    last["response"]["unchanged"] = NOTHING_CHANGED
+                last_screen = screen
             with timed("taking the frame"):
                 png = closeup or task.picture()
             task.hold = closeup is not None

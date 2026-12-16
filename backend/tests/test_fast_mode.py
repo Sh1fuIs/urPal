@@ -448,12 +448,30 @@ class FastTask(FastSetup):
         self.assertIn("do every one, in the order asked", live_mode.SYSTEM)
         self.assertIn("if one couldn't be done, say which", live_mode.SYSTEM)
 
+    def test_gemini_saves_and_attaches_files_itself_and_tries_before_giving_up(self):
+        for words in ("Save as", "Download", "Upload or Attach", "full path", "read that page first",
+                      "Never tell the user you can't do something before trying it on screen"):
+            self.assertIn(words, live_mode.SYSTEM)
+
+    def test_a_click_that_changed_nothing_says_so(self):
+        # Reddit's community menu didn't open from a click: Gemini clicked it 3 times, then gave up.
+        self.controls = [control("combobox", "Select Community", 400, 200)]
+        live = self.fast("pick a community", [call("click", name="Select Community", x=400, y=200),
+                                              call("done", reply="Done.")])
+        self.assertEqual(live.answers[0][0]["response"]["unchanged"], live_mode.NOTHING_CHANGED)
+
     def test_only_keys_that_could_send_or_destroy_get_a_card(self):
         search = control("combobox", "Search", 400, 50)
         self.assertEqual(live_mode.card_for([("enter",)], search), "")  # Enter in a search box it typed into
         self.assertEqual(live_mode.card_for([("k",)], None), "")
         self.assertEqual(live_mode.card_for([("alt", "left")], None), "")
-        self.assertEqual(live_mode.card_for([("enter",)], None), "")  # Enter never asks: messages go to normal urPal
+        self.assertEqual(live_mode.card_for([("enter",)], None), "")  # no box: Enter opens or picks something
+        # Fast urPal posts and messages itself: Enter in a title, message or comment box may send it, so it asks.
+        for name in ("Title", "Message", "Type a message", "Add a comment", "Body text"):
+            self.assertIn("send", live_mode.card_for([("enter",)], control("textbox", name, 400, 400), "chrome.exe"), name)
+        for name in ("Search Google Maps", "Find code, projects, and people on GitHub:", "Address and search bar"):
+            self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 50), "chrome.exe"), "", name)
+        self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Text editor", 400, 400), "notepad.exe"), "")
         self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Choose starting point", 400, 900)), "")
         self.assertIn("for good", live_mode.card_for([("shift", "delete")], None))
         self.assertIn("send", live_mode.card_for([("ctrl", "enter")], search))
@@ -477,13 +495,14 @@ class FastTask(FastSetup):
         self.assertEqual(pressed, [[("enter",)]])
         self.assertEqual(asked, [])
 
-    def test_enter_after_typing_in_any_box_asks_nothing(self):
+    def test_enter_after_typing_in_a_message_box_asks_first(self):
+        # Fast urPal sends messages itself now: Enter in a message box may send it, so it waits for the user's OK.
         self.controls = [control("textbox", "Message", 400, 900)]
         asked = []
         with patch.object(agent, "type_in_window", return_value={"ok": True}), \
              patch.object(agent, "press_keys", side_effect=lambda *a, **k: asked.append(a) or {"ok": True}):
             self.fast("type hi", [call("type_text", text="hi", into="Message", enter=True), None, call("done", reply="Done.")])
-        self.assertEqual(asked, [])
+        self.assertEqual(len(asked), 1)
 
     def test_urpals_cursor_is_on_screen_from_the_start_and_follows_a_newly_opened_app(self):
         events = []
@@ -516,7 +535,7 @@ class FastTask(FastSetup):
         ask.assert_not_called()
         pressed.assert_called()
 
-    def test_enter_where_the_focus_is_any_box_asks_nothing(self):
+    def test_enter_where_the_focus_is_a_message_box_asks_first(self):
         self.start(patch.object(live_mode.ui_tree, "focused_box", return_value={"kind": "textbox", "name": "Type a message"}))
         self.start(patch.object(agent, "visible_controls", return_value=[]))
         self.start(patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}))
@@ -525,7 +544,7 @@ class FastTask(FastSetup):
         with patch.object(live_mode, "Live", return_value=live), \
              patch.object(agent, "type_in_window", return_value={"ok": True}):
             live_mode.run("write hi in the box", lambda kind, **data: None)
-        ask.assert_not_called()
+        ask.assert_called_once()
 
     def test_a_listed_item_that_moved_away_is_not_clicked(self):
         # Enter opened Documents after the list was made: number 24's spot now holds another folder.
