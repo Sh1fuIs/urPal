@@ -173,16 +173,23 @@ static class Buddy {
                 }
                 using (SolidBrush ink = new SolidBrush(Ink))
                     g.DrawString(text, font, ink, left + padL, top + padY, StringFormat.GenericTypographic);
-                float o = 3 * scale - k;  // puts the tip at (3, 3) * scale
-                PointF[] arrow = {
-                    new PointF(o + 1 * k, o + 1 * k), new PointF(o + 1 * k, o + 16 * k), new PointF(o + 5 * k, o + 12 * k),
-                    new PointF(o + 8 * k, o + 19 * k), new PointF(o + 11 * k, o + 18 * k), new PointF(o + 8 * k, o + 11 * k),
-                    new PointF(o + 14 * k, o + 11 * k) };
-                using (SolidBrush fill = new SolidBrush(Peel)) g.FillPolygon(fill, arrow);
-                using (Pen edge = new Pen(Color.White, 1.4f * scale)) { edge.LineJoin = LineJoin.Round; g.DrawPolygon(edge, arrow); }
+                // The arrow is drawn each frame (Sparks), so it can wobble.
             }
             return image;
         }
+    }
+
+    // Fast urPal's cursor: a soft, rounded arrow with a dark edge, its tip at (0, 0).
+    static GraphicsPath BlobArrow(float f) {
+        GraphicsPath p = new GraphicsPath();
+        p.AddBezier(1 * f, 0, 0, 0, -1 * f, 1 * f, -0.5f * f, 2 * f);
+        p.AddLine(-0.5f * f, 2 * f, 6 * f, 24 * f);
+        p.AddBezier(6 * f, 24 * f, 6.5f * f, 25.5f * f, 8.5f * f, 25.5f * f, 9 * f, 24 * f);
+        p.AddLine(9 * f, 24 * f, 11.5f * f, 16 * f);
+        p.AddLine(11.5f * f, 16 * f, 19.5f * f, 13.5f * f);
+        p.AddBezier(19.5f * f, 13.5f * f, 21 * f, 13 * f, 21 * f, 11 * f, 19.5f * f, 10.5f * f);
+        p.CloseFigure();
+        return p;
     }
 
     static GraphicsPath Stadium(RectangleF box) {
@@ -211,6 +218,8 @@ static class Buddy {
     }
 
     // This moment of the orange pill: two sparks with fading tails on opposite sides of the edge, and Pal's eyes.
+    const double ArrowSway = 1600;  // ms for one sway of the arrow
+
     static Bitmap Sparks() {
         if (frame == null) frame = new Bitmap(ghostImage.Width, ghostImage.Height, PixelFormat.Format32bppArgb);
         double now = DateTime.Now.TimeOfDay.TotalMilliseconds;
@@ -244,6 +253,16 @@ static class Buddy {
                         g.FillPath(ink, bar);
                     }
                 }
+            // The arrow, swaying a few degrees round its tip (which stays on the spot urPal acts on).
+            float sway = (float)(Math.Sin(now / ArrowSway * 2 * Math.PI) * -5);
+            GraphicsState before = g.Save();
+            g.TranslateTransform(3 * scale, 3 * scale);
+            g.RotateTransform(sway);
+            using (GraphicsPath arrow = BlobArrow(1.05f * scale)) {
+                using (SolidBrush fill = new SolidBrush(Peel)) g.FillPath(fill, arrow);
+                using (Pen edge = new Pen(Ink, 2f * scale)) { edge.LineJoin = LineJoin.Round; g.DrawPath(edge, arrow); }
+            }
+            g.Restore(before);
         }
         return frame;
     }
