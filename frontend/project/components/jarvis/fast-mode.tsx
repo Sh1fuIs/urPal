@@ -180,7 +180,7 @@ const ROOMY_WIDTH = 470  // px: the orb while a long request is typed
 const WIDEN_MS = 520  // the orb's width transition (OPEN), and a little more
 const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
-const BOX_PAD = 22  // px: the box's padding above and below
+const BOX_PAD = 14  // px: the box's padding above and below
 const ORB = 48
 const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
@@ -384,22 +384,16 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                       className="fast-button shrink-0 rounded-full px-3 py-1.5 text-[12px] font-bold">More</button>
                   </div>
                 )}
-                <form onSubmit={submit} className="flex min-h-[43px] items-center gap-2.5 pr-1 pl-[5.5px]">
+                <form onSubmit={submit}>
+                  {/* Top row: Pal's eyes (back to Classic), the quota, the look and Report. The ask box is its own oval
+                      below, with send or the mic, so neither row is crowded. */}
+                  <div className="flex h-[43px] items-center gap-2 pr-2 pl-[5.5px]">
                   <button type="button" title="Back to classic urPal" aria-label={open ? 'Back to classic urPal' : 'Open Fast urPal'}
                     onClick={event => { if (open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
                     className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
                     <PalEyes mood={mood} color="currentColor" />
                   </button>
-                  <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
-                    maxLength={4000} tabIndex={open ? 0 : -1}
-                    onKeyDown={event => {
-                      // Enter sends, as the one-line box did; Shift+Enter starts a new line.
-                      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                        event.preventDefault()
-                        event.currentTarget.form?.requestSubmit()
-                      }
-                    }}
-                    className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[11px] text-[14px] leading-[21px] font-medium outline-none" />
+                    <span className="fast-reveal min-w-0 flex-1 truncate text-[13px] font-semibold opacity-80">Fast urPal</span>
                   {quota && <FastQuota quota={quota} />}
                   <button type="button" onClick={nextLook} tabIndex={open ? 0 : -1}
                     aria-label={`Change look (now ${FAST_LOOKS.find(option => option.id === look)?.name})`} title="Change look"
@@ -411,6 +405,19 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     className="fast-reveal grid size-7 shrink-0 place-items-center rounded-full hover:bg-black/10">
                     <Flag aria-hidden="true" className="size-3.5" strokeWidth={2.6} />
                   </button>
+                  </div>
+                  {open && (
+                    <div className="fast-reveal mx-2 mb-2 flex items-end gap-1.5 rounded-[22px] bg-black/10 py-1 pr-1 pl-3">
+                  <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
+                    maxLength={4000} tabIndex={open ? 0 : -1}
+                    onKeyDown={event => {
+                      // Enter sends, as the one-line box did; Shift+Enter starts a new line.
+                      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        event.currentTarget.form?.requestSubmit()
+                      }
+                    }}
+                    className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[7px] text-[14px] leading-[21px] font-medium outline-none" />
                   {draft.trim() ? (
                     <button type="submit" aria-label="Send" tabIndex={open ? 0 : -1}
                       className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full">
@@ -423,6 +430,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                       className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full">
                       <Mic aria-hidden="true" className="size-4" strokeWidth={2.6} />
                     </button>
+                  )}
+                    </div>
                   )}
                 </form>
               </>)}
