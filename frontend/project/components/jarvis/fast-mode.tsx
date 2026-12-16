@@ -160,8 +160,8 @@ function FastQuota({ quota }: { quota: Quota }) {
   const low = left <= 10
   return (
     <span title={quotaTitle(quota)} aria-label={`${left}% of today's Gemini quota left`} role="img"
-      className={cn('fast-reveal flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums', low ? 'text-[#9b1c1c]' : 'text-[var(--fast-soft)]')}>
-      <svg viewBox="0 0 18 18" className="size-[18px] -rotate-90" aria-hidden="true">
+      className={cn('fast-reveal flex shrink-0 items-center gap-1 text-[12.5px] font-bold tabular-nums', low ? 'text-[#9b1c1c]' : 'text-[var(--fast-soft)]')}>
+      <svg viewBox="0 0 18 18" className="size-[21px] -rotate-90" aria-hidden="true">
         <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
         <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"
           strokeDasharray={ring} strokeDashoffset={ring * (1 - left / 100)} className="transition-[stroke-dashoffset] duration-700" />
@@ -342,8 +342,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     <span className={cn('voice-bars', !listening && 'voice-bars-busy')} aria-hidden="true"><i /><i /><i /><i /></span>
                     <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold opacity-75">{listening ? 'Listening…' : activity}</span>
                     <button type="button" onClick={onStop} disabled={stopping} aria-label="Turn voice off" title={voiceKey ? `Turn voice off (${voiceKey})` : 'Turn voice off'}
-                      className="fast-button grid size-[34px] shrink-0 place-items-center rounded-full disabled:opacity-50">
-                      <MicOff aria-hidden="true" className="size-4" strokeWidth={2.6} />
+                      className="fast-button grid size-[39px] shrink-0 place-items-center rounded-full disabled:opacity-50">
+                      <MicOff aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
                     </button>
                   </div>
                   <div className="px-[14px]" aria-live="polite">
@@ -355,21 +355,21 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                 </div>
               ) : view === 'working' ? (
                 <div>
-                  <div className="flex h-[43px] items-center gap-2.5 pr-1 pl-[5.5px]">
+                  <div className="flex h-[48px] items-center gap-2.5 pr-2 pl-[5.5px]">
                     <span className="grid size-8 shrink-0 place-items-center"><PalEyes mood={mood} color="currentColor" /></span>
                     <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
                     {began > 0 && <span className="fast-reveal shrink-0 text-[11px] font-bold tabular-nums text-[var(--fast-soft)]">
                       {Math.max(0, Math.round((Date.now() - began) / 1000))}s</span>}
                     <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop"
-                      className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full disabled:opacity-50">
-                      <Square aria-hidden="true" className="size-3.5 fill-current" />
+                      className="fast-reveal fast-button grid size-[39px] shrink-0 place-items-center rounded-full disabled:opacity-50">
+                      <Square aria-hidden="true" className="size-4 fill-current" />
                     </button>
                   </div>
                   {open && steps.length > 0 && (
-                    <div className="fast-reveal pr-3 pb-2.5 pl-[47.5px]">
+                    <div className="fast-reveal pr-4 pb-3.5 pl-[47.5px]">
                       {steps.map((step, index) => (
-                        <p key={`${index}-${step}`} className="flex items-center gap-1.5 truncate text-[12px] leading-5 font-medium opacity-65">
-                          <Check aria-hidden="true" className="size-3 shrink-0" strokeWidth={3} />
+                        <p key={`${index}-${step}`} className="flex items-center gap-1.5 truncate text-[13px] leading-6 font-medium opacity-65">
+                          <Check aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={3} />
                           <span className="truncate">{step}</span>
                         </p>
                       ))}
@@ -387,7 +387,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                 <form onSubmit={submit}>
                   {/* Top row: Pal's eyes (back to Classic), the quota, the look and Report. The ask box is its own oval
                       below, with send or the mic, so neither row is crowded. */}
-                  <div className="flex h-[43px] items-center gap-2 pr-2 pl-[5.5px]">
+                  <div className="flex h-[48px] items-center gap-2.5 pr-3.5 pl-[5.5px]">
                   <button type="button" title="Back to classic urPal" aria-label={open ? 'Back to classic urPal' : 'Open Fast urPal'}
                     onClick={event => { if (open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
                     className="grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
@@ -397,17 +397,17 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   {quota && <FastQuota quota={quota} />}
                   <button type="button" onClick={nextLook} tabIndex={open ? 0 : -1}
                     aria-label={`Change look (now ${FAST_LOOKS.find(option => option.id === look)?.name})`} title="Change look"
-                    className="fast-reveal grid size-7 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <span aria-hidden="true" className="size-3.5 rounded-full ring-2 ring-current/60"
+                    className="fast-reveal grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <span aria-hidden="true" className="size-4 rounded-full ring-2 ring-current/60"
                       style={{ background: FAST_LOOKS.find(option => option.id === look)?.swatch }} />
                   </button>
                   <button type="button" onClick={() => openReport()} aria-label="Report a problem" title="Report a problem" tabIndex={open ? 0 : -1}
-                    className="fast-reveal grid size-7 shrink-0 place-items-center rounded-full hover:bg-black/10">
-                    <Flag aria-hidden="true" className="size-3.5" strokeWidth={2.6} />
+                    className="fast-reveal grid size-8 shrink-0 place-items-center rounded-full hover:bg-black/10">
+                    <Flag aria-hidden="true" className="size-4" strokeWidth={2.6} />
                   </button>
                   </div>
                   {open && (
-                    <div className="fast-reveal mx-2 mb-2 flex items-end gap-1.5 rounded-[22px] bg-black/10 py-1 pr-1 pl-3">
+                    <div className="fast-reveal mx-3 mb-3 flex items-end gap-2 rounded-[24px] bg-black/10 py-1.5 pr-1.5 pl-4">
                   <textarea ref={box} rows={1} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask urPal…" aria-label="Ask urPal"
                     maxLength={4000} tabIndex={open ? 0 : -1}
                     onKeyDown={event => {
@@ -420,15 +420,15 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     className="fast-reveal fast-input block min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[7px] text-[14px] leading-[21px] font-medium outline-none" />
                   {draft.trim() ? (
                     <button type="submit" aria-label="Send" tabIndex={open ? 0 : -1}
-                      className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full">
-                      <ArrowUp aria-hidden="true" className="size-4" strokeWidth={2.6} />
+                      className="fast-reveal fast-button grid size-[39px] shrink-0 place-items-center rounded-full">
+                      <ArrowUp aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
                     </button>
                   ) : (
                     // Nothing typed: the mic turns voice mode on (so does the voice shortcut, useVoiceKey).
                     <button type="button" onClick={() => { setReply(null); onVoice() }} tabIndex={open ? 0 : -1}
                       aria-label="Voice mode" title={`Voice mode${voiceKey ? `, ${voiceKey}` : ''} (your voice goes to Gemini with your own key, only while it's on)`}
-                      className="fast-reveal fast-button grid size-[34px] shrink-0 place-items-center rounded-full">
-                      <Mic aria-hidden="true" className="size-4" strokeWidth={2.6} />
+                      className="fast-reveal fast-button grid size-[39px] shrink-0 place-items-center rounded-full">
+                      <Mic aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
                     </button>
                   )}
                     </div>
