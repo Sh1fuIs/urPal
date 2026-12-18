@@ -490,8 +490,9 @@ def point_at_focus(emit, label):
     if focus and focus.get("rect"):
         l, t, r, b = focus["rect"]
         emit("pointer", label=label, x=int((l + r) / 2), y=int((t + b) / 2))
-    else:
-        emit("pointer", label=label)
+        return True
+    emit("pointer", label=label)
+    return False
 
 
 def is_search_box(box):
@@ -663,6 +664,19 @@ def key_spots(combos, items):
     return spots
 
 
+def shortcut_spot(combos, items):
+    """Where the button for the last shortcut is, when it's on screen (ctrl+x: Cut), as (x, y, name); else None. Only
+    for showing urPal's cursor there: the shortcut itself is pressed on the keyboard."""
+    names = {" ".join(str(i.get("name") or "").split()).casefold(): i for i in reversed(items) if i.get("x") is not None}
+    for combo in reversed(combos):
+        for want in SHORTCUT_BUTTONS.get("+".join(combo), ()):
+            found = names.get(want) or next((i for n, i in names.items() if n.startswith(want + " (")
+                                             or want == "up to" and n.startswith("up to ")), None)
+            if found:
+                return found["x"], found["y"], found.get("name")
+    return None
+
+
 def follow_keys(emit, hwnd, spots, label):
     """Moves urPal's cursor over the buttons the keys press, one after another, on its own thread: the keys go out at
     full speed and never wait for it. The cursor glides between stops (Buddy.cs eases it), so it reads as one move."""
@@ -814,6 +828,7 @@ class Task:
             if page != getattr(self, "marks_page", page):
                 self.marks = []  # a new page or window: numbers from the old one would click something else
             self.marks_page = page
+            self.marks_for = self.hwnd  # the window these numbers and places belong to
             self.marks = (self.marks + [{n: item for n, item in chosen}])[-MARKS_KEPT:]
         cursor, at = self.cursor(chosen, box)
         lines = [cursor] if cursor else []
@@ -1142,7 +1157,12 @@ class Task:
         if lost:
             agent.log_line(f"FAST keys refused: words with no cursor in a box | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": lost}
-        point_at_focus(self.emit, "Pressing " + text[:40])
+        newest = self.marks[-1] if self.marks and getattr(self, "marks_for", self.hwnd) == self.hwnd else {}
+        button = shortcut_spot(combos, list(newest.values()))
+        if button:
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40], button[0], button[1])
+        elif not point_at_focus(self.emit, "Pressing " + text[:40]):
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         why = card_for(combos, box, program_of(self.hwnd))
@@ -1154,7 +1174,6 @@ class Task:
             return agent.press_keys(where, text, f"Fast urPal: {why}", self.emit, self.prompt)
         agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}")
         self.emit("status", label=f"Pressing {text[:40]}")
-        newest = self.marks[-1] if self.marks else {}
         spots = key_spots(combos, list(newest.values()))
         if len(spots) >= 2:  # a run of keys on buttons you can see (Calculator): the cursor follows them
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
@@ -1473,6 +1492,14 @@ NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the 
              "ctrl+t in a browser), then type there.")
 
 
+SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where urPal's cursor goes for a shortcut
+    "ctrl+shift+n": ("new", "new folder"), "ctrl+n": ("add new tab", "new", "new document"), "f2": ("rename",),
+    "ctrl+x": ("cut",), "ctrl+c": ("copy",), "ctrl+v": ("paste",), "ctrl+shift+v": ("paste",), "delete": ("delete",),
+    "ctrl+z": ("undo",), "ctrl+y": ("redo",), "ctrl+s": ("save", "file"), "ctrl+shift+s": ("save as", "file"),
+    "ctrl+o": ("open", "file"), "ctrl+p": ("print", "file"), "ctrl+b": ("bold",), "ctrl+i": ("italic",),
+    "ctrl+u": ("underline",), "ctrl+f": ("find", "search"), "ctrl+t": ("new tab", "add new tab"),
+    "ctrl+l": ("address and search bar", "address bar"), "ctrl+r": ("reload", "refresh"), "f5": ("reload", "refresh"),
+    "alt+left": ("back",), "alt+right": ("forward",), "alt+up": ("up to", "up")}
 MAX_STEPS = 12  # keyboard steps in one call
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",

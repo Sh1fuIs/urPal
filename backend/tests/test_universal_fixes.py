@@ -759,6 +759,33 @@ class UniversalFixes(unittest.TestCase):
             self.assertNotIn(tuple(keys[0]), live_mode.NEVER_KEYS, combo)
             self.assertEqual(live_mode.card_for(keys, None, "chrome.exe"), "", combo)
 
+    def test_the_cursor_goes_to_the_button_a_shortcut_stands_for(self):
+        items = [{"name": n, "x": 10 * i, "y": 5} for i, n in enumerate(
+            ("New", "Cut", "Copy", "Paste", "Rename", "Back", 'Up to "Documents" (Alt + Up Arrow)', "Copy"), 1)]
+        spot = lambda keys: live_mode.shortcut_spot(live_mode.desktop_apps.parse_keys(keys), items)
+        for keys, name in (("ctrl+shift+n", "New"), ("ctrl+x", "Cut"), ("f2", "Rename"), ("alt+left", "Back"),
+                           ("alt+up", 'Up to "Documents" (Alt + Up Arrow)'), ("ctrl+a, ctrl+c", "Copy")):
+            self.assertEqual(spot(keys)[2], name)
+        self.assertEqual(spot("ctrl+c")[0], 30)        # the first of two
+        self.assertIsNone(spot("ctrl+b"))              # no such button on screen
+
+    def test_the_cursor_always_goes_somewhere_for_a_key(self):
+        def where(marks, focus, marks_for=5):
+            at, task = [], live_mode.Task("p", lambda kind, **d: at.append((d.get("x"), d.get("y"))) if kind == "pointer" else None)
+            task.hwnd, task.marks, task.marks_for = 5, [marks], marks_for
+            with patch.object(task, "title", return_value="inbox"), patch.object(live_mode, "program_of", return_value="explorer.exe"), \
+                 patch.object(live_mode, "is_browser", return_value=False), \
+                 patch.object(live_mode.ui_tree, "focus_info", return_value=focus), \
+                 patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+                task.keys("inbox", "ctrl+x", None)
+            return [p for p in at if p[0] is not None]
+        cut, box = {1: {"name": "Cut", "x": 70, "y": 8, "kind": "button"}}, {"rect": (100, 100, 200, 120), "kind": 50004}
+        self.assertEqual(where(cut, box), [(70, 8)])                    # its button
+        self.assertEqual(where({}, box), [(150, 110)])                  # no button: where the keys go
+        self.assertEqual(where(cut, box, marks_for=9), [(150, 110)])    # the list is of another window
+        self.assertEqual(where({}, None), [(500, 500)])                 # nothing has the focus: the window
+
 
 if __name__ == "__main__":
     unittest.main()
