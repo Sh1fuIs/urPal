@@ -612,6 +612,10 @@ class UniversalFixes(unittest.TestCase):
                            ("click", {"name": 'Up to "agent-test-04" (Alt + Up Arrow)'})):
             self.assertEqual(live_mode.step_key(name, args), "")
 
+    def test_gemini_is_told_to_open_things_in_file_explorer_by_double_clicking(self):
+        self.assertIn("by double-clicking its name in the list (click with double true)", live_mode.SYSTEM)
+        self.assertIn("never with enter", live_mode.SYSTEM)
+
 
 if __name__ == "__main__":
     unittest.main()
