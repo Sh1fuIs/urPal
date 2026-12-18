@@ -2567,9 +2567,12 @@ def risky_click(target, kind=""):
 SAME_SPOT = 3  # clicks on one spot in one app in a task, however Gemini names the target
 
 
-def same_spot(app, x, y):
+def same_spot(app, x, y, look=b""):
     """The same spot in the same app clicked again and again, under new names ("plus button", "upload button
-    plus 2"): from the third time it's refused, so a stuck task can't go round in circles."""
+    plus 2"), while the window looks just as it did those times: from the third time it's refused, so a stuck task
+    can't go round in circles. `look` is the window now (window_sample). Clicks that got somewhere don't count: a
+    menu button or a calendar's header is clicked again in each new mode or month, and Calculator's Test 3 was
+    stopped halfway by counting those."""
     try:
         x, y = int(x), int(y)
     except (TypeError, ValueError):
@@ -2578,14 +2581,15 @@ def same_spot(app, x, y):
     if clicks is None:
         clicks = TASK.spots = []
     app = str(app).casefold()
-    count = 1 + sum(1 for a, cx, cy in clicks if a == app and abs(cx - x) <= NEAR and abs(cy - y) <= NEAR)
+    count = 1 + sum(1 for spot in clicks if spot[0] == app and abs(spot[1] - x) <= NEAR and abs(spot[2] - y) <= NEAR
+                    and not (look and len(spot) > 3 and spot[3] and screen_moved(spot[3], look)))
     if count > SAME_SPOT:
         return {"ok": False, "error": (
             f"Not clicked: you've clicked this same spot {count - 1} times already in this task, under different "
-            "names, and it didn't get you there. Don't click it again. Look at the screenshot: if a menu or "
-            "dialog is open, use it; if what you need isn't there, use another way (attach_file, a keyboard "
-            "shortcut), or tell the user exactly which step is stuck and what's already done.")}
-    clicks.append((app, x, y))
+            "names, and the window looks just the same as those times. Don't click it again. Look at the screenshot: "
+            "if a menu or dialog is open, use it; if what you need isn't there, use another way (attach_file, a "
+            "keyboard shortcut), or tell the user exactly which step is stuck and what's already done.")}
+    clicks.append((app, x, y, look))
     return None
 
 
@@ -2632,7 +2636,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
                             warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
                             app=autopilot.from_window(window, exe), always_ask=bool(warning)):
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
-    spot = same_spot(exe or window, x, y)
+    look = window_sample(hwnd) if not double else b""  # one look: the same-spot check, and the browser press check
+    spot = same_spot(exe or window, x, y, look)
     if spot:
         return with_screenshot(hwnd, spot, 0.2)
     show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y)
@@ -2642,7 +2647,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     # In a browser in front, a press that changes nothing on screen is followed by a real click at the spot. Never on
     # a final button (post, send, delete): those are pressed once only.
     check = not double and not risky and exe in BROWSERS and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
-    before = window_sample(hwnd) if check else b""
+    before = look if check else b""
     pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
     if pressed and before and press_did_nothing(hwnd, before):
         log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | clicking it with the mouse")

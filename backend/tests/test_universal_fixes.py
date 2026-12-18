@@ -434,6 +434,19 @@ class UniversalFixes(unittest.TestCase):
             task.act("type_text", {"text": "a short search"})          # short texts are never held
             self.assertEqual(reached.call_count, 2)
 
+    def test_a_menu_button_clicked_again_in_each_new_mode_is_never_blocked(self):
+        agent.TASK.spots = []
+        modes = [bytes([v]) * 400 for v in (0, 60, 120, 180, 240, 30)]   # Programmer, Date, Length, ...: each looks new
+        for look in modes:
+            self.assertIsNone(agent.same_spot("calculatorapp.exe", 20, 30, look))
+
+    def test_the_same_spot_clicked_while_nothing_changes_is_still_stopped(self):
+        agent.TASK.spots = []
+        stuck = bytes(range(256)) * 4
+        for _ in range(agent.SAME_SPOT):
+            self.assertIsNone(agent.same_spot("chrome.exe", 500, 500, stuck))
+        self.assertIn("looks just the same", agent.same_spot("chrome.exe", 500, 500, stuck)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
