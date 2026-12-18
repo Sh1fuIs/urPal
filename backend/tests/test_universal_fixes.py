@@ -155,6 +155,33 @@ class UniversalFixes(unittest.TestCase):
         self.assertTrue(self._type("", True)[1])            # a new, empty document
         self.assertTrue(self._type("New folder", False)[1])  # a one-line box (a file name being renamed)
 
+    def test_text_for_a_box_that_isnt_there_is_not_typed_anywhere_else(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 3
+        with patch.object(live_mode, "usable", return_value=True), patch.object(task, "where", return_value="Notepad"), \
+             patch.object(agent, "visible_controls", return_value=[{"kind": "document", "name": "Text editor"}]), \
+             patch.object(agent, "find_box", return_value=(None, None)), \
+             patch.object(live_mode.ui_tree, "focused_box", return_value={"kind": "document", "name": "Text editor"}), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}) as typed:
+            result = task.act("type_text", {"text": "python-facts.txt", "into": "File name:"})
+        self.assertFalse(result["ok"])
+        self.assertFalse(typed.called)
+
+    def test_switch_window_prefers_the_window_whose_title_was_asked_for(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 0
+        agent.TASK.windows = {"documents - file explorer": 1, "confirm folder replace": 2}
+        apps = {1: {"app": "explorer", "title": "Documents - File Explorer"},
+                2: {"app": "explorer", "title": "Confirm Folder Replace"}}
+        with patch.object(live_mode, "usable", side_effect=lambda h: h in apps), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: apps[h]), \
+             patch.object(agent, "bring_up", return_value=True):
+            task.switch("Documents - File Explorer")
+            self.assertEqual(task.hwnd, 1)
+            task.switch("File Explorer")  # no title fits better: the program counts
+            self.assertIn(task.hwnd, (1, 2))
+        agent.TASK.windows = {}
+
 
 if __name__ == "__main__":
     unittest.main()

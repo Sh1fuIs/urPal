@@ -673,13 +673,18 @@ class Task:
         windows = dict(getattr(agent.TASK, "windows", None) or {})
         if self.hwnd and usable(self.hwnd):
             windows.setdefault(self.title().casefold(), self.hwnd)
-        found = []
+        by_title, by_app = [], []
         for title, hwnd in windows.items():
-            if hwnd in [h for _, h in found] or not usable(hwnd):
+            if not usable(hwnd) or hwnd in [h for _, h in by_title + by_app]:
                 continue
             app = str(desktop_apps.describe(hwnd).get("app") or "").casefold()
-            if want and (want in title or want in app or app and app in want):
-                found.append((title, hwnd))
+            if want and (want in title or title and title in want):
+                by_title.append((title, hwnd))
+            elif want and (want in app or app and app in want):
+                by_app.append((title, hwnd))
+        # A title match wins: "Documents - File Explorer" once went to the Confirm Folder Replace dialog, because
+        # both belong to explorer. The program alone counts only when no title fits ("the browser", "Calculator").
+        found = by_title or by_app
         if not found:
             used = sorted({t for t, h in windows.items() if usable(h)})[:8]
             return {"ok": False, "error": f"No window from this task matches '{name}'.", "windows_used": used}
@@ -828,6 +833,13 @@ class Task:
                 items = agent.visible_controls(self.hwnd) or []
                 item, _ = agent.find_box(items, into)
                 at = (item["x"], item["y"]) if item else None
+                focus = None if at else ui_tree.focused_box()
+                if not at and focus and not fits(into, focus.get("name") or focus.get("kind") or ""):
+                    # "File name:" after the Save window had closed: the name went into the document instead. (A box
+                    # that isn't listed yet but has the cursor and fits the name is typed into, as before.)
+                    agent.log_line(f"FAST typing refused: no box '{into[:40]}' in {where[:60]}")
+                    return {"ok": False, "error": f"Not typed: there's no box called '{into}' in this window now (it "
+                            "may have closed). Look at the new list, then type into a box that's there."}
             if not into and self.foreign_text() and desktop_apps.focus_is_document(self.hwnd):
                 # Notepad opened on an old file: the new lines went after its text and were saved over it.
                 agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
