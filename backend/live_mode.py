@@ -36,7 +36,8 @@ SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the 
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
 WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.25, 1.0, 160  # wait: done once still 1 s
-NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
+NUDGE_CAP = 10
+REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
 FIRST_WAIT = 12  # seconds for the first action after the request
@@ -586,6 +587,17 @@ def grid(value):
 screen_moved = agent.screen_moved
 
 
+
+def continuing(prompt, done):
+    """What a fresh session is told: the steps already done first, numbered, then the task. With the task first and
+    the done steps after it, a fresh session followed the task from the top and typed a post's body twice."""
+    if not done:
+        return f"{prompt}\n(Start this task: nothing has been done yet.)"
+    steps = "\n".join(f"{n}. {step}" for n, step in enumerate(done, 1))
+    return ("You are taking over a task another session started. These steps are ALREADY DONE; don't do any of them "
+            f"again:\n{steps}\n\nLook at the window as it is now and do only what's left of the task:\n{prompt}")
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -593,6 +605,7 @@ class Task:
         self.prompt, self.emit = prompt, emit
         self.hwnd = front_window()
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
+        self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
@@ -947,6 +960,16 @@ class Task:
             text = str(args.get("text") or "")[:5000]
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
+            same = " ".join(text.split()).casefold()
+            if len(same) >= REPEAT_TEXT and same in {" ".join(t.split()).casefold() for t in getattr(self, "typed_all", [])} \
+                    and same not in self.repeat_told:
+                # A fresh session after a stall typed a Reddit post's whole body a second time. Asked again, it's typed:
+                # the first time may really not have landed.
+                self.repeat_told.add(same)
+                agent.log_line(f"FAST typing held: already typed in this task: {first_line(text)[:60]}")
+                return {"ok": False, "error": "Not typed: you already typed this exact text earlier in this task. Look at "
+                        "the window: if it's there, don't type it again, go on with the next step. Only if it really "
+                        "isn't there, type it again."}
             missing = agent.missing_file(where, text)
             if missing:
                 agent.log_line(f"FAST typing refused: no such file {first_line(text)[:80]}")
@@ -1361,8 +1384,7 @@ def run(prompt, emit, voice=False):
         png = task.picture()
         if png:
             new.frame(png)
-        new.text(f"{task.prompt}\n(You are continuing this task. Already done: {'; '.join(task.done) or 'nothing yet'}. "
-                 f"Look at the window as it is now and carry on from there; don't redo those.)\n\non_screen:\n{task.listing()}")
+        new.text(continuing(task.prompt, task.done) + f"\n\non_screen:\n{task.listing()}")
         seen.clear()
         return new
 

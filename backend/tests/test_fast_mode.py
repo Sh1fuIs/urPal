@@ -423,7 +423,7 @@ class FastTask(FastSetup):
         self.assertEqual(self.finished, ["Downloads is open."])
         self.assertEqual(self.normal, [])  # normal urPal was never needed
         self.assertTrue(first.closed)
-        self.assertIn("You are continuing this task", second.texts[0])
+        self.assertIn("ALREADY DONE", second.texts[0])
         self.assertIn("click", second.texts[0])  # it knows what was already done
 
     def test_a_closed_session_is_replaced_too(self):

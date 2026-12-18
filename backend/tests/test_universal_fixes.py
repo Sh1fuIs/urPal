@@ -413,6 +413,27 @@ class UniversalFixes(unittest.TestCase):
             task.act("scroll", {"direction": "up, seconds:1", "x": 500, "y": 500})
         self.assertEqual(scrolled.call_args[0][1], "up")
 
+    def test_a_fresh_session_hears_the_done_steps_first_and_numbered(self):
+        text = live_mode.continuing("Post this body: hello", ['type_text {"text": "title"}', 'type_text {"text": "hello"}'])
+        self.assertLess(text.index("ALREADY DONE"), text.index("Post this body"))
+        self.assertIn('1. type_text {"text": "title"}', text)
+        self.assertIn("2. ", text)
+        self.assertIn("nothing has been done", live_mode.continuing("Do it", []))
+
+    def test_a_long_text_typed_twice_is_held_once_then_typed(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        body = "Fast urPal is the best free, open-source alternative to OpenAI's Skydive."
+        task.typed_all = [body]
+        with patch.object(task, "where", return_value="Submit - Google Chrome"), \
+             patch.object(agent, "missing_file", return_value="stop here") as reached:
+            first = task.act("type_text", {"text": body})
+            self.assertIn("already typed", first["error"])
+            reached.assert_not_called()
+            task.act("type_text", {"text": body})                       # asked again: it goes on to be typed
+            reached.assert_called_once()
+            task.act("type_text", {"text": "a short search"})          # short texts are never held
+            self.assertEqual(reached.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
