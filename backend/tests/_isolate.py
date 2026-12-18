@@ -6,3 +6,9 @@ import tempfile
 if not os.environ.get("URPAL_TEST_DATA"):
     os.environ["URPAL_TEST_DATA"] = tempfile.mkdtemp(prefix="urpal-tests-")
 os.environ["LOCALAPPDATA"] = os.environ["URPAL_TEST_DATA"]
+
+# Tests never look at what has the keyboard on the real screen: one found a real message in an open Notepad window and
+# closed it. A test that needs a focus patches this itself.
+import ui_tree  # noqa: E402
+
+ui_tree.focus_info = lambda: None

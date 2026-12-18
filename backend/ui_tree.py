@@ -367,22 +367,6 @@ def focused_box():
         _release(element)
 
 
-def focus_control(hwnd):
-    """Puts the keyboard cursor in the control with this window handle, without the mouse; False if Windows won't."""
-    element = ctypes.c_void_p()
-    try:
-        _method(_automation(), 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
-            _automation(), hwnd, ctypes.byref(element))  # ElementFromHandle
-        if not element:
-            return False
-        _method(element, 3)(element)  # SetFocus
-        return True
-    except OSError:
-        return False
-    finally:
-        _release(element)
-
-
 def names_at(x, y):
     """The names of the thing at screen pixel (x, y) and of the two things it sits in (text in a link in a list
     item...), to check it's still what a list said was there; [] if Windows can't say. Not further out: those are

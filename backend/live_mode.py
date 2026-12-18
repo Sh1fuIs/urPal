@@ -723,17 +723,18 @@ def opens_something(combo):
     return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
 
 
-def only_document(hwnd):
-    """The one document area a window shows (Notepad's page), wherever its cursor is; None for none or several."""
-    found = []
+def answers_notice(keys):
+    """Keys that answer a message themselves: enter, space or esc."""
+    return str(keys or "").strip().casefold() in ("enter", "return", "space", "esc", "escape")
 
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def each(child, _):
-        if desktop_apps.user32.IsWindowVisible(child) and desktop_apps._is_document(child):
-            found.append(child)
-        return True
-    desktop_apps.user32.EnumChildWindows(hwnd, each, 0)
-    return found[0] if len(found) == 1 else None
+
+def starts_fresh(keys):
+    """Only shortcuts that open something new, so pressing them right after a message was closed is safe."""
+    try:
+        combos = [tuple(c) for c in desktop_apps.parse_keys(str(keys or ""))]
+    except ValueError:
+        return False
+    return bool(combos) and set(combos) <= STARTS_FRESH
 
 
 def clipboard_count():
@@ -1164,10 +1165,11 @@ class Task:
         opens = bool(step.get("enter")) or any(opens_something(c) for c in str(step.get("keys") or "").casefold().split(","))
         if not opens:
             return ""
-        to_type, began, again = not following.get("keys"), time.time(), False
+        to_type, began = not following.get("keys"), time.time()
         if to_type and str(step.get("keys") or "").strip().casefold() in ("enter", "return") and self.state() == before \
                 and desktop_apps.focus_is_document(self.hwnd):
             return ""  # a new line in a document: nothing is meant to open
+        new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
         while True:
             agent.check_stop()
             front = front_window()
@@ -1175,21 +1177,14 @@ class Task:
                 self.hwnd = front
                 self.keys_go_to()
                 self.titles.add(tab_name(self.title()))
-            changed = self.state() != before
-            if changed and (not to_type or ui_focus.focus_in_text_box() is not False):
+            now = self.state()
+            changed = now != before
+            # ctrl+n that leaves the same file showing made nothing new, whatever else moved: "alpha" went into index.txt.
+            same = new and now[:2] == before[:2] and bool(os.path.splitext(shown_document(now[1]))[1])
+            if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False):
                 break
-            if to_type and not again and not changed and time.time() - began >= STEP_AGAIN:
-                again = True
-                if self.cursor_back(step):
-                    agent.log_line(f"FAST {step['keys']} did nothing with no cursor in the window: cursor put in, pressed again")
-                    before = self.state()  # with the cursor in: that alone isn't what the shortcut opens
-                    result = self.act("press_keys", {"keys": step["keys"]})
-                    if not result.get("ok"):
-                        return result.get("error") or "it didn't work."
-                    began = time.time()
-                    continue
             if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
-                if to_type and not (ui_focus.focus_in_text_box() and desktop_apps.control_text(self.hwnd) == ""):
+                if to_type and (same or not ui_focus.focus_in_text_box() or desktop_apps.control_text(self.hwnd) != ""):
                     return "nothing opened to type in."  # (an empty new document looks like the empty one before it)
                 break
             time.sleep(STEP_LOOK)
@@ -1199,14 +1194,33 @@ class Task:
         seen.add(self.hwnd)
         return ""
 
-    def cursor_back(self, step):
-        """After a shortcut that did nothing: puts the cursor in the window's one document when the window had none, so
-        the shortcut can be pressed again. Notepad, just brought forward with no cursor, ignored ctrl+n, and three files
-        were then made by hand. Only for shortcuts that do no harm if the first one was only slow."""
-        if str(step.get("keys") or "").replace(" ", "").casefold() not in PRESS_AGAIN or ui_focus.focus_in_text_box() is not False:
-            return False
-        document = only_document(self.hwnd)
-        return bool(document) and ui_tree.focus_control(document) and ui_focus.focus_in_text_box() is True
+    def clear_notice(self):
+        """Closes a message inside the window that has the keyboard and offers nothing but OK, and returns what it
+        said; "" when there's none. Notepad's "Cannot find the index.txt file" (its folder had been recycled) took
+        every shortcut, twice, and nothing said why. One look at the focus; the rest only when it's on an OK."""
+        info = ui_tree.focus_info() or {}
+        if info.get("kind") != BUTTON or agent._plain(info.get("name")) != "ok" or not info.get("rect"):
+            return ""
+        if desktop_apps.user32.GetForegroundWindow() != self.hwnd:
+            return ""  # the focus is in another window
+        items = agent.visible_controls(self.hwnd) or []
+        if any(i["kind"] == "button" and agent._plain(i["name"]) in CHOICES for i in items) \
+                or agent.dialog_asks_loss(self.hwnd, self.title()):
+            return ""  # a question, not a message: Gemini or the user answers it
+        ok = next((i for i in items if i["kind"] == "button" and agent._plain(i["name"]) == "ok"), None)
+        if not ok:
+            return ""
+        above = [i for i in items if i["kind"] == "text" and len(i["name"]) >= 12 and 0 < ok["y"] - i["y"] < 300]
+        said = min(above, key=lambda i: ok["y"] - i["y"])["name"][:200] if above else "a message"
+        l, t, r, b = info["rect"]
+        if not ui_tree.press_named(self.hwnd, info["name"], (l + r) // 2, (t + b) // 2):
+            return ""
+        point_at(self.emit, self.hwnd, "Closed a message", ok["x"], ok["y"])
+        agent.log_line(f"FAST closed a message that was in the way | {said[:120]}")
+        end = time.time() + NOTICE_GOES
+        while time.time() < end and (ui_tree.focus_info() or {}).get("rect") == info["rect"]:
+            time.sleep(STEP_LOOK)
+        return said
 
     def address_bar(self, name):
         """Clicking File Explorer's or a browser's address bar, done with ctrl+l: the same thing, with the address
@@ -1396,6 +1410,10 @@ class Task:
         self.into_dialog()
         if name in ("press_keys", "type_text"):
             self.keys_go_to()
+            said = "" if name == "press_keys" and answers_notice(args.get("keys")) else self.clear_notice()
+            if said and not (name == "press_keys" and starts_fresh(args.get("keys"))):
+                return {"ok": False, "error": f"Not done: a message was in the way and is closed now. It said: \"{said}\" "
+                        "Check what's on screen, then go on."}
         where = self.where()
         typed_into, self.box = self.box, None
         if name == "click":
@@ -1417,7 +1435,8 @@ class Task:
             if explorer_path_typing(self.hwnd, where, text, into):
                 agent.log_line(f"FAST typing refused: a path in File Explorer | {first_line(text)[:60]}")
                 return {"ok": False, "error": "Not typed: in File Explorer, go to a folder by double-clicking it in the "
-                        "list (Documents is open_app 'Documents'), not by typing its path: clicks are faster and safer."}
+                        "list (Documents is open_app 'Documents'), not by typing its path: clicks are faster and safer. To copy "
+                        "a folder's path, open that folder first, then ctrl+l, ctrl+c."}
             missing = agent.missing_file(where, text)
             if missing:
                 agent.log_line(f"FAST typing refused: no such file {first_line(text)[:80]}")
@@ -1544,7 +1563,12 @@ class Task:
                     return {"ok": False, "error": f"'{item['name'][:60]}' couldn't be added to the selection here. Do one "
                             "file at a time."}
                 point_at(self.emit, self.hwnd, "Also selecting " + item["name"][:50], item["x"], item["y"])
-                return {"ok": True, "clicked": f"number {number}: '{item['name'][:60]}' selected too"}
+                first = getattr(self, "picked", None) != (self.hwnd, self.title())
+                self.picked = (self.hwnd, self.title())
+                return {"ok": True, "clicked": f"number {number}: '{item['name'][:60]}' selected too"
+                        + (". You hadn't clicked another file in this folder, so it's probably the only one selected: click "
+                           "the others with also true before cutting or copying" if first else "")}
+            self.picked = (self.hwnd, self.title()) if item.get("kind") in agent.ROWS and not double else None
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
                                            double, self.emit, self.prompt, kind=item.get("kind", ""))
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'")
@@ -1657,8 +1681,9 @@ REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you rea
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
 MAX_STEPS = 12  # keyboard steps in one call
-STEP_AGAIN = 0.5  # seconds before a shortcut that did nothing is looked into
-PRESS_AGAIN = {"ctrl+n", "ctrl+o", "ctrl+s", "ctrl+shift+s", "ctrl+f", "ctrl+h", "ctrl+g"}  # open a box or an empty document
+BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
+CHOICES = {"cancel", "no", "yes", "save", "don't save", "don\u2019t save", "retry", "ignore", "abort", "discard", "delete", "replace"}
+STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "o")}  # don't depend on what was behind a message
 ADDRESS_BAR = {"address bar", "address and search bar"}
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
