@@ -266,20 +266,48 @@ def is_terminal(hwnd):
     return class_name(hwnd) in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
 
 
-def control_text(hwnd):
-    """Text of the focused control in hwnd if it's a classic text box (Notepad, WinForms, many tools)."""
+DOCUMENT_CLASSES = ("richedit", "windowsforms10.richedit", "scintilla")
+
+
+def _is_document(box):
+    kind = class_name(box).casefold()
+    if kind.startswith(DOCUMENT_CLASSES):
+        return True
+    return kind.startswith(TEXT_CLASSES) and bool(user32.GetWindowLongW(box, -16) & 0x0004)  # ES_MULTILINE
+
+
+def text_box(hwnd):
+    """The text box typing goes to in hwnd: the focused one if it's a classic text box, else (a window not in front
+    yet reports no focus) its one visible document area. None if neither."""
     info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
     thread = user32.GetWindowThreadProcessId(hwnd, None)
-    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or not info.hwndFocus:
-        return None
-    if not class_name(info.hwndFocus).casefold().startswith(TEXT_CLASSES):
+    if user32.GetGUIThreadInfo(thread, ctypes.byref(info)) and info.hwndFocus:
+        if class_name(info.hwndFocus).casefold().startswith(TEXT_CLASSES):
+            return info.hwndFocus
+        if user32.GetAncestor(info.hwndFocus, 2) == user32.GetAncestor(hwnd, 2):  # GA_ROOT: focus is elsewhere in it
+            return None
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(child, _):
+        if user32.IsWindowVisible(child) and _is_document(child):
+            found.append(child)
+        return True
+    user32.EnumChildWindows(hwnd, each, 0)
+    return found[0] if len(found) == 1 else None
+
+
+def control_text(hwnd):
+    """Text of the box typing goes to in hwnd if it's a classic text box (Notepad, WinForms, many tools)."""
+    box = text_box(hwnd)
+    if not box:
         return None
     length = ctypes.c_size_t()
-    if not user32.SendMessageTimeoutW(info.hwndFocus, 0x000E, 0, None, 2, 1000, ctypes.byref(length)):  # WM_GETTEXTLENGTH
+    if not user32.SendMessageTimeoutW(box, 0x000E, 0, None, 2, 1000, ctypes.byref(length)):  # WM_GETTEXTLENGTH
         return None
     buffer = ctypes.create_unicode_buffer(min(length.value, 2_000_000) + 1)
     copied = ctypes.c_size_t()
-    if not user32.SendMessageTimeoutW(info.hwndFocus, 0x000D, len(buffer), buffer, 2, 1000, ctypes.byref(copied)):  # WM_GETTEXT
+    if not user32.SendMessageTimeoutW(box, 0x000D, len(buffer), buffer, 2, 1000, ctypes.byref(copied)):  # WM_GETTEXT
         return None
     return buffer.value
 
@@ -287,14 +315,8 @@ def control_text(hwnd):
 def focus_is_document(hwnd):
     """The cursor is in a document (a multi-line text area: Notepad, WordPad, a code editor), not a one-line box
     such as a file name being renamed."""
-    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-    thread = user32.GetWindowThreadProcessId(hwnd, None)
-    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or not info.hwndFocus:
-        return False
-    kind = class_name(info.hwndFocus).casefold()
-    if kind.startswith(("richedit", "windowsforms10.richedit", "scintilla")):
-        return True
-    return kind.startswith(TEXT_CLASSES) and bool(user32.GetWindowLongW(info.hwndFocus, -16) & 0x0004)  # ES_MULTILINE
+    box = text_box(hwnd)
+    return bool(box) and _is_document(box)
 
 
 KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
