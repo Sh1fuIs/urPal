@@ -467,6 +467,26 @@ class UniversalFixes(unittest.TestCase):
     def test_urpal_never_waits_for_its_cursor_before_a_click(self):
         self.assertEqual(agent.POINT_LEAD, 0)
 
+    def test_fast_never_closes_apps_or_jumps_windows_with_keys(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        with patch.object(live_mode.desktop_apps, "press") as pressed:
+            for keys in ("alt+f4", "alt+tab", "ctrl+s, alt+f4"):
+                result = task.keys("a.txt - Notepad", keys, None)
+                self.assertFalse(result["ok"])
+                self.assertIn("Not pressed", result["error"])
+        pressed.assert_not_called()
+
+    def test_switch_window_finds_a_window_by_the_title_it_has_now(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = None
+        agent.TASK.windows = {"agent-test-04 - file explorer": 42}       # first seen in another folder
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "inbox - File Explorer", "app": "explorer.exe"}), \
+             patch.object(agent, "bring_up", return_value=True):
+            result = task.switch("inbox - File Explorer")
+        self.assertTrue(result["ok"])
+        self.assertEqual(task.hwnd, 42)
+
 
 if __name__ == "__main__":
     unittest.main()

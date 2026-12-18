@@ -154,7 +154,9 @@ SYSTEM = (
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
     "make it first. To open a file whose exact name you weren't told, never make a name up: type the folder's path "
-    "with enter, then pick the file from the ones listed.")
+    "with enter, then pick the file from the ones listed. Never close apps or windows (no alt+f4, no clicking a window's "
+    "Close): leave them open. To close a document tab you made, press ctrl+w. To go back to a window, use "
+    "switch_window, never alt+tab.")
 
 
 def folders_note():
@@ -341,6 +343,15 @@ class Live:
         self.ws.send({"toolResponse": {"functionResponses": responses}})
 
 
+# Keys Fast urPal never presses. Alt+F4 closed a whole Notepad window, the user's own tabs too, and closing apps
+# scares people; Alt+Tab went to whatever window was next and a click landed in the user's Claude window.
+NEVER_KEYS = {
+    ("alt", "f4"): "Not pressed: urPal never closes apps or windows with alt+f4. Leave apps open. To close a document "
+                   "you made in a tabbed app (Notepad), press ctrl+w: it closes only that tab. Otherwise just go on.",
+    ("alt", "tab"): "Not pressed: alt+tab goes to whatever window happens to be next. Use switch_window with the "
+                    "window's title or app name.",
+    ("alt", "shift", "tab"): "Not pressed: alt+shift+tab goes to whatever window happens to be next. Use switch_window.",
+}
 RISKY = {("shift", "delete"): "deletes for good, without the Recycle Bin", ("alt", "f4"): "closes the app (unsaved work is lost)",
          ("ctrl", "enter"): "often sends", ("ctrl", "shift", "enter"): "often sends"}
 # Apps where Enter only does something on this PC (confirms a rename, opens a file, works out a sum, starts a new
@@ -838,8 +849,12 @@ class Task:
         for title, hwnd in windows.items():
             if not usable(hwnd) or hwnd in [h for _, h in by_title + by_app]:
                 continue
-            app = str(desktop_apps.describe(hwnd).get("app") or "").casefold()
-            if want and (want in title or title and title in want):
+            about = desktop_apps.describe(hwnd)
+            app = str(about.get("app") or "").casefold()
+            # The title as it is now, as well as when the window was first used: File Explorer's changes with each
+            # folder, so "inbox - File Explorer" didn't match a window first seen as "agent-test-04".
+            now = " ".join(str(about.get("title") or "").casefold().split())
+            if want and any(t and (want in t or t in want) for t in (title, now)):
                 by_title.append((title, hwnd))
             elif want and (want in app or app and app in want):
                 by_app.append((title, hwnd))
@@ -906,6 +921,10 @@ class Task:
             combos = desktop_apps.parse_keys(text)
         except ValueError as error:
             return {"ok": False, "error": str(error)}
+        banned = next((NEVER_KEYS[tuple(c)] for c in combos if tuple(c) in NEVER_KEYS), "")
+        if banned:
+            agent.log_line(f"FAST keys refused | {text[:40]} in {where[:60]}")
+            return {"ok": False, "error": banned}
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
