@@ -164,12 +164,18 @@ def screen_locked():
         wts.WTSFreeMemory(buffer)
 
 
+FRONT_WAIT = 1.0  # seconds, at most, for Windows to bring a window to the front
+
+
 def bring_to_front(hwnd):
     if user32.GetForegroundWindow() == hwnd:
         return True  # already in front: no focus change, so nothing to wait for (most clicks)
     if not keys.focus(hwnd):
         return False
-    time.sleep(0.3)
+    # Checked every 10 ms instead of a fixed 0.3 s wait: Windows usually switches at once.
+    end = time.time() + FRONT_WAIT
+    while user32.GetForegroundWindow() != hwnd and time.time() < end:
+        time.sleep(0.01)
     return user32.GetForegroundWindow() == hwnd
 
 
@@ -278,15 +284,20 @@ def control_text(hwnd):
     return buffer.value
 
 
+KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
+
+
 def press(hwnd, combos):
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
-    for combo in combos:
+    for index, combo in enumerate(combos):
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
         keys.tap(*combo)
-        time.sleep(0.25)
+        # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
+        # made "1991-1956=" take 2.5 s.
+        time.sleep(KEY_GAP if index < len(combos) - 1 else KEY_SETTLE)
     return {"ok": True, "window": keys.title(user32.GetForegroundWindow()),
             "note": "Keys pressed. Use look_at_window if you need to confirm the result."}
 

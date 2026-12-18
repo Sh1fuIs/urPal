@@ -1,0 +1,103 @@
+"""Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import _isolate  # noqa: F401,E402  (first: tests never touch the real urPal data)
+import agent  # noqa: E402
+import desktop_apps  # noqa: E402
+import live_mode  # noqa: E402
+
+
+class FakeUser32:
+    def __init__(self, fronts):
+        self.fronts = list(fronts)
+
+    def GetForegroundWindow(self):  # noqa: N802 - the Windows name
+        return self.fronts.pop(0) if len(self.fronts) > 1 else self.fronts[0]
+
+
+class UniversalFixes(unittest.TestCase):
+    def test_a_scroll_with_no_spot_uses_the_middle_instead_of_crashing(self):
+        with patch.object(agent, "target_window", return_value=(7, None)), patch.object(agent, "show_buddy"), \
+             patch.object(desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(agent.ui_tree, "scroll_at", return_value=None), \
+             patch.object(desktop_apps, "scroll", return_value={"ok": True}) as scroll:
+            agent.scroll_window("Wikipedia", "down", 5, None, None, lambda *a, **k: None)
+        self.assertEqual(scroll.call_args.args[3:5], (500, 500))
+
+    def test_a_real_name_never_fits_a_thing_named_only_by_short_bits(self):
+        # Asked for "ABC programming language", number 82 was the citation "[68]": it was clicked anyway.
+        self.assertFalse(live_mode.fits("ABC programming language", "[68]"))
+        self.assertTrue(live_mode.fits("4", "Four"))  # a short name asked for can't be judged by words
+        self.assertTrue(live_mode.fits("Guido van Rossum", "Guido van Rossum"))
+        self.assertTrue(live_mode.fits("Save", ""))  # a thing with no name at all: can't tell
+
+    def test_a_browser_tab_naming_the_app_is_not_the_app(self):
+        page = {"app": "chrome", "title": "Notepad - Google Search - Google Chrome"}
+        self.assertTrue(agent.is_browser_page(page, "Notepad"))
+        self.assertFalse(agent.is_browser_page(page, "Google Chrome"))
+        self.assertFalse(agent.is_browser_page({"app": "Notepad", "title": "Untitled - Notepad"}, "Notepad"))
+
+    def test_keys_wait_a_moment_between_and_longer_only_after_the_last(self):
+        waits = []
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), \
+             patch.object(desktop_apps, "user32", FakeUser32([5])), \
+             patch.object(desktop_apps.keys, "tap"), patch.object(desktop_apps.keys, "title", return_value="Calc"), \
+             patch.object(desktop_apps.time, "sleep", side_effect=waits.append):
+            desktop_apps.press(5, [("1",), ("9",), ("9",), ("1",)])
+        self.assertEqual(waits, [desktop_apps.KEY_GAP] * 3 + [desktop_apps.KEY_SETTLE])
+        self.assertLess(sum(waits), 0.4)  # it was 1.0 s (0.25 after each key)
+
+    def test_a_window_in_front_at_once_costs_no_fixed_wait(self):
+        waits = []
+        with patch.object(desktop_apps, "user32", FakeUser32([1, 9])), \
+             patch.object(desktop_apps.keys, "focus", return_value=True), \
+             patch.object(desktop_apps.time, "sleep", side_effect=waits.append):
+            self.assertTrue(desktop_apps.bring_to_front(9))
+        self.assertLessEqual(sum(waits), 0.02)  # it was a fixed 0.3 s
+
+    def test_the_installed_apps_list_is_read_once_and_reused(self):
+        agent._apps_cache[:] = [0.0, []]
+        with patch.object(agent, "_read_start_apps", return_value=[{"Name": "Notepad", "AppID": "n"}]) as read:
+            agent.start_apps()
+            agent.start_apps()
+        self.assertEqual(read.call_count, 1)
+        agent._apps_cache[:] = [0.0, []]
+
+    def test_a_folder_asked_for_as_an_app_opens_in_file_explorer(self):
+        with patch.object(agent, "start_apps", return_value=[]), \
+             patch.object(agent.subprocess, "Popen") as popen, patch.object(agent, "wait_for_window", return_value=None):
+            result = agent.open_app("Documents", lambda *a, **k: None, "p")
+        self.assertTrue(result["ok"])
+        self.assertEqual(popen.call_args.args[0], ["explorer.exe", "shell:Personal"])
+
+    def test_switch_window_goes_back_to_a_window_used_in_the_task(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 2
+        agent.TASK.windows = {"python (programming language) - wikipedia - google chrome": 1}
+        apps = {1: {"app": "chrome", "title": "Python - Wikipedia - Google Chrome"}, 2: {"app": "CalculatorApp", "title": "Calculator"}}
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: apps[h]), \
+             patch.object(agent, "bring_up", return_value=True):
+            result = task.switch("Wikipedia")
+        self.assertTrue(result["ok"])
+        self.assertEqual(task.hwnd, 1)
+        agent.TASK.windows = {}
+
+    def test_numbers_from_another_page_are_forgotten(self):
+        # After a click opened a new page, number 77 from the old page was clicked again (it opened a photo).
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 1
+        task.marks, task.marks_page = [{77: {"kind": "link", "name": "Guido van Rossum"}}], (1, "Python - Wikipedia")
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "visible_rect", return_value=None), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "Guido van Rossum - Wikipedia", "app": "chrome"}):
+            task.listing()
+        self.assertEqual(task.marks, [{}])
+
+
+if __name__ == "__main__":
+    unittest.main()

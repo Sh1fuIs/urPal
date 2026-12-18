@@ -178,6 +178,9 @@ TOOLS = [{"functionDeclarations": [
                     "required": ["url"]}},
     {"name": "open_app", "description": "Open an installed app by name, e.g. File Explorer, Settings, Notepad.",
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
+    {"name": "switch_window", "description": "Go back to a window used earlier in this task, by its title or app "
+     "name (the browser after Calculator, say). Use this, not alt+tab or alt+left, to change windows.",
+     "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "done", "description": "The task is finished, or it can't be done: what to tell the user.",
      "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING"}}, "required": ["reply"]}},
 ]}]
@@ -604,7 +607,11 @@ class Task:
             chosen = pick_marks(in_view(self.hwnd, agent.visible_controls(self.hwnd) or []), box) if box else []
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
+        page = (self.hwnd, self.title())
         with self.lock:
+            if page != getattr(self, "marks_page", page):
+                self.marks = []  # a new page or window: numbers from the old one would click something else
+            self.marks_page = page
             self.marks = (self.marks + [{n: item for n, item in chosen}])[-MARKS_KEPT:]
         cursor, at = self.cursor(chosen, box)
         lines = [cursor] if cursor else []
@@ -659,6 +666,30 @@ class Task:
             newest = self.marks[-1] if self.marks else {}
         found = [(n, item) for n, item in newest.items() if want and want in agent._forms(item["name"])]
         return found[0] if len(found) == 1 else None
+
+    def switch(self, name):
+        """Brings back a window this task worked in (its title, or its app's name, holds what was asked)."""
+        want = " ".join(name.casefold().split())
+        windows = dict(getattr(agent.TASK, "windows", None) or {})
+        if self.hwnd and usable(self.hwnd):
+            windows.setdefault(self.title().casefold(), self.hwnd)
+        found = []
+        for title, hwnd in windows.items():
+            if hwnd in [h for _, h in found] or not usable(hwnd):
+                continue
+            app = str(desktop_apps.describe(hwnd).get("app") or "").casefold()
+            if want and (want in title or want in app or app and app in want):
+                found.append((title, hwnd))
+        if not found:
+            used = sorted({t for t, h in windows.items() if usable(h)})[:8]
+            return {"ok": False, "error": f"No window from this task matches '{name}'.", "windows_used": used}
+        title, hwnd = found[-1]
+        began = time.time()
+        if not agent.bring_up(hwnd):
+            return {"ok": False, "error": f"Windows wouldn't bring '{title}' to the front."}
+        self.hwnd = hwnd
+        agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms")
+        return {"ok": True, "window_now": desktop_apps.describe(hwnd)["title"]}
 
     def follow(self, before):
         """After an action: a window that came to the front during it (a dialog, a folder, an app) is now the one
@@ -766,6 +797,8 @@ class Task:
                 self.hwnd = desktop_apps.find(result["window"]) or self.hwnd
                 point_at(self.emit, self.hwnd, "Opened " + str(args.get("name") or "the app")[:40])
             return result
+        if name == "switch_window":
+            return self.switch(str(args.get("name") or ""))
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
         where = self.where()
@@ -952,10 +985,16 @@ def shown(hwnd, x, y):
 
 def fits(want, have):
     """True when the name Gemini gave could be the thing's name: a word in common (3 letters or more). A number
-    misread or taken from the wrong place shows up as a name that doesn't fit, and isn't clicked."""
+    misread or taken from the wrong place shows up as a name that doesn't fit, and isn't clicked. A real name asked
+    for never fits a thing named only by short bits ("ABC programming language" is not the citation "[68]"); a
+    short name asked for ("4", "+") can't be judged by words, so it fits."""
     words = lambda text: {w for w in re.findall(r"[a-z0-9]+", agent._plain(text)) if len(w) >= 3}  # noqa: E731
     a, b = words(want), words(have)
-    return not a or not b or bool(a & b)
+    if not a:
+        return True
+    if not b:
+        return not re.search(r"[a-z0-9]", agent._plain(have))  # no name at all: can't tell
+    return bool(a & b)
 
 
 def pick_marks(items, box=None):

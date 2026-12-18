@@ -842,12 +842,12 @@ class FrontWait(unittest.TestCase):
 
     def test_a_window_behind_is_brought_forward_and_given_time(self):
         apps = live_mode.desktop_apps
-        fronts = iter([999, WINDOW])
-        with patch.object(apps.user32, "GetForegroundWindow", side_effect=lambda: next(fronts)), \
+        fronts = iter([999, 999, WINDOW])  # in front after one short check, not a fixed 0.3 s
+        with patch.object(apps.user32, "GetForegroundWindow", side_effect=lambda: next(fronts, WINDOW)), \
              patch.object(apps.keys, "focus", return_value=True) as focus, patch.object(apps.time, "sleep") as sleep:
             self.assertTrue(apps.bring_to_front(WINDOW))
         focus.assert_called_once_with(WINDOW)
-        sleep.assert_called_once()
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.01])
 
 
 class Routing(unittest.TestCase):

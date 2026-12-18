@@ -874,7 +874,18 @@ def open_in_browser(url, label, emit, prompt):
     return {"ok": True, "opened": url, "note": SEEN_NOTE}
 
 
-def start_apps():
+APPS_FRESH = 120  # seconds the installed-apps list is reused: reading it starts PowerShell (about a second)
+_apps_cache = [0.0, []]
+
+
+def start_apps(fresh=False):
+    if not fresh and _apps_cache[1] and time.time() - _apps_cache[0] < APPS_FRESH:
+        return _apps_cache[1]
+    _apps_cache[:] = [time.time(), _read_start_apps()]
+    return _apps_cache[1]
+
+
+def _read_start_apps():
     script = "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
     out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
                          timeout=30, creationflags=NO_WINDOW).stdout
@@ -890,7 +901,17 @@ def open_app(name, emit, prompt):
     exact = [a for a in apps if a["Name"].casefold() == want]
     close = sorted((a for a in apps if want in a["Name"].casefold()), key=lambda a: len(a["Name"]))
     pick = (exact or close or [None])[0]
+    if pick is None and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
+        return open_app_fresh(name, emit, prompt)  # installed since the list was read? read it again once
     if pick is None:
+        folder = FOLDERS.get(want) or (str(Path.home() / name.strip()) if (Path.home() / name.strip()).is_dir() else "")
+        if folder and "/" not in name and "\\" not in name:
+            # "Documents" is a folder, not an app: open it in File Explorer.
+            subprocess.Popen(["explorer.exe", folder], creationflags=NO_WINDOW)
+            window = wait_for_window(name.strip(), 3)  # its window is titled with the folder name
+            if window:
+                bring_up(window["hwnd"])
+            return {"ok": True, "opened": f"the {name.strip()} folder in File Explorer"}
         words = set(want.split())
         similar = [a["Name"] for a in apps if words & set(a["Name"].casefold().split())][:8]
         return {"ok": False, "error": f"No installed app called {name}.", "similar_apps": similar}
@@ -909,6 +930,16 @@ def open_app(name, emit, prompt):
         "updating or starting in the tray. Don't open it again: wait a moment and check list_windows.")}
 
 
+FOLDERS = {"documents": "shell:Personal", "my documents": "shell:Personal", "downloads": "shell:Downloads",
+           "desktop": "shell:Desktop", "pictures": "shell:My Pictures", "music": "shell:My Music",
+           "videos": "shell:My Video"}
+
+
+def open_app_fresh(name, emit, prompt):
+    start_apps(fresh=True)
+    return open_app(name, emit, prompt)
+
+
 def bring_up(hwnd):
     """Brings a window urPal opened to the front, restored if it was minimized. True if it's in front."""
     try:
@@ -923,6 +954,18 @@ APP_START_WAIT = 30  # Discord's updater, Office and Teams can take this long be
 
 
 SPLASH = re.compile(r"(?i)\b(updater|updating|update|installer|installing|setup|splash|loading|starting|launching)\b")
+
+
+BROWSER_PROGRAMS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "iexplore"}
+
+
+def is_browser_page(window, app_name):
+    """A browser window whose page title happens to name the app asked for, when the app isn't that browser."""
+    program = re.sub(r"\.exe$", "", str(window.get("app") or "").casefold())
+    if program not in BROWSER_PROGRAMS:
+        return False
+    asked = set(re.findall(r"[a-z]+", app_name.casefold()))
+    return not (asked & (BROWSER_PROGRAMS | {"edge", "google"}))
 
 
 def real_window(title, app_name):
@@ -947,6 +990,8 @@ def wait_for_window(name, seconds=None):
                 hwnd = None
             if hwnd:
                 window = desktop_apps.describe(hwnd)
+                if is_browser_page(window, name):
+                    continue  # "Notepad - Google Search" is a browser tab, not Notepad
                 if real_window(window.get("title", ""), name):
                     return dict(window, hwnd=hwnd)
         if time.time() >= end:
@@ -1956,6 +2001,8 @@ def with_screenshot(hwnd, result, wait=0.8):
 
 
 def scroll_window(query, direction, steps, x, y, emit):
+    # No spot given: the middle of the window. Left as None it reached a comparison and crashed the task.
+    x, y = (500 if x is None else x), (500 if y is None else y)
     hwnd, error = target_window(query, emit)
     if error:
         return error
