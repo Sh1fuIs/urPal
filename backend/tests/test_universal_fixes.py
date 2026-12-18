@@ -182,6 +182,17 @@ class UniversalFixes(unittest.TestCase):
             self.assertIn(task.hwnd, (1, 2))
         agent.TASK.windows = {}
 
+    def test_the_timing_line_accounts_for_every_millisecond(self):
+        live_mode.STEP.clear()
+        live_mode.STEP.update({"gemini deciding": 0.8, "type_text": 3.0, "typing": 1.2, "_inner_typing": True,
+                               "listing the window": 0.25, "taking the frame": 0.13, "sending": 0.02})
+        line = live_mode.step_line(5.0, 1)
+        live_mode.STEP.clear()
+        self.assertIn("gemini deciding 800", line)
+        self.assertIn("typing 1200", line)       # shown, but inside type_text: not counted twice
+        self.assertIn("other 800", line)         # 5.0 - (0.8 + 3.0 + 0.25 + 0.13 + 0.02)
+        self.assertIn("1 Gemini message(s) without an action", line)
+
 
 if __name__ == "__main__":
     unittest.main()

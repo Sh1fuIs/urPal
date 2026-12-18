@@ -354,17 +354,34 @@ def program_of(hwnd):
         return ""
 
 
-class timed:
-    """Logs how long a part of an action took, when it's over SLOW: "FAST slow: typing 12.3s"."""
+STEP = {}  # this step's parts and how long each took (seconds), for the "FAST timing" line
 
-    def __init__(self, part):
-        self.part = part
+
+def step_line(total, quiet_messages):
+    """One line per step, in milliseconds: Gemini deciding, the action, its waits, reading the window, the frame,
+    sending, and whatever's left ("other": a stall, Gemini speaking), so nothing is a guess."""
+    parts = [(k, v) for k, v in STEP.items() if not k.startswith("_")]
+    known = sum(v for k, v in parts if not STEP.get("_inner_" + k))
+    shown = " | ".join(f"{k} {v * 1000:.0f}" for k, v in parts)
+    extra = f" | {quiet_messages} Gemini message(s) without an action" if quiet_messages else ""
+    return f"FAST timing ms | {shown} | other {max(0.0, total - known) * 1000:.0f} | step {total * 1000:.0f}{extra}"
+
+
+class timed:
+    """Logs how long a part of an action took, when it's over SLOW: "FAST slow: typing 12.3s". Every part also goes
+    into STEP for the timing line; an inner part (inside another one) isn't counted twice."""
+
+    def __init__(self, part, inner=False):
+        self.part, self.inner = part, inner
 
     def __enter__(self):
         self.began = time.time()
 
     def __exit__(self, *exc):
         took = time.time() - self.began
+        STEP[self.part] = STEP.get(self.part, 0.0) + took
+        if self.inner:
+            STEP["_inner_" + self.part] = True
         if took > SLOW:
             agent.log_line(f"FAST slow: {self.part} {took:.1f}s")
         return False
@@ -853,13 +870,13 @@ class Task:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
             else:
                 point_at_focus(self.emit, "Typing " + text[:40])
-            with timed("typing"):
+            with timed("typing", inner=True):
                 result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at)
             if result.get("ok"):
                 # The box it typed into; one that couldn't be found by name is the one that has the focus now.
                 self.box = (item if into else None) or ui_tree.focused_box()
             if result.get("ok") and args.get("enter"):
-                with timed("enter"):
+                with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box)
             return result
         if name == "press_keys":
@@ -1260,6 +1277,8 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
+    quiet_messages = 0
+    STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
     restarts = 0
     try:
@@ -1356,6 +1375,7 @@ def run(prompt, emit, voice=False):
             content = message.get("serverContent") or {}
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
             if not calls:
+                quiet_messages += 1
                 if content.get("turnComplete") and said.strip() and not acted and not task.idle:
                     # A question about the screen, answered in words without a tool.
                     reply = said.strip()
@@ -1392,6 +1412,8 @@ def run(prompt, emit, voice=False):
                 with task.sending:
                     task.busy, task.hold = True, False
                 began, before, title_before = time.time(), front_window(), task.title()
+                if "gemini deciding" not in STEP:
+                    STEP["gemini deciding"] = began - asked
                 try:
                     with timed(name):
                         result = task.act(name, args)
@@ -1451,9 +1473,13 @@ def run(prompt, emit, voice=False):
             with timed("taking the frame"):
                 png = closeup or task.picture()
             task.hold = closeup is not None
-            if png:
-                live.frame(png)
-            live.answer(responses)
+            with timed("sending"):
+                if png:
+                    live.frame(png)
+                live.answer(responses)
+            agent.log_line(step_line(time.time() - asked, quiet_messages))
+            STEP.clear()
+            quiet_messages = 0
             asked, acted, quiet, said = time.time(), True, 0, ""
             seen.clear()
     except agent.Stopped:
