@@ -619,6 +619,55 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("Only when clicking a thing did nothing may you use the keyboard", live_mode.SYSTEM)
         self.assertNotIn("never with enter:", live_mode.SYSTEM)   # no second rule for File Explorer
 
+    def test_the_same_row_in_another_folder_is_another_place(self):
+        # 'archive' refused three times for files clicked in 'inbox' at that height; the task ended there.
+        same = b"\x50" * 2000
+        with patch.object(agent.TASK, "spots", [], create=True):
+            for _ in range(3):
+                self.assertIsNone(agent.same_spot("explorer.exe", 300, 300, same, "inbox - File Explorer"))
+            self.assertIsNone(agent.same_spot("explorer.exe", 300, 300, same, "agent-test-04 - File Explorer"))
+            stuck = agent.same_spot("explorer.exe", 300, 300, same, "inbox - File Explorer")
+        self.assertIn("looks just the same", stuck["error"])
+
+    def test_a_double_click_gets_a_look_only_where_it_clicked_before(self):
+        with patch.object(agent, "target_window", return_value=(5, None)), \
+             patch.object(agent.desktop_keys, "title", return_value="inbox"), \
+             patch.object(agent.desktop_keys, "program", return_value="explorer.exe"), \
+             patch.object(agent, "risky_click", return_value=False), patch.object(agent, "confirms_loss", return_value=False), \
+             patch.object(agent, "clicking_streak", return_value=None), \
+             patch.object(agent, "window_sample", return_value=b"look") as look, \
+             patch.object(agent, "with_screenshot", side_effect=lambda h, r, s: r), \
+             patch.object(agent.TASK, "spots", [], create=True), \
+             patch.object(agent, "same_spot", return_value={"ok": False, "error": "stop here"}) as spot:
+            def double():
+                agent.click_in_window("inbox", 1, 1, "archive", True, lambda *a, **k: None, "p")
+            double()
+            look.assert_not_called()
+            agent.TASK.spots = [("explorer.exe", 1, 1, b"", "another folder")]
+            double()
+            look.assert_not_called()
+            agent.TASK.spots = [("explorer.exe", 1, 1, b"", "inbox")]
+            double()
+            look.assert_called_once()
+        self.assertEqual(spot.call_args.args[3:], (b"look", "inbox"))
+
+    def _words(self, text, focused, boxes=("Text editor",)):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        task.marks = [{1: {"kind": "button", "name": "File"}, **{n + 2: {"kind": "textbox", "name": b} for n, b in enumerate(boxes)}}]
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focused):
+            return task.words_to_nowhere(text)
+
+    def test_a_word_pressed_as_keys_with_no_cursor_is_never_called_done(self):
+        told = self._words("alpha", False)
+        self.assertIn("'Text editor'", told)
+        self.assertIn("type_text with into", told)
+        self.assertEqual(self._words("alpha", True), "")            # the cursor is in a box
+        self.assertEqual(self._words("alpha", None), "")            # Windows can't say
+        self.assertEqual(self._words("alpha", False, boxes=()), "")  # an app with no text box
+        for keys in ("ctrl+s", "k", "enter", "space", "1991-1956=", "alt+left, enter", "down"):
+            self.assertEqual(self._words(keys, False), "", keys)
+
 
 if __name__ == "__main__":
     unittest.main()

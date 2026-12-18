@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import agent
 import ui_tree
+import ui_focus
 import desktop_apps
 import desktop_keys
 import marks
@@ -137,7 +138,7 @@ SYSTEM = (
     "One rule in every app: if you can see it, click it; press Enter only right after typing something. So buttons, "
     "menus, links, files and folders are always clicked by name (a file or folder in a list with double true, to open "
     "it), never opened with Enter: Enter acts on whatever happens to be selected, often not the thing you mean. Only "
-    "when clicking a thing did nothing may you use the keyboard on it. Shortcuts like ctrl+s and ctrl+n are fine. "
+    "when clicking a thing did nothing may you use the keyboard on it. Shortcuts are fine and quicker than menus: ctrl+s, ctrl+n, ctrl+shift+n for a new folder. "
     "To type into a box, give "
     "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
@@ -676,6 +677,11 @@ def closes_window(name, x, y):
 
 
 
+def desktop_keys_names():
+    """The names of single keys (enter, tab, space...): words that aren't text."""
+    return desktop_apps.keys.VK
+
+
 def step_key(name, args):
     """What went_round() compares: only actions that can open the same thing again by mistake, "" for the rest."""
     if name == "press_keys":
@@ -993,6 +999,18 @@ class Task:
             away = back[1]
         return away
 
+    def words_to_nowhere(self, text):
+        """What to tell Gemini when it sends a word as key presses, the window has a text box and the cursor isn't in
+        one; else "". "alpha" went nowhere in Notepad, came back as ok, and a.txt was saved empty. Windows is asked
+        only for a word of 3 letters or more: shortcuts, numbers and single keys pay nothing."""
+        if not WORD.fullmatch(text.strip()) or text.strip().casefold() in desktop_keys_names():
+            return ""
+        boxes = [i["name"] for i in (self.marks[-1] if self.marks else {}).values()
+                 if i.get("kind") in agent.TEXT_BOXES and i.get("name")]
+        if not boxes or ui_focus.focus_in_text_box() is not False:
+            return ""
+        return NO_CURSOR.format(boxes=", ".join(f"'{b[:50]}'" for b in boxes[:4]))
+
     def saved_document(self, into="", item=None):
         """The name of the file this document was saved as in this task, when typing would go into it; else "". Gemini
         saved a.txt, then typed the next file's text in the same document. The title is read first, so a task that
@@ -1029,6 +1047,10 @@ class Task:
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
+        lost = self.words_to_nowhere(text)
+        if lost:
+            agent.log_line(f"FAST keys refused: words with no cursor in a box | {text[:40]} in {where[:60]}")
+            return {"ok": False, "error": lost}
         point_at_focus(self.emit, "Pressing " + text[:40])
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
@@ -1174,6 +1196,12 @@ class Task:
                 point_at_focus(self.emit, "Typing " + text[:40])
             with timed("typing", inner=True):
                 result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at)
+            if not result.get("ok") and str(result.get("error", "")).startswith("No text box has the cursor"):
+                # That message suggests key presses, right only for a window without boxes (Calculator).
+                boxes = [i["name"] for i in (self.marks[-1] if self.marks else {}).values()
+                         if i.get("kind") in agent.TEXT_BOXES and i.get("name")]
+                if boxes:
+                    result = dict(result, error=NO_CURSOR.format(boxes=", ".join(f"'{b[:50]}'" for b in boxes[:4])))
             if result.get("ok"):
                 # The box it typed into; one that couldn't be found by name is the one that has the focus now.
                 self.box = (item if into else None) or ui_tree.focused_box()
@@ -1347,6 +1375,9 @@ NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the 
              "ctrl+t in a browser), then type there.")
 
 
+WORD = re.compile(r"[^\W\d_]{3,}")
+NO_CURSOR = ("Nothing was typed: no text box has the cursor. Boxes in this window: {boxes}. Call type_text with into set to "
+             "the right one: it's clicked first, then typed in. Don't use press_keys for words.")
 GOES_BACK = re.compile(r"(?i)(?:go )?(?:back|forward|up|close|cancel|next|previous)\b")
 WENT_ROUND = ("Not done: that just took you to '{away}' and you came straight back, so it would only open '{away}' again "
               "(after going back, the thing you left is still selected, and enter opens it). If you want something "

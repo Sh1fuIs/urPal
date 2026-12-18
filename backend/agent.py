@@ -2567,12 +2567,21 @@ def risky_click(target, kind=""):
 SAME_SPOT = 3  # clicks on one spot in one app in a task, however Gemini names the target
 
 
-def same_spot(app, x, y, look=b""):
+def clicked_here(app, x, y, title):
+    """True when this task already clicked this spot in this app while its window had this title."""
+    title = str(title or "").casefold().strip().lstrip("*●•").strip()
+    return any(s[0] == str(app).casefold() and abs(s[1] - x) <= NEAR and abs(s[2] - y) <= NEAR and s[4:] == (title,)
+               for s in getattr(TASK, "spots", None) or [])
+
+
+def same_spot(app, x, y, look=b"", title=""):
     """The same spot in the same app clicked again and again, under new names ("plus button", "upload button
     plus 2"), while the window looks just as it did those times: from the third time it's refused, so a stuck task
     can't go round in circles. `look` is the window now (window_sample). Clicks that got somewhere don't count: a
     menu button or a calendar's header is clicked again in each new mode or month, and Calculator's Test 3 was
-    stopped halfway by counting those."""
+    stopped halfway by counting those. Nor do clicks made while the window had another title: the third row of a
+    folder is something else in the next folder (opening 'archive' was refused for files clicked in 'inbox')."""
+    title = str(title or "").casefold().strip().lstrip("*●•").strip()
     try:
         x, y = int(x), int(y)
     except (TypeError, ValueError):
@@ -2582,6 +2591,7 @@ def same_spot(app, x, y, look=b""):
         clicks = TASK.spots = []
     app = str(app).casefold()
     count = 1 + sum(1 for spot in clicks if spot[0] == app and abs(spot[1] - x) <= NEAR and abs(spot[2] - y) <= NEAR
+                    and (len(spot) < 5 or spot[4] == title)
                     and not (look and len(spot) > 3 and spot[3] and screen_moved(spot[3], look)))
     if count > SAME_SPOT:
         return {"ok": False, "error": (
@@ -2589,7 +2599,7 @@ def same_spot(app, x, y, look=b""):
             "names, and the window looks just the same as those times. Don't click it again. Look at the screenshot: "
             "if a menu or dialog is open, use it; if what you need isn't there, use another way (attach_file, a "
             "keyboard shortcut), or tell the user exactly which step is stuck and what's already done.")}
-    clicks.append((app, x, y, look))
+    clicks.append((app, x, y, look, title))
     return None
 
 
@@ -2636,8 +2646,10 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
                             warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
                             app=autopilot.from_window(window, exe), always_ask=bool(warning)):
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
-    look = window_sample(hwnd) if not double else b""  # one look: the same-spot check, and the browser press check
-    spot = same_spot(exe or window, x, y, look)
+    # One look: the same-spot check, and the browser press check. A double-click needs it only where something was
+    # clicked before (27 ms), so opening folder after folder pays nothing.
+    look = window_sample(hwnd) if not double or clicked_here(exe or window, int(x), int(y), window) else b""
+    spot = same_spot(exe or window, x, y, look, window)
     if spot:
         return with_screenshot(hwnd, spot, 0.2)
     show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y)
