@@ -26,7 +26,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
 #if FAST
-[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
 #else
 [assembly: AssemblyVersion("0.9.7.0")]
 #endif
@@ -43,7 +43,7 @@ static class Setup {
     public const string Name = "urPal";
 #endif
 #if FAST
-    public const string Version = "0.1.1";
+    public const string Version = "0.1.2";
     public const string Exe = "Fast urPal.exe";
     public static readonly bool Fast = true;
 #else
