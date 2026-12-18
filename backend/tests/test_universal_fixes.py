@@ -247,6 +247,14 @@ class UniversalFixes(unittest.TestCase):
              patch.object(live_mode.desktop_apps, "describe", return_value={"title": "python-facts.txt - Notepad", "app": "Notepad"}):
             self.assertEqual(task.unsaved(), "")
 
+    def test_save_and_open_windows_get_whole_paths_to_the_real_folders(self):
+        self.assertIn("type the whole path into the File name box", live_mode.SYSTEM)
+        with patch.object(agent, "known_folders", return_value={"Documents": "D:\\Docs", "Downloads": "D:\\Down"}):
+            note = live_mode.folders_note()
+        self.assertIn("Documents = D:\\Docs", note)  # moved folders: the real place, not a guessed C:\\Users path
+        with patch.object(agent, "known_folders", return_value={}):
+            self.assertEqual(live_mode.folders_note(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

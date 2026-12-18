@@ -2027,6 +2027,27 @@ DOWNLOAD_WORDS = re.compile(r"(?<![a-z])(download|install|save (it|this|that|the
 PARTIAL = (".crdownload", ".part", ".partial", ".tmp", ".download")
 
 
+KNOWN_FOLDERS = {"Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Downloads": "374DE290-123F-4565-9164-39C4925E467B",
+                 "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+                 "Music": "4BD8D571-6D19-48D3-BE97-422220080E43", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
+_known_paths = {}
+
+
+def known_folders():
+    """{"Documents": its real path, ...}: the user's own folders, wherever they moved them (OneDrive too). Read once."""
+    if not _known_paths:
+        for name, guid in KNOWN_FOLDERS.items():
+            try:
+                path = ctypes.c_wchar_p()
+                if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.c_char_p(uuid.UUID(guid).bytes_le), 0, None,
+                                                              ctypes.byref(path)) == 0:
+                    _known_paths[name] = path.value
+                    ctypes.windll.ole32.CoTaskMemFree(path)
+            except Exception:  # noqa: BLE001 - a folder Windows can't say: left out
+                pass
+    return dict(_known_paths)
+
+
 def downloads_folder():
     """The user's Downloads folder, wherever they moved it."""
     try:

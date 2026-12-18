@@ -146,7 +146,16 @@ SYSTEM = (
     "If it isn't, try another way, or say plainly that it didn't work. After a click, check title_now and the frame "
     "show what you meant to open; if not, go back (alt+left in a browser) and pick again. "
     "Act only on what you clearly understood. If a word is unclear or the request doesn't make sense, don't guess "
-    "and don't click around to find out: say in words what you understood and ask.")
+    "and don't click around to find out: say in words what you understood and ask. "
+    "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
+    "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
+    "make it first.")
+
+
+def folders_note():
+    """Where the user's own folders really are, for typing whole paths in Save and Open windows."""
+    folders = agent.known_folders()
+    return ("\n\nThe user's folders: " + "; ".join(f"{name} = {path}" for name, path in folders.items())) if folders else ""
 
 TOOLS = [{"functionDeclarations": [
     {"name": "click", "description": "Click something in the window: by its number in on_screen if it's listed.",
@@ -283,7 +292,8 @@ class Live:
         # Live models only answer in audio; the words come back as a transcript. A spoken task also gets what the
         # user said back as words (inputAudioTranscription), for the captions and the history.
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
-                 "systemInstruction": {"parts": [{"text": SYSTEM + (VOICE_NOTE if voice else "") + context}]}, "tools": TOOLS,
+                 "systemInstruction": {"parts": [{"text": SYSTEM + folders_note() + (VOICE_NOTE if voice else "") + context}]},
+                 "tools": TOOLS,
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
         if voice:
             setup["inputAudioTranscription"] = {}
