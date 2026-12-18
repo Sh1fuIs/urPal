@@ -355,6 +355,8 @@ NEVER_KEYS = {
     ("alt", "tab"): "Not pressed: alt+tab goes to whatever window happens to be next. Use switch_window with the "
                     "window's title or app name.",
     ("alt", "shift", "tab"): "Not pressed: alt+shift+tab goes to whatever window happens to be next. Use switch_window.",
+    ("ctrl", "alt", "tab"): "Not pressed: ctrl+alt+tab goes to whatever window you pick from all of them. Use switch_window.",
+    ("win", "tab"): "Not pressed: win+tab shows every window. Use switch_window.",
 }
 RISKY = {("shift", "delete"): "deletes for good, without the Recycle Bin", ("alt", "f4"): "closes the app (unsaved work is lost)",
          ("ctrl", "enter"): "often sends", ("ctrl", "shift", "enter"): "often sends"}
@@ -942,8 +944,16 @@ class Task:
             return False
         # Spacing doesn't count: pieces typed one after another run together ("alpha" then "bravo" is "alphabravo"),
         # and a guard that joined them with a space called the task's own text the user's.
-        ours = "".join("".join(getattr(self, "typed_all", [])).split())
-        return any("".join(line.split()) not in ours for line in have.splitlines() if line.strip())
+        # Each line must be made only of pieces this task typed, in any order ("alpha" then "charlie" in one document,
+        # with "a.txt" typed in a Save window between them).
+        pieces = sorted({"".join(p.split()) for t in getattr(self, "typed_all", []) for p in str(t).splitlines() if p.strip()}, key=len, reverse=True)
+        for line in have.splitlines():
+            left = "".join(line.split())
+            for piece in pieces:
+                left = left.replace(piece, "")
+            if left:
+                return True
+        return False
 
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy

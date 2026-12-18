@@ -470,7 +470,7 @@ class UniversalFixes(unittest.TestCase):
     def test_fast_never_closes_apps_or_jumps_windows_with_keys(self):
         task = live_mode.Task("p", lambda *a, **k: None)
         with patch.object(live_mode.desktop_apps, "press") as pressed:
-            for keys in ("alt+f4", "alt+tab", "ctrl+s, alt+f4"):
+            for keys in ("alt+f4", "alt+tab", "ctrl+s, alt+f4", "ctrl+alt+tab"):
                 result = task.keys("a.txt - Notepad", keys, None)
                 self.assertFalse(result["ok"])
                 self.assertIn("Not pressed", result["error"])
@@ -519,6 +519,13 @@ class UniversalFixes(unittest.TestCase):
             self.assertFalse(live_mode.explorer_path_typing(1, "Save as", "C:\\Users\\me\\a.txt"))      # a Save window
         with patch.object(live_mode, "program_of", return_value="notepad.exe"):
             self.assertFalse(live_mode.explorer_path_typing(1, "a.txt - Notepad", "C:\\Users\\me\\a.txt"))
+
+    def test_text_made_of_the_tasks_pieces_in_any_order_is_its_own(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, task.typed_all = 5, ["alpha", "a.txt", "charlie"]
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="alphacharlie"):
+            self.assertFalse(task.foreign_text())
 
 
 if __name__ == "__main__":
