@@ -1,5 +1,6 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
 import sys
+import re
 import time
 import unittest
 from pathlib import Path
@@ -748,6 +749,15 @@ class UniversalFixes(unittest.TestCase):
              patch.object(live_mode.desktop_apps, "press", side_effect=AssertionError("pressed")):
             result = task.act("keyboard", {"steps": [{"keys": "alt+f4"}]})
         self.assertIn("never closes", result["error"])
+
+    def test_every_shortcut_gemini_is_told_about_can_be_pressed(self):
+        told = live_mode.SYSTEM[live_mode.SYSTEM.index("Simple things with a shortcut"):live_mode.SYSTEM.index("any other shortcut you know")]
+        combos = re.findall(r"\b(?:(?:ctrl|alt|shift)\+)+\w+|\bf\d+\b", told)
+        self.assertGreaterEqual(len(combos), 24)
+        for combo in combos:
+            keys = live_mode.desktop_apps.parse_keys(combo)
+            self.assertNotIn(tuple(keys[0]), live_mode.NEVER_KEYS, combo)
+            self.assertEqual(live_mode.card_for(keys, None, "chrome.exe"), "", combo)
 
 
 if __name__ == "__main__":
