@@ -138,7 +138,10 @@ SYSTEM = (
     "One rule in every app: if you can see it, click it; press Enter only right after typing something. So buttons, "
     "menus, links, files and folders are always clicked by name (a file or folder in a list with double true, to open "
     "it), never opened with Enter: Enter acts on whatever happens to be selected, often not the thing you mean. Only "
-    "when clicking a thing did nothing may you use the keyboard on it. Shortcuts are fine and quicker than menus: ctrl+s, ctrl+n, ctrl+shift+n for a new folder. "
+    "when clicking a thing did nothing may you use the keyboard on it. Simple things with a shortcut are done by keyboard, several steps in one keyboard call, not through menus: new "
+    "folder ctrl+shift+n, rename the selected file f2, copy, cut and paste ctrl+c, ctrl+x and ctrl+v, undo ctrl+z, "
+    "select all ctrl+a, new document ctrl+n, save ctrl+s, find ctrl+f, the folder above alt+up, the address bar "
+    "ctrl+l, a new browser tab ctrl+t, and any other shortcut you know for the app. "
     "To type into a box, give "
     "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
@@ -196,6 +199,14 @@ TOOLS = [{"functionDeclarations": [
          "required": ["text"]}},
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
+    {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
+     "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
+     "tells you if one doesn't work. Examples: a new folder in File Explorer: keys ctrl+shift+n, text inbox with "
+     "enter. A new text file from Notepad: keys ctrl+n, text hello, keys ctrl+s, text C:\\full\\path\\note.txt with enter.",
+     "parameters": {"type": "OBJECT", "properties": {"steps": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+         "keys": {"type": "STRING", "description": "A shortcut or key, like ctrl+s. Give keys or text, not both."},
+         "text": {"type": "STRING", "description": "Text to type where the cursor is."},
+         "enter": {"type": "BOOLEAN", "description": "With text: press Enter after it."}}}}}, "required": ["steps"]}},
     {"name": "wait", "description": "Wait while something on screen finishes (an upload, a page or app loading, "
      "processing). Returns as soon as the window stops changing, or after the seconds given (5 if none, at most 30); "
      "wait again if it isn't done. Use this, not silence, when you're waiting.",
@@ -677,9 +688,26 @@ def closes_window(name, x, y):
 
 
 
-def desktop_keys_names():
-    """The names of single keys (enter, tab, space...): words that aren't text."""
-    return desktop_apps.keys.VK
+def opens_something(combo):
+    """True for a key that may open a box, a window or a page; False for one that only moves, selects or edits."""
+    parts = [p.strip() for p in combo.split("+") if p.strip()]
+    if not parts or (parts[-1] in STAYS and "alt" not in parts):  # alt+left goes back a page: that loads
+        return False
+    return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
+
+
+def shown_document(title):
+    """The document a window's title names: "*b.txt - Notepad" -> "b.txt"."""
+    return re.split(r"\s+[-–—]\s+", " ".join(str(title or "").split()).lstrip("*●• "))[0].rstrip("*●• ")
+
+
+def wrong_document(opened, title):
+    """What to add when a file was opened from a list and the window that came up names another one; "" when it fits."""
+    shown, opened = shown_document(title), " ".join(str(opened or "").split())
+    if not shown or not opened or os.path.splitext(shown)[0].casefold() == os.path.splitext(opened)[0].casefold():
+        return ""
+    return (f"You opened '{opened[:60]}', but the window in front shows '{shown[:60]}'. If that's another document, don't "
+            f"type in it: click the tab of '{opened[:60]}', or wait a second for it to open.")
 
 
 def step_key(name, args):
@@ -999,15 +1027,77 @@ class Task:
             away = back[1]
         return away
 
-    def words_to_nowhere(self, text):
-        """What to tell Gemini when it sends a word as key presses, the window has a text box and the cursor isn't in
-        one; else "". "alpha" went nowhere in Notepad, came back as ok, and a.txt was saved empty. Windows is asked
-        only for a word of 3 letters or more: shortcuts, numbers and single keys pay nothing."""
-        if not WORD.fullmatch(text.strip()) or text.strip().casefold() in desktop_keys_names():
+    def keyboard(self, steps):
+        """Several keyboard steps in one call. Each one goes through act(), so every check and approval card is the
+        same as for a single key press or typing; the first that fails stops the rest. Making a folder took three
+        Gemini turns (New, Folder, the name), and a task with many files ran out of actions."""
+        steps = [s for s in steps if isinstance(s, dict) and (s.get("keys") or s.get("text"))] if isinstance(steps, list) else []
+        if not steps or len(steps) > MAX_STEPS:
+            return {"ok": False, "error": f"Give 1 to {MAX_STEPS} steps, each with keys or text."}
+        seen, did = {self.hwnd}, []
+        for number, step in enumerate(steps):
+            typing = not step.get("keys")
+            what = f"type '{first_line(step['text'])[:40]}'" if typing else str(step["keys"])[:40]
+            before = self.state()
+            result = self.act("type_text", {"text": step["text"], "enter": bool(step.get("enter"))}) if typing \
+                else self.act("press_keys", {"keys": step["keys"]})
+            error = "" if result.get("ok") else result.get("error") or "it didn't work."
+            if not error:
+                did.append(what)
+                if number + 1 < len(steps):
+                    error = self.ready(before, step, steps[number + 1], seen)
+            if error:
+                agent.log_line(f"FAST keyboard stopped at step {number + 1} of {len(steps)} ({what}): {error[:80]}")
+                return {"ok": False, "error": f"Stopped at step {number + 1} ({what}): {error} Steps already done, "
+                        f"don't repeat them: {', '.join(did) or 'none'}."}
+        return {"ok": True}
+
+    def state(self):
+        """What a keyboard step can change: the window in front, its title and the box with the cursor."""
+        info = ui_tree.focus_info() or {}
+        return front_window(), self.title(), info.get("name"), info.get("rect")
+
+    def ready(self, before, step, following, seen):
+        """Waits until what a step opened is there for the next one, checking every STEP_LOOK seconds: "" when it is,
+        else why to stop. Never a fixed wait: it goes on as soon as the window, title or cursor's box has changed."""
+        opens = bool(step.get("enter")) or any(opens_something(c) for c in str(step.get("keys") or "").casefold().split(","))
+        if not opens:
             return ""
+        to_type, began = not following.get("keys"), time.time()
+        while True:
+            agent.check_stop()
+            front = front_window()
+            if front and front != self.hwnd:
+                self.hwnd = front
+                self.titles.add(tab_name(self.title()))
+            changed = self.state() != before
+            if changed and (not to_type or ui_focus.focus_in_text_box() is not False):
+                break
+            if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
+                if to_type and not (ui_focus.focus_in_text_box() and desktop_apps.control_text(self.hwnd) == ""):
+                    return "nothing opened to type in."  # (an empty new document looks like the empty one before it)
+                break
+            time.sleep(STEP_LOOK)
+        title = self.title()
+        if not to_type and (self.hwnd not in seen or agent.is_save_dialog(title)):
+            return f"the window '{title[:80]}' is open now: look at it first."  # "Replace the file?", a save that failed
+        seen.add(self.hwnd)
+        return ""
+
+    def words_to_nowhere(self, text):
+        """What to tell Gemini when it sends words as key presses where there's a text box; else "". Only type_text
+        checks the words really landed: "alpha" pressed key by key went nowhere in Notepad, came back as ok, and
+        a.txt was saved empty, twice. Asked only for a word of 3 letters or more: shortcuts, numbers and single keys
+        pay nothing. A page or app that takes letters itself (a word game, Calculator) still gets them."""
+        if not any(WORD.fullmatch(part) and part not in KEY_WORDS and part not in desktop_apps.keys.VK
+                   for part in re.split(r"[,\s]+", text.strip().casefold())):
+            return ""
+        focused = ui_focus.focus_in_text_box()
+        if focused:
+            return WORDS_AS_KEYS
         boxes = [i["name"] for i in (self.marks[-1] if self.marks else {}).values()
                  if i.get("kind") in agent.TEXT_BOXES and i.get("name")]
-        if not boxes or ui_focus.focus_in_text_box() is not False:
+        if not boxes or focused is None or is_browser(self.hwnd):  # a browser always has its address bar
             return ""
         return NO_CURSOR.format(boxes=", ".join(f"'{b[:50]}'" for b in boxes[:4]))
 
@@ -1017,8 +1107,7 @@ class Task:
         has saved nothing pays nothing, and one that has asks Windows about the cursor only in that document."""
         if not self.saved_files or not usable(self.hwnd):
             return ""
-        title = desktop_apps.describe(self.hwnd)["title"].casefold().strip().lstrip("*●•").strip()
-        shown = re.split(r"\s+[-–—]\s+", title)[0].rstrip("*●• ")
+        shown = shown_document(desktop_apps.describe(self.hwnd)["title"]).casefold()
         name = next((n for n in self.saved_files if shown in (n.casefold(), os.path.splitext(n)[0].casefold())), "")
         if not name:
             return ""
@@ -1069,6 +1158,11 @@ class Task:
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
         else:
             self.emit("pointer", label=f"Pressing {text[:40]}")
+        if ("ctrl", "s") in [tuple(c) for c in combos] and getattr(self, "typed_all", None) and not is_browser(self.hwnd):
+            # A file made in File Explorer and opened never goes through a Save window: "charlie" went into b.txt.
+            name = shown_document(self.title())
+            if os.path.splitext(name)[1]:
+                self.saved_files.add(name)
         return desktop_apps.press(self.hwnd, combos)
 
     def browser_after_open(self, before, was):
@@ -1139,6 +1233,8 @@ class Task:
             return self.wait(args.get("seconds"), str(args.get("for") or ""))
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
+        if name == "keyboard":
+            return self.keyboard(args.get("steps"))
         self.into_dialog()
         where = self.where()
         typed_into, self.box = self.box, None
@@ -1375,6 +1471,13 @@ NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the 
              "ctrl+t in a browser), then type there.")
 
 
+MAX_STEPS = 12  # keyboard steps in one call
+STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
+STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
+         "delete", "pageup", "pagedown"}  # with ctrl or alone: select, copy, paste, undo, bold, move
+KEY_WORDS = {"then", "return", "control", "shift", "escape"}
+WORDS_AS_KEYS = ("Not pressed: write words with type_text (leave out into to type where the cursor is). It checks the text "
+                 "really landed; key presses don't. First check the window shows the right document.")
 WORD = re.compile(r"[^\W\d_]{3,}")
 NO_CURSOR = ("Nothing was typed: no text box has the cursor. Boxes in this window: {boxes}. Call type_text with into set to "
              "the right one: it's clicked first, then typed in. Don't use press_keys for words.")
@@ -1819,6 +1922,10 @@ def run(prompt, emit, voice=False):
                     task.failures += 1
                 answer = tell(result, moved, task.title(),
                               title_before if name == "type_text" and args.get("enter") else "")
+                if worked and args.get("double") and task.hwnd != worked_in and name == "click":
+                    other = wrong_document(args.get("name"), task.title())
+                    if other:
+                        answer["check"] = other
                 if task.failures >= FAIL_STOP:
                     why = (result or {}).get("error", "it kept failing") if isinstance(result, dict) else "it kept failing"
                     reply = f"I couldn't finish this: the same step failed {task.failures} times in a row ({why[:160]})"

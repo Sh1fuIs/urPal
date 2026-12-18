@@ -651,22 +651,103 @@ class UniversalFixes(unittest.TestCase):
             look.assert_called_once()
         self.assertEqual(spot.call_args.args[3:], (b"look", "inbox"))
 
-    def _words(self, text, focused, boxes=("Text editor",)):
+    def _words(self, text, focused, boxes=("Text editor",), browser=False):
         task = live_mode.Task("p", lambda *a, **k: None)
         task.hwnd = 5
         task.marks = [{1: {"kind": "button", "name": "File"}, **{n + 2: {"kind": "textbox", "name": b} for n, b in enumerate(boxes)}}]
-        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focused):
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focused), \
+             patch.object(live_mode, "is_browser", return_value=browser):
             return task.words_to_nowhere(text)
 
-    def test_a_word_pressed_as_keys_with_no_cursor_is_never_called_done(self):
-        told = self._words("alpha", False)
-        self.assertIn("'Text editor'", told)
-        self.assertIn("type_text with into", told)
-        self.assertEqual(self._words("alpha", True), "")            # the cursor is in a box
+    def test_words_are_never_sent_as_key_presses_where_there_is_a_text_box(self):
+        self.assertIn("'Text editor'", self._words("alpha", False))
+        for text in ("alpha", "backspace,backspace,charlie", "ctrl+a, charlie"):
+            self.assertIn("type_text", self._words(text, True), text)
         self.assertEqual(self._words("alpha", None), "")            # Windows can't say
         self.assertEqual(self._words("alpha", False, boxes=()), "")  # an app with no text box
-        for keys in ("ctrl+s", "k", "enter", "space", "1991-1956=", "alt+left, enter", "down"):
-            self.assertEqual(self._words(keys, False), "", keys)
+        self.assertEqual(self._words("crane", False, boxes=("Address and search bar",), browser=True), "")  # a word game
+        for keys in ("ctrl+s", "k", "enter", "space", "1991-1956=", "alt+left, enter", "down, down", "ctrl+s then enter"):
+            self.assertEqual(self._words(keys, True), "", keys)
+
+    def test_a_file_saved_with_ctrl_s_is_finished_too(self):
+        for title, want in (("*b.txt - Notepad", {"b.txt"}), ("*Untitled - Notepad", set())):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd, task.typed_all = 5, ["bravo"]
+            with patch.object(task, "title", return_value=title), patch.object(live_mode, "point_at_focus"), \
+                 patch.object(live_mode, "card_for", return_value=""), patch.object(live_mode, "is_browser", return_value=False), \
+                 patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+                self.assertTrue(task.keys(title, "ctrl+s", None)["ok"])
+            self.assertEqual(task.saved_files, want)
+
+    def test_gemini_is_told_when_another_document_is_in_front(self):
+        self.assertIn("shows 'b.txt'", live_mode.wrong_document("c", "*b.txt - Notepad"))
+        for title in ("c.txt - Notepad", "*c.txt - Notepad", "c - Notepad", ""):
+            self.assertEqual(live_mode.wrong_document("c", title), "", title)
+        self.assertEqual(live_mode.wrong_document("c.txt", "c - Notepad"), "")
+
+    def _steps(self, steps, world):
+        """Runs keyboard steps in a pretend Windows: world maps a step to the (window, title, in a box) it leads to."""
+        task, did = live_mode.Task("p", lambda *a, **k: None), []
+        now = [(5, "Documents - File Explorer", False)]
+        task.hwnd = 5
+
+        def act(name, args):
+            key = args.get("keys") or args["text"] + ("\n" if args.get("enter") else "")
+            did.append(key)
+            now[0] = world.get(key, now[0])
+            return {"ok": True} if now[0] else {"ok": False, "error": "no."}
+        with patch.object(task, "act", side_effect=act), \
+             patch.object(live_mode, "front_window", side_effect=lambda: now[0][0]), \
+             patch.object(task, "title", side_effect=lambda: now[0][1] if now[0] else ""), \
+             patch.object(live_mode.ui_tree, "focus_info", side_effect=lambda: {"name": now[0][1], "rect": now[0][2]}), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: now[0][2]), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="old"), \
+             patch.multiple(live_mode, STEP_LOOK=0.001, STEP_OPENS=0.02, STEP_CHANGES=0.01):
+            return task.keyboard(steps), did
+
+    def test_a_folder_is_made_in_one_keyboard_call(self):
+        result, did = self._steps([{"keys": "ctrl+shift+n"}, {"text": "inbox", "enter": True}],
+                                  {"ctrl+shift+n": (5, "Documents - File Explorer", True)})
+        self.assertTrue(result["ok"])
+        self.assertEqual(did, ["ctrl+shift+n", "inbox\n"])
+
+    def test_a_text_file_is_made_in_one_keyboard_call_and_stops_at_a_question(self):
+        steps = [{"keys": "ctrl+n"}, {"text": "alpha"}, {"keys": "ctrl+s"}, {"text": "a.txt", "enter": True}, {"keys": "ctrl+n"}]
+        world = {"ctrl+n": (5, "Untitled - Notepad", True), "alpha": (5, "*alpha - Notepad", True),
+                 "ctrl+s": (6, "Save as", True), "a.txt\n": (5, "a.txt - Notepad", True)}
+        result, did = self._steps(steps, world)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(did), 5)
+        for asks in ((7, "Confirm Save As", False), (6, "Save as", True)):   # replace it? / the save didn't go through
+            result, did = self._steps(steps, dict(world, **{"a.txt\n": asks}))
+            self.assertIn("look at it first", result["error"])
+            self.assertEqual(len(did), 4)                                     # the next ctrl+n is never pressed
+
+    def test_text_is_never_typed_when_nothing_opened_or_a_step_failed(self):
+        result, did = self._steps([{"keys": "ctrl+shift+n"}, {"text": "inbox", "enter": True}], {})
+        self.assertIn("nothing opened", result["error"])
+        self.assertEqual(did, ["ctrl+shift+n"])
+        result, did = self._steps([{"keys": "f2"}, {"text": "x"}], {"f2": None})
+        self.assertFalse(result["ok"])
+        self.assertEqual(did, ["f2"])
+        self.assertFalse(self._steps([], {})[0]["ok"])
+        self.assertFalse(self._steps([{"keys": "down"}] * 13, {})[0]["ok"])
+
+    def test_keys_that_only_select_or_copy_never_wait(self):
+        for combo in ("ctrl+a", "ctrl+c", "ctrl+v", "down", "shift+down", "backspace", "home"):
+            self.assertFalse(live_mode.opens_something(combo), combo)
+        for combo in ("ctrl+n", "ctrl+s", "ctrl+shift+n", "f2", "enter", "alt+up", "alt+left", "ctrl+f"):
+            self.assertTrue(live_mode.opens_something(combo), combo)
+
+    def test_a_blocked_key_is_blocked_in_a_keyboard_call_too(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(task, "into_dialog"), patch.object(task, "where", return_value="Notepad"), \
+             patch.object(task, "state", return_value=()), \
+             patch.object(live_mode.desktop_apps, "press", side_effect=AssertionError("pressed")):
+            result = task.act("keyboard", {"steps": [{"keys": "alt+f4"}]})
+        self.assertIn("never closes", result["error"])
 
 
 if __name__ == "__main__":
