@@ -17,6 +17,7 @@ import re
 import os
 import random
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
@@ -1932,6 +1933,64 @@ def press_keys(query, keys_text, explanation, emit, prompt):
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
+
+LOOK_DIFF, LOOK_SHARE = 24, 0.01  # a sample moved by more than 24 grey levels; over 1% of them moved = the screen changed
+SAMPLE_WIDTH = 64  # pixels across, for telling whether a window changed
+PRESS_CHECK, PRESS_LOOK = 0.8, 0.08  # how long a press in a browser gets to show it did something, and how often to look
+
+
+def screen_moved(before, after):
+    """True when a real part of the window changed: a progress bar, a page loading, a list opening. A blinking
+    cursor, a spinner or an animated ad touches too few pixels to count, so waiting and stall checks aren't fooled."""
+    if not before or not after or len(before) != len(after):
+        return bool(before) != bool(after) or len(before) != len(after)
+    changed = sum(1 for x, y in zip(before, after) if abs(x - y) > LOOK_DIFF)
+    return changed > len(before) * LOOK_SHARE
+
+
+def window_sample(hwnd, width=SAMPLE_WIDTH):
+    """Grey values of the window as it shows on screen now, shrunk to `width` pixels across the plain way (no
+    smoothing, no picture file), or b"". Only for telling whether it changed: about 5 ms."""
+    try:
+        left, top, w, h = desktop_apps.visible_rect(hwnd)
+        if w <= 0 or h <= 0:
+            return b""
+        out_w, out_h = max(1, min(width, w)), max(1, min(width, w) * h // w)
+        user32, gdi32 = desktop_apps.user32, desktop_apps.gdi32
+        screen = user32.GetDC(None)
+        memory = gdi32.CreateCompatibleDC(screen)
+        bitmap = gdi32.CreateCompatibleBitmap(screen, out_w, out_h)
+        old = gdi32.SelectObject(memory, bitmap)
+        try:
+            gdi32.SetStretchBltMode(memory, 3)  # COLORONCOLOR: fast, every pixel kept or dropped
+            gdi32.StretchBlt(memory, 0, 0, out_w, out_h, screen, left, top, w, h, 0x00CC0020)
+            info = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, out_w, -out_h, 1, 32, 0, 0, 0, 0, 0, 0)
+                                               + b"\x00" * 16)
+            pixels = ctypes.create_string_buffer(out_w * out_h * 4)
+            gdi32.GetDIBits(memory, bitmap, 0, out_h, pixels, info, 0)
+        finally:
+            gdi32.SelectObject(memory, old)
+            gdi32.DeleteObject(bitmap)
+            gdi32.DeleteDC(memory)
+            user32.ReleaseDC(None, screen)
+        return pixels.raw[1::4]  # the green of every pixel
+    except Exception:  # noqa: BLE001 - no picture just means no check
+        return b""
+
+
+def press_did_nothing(hwnd, before):
+    """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
+    change, so a press that works costs one look."""
+    end = time.time() + PRESS_CHECK
+    while True:
+        after = window_sample(hwnd)
+        if not after or screen_moved(before, after):
+            return False
+        if time.time() >= end:
+            return True
+        time.sleep(PRESS_LOOK)
+
+
 def press_in(hwnd, x, y, double=False, name=""):
     """Presses the button, link or menu item at (x, y) through Windows, only if that point is really this window's
     (not another window on top of it). When nothing pressable is there (a player's buttons hide while the mouse is
@@ -2542,7 +2601,16 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         return with_screenshot(hwnd, spot, 0.2)
     show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y)
     clicked_at = time.time()
+    # A web page can ignore Windows' press (it sends only a click event; a picker such as Reddit's community box
+    # opens on the mouse going down), and Windows still says "pressed", so Gemini clicked a dead box again and again.
+    # In a browser in front, a press that changes nothing on screen is followed by a real click at the spot. Never on
+    # a final button (post, send, delete): those are pressed once only.
+    check = not double and not risky and exe in BROWSERS and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
+    before = window_sample(hwnd) if check else b""
     pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
+    if pressed and before and press_did_nothing(hwnd, before):
+        log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | clicking it with the mouse")
+        ui_tree.LAST_MISS, pressed = "the press changed nothing on screen", None
     if pressed:  # a button, link or menu item: pressed through Windows, no mouse, no focus needed
         log_line(f"PRESSED through Windows | {pressed[:80]}")
         result = {"ok": True, "pressed": pressed[:80]}

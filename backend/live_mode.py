@@ -8,7 +8,6 @@ bulk, commands, research, messages to people), or a Live session that fails or g
 which is told what was already done.
 """
 import base64
-import hashlib
 import json
 import os
 import queue
@@ -19,7 +18,6 @@ import ssl
 import struct
 import threading
 import time
-import zlib
 from urllib.parse import urlsplit
 
 import agent
@@ -38,7 +36,6 @@ SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the 
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
 WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.25, 1.0, 160  # wait: done once still 1 s
-LOOK_DIFF, LOOK_SHARE = 24, 0.01  # a sample moved by more than 24 grey levels; over 1% of them moved = the screen changed
 NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
@@ -584,26 +581,8 @@ def grid(value):
 
 
 
-def grey_sample(png):
-    """Every few pixels' green value from an uncompressed PNG of the window, or b"" if it can't be read."""
-    try:
-        width = int.from_bytes(png[16:20], "big")
-        start = png.index(b"IDAT") + 4
-        size = int.from_bytes(png[start - 8:start - 4], "big")
-        rows = zlib.decompress(png[start:start + size])
-    except (ValueError, zlib.error):
-        return b""
-    stride = 1 + width * 3
-    return bytes(rows[y * stride + 2 + x * 3] for y in range(0, len(rows) // stride, 3) for x in range(0, width, 3))
-
-
-def screen_moved(before, after):
-    """True when a real part of the window changed: a progress bar, a page loading, a list opening. A blinking
-    cursor, a spinner or an animated ad touches too few pixels to count, so waiting and stall checks aren't fooled."""
-    if not before or not after or len(before) != len(after):
-        return bool(before) != bool(after) or len(before) != len(after)
-    changed = sum(1 for x, y in zip(before, after) if abs(x - y) > LOOK_DIFF)
-    return changed > len(before) * LOOK_SHARE
+# What the screen shows, compared (agent.py has them: a click in a browser checks its press did something too).
+screen_moved = agent.screen_moved
 
 
 class Task:
@@ -755,13 +734,9 @@ class Task:
         return ""
 
     def look(self):
-        """A coarse grey sample of what the window shows now (b"" if it can't be taken), for screen_moved() to compare.
-        About 20 ms."""
-        try:
-            png = desktop_apps._capture(self.hwnd, LOOK_WIDTH)[0] if usable(self.hwnd) else b""
-        except Exception:  # noqa: BLE001
-            png = b""
-        return grey_sample(png)
+        """A grey sample of what the window shows now (b"" if it can't be taken), for screen_moved() to compare.
+        LOOK_WIDTH across, so even a thin upload bar's progress shows. A few ms."""
+        return agent.window_sample(self.hwnd, LOOK_WIDTH) if usable(self.hwnd) else b""
 
     def wait(self, seconds, what=""):
         """Waits while the window keeps changing (an upload's progress, a page loading), up to WAIT_MAX seconds;

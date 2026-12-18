@@ -311,18 +311,53 @@ class UniversalFixes(unittest.TestCase):
             task.typed_all = ["hello"]
             self.assertEqual(task.unsaved(), "*my own notes - Notepad")  # work this task typed
 
-    def test_grey_sample_reads_a_window_picture_packed_like_capture_packs_it(self):
-        import struct, zlib
-        def chunk(kind, body):
-            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
-        w, h = 9, 6
-        rows = b"".join(b"\x00" + bytes((y * 40 + x) % 256 for x in range(w * 3)) for y in range(h))
-        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-               + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
-        sample = live_mode.grey_sample(png)
-        self.assertEqual(len(sample), 2 * 3)               # every 3rd pixel of every 3rd row
-        self.assertEqual(sample[0], rows[2])               # the green value of the first pixel
-        self.assertEqual(live_mode.grey_sample(b"junk"), b"")
+    def press_on_page(self, target, frames, title="Submit to Reddit - Google Chrome", front=True):
+        """A press through Windows in a browser window; frames are what the window looks like before and after it."""
+        looks = iter(frames)
+        agent.TASK.unused_approvals, agent.TASK.final_held, agent.TASK.final_clicked = set(), set(), set()
+        agent.TASK.unchecked_typing, agent.TASK.typed, agent.TASK.sent, agent.TASK.spots = False, [], set(), []
+        with patch.object(agent, "target_window", return_value=(1, None)), \
+             patch.object(agent.desktop_keys, "title", return_value=title), \
+             patch.object(agent.desktop_keys, "program", return_value="chrome.exe"), \
+             patch.object(agent.desktop_apps.user32, "GetForegroundWindow", return_value=1 if front else 2), \
+             patch.object(agent, "clicking_streak", return_value=None), \
+             patch.object(agent, "same_spot", return_value=None), \
+             patch.object(agent, "show_buddy"), \
+             patch.object(agent, "press_in", return_value=target) as pressed, \
+             patch.object(agent, "window_sample", side_effect=lambda h: next(looks, frames[-1])), \
+             patch.object(agent, "PRESS_LOOK", 0), \
+             patch.object(agent.desktop_apps, "click", return_value={"ok": True}) as clicked, \
+             patch.object(agent, "watch_for_download", return_value=None), \
+             patch.object(agent, "with_screenshot", side_effect=lambda h, r, *a: r), \
+             patch.object(agent.answer_memory, "record_action"), \
+             patch.object(agent, "unfinished", return_value=None), \
+             patch.object(agent, "final_hold", return_value=(None, "")), \
+             patch.object(agent, "ask_approval", return_value=True):
+            agent.click_in_window("Reddit", 300, 200, target, False, lambda *a, **k: None, "make a post")
+        return pressed, clicked
+
+    def test_a_press_a_web_page_ignored_is_followed_by_a_real_click(self):
+        page = bytes(range(256)) * 4
+        pressed, clicked = self.press_on_page("Select Community", [page])          # nothing changed after the press
+        self.assertEqual(pressed.call_count, 1)
+        self.assertEqual(clicked.call_count, 1)
+
+    def test_a_press_that_opened_something_is_not_clicked_again(self):
+        page = bytes(range(256)) * 4
+        opened = bytes(page[:100]) + bytes(200) + bytes(page[300:])                 # a list opened
+        pressed, clicked = self.press_on_page("Select Community", [page, opened])
+        self.assertEqual(clicked.call_count, 0)
+
+    def test_a_final_button_is_never_pressed_twice_even_if_nothing_shows(self):
+        page = bytes(range(256)) * 4
+        pressed, clicked = self.press_on_page("Post", [page])
+        self.assertEqual(pressed.call_count, 1)
+        self.assertEqual(clicked.call_count, 0)
+
+    def test_a_browser_behind_other_windows_is_not_checked(self):
+        page = bytes(range(256)) * 4
+        pressed, clicked = self.press_on_page("Select Community", [page], front=False)  # the screen shows another window
+        self.assertEqual(clicked.call_count, 0)
 
 
 if __name__ == "__main__":
