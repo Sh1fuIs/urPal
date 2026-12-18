@@ -74,7 +74,7 @@ class FastSetup(unittest.TestCase):
         self.start(patch.object(live_mode.ui_tree, "names_at", return_value=[]))  # nor what is at a spot
         self.start(patch.object(live_mode.ui_tree, "focus_info", return_value=None))  # nor where the cursor is
         if not getattr(self, "keep_look", False):
-            self.start(patch.object(live_mode.Task, "look", return_value="still"))  # nor how the screen looks
+            self.start(patch.object(live_mode.Task, "look", return_value=b"still"))  # nor how the screen looks
         self.captured = []
         self.start(patch.object(live_mode.desktop_apps, "_capture", side_effect=lambda hwnd, width, region=None:
                                 (self.captured.append(hwnd) or (PICTURE if region else b"png"), None)))
@@ -667,7 +667,7 @@ class FastTask(FastSetup):
         # A Reddit video upload: Gemini ended turn after turn while the progress moved, and the task was given up.
         self.controls = [control("button", "Upload", 50, 50)]
         ended = {"serverContent": {"turnComplete": True}}
-        frames = iter(str(i) for i in range(1000))
+        frames = iter(bytes([i % 256]) * 200 for i in range(0, 50000, 50))
         self.start(patch.object(live_mode.Task, "look", side_effect=lambda: next(frames)))
         live = self.fast("click upload in this window", [call("click", name="Upload", x=50, y=50)]
                          + [ended, None, None, None, None] * 7 + [call("done", reply="Uploaded.")])

@@ -240,6 +240,7 @@ class UniversalFixes(unittest.TestCase):
         task = live_mode.Task("p", lambda *a, **k: None)
         task.hwnd = 7
         agent.TASK.windows = {}
+        task.typed_all = ["Designer notes"]  # the task wrote in it
         with patch.object(live_mode, "usable", return_value=True), \
              patch.object(live_mode.desktop_apps, "describe", return_value={"title": "*Designer - Notepad", "app": "Notepad"}):
             self.assertEqual(task.unsaved(), "*Designer - Notepad")
@@ -258,27 +259,70 @@ class UniversalFixes(unittest.TestCase):
     def test_wait_returns_once_the_screen_is_still_and_keeps_going_while_it_changes(self):
         task = live_mode.Task("p", lambda *a, **k: None)
         clock = [0.0]
-        looks = iter(["a", "b", "c", "d", "d", "d", "d", "d", "d", "d"])  # an upload's progress, then done
-        with patch.object(task, "look", side_effect=lambda: next(looks, "d")), \
+        frame = [bytes([v]) * 400 for v in (0, 60, 120, 180)]  # an upload's progress, then done
+        looks = iter(frame + [frame[-1]] * 20)
+        with patch.object(task, "look", side_effect=lambda: next(looks, frame[-1])), \
              patch.object(agent, "stopping", return_value=None), \
              patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
              patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
             result = task.wait(30, "the upload")
         self.assertEqual(result["screen"], "stopped changing")
-        self.assertGreaterEqual(result["waited_seconds"], 3.0)   # waited through the changes
-        self.assertLess(result["waited_seconds"], 6.0)           # and stopped soon after they ended
+        self.assertGreaterEqual(result["waited_seconds"], 1.5)   # waited through the changes
+        self.assertLess(result["waited_seconds"], 3.0)           # and stopped about a second after they ended
 
     def test_a_wait_with_no_time_given_is_short_even_on_a_page_that_never_goes_still(self):
         task = live_mode.Task("p", lambda *a, **k: None)
         clock, n = [0.0], [0]
         def look():
             n[0] += 1
-            return str(n[0])  # never still (animations, a blinking cursor)
+            return bytes([(n[0] * 60) % 256]) * 400  # a page that keeps really changing
         with patch.object(task, "look", side_effect=look), patch.object(agent, "stopping", return_value=None), \
              patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
              patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
             result = task.wait(None)
         self.assertLessEqual(result["waited_seconds"], live_mode.WAIT_DEFAULT + 0.5)
+
+    def test_a_blinking_cursor_or_spinner_is_not_a_changing_screen(self):
+        page = bytes(range(256)) * 4
+        cursor = bytearray(page); cursor[10] = (cursor[10] + 200) % 256; cursor[11] = (cursor[11] + 200) % 256
+        self.assertFalse(live_mode.screen_moved(page, bytes(cursor)))          # 2 of 1024 samples: a cursor, a spinner
+        opened = bytearray(page); opened[100:300] = bytes(200)          # a list or dialog opening
+        self.assertTrue(live_mode.screen_moved(page, bytes(opened)))
+
+    def test_a_wait_on_an_animated_page_that_is_done_ends_in_about_a_second(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        clock, n = [0.0], [0]
+        def look():
+            n[0] += 1
+            frame = bytearray(bytes(range(256)) * 4); frame[n[0] % 1000] ^= 0xFF  # only a blinking cursor
+            return bytes(frame)
+        with patch.object(task, "look", side_effect=look), patch.object(agent, "stopping", return_value=None), \
+             patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            result = task.wait(30)
+        self.assertLessEqual(result["waited_seconds"], live_mode.WAIT_STILL + 0.5)
+
+    def test_unsaved_work_the_task_never_typed_is_not_the_tasks_to_save(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "*my own notes - Notepad"}):
+            self.assertEqual(task.unsaved(), "")                         # the user's own unsaved work
+            task.typed_all = ["hello"]
+            self.assertEqual(task.unsaved(), "*my own notes - Notepad")  # work this task typed
+
+    def test_grey_sample_reads_a_window_picture_packed_like_capture_packs_it(self):
+        import struct, zlib
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+        w, h = 9, 6
+        rows = b"".join(b"\x00" + bytes((y * 40 + x) % 256 for x in range(w * 3)) for y in range(h))
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+        sample = live_mode.grey_sample(png)
+        self.assertEqual(len(sample), 2 * 3)               # every 3rd pixel of every 3rd row
+        self.assertEqual(sample[0], rows[2])               # the green value of the first pixel
+        self.assertEqual(live_mode.grey_sample(b"junk"), b"")
 
 
 if __name__ == "__main__":

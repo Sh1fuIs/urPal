@@ -19,6 +19,7 @@ import ssl
 import struct
 import threading
 import time
+import zlib
 from urllib.parse import urlsplit
 
 import agent
@@ -36,8 +37,9 @@ FRAME_GAP = 1.0  # seconds between frames
 SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the window to change before the fresh frame
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
-WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.5, 2.0, 160  # the wait tool: up to 30 s, done once still 2 s
-NUDGE_CAP = 20  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
+WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.25, 1.0, 160  # wait: done once still 1 s
+LOOK_DIFF, LOOK_SHARE = 24, 0.01  # a sample moved by more than 24 grey levels; over 1% of them moved = the screen changed
+NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
 FIRST_WAIT = 12  # seconds for the first action after the request
@@ -581,6 +583,29 @@ def grid(value):
     return value if 0 <= value <= 1000 else None
 
 
+
+def grey_sample(png):
+    """Every few pixels' green value from an uncompressed PNG of the window, or b"" if it can't be read."""
+    try:
+        width = int.from_bytes(png[16:20], "big")
+        start = png.index(b"IDAT") + 4
+        size = int.from_bytes(png[start - 8:start - 4], "big")
+        rows = zlib.decompress(png[start:start + size])
+    except (ValueError, zlib.error):
+        return b""
+    stride = 1 + width * 3
+    return bytes(rows[y * stride + 2 + x * 3] for y in range(0, len(rows) // stride, 3) for x in range(0, width, 3))
+
+
+def screen_moved(before, after):
+    """True when a real part of the window changed: a progress bar, a page loading, a list opening. A blinking
+    cursor, a spinner or an animated ad touches too few pixels to count, so waiting and stall checks aren't fooled."""
+    if not before or not after or len(before) != len(after):
+        return bool(before) != bool(after) or len(before) != len(after)
+    changed = sum(1 for x, y in zip(before, after) if abs(x - y) > LOOK_DIFF)
+    return changed > len(before) * LOOK_SHARE
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -719,6 +744,8 @@ class Task:
     def unsaved(self):
         """The title of a window this task worked in that shows unsaved changes (Notepad, Word, VS Code and most
         editors put * or ● in front), or ""."""
+        if not getattr(self, "typed_all", None):  # only changes this task made: never hold for, or get Gemini to save, the user's own work
+            return ""
         windows = set((getattr(agent.TASK, "windows", None) or {}).values()) | {self.hwnd}
         for hwnd in windows:
             if hwnd and usable(hwnd):
@@ -728,13 +755,13 @@ class Task:
         return ""
 
     def look(self):
-        """A small fingerprint of what the window shows now ("" if it can't be taken): two equal ones mean nothing
-        on screen changed in between. About 20 ms."""
+        """A coarse grey sample of what the window shows now (b"" if it can't be taken), for screen_moved() to compare.
+        About 20 ms."""
         try:
             png = desktop_apps._capture(self.hwnd, LOOK_WIDTH)[0] if usable(self.hwnd) else b""
         except Exception:  # noqa: BLE001
             png = b""
-        return hashlib.sha1(png).hexdigest() if png else ""
+        return grey_sample(png)
 
     def wait(self, seconds, what=""):
         """Waits while the window keeps changing (an upload's progress, a page loading), up to WAIT_MAX seconds;
@@ -752,7 +779,7 @@ class Task:
             if switch is None:
                 time.sleep(WAIT_STEP)
             now = self.look()
-            if now != last:
+            if screen_moved(last, now):
                 last, still_since = now, time.time()
             elif time.time() - still_since >= WAIT_STILL:
                 break
@@ -1436,7 +1463,7 @@ def run(prompt, emit, voice=False):
                     # A screen that's changing (an upload's progress, a page loading) means Gemini is waiting for it,
                     # not stalled: a Reddit video upload was taken for a stall and the task given up.
                     seen_now = task.look()
-                    changing = bool(seen_now and last_look) and seen_now != last_look  # the first look has nothing to compare
+                    changing = bool(seen_now and last_look) and screen_moved(last_look, seen_now)  # the first look has nothing to compare
                     last_look = seen_now
                     nudges += 1
                     agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'}"
@@ -1600,7 +1627,7 @@ def run(prompt, emit, voice=False):
                     live.frame(png)
                 live.answer(responses)
             agent.log_line(step_line(time.time() - asked, quiet_messages))
-            turn_over, nudges, last_look = False, 0, ""
+            turn_over, nudges, last_look = False, 0, b""
             STEP.clear()
             quiet_messages = 0
             asked, acted, quiet, said = time.time(), True, 0, ""
