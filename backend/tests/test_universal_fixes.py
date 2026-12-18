@@ -98,6 +98,28 @@ class UniversalFixes(unittest.TestCase):
             task.listing()
         self.assertEqual(task.marks, [{}])
 
+    def _wipe(self, box_text, typed):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, task.typed_all = 3, typed
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value=box_text), \
+             patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "card_for", return_value=""), \
+             patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press:
+            result = task.keys("Notepad", "ctrl+a, backspace", None)
+        return result, press.called
+
+    def test_text_the_task_didnt_type_is_never_selected_all_and_wiped(self):
+        # Notepad opened on an old document; Fast pressed ctrl+a, backspace and typed over it, then saved.
+        result, pressed = self._wipe("Shopping list\nmilk", [])
+        self.assertFalse(result["ok"])
+        self.assertFalse(pressed)
+        self.assertIn("ctrl+n", result["error"])
+
+    def test_its_own_text_or_an_empty_box_can_still_be_replaced(self):
+        self.assertTrue(self._wipe("Designer: Guido\nAge: 35", ["Designer: Guido\nAge: 35"])[1])
+        self.assertTrue(self._wipe("", [])[1])
+        self.assertTrue(self._wipe(None, [])[1])  # Windows can't say (a browser page): as before
+
 
 if __name__ == "__main__":
     unittest.main()

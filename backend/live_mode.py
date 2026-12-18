@@ -719,6 +719,18 @@ class Task:
                 return
             time.sleep(0.05)
 
+    def foreign_text(self):
+        """True when the text box with the cursor holds text this task didn't type (the user's own document): select
+        all would let it be wiped or typed over. One quick message to the box; False when Windows can't say."""
+        try:
+            have = desktop_apps.control_text(self.hwnd) if usable(self.hwnd) else None
+        except Exception:  # noqa: BLE001 - a box that can't be read: nothing to protect that we know of
+            have = None
+        if not have or not have.strip():
+            return False
+        ours = " ".join(" ".join(getattr(self, "typed_all", [])).split())
+        return any(" ".join(line.split()) not in ours for line in have.splitlines() if line.strip())
+
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
         something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter in a box that isn't
@@ -728,6 +740,9 @@ class Task:
             combos = desktop_apps.parse_keys(text)
         except ValueError as error:
             return {"ok": False, "error": str(error)}
+        if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
+            agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
+            return {"ok": False, "error": NOT_YOURS}
         point_at_focus(self.emit, "Pressing " + text[:40])
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
@@ -817,6 +832,7 @@ class Task:
                 text = file_name_as_shown(text, ui_tree.focus_info())
             if not into and len(text) > 20:
                 self.typed_last = (self.hwnd, first_line(text))
+            self.typed_all = getattr(self, "typed_all", []) + [text]
             if at:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
             else:
@@ -981,6 +997,11 @@ def shown(hwnd, x, y):
         return top == hwnd or desktop_apps.own_popup(top, hwnd)
     except Exception:  # noqa: BLE001 - can't tell: kept
         return True
+
+
+NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the user's own. Never select it all to "
+             "clear or type over it. To write something new, open a new document or tab first (ctrl+n in Notepad, "
+             "ctrl+t in a browser), then type there.")
 
 
 def fits(want, have):
