@@ -145,7 +145,7 @@ SYSTEM = (
     "tab ctrl+tab (only among tabs you opened), the top or bottom ctrl+home or ctrl+end, bold ctrl+b, paste without "
     "formatting ctrl+shift+v, back alt+left, reload ctrl+r, and any other shortcut you know for the app. "
     "To make text files, open Notepad and do each file in one keyboard call: ctrl+n, its text, ctrl+s, its full path with "
-    "enter; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
+    "enter, and leave it open; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
     "To type into a box, give "
     "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
@@ -722,6 +722,21 @@ def opens_something(combo):
     return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
 
 
+def clipboard_count():
+    """Windows' count of clipboard changes: it goes up with every copy, even of the same text. Nothing is read."""
+    return desktop_apps.user32.GetClipboardSequenceNumber()
+
+
+def clipboard_changed(before):
+    """True once something was copied since `before`; looks again for up to COPY_WAIT seconds, only when it wasn't yet."""
+    end = time.time() + COPY_WAIT
+    while clipboard_count() == before:
+        if time.time() >= end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def shown_document(title):
     """The document a window's title names: "*b.txt - Notepad" -> "b.txt"."""
     return re.split(r"\s+[-–—]\s+", " ".join(str(title or "").split()).lstrip("*●• "))[0].rstrip("*●• ")
@@ -938,6 +953,16 @@ class Task:
         return {"ok": True, "waited_seconds": round(took, 1),
                 "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done"}
 
+    def keys_go_to(self):
+        """Works in the window that really has the keyboard when the one worked in is only a list it opened (the address
+        bar's suggestions, a menu, a tooltip): such a list is never in front, so every key for it was refused."""
+        user32 = desktop_apps.user32
+        front = user32.GetForegroundWindow()
+        if front and front != self.hwnd:
+            owner = user32.GetAncestor(self.hwnd, 3)  # GA_ROOTOWNER
+            if owner and owner == user32.GetAncestor(front, 3) and usable(front):
+                self.hwnd = front
+
     def into_dialog(self):
         """A dialog the working window opened (Save as, after ctrl+s) that came up after the action had already been
         checked for a new window: work in it. Once the file name was typed and Enter pressed in Notepad behind its
@@ -1058,7 +1083,10 @@ class Task:
         """Several keyboard steps in one call. Each one goes through act(), so every check and approval card is the
         same as for a single key press or typing; the first that fails stops the rest. Making a folder took three
         Gemini turns (New, Folder, the name), and a task with many files ran out of actions."""
-        steps = [s for s in steps if isinstance(s, dict) and (s.get("keys") or s.get("text"))] if isinstance(steps, list) else []
+        steps = [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+        # {"enter": true} on its own is the Enter key: dropped, the folder's name was never finished.
+        steps = [{"keys": "enter"} if s.get("enter") and not s.get("keys") and not s.get("text") else s for s in steps]
+        steps = [s for s in steps if s.get("keys") or s.get("text")]
         if not steps or len(steps) > MAX_STEPS:
             return {"ok": False, "error": f"Give 1 to {MAX_STEPS} steps, each with keys or text."}
         seen, did = {self.hwnd}, []
@@ -1099,6 +1127,7 @@ class Task:
             front = front_window()
             if front and front != self.hwnd:
                 self.hwnd = front
+                self.keys_go_to()
                 self.titles.add(tab_name(self.title()))
             changed = self.state() != before
             if changed and (not to_type or ui_focus.focus_in_text_box() is not False):
@@ -1197,9 +1226,14 @@ class Task:
             name = shown_document(self.title())
             if os.path.splitext(name)[1]:
                 self.saved_files.add(name)
-        result = desktop_apps.press(self.hwnd, combos)
         pressed = {tuple(c) for c in combos}
-        if pressed & {("ctrl", "c"), ("ctrl", "x")}:
+        copies = bool(pressed & {("ctrl", "c"), ("ctrl", "x")})
+        clipboard = clipboard_count() if copies else 0
+        result = desktop_apps.press(self.hwnd, combos)
+        if copies and result.get("ok"):
+            if not clipboard_changed(clipboard):
+                agent.log_line(f"FAST nothing was copied | {text[:40]} in {where[:60]}")
+                return {"ok": False, "error": NOTHING_COPIED}
             self.copied = True
         if getattr(self, "copied", False) and ("ctrl", "v") in pressed:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
@@ -1283,6 +1317,8 @@ class Task:
         if name == "keyboard":
             return self.keyboard(args.get("steps"))
         self.into_dialog()
+        if name in ("press_keys", "type_text"):
+            self.keys_go_to()
         where = self.where()
         typed_into, self.box = self.box, None
         if name == "click":
@@ -1533,6 +1569,9 @@ SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where ur
     "ctrl+u": ("underline",), "ctrl+f": ("find", "search"), "ctrl+t": ("new tab", "add new tab"),
     "ctrl+l": ("address and search bar", "address bar"), "ctrl+r": ("reload", "refresh"), "f5": ("reload", "refresh"),
     "alt+left": ("back",), "alt+right": ("forward",), "alt+up": ("up to", "up")}
+COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboard
+NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now would give something old or nothing. Select it first, "
+                  "then copy. For the path in File Explorer's or a browser's address bar: ctrl+l, then ctrl+c.")
 MAX_STEPS = 12  # keyboard steps in one call
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",

@@ -833,6 +833,35 @@ class UniversalFixes(unittest.TestCase):
                 task.keys("x", "ctrl+v", None)
             self.assertEqual(task.typed_all, want)
 
+    def test_an_enter_step_on_its_own_is_pressed(self):
+        result, did = self._steps([{"keys": "ctrl+shift+n"}, {"text": "inbox"}, {"enter": True}],
+                                  {"ctrl+shift+n": (5, "Documents - File Explorer", True)})
+        self.assertTrue(result["ok"])
+        self.assertEqual(did, ["ctrl+shift+n", "inbox", "enter"])
+
+    def test_a_copy_that_copied_nothing_is_not_ok(self):
+        for counts, ok in (([7, 8], True), ([7, 7, 7, 8], True), ([7] * 500, False)):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 5
+            with patch.object(task, "title", return_value="x"), patch.object(live_mode, "point_at"), \
+                 patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "program_of", return_value="explorer.exe"), \
+                 patch.object(live_mode, "COPY_WAIT", 0.1), patch.object(live_mode, "clipboard_count", side_effect=counts), \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+                result = task.keys("x", "ctrl+c", None)
+            self.assertEqual(result["ok"], ok, counts[:4])
+        self.assertIn("ctrl+l", result["error"])
+
+    def test_keys_go_to_the_window_that_has_the_keyboard_not_its_popup(self):
+        # 9 is File Explorer, 5 the suggestions its address bar opened, 7 another app.
+        for front, owners, want in ((9, {5: 9, 9: 9}, 9), (7, {5: 9, 7: 7}, 5), (5, {5: 9}, 5), (9, {}, 5)):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 5
+            with patch.object(live_mode.desktop_apps, "user32") as user32, patch.object(live_mode, "usable", return_value=True):
+                user32.GetForegroundWindow.return_value = front
+                user32.GetAncestor.side_effect = lambda h, _: owners.get(h, 0)
+                task.keys_go_to()
+            self.assertEqual(task.hwnd, want)
+
 
 if __name__ == "__main__":
     unittest.main()
