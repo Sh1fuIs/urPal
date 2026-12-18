@@ -8,6 +8,7 @@ bulk, commands, research, messages to people), or a Live session that fails or g
 which is told what was already done.
 """
 import base64
+import hashlib
 import json
 import os
 import queue
@@ -34,6 +35,9 @@ FRAME_WIDTH = 768
 FRAME_GAP = 1.0  # seconds between frames
 SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the window to change before the fresh frame
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
+NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
+WAIT_MAX, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 0.5, 2.0, 160  # the wait tool: up to 30 s, done once still 2 s
+NUDGE_CAP = 20  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
 FIRST_WAIT = 12  # seconds for the first action after the request
@@ -177,6 +181,11 @@ TOOLS = [{"functionDeclarations": [
          "required": ["text"]}},
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
+    {"name": "wait", "description": "Wait while something on screen finishes (an upload, a page or app loading, "
+     "processing). Returns as soon as the window stops changing, or after the seconds given (at most 30). Use this, not "
+     "silence, when you're waiting.",
+     "parameters": {"type": "OBJECT", "properties": {"seconds": {"type": "INTEGER"},
+                                                     "for": {"type": "STRING", "description": "What you're waiting for."}}}},
     {"name": "scroll", "description": "Scroll the window.",
      "parameters": {"type": "OBJECT", "properties": {
          "direction": {"type": "STRING", "enum": ["up", "down"]},
@@ -718,6 +727,39 @@ class Task:
                     return title
         return ""
 
+    def look(self):
+        """A small fingerprint of what the window shows now ("" if it can't be taken): two equal ones mean nothing
+        on screen changed in between. About 20 ms."""
+        try:
+            png = desktop_apps._capture(self.hwnd, LOOK_WIDTH)[0] if usable(self.hwnd) else b""
+        except Exception:  # noqa: BLE001
+            png = b""
+        return hashlib.sha1(png).hexdigest() if png else ""
+
+    def wait(self, seconds, what=""):
+        """Waits while the window keeps changing (an upload's progress, a page loading), up to WAIT_MAX seconds;
+        returns once it has been still for WAIT_STILL seconds. Stop still works."""
+        try:
+            limit = min(WAIT_MAX, max(1.0, float(seconds or WAIT_MAX)))
+        except (TypeError, ValueError):
+            limit = WAIT_MAX
+        self.emit("status", label=("Waiting for " + what)[:60] if what else "Waiting")
+        began, last, still_since = time.time(), self.look(), time.time()
+        switch = agent.stopping()
+        while time.time() - began < limit:
+            if switch is not None and switch.wait(WAIT_STEP):
+                raise agent.Stopped()
+            if switch is None:
+                time.sleep(WAIT_STEP)
+            now = self.look()
+            if now != last:
+                last, still_since = now, time.time()
+            elif time.time() - still_since >= WAIT_STILL:
+                break
+        took = time.time() - began
+        return {"ok": True, "waited_seconds": round(took, 1),
+                "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done"}
+
     def into_dialog(self):
         """A dialog the working window opened (Save as, after ctrl+s) that came up after the action had already been
         checked for a new window: work in it. Once the file name was typed and Enter pressed in Notepad behind its
@@ -889,6 +931,8 @@ class Task:
             return result
         if name == "switch_window":
             return self.switch(str(args.get("name") or ""))
+        if name == "wait":
+            return self.wait(args.get("seconds"), str(args.get("for") or ""))
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
         self.into_dialog()
@@ -1331,7 +1375,7 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
-    quiet_messages, turn_over = 0, False
+    quiet_messages, turn_over, last_look, nudges = 0, False, "", 0
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
     restarts = 0
@@ -1384,12 +1428,20 @@ def run(prompt, emit, voice=False):
                         emit("status", label="Listening")
                         continue
                     handover = "Gemini Live didn't start on the task"
-                elif acted and silent > (NUDGE_AFTER if turn_over or quiet else NUDGE_SILENT):
+                elif acted and silent > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over or quiet
+                                         else NUDGE_SILENT):
                     # Gemini takes about a second to decide: a nudge at 1 s interrupted it, and it answered both (the
                     # same action twice). Only a turn it ended without acting, or a long silence, gets one; once it
                     # hasn't answered a nudge, the next ones come every second, so a stall is found as fast as before.
-                    agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'})")
-                    quiet += 1
+                    # A screen that's changing (an upload's progress, a page loading) means Gemini is waiting for it,
+                    # not stalled: a Reddit video upload was taken for a stall and the task given up.
+                    seen_now = task.look()
+                    changing = bool(seen_now and last_look) and seen_now != last_look  # the first look has nothing to compare
+                    last_look = seen_now
+                    nudges += 1
+                    agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'}"
+                                   f"{'; screen changing' if changing else ''})")
+                    quiet = 0 if changing and nudges < NUDGE_CAP else quiet + 1
                     if quiet > QUIET_LIMIT and not voice and restarts < RESTARTS:
                         try:
                             live, restarts, quiet, asked = restart(live, "went quiet"), restarts + 1, 0, time.time()
@@ -1548,7 +1600,7 @@ def run(prompt, emit, voice=False):
                     live.frame(png)
                 live.answer(responses)
             agent.log_line(step_line(time.time() - asked, quiet_messages))
-            turn_over = False
+            turn_over, nudges, last_look = False, 0, ""
             STEP.clear()
             quiet_messages = 0
             asked, acted, quiet, said = time.time(), True, 0, ""

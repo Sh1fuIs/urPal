@@ -64,7 +64,7 @@ class FastSetup(unittest.TestCase):
     """A Fast task with Gemini, the window and the clicks faked."""
 
     def setUp(self):
-        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "FIRST_WAIT": 0.3, "FRAME_GAP": 0.005}
+        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "NUDGE_TURN": 0.01, "FIRST_WAIT": 0.3, "FRAME_GAP": 0.005}
         for name, value in fast.items():
             self.start(patch.object(live_mode, name, value))
         self.start(patch.object(agent, "read_key", return_value="test-key"))
@@ -73,6 +73,8 @@ class FastSetup(unittest.TestCase):
         self.start(patch.object(live_mode, "shown", return_value=True))  # tests never ask the real screen
         self.start(patch.object(live_mode.ui_tree, "names_at", return_value=[]))  # nor what is at a spot
         self.start(patch.object(live_mode.ui_tree, "focus_info", return_value=None))  # nor where the cursor is
+        if not getattr(self, "keep_look", False):
+            self.start(patch.object(live_mode.Task, "look", return_value="still"))  # nor how the screen looks
         self.captured = []
         self.start(patch.object(live_mode.desktop_apps, "_capture", side_effect=lambda hwnd, width, region=None:
                                 (self.captured.append(hwnd) or (PICTURE if region else b"png"), None)))
@@ -660,6 +662,17 @@ class FastTask(FastSetup):
         with patch.object(live_mode.Task, "unsaved", return_value="*notes - Notepad"):
             live = self.fast("write it", [call("done", reply="Saved."), None, call("done", reply="Not saved.")])
         self.assertIn("unsaved changes", json.dumps(live.answers))
+
+    def test_waiting_on_a_changing_screen_is_not_taken_for_a_stall(self):
+        # A Reddit video upload: Gemini ended turn after turn while the progress moved, and the task was given up.
+        self.controls = [control("button", "Upload", 50, 50)]
+        ended = {"serverContent": {"turnComplete": True}}
+        frames = iter(str(i) for i in range(1000))
+        self.start(patch.object(live_mode.Task, "look", side_effect=lambda: next(frames)))
+        live = self.fast("click upload in this window", [call("click", name="Upload", x=50, y=50)]
+                         + [ended, None, None, None, None] * 7 + [call("done", reply="Uploaded.")])
+        self.assertFalse(any("stopped answering" in str(t) for t in live.texts))
+        self.assertEqual(self.finished, ["Uploaded."])
 
     def test_gemini_still_deciding_is_not_interrupted_by_a_nudge(self):
         # A nudge after 1 s came just as Gemini answered: it answered both, and sent the same action twice.

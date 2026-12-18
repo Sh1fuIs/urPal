@@ -255,6 +255,19 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(agent, "known_folders", return_value={}):
             self.assertEqual(live_mode.folders_note(), "")
 
+    def test_wait_returns_once_the_screen_is_still_and_keeps_going_while_it_changes(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        clock = [0.0]
+        looks = iter(["a", "b", "c", "d", "d", "d", "d", "d", "d", "d"])  # an upload's progress, then done
+        with patch.object(task, "look", side_effect=lambda: next(looks, "d")), \
+             patch.object(agent, "stopping", return_value=None), \
+             patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            result = task.wait(30, "the upload")
+        self.assertEqual(result["screen"], "stopped changing")
+        self.assertGreaterEqual(result["waited_seconds"], 3.0)   # waited through the changes
+        self.assertLess(result["waited_seconds"], 6.0)           # and stopped soon after they ended
+
 
 if __name__ == "__main__":
     unittest.main()
