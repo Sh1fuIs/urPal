@@ -656,6 +656,18 @@ class FastTask(FastSetup):
             live_mode.run("type 44", lambda kind, **data: None)
         self.assertEqual(done, ["Four", "Four"])  # the first repeat held, the one after it done
 
+    def test_gemini_still_deciding_is_not_interrupted_by_a_nudge(self):
+        # A nudge after 1 s came just as Gemini answered: it answered both, and sent the same action twice.
+        self.controls = [control("button", "Save", 50, 50)]
+        live = self.fast("save it", [call("click", name="Save", x=50, y=50)] + [None] * 8 + [call("done", reply="Saved.")])
+        self.assertFalse([t for t in live.texts if "Carry on" in t])
+
+    def test_a_turn_ended_without_an_action_gets_a_nudge_after_a_second(self):
+        self.controls = [control("button", "Save", 50, 50)]
+        ended = {"serverContent": {"turnComplete": True}}
+        live = self.fast("save it", [call("click", name="Save", x=50, y=50), ended] + [None] * 6 + [call("done", reply="Saved.")])
+        self.assertTrue([t for t in live.texts if "Carry on" in t])
+
     def test_the_same_button_clicked_again_and_again_is_refused(self):
         # Google Maps: "Search" clicked 6 times in a row, nothing changing, 30 s lost.
         done = []
@@ -816,7 +828,7 @@ class FastTask(FastSetup):
 
     def test_a_window_that_comes_to_the_front_during_an_action_is_followed(self):
         self.controls = [control("button", "Save", 50, 50)]
-        fronts = iter([WINDOW, WINDOW, 333])  # at the start, before the click, after it: the click opened a dialog
+        fronts = iter([WINDOW, WINDOW, WINDOW, 333])  # start, before the click, the dialog check, after it: a dialog opened
         with patch.object(live_mode, "front_window", side_effect=lambda: next(fronts, 333)):
             live = self.fast("save it", [call("click", name="Save", x=50, y=50), call("done", reply="Saved.")])
         self.assertIn(333, self.captured)

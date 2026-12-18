@@ -193,6 +193,33 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("other 800", line)         # 5.0 - (0.8 + 3.0 + 0.25 + 0.13 + 0.02)
         self.assertIn("1 Gemini message(s) without an action", line)
 
+    def test_the_working_windows_own_dialog_in_front_is_where_the_work_goes(self):
+        # ctrl+s in Notepad: Save as came up a moment late, and the file name and Enter went to Notepad behind it.
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 10
+        user32 = type("U", (), {"GetWindow": lambda self, h, kind: 10 if h == 20 else None,
+                                "GetAncestor": lambda self, h, kind: 10})()
+        with patch.object(live_mode, "front_window", return_value=20), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "user32", user32), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "Save as", "app": "Notepad"}):
+            task.into_dialog()
+        self.assertEqual(task.hwnd, 20)
+        task.hwnd = 10
+        other = type("U", (), {"GetWindow": lambda self, h, kind: None, "GetAncestor": lambda self, h, kind: h})()
+        with patch.object(live_mode, "front_window", return_value=30), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "user32", other):
+            task.into_dialog()
+        self.assertEqual(task.hwnd, 10)  # another app's window in front isn't taken over
+
+    def test_an_approval_card_says_what_the_dialog_asks(self):
+        texts = [{"kind": "text", "name": "Designer Guido van Rossum.txt already exists."},
+                 {"kind": "text", "name": "Do you want to replace it?"}, {"kind": "button", "name": "Yes"}]
+        with patch.object(agent, "is_dialog", return_value=True), patch.object(agent, "visible_controls", return_value=texts):
+            self.assertEqual(agent.dialog_question(5),
+                             "Designer Guido van Rossum.txt already exists. Do you want to replace it?")
+        with patch.object(agent, "is_dialog", return_value=False):
+            self.assertEqual(agent.dialog_question(5), "")
+
 
 if __name__ == "__main__":
     unittest.main()

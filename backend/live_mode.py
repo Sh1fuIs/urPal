@@ -33,7 +33,8 @@ MODEL = os.environ.get("URPAL_LIVE_MODEL", "gemini-3.1-flash-live-preview")
 FRAME_WIDTH = 768
 FRAME_GAP = 1.0  # seconds between frames
 SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the window to change before the fresh frame
-NUDGE_AFTER = 1.0  # seconds of silence after an action before Gemini is told to carry on
+NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
+NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
 FIRST_WAIT = 12  # seconds for the first action after the request
 SETUP_WAIT = 10
@@ -684,6 +685,21 @@ class Task:
         found = [(n, item) for n, item in newest.items() if want and want in agent._forms(item["name"])]
         return found[0] if len(found) == 1 else None
 
+    def into_dialog(self):
+        """A dialog the working window opened (Save as, after ctrl+s) that came up after the action had already been
+        checked for a new window: work in it. Once the file name was typed and Enter pressed in Notepad behind its
+        own Save window, and the file was saved under the wrong name."""
+        front = front_window()
+        if not front or front == self.hwnd or not usable(front):
+            return
+        user32 = desktop_apps.user32
+        if user32.GetWindow(front, 4) == self.hwnd or (  # GW_OWNER
+                user32.GetAncestor(front, 3) == user32.GetAncestor(self.hwnd, 3) != front):  # GA_ROOTOWNER
+            self.hwnd = front
+            title = desktop_apps.describe(front)["title"]
+            self.titles.add(tab_name(title))
+            agent.log_line(f"FAST working in its dialog '{title[:60]}'")
+
     def switch(self, name):
         """Brings back a window this task worked in (its title, or its app's name, holds what was asked)."""
         want = " ".join(name.casefold().split())
@@ -838,6 +854,7 @@ class Task:
             return self.switch(str(args.get("name") or ""))
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
+        self.into_dialog()
         where = self.where()
         typed_into, self.box = self.box, None
         if name == "click":
@@ -1277,7 +1294,7 @@ def run(prompt, emit, voice=False):
 
     threading.Thread(target=stream, daemon=True).start()
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
-    quiet_messages = 0
+    quiet_messages, turn_over = 0, False
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
     restarts = 0
@@ -1330,7 +1347,11 @@ def run(prompt, emit, voice=False):
                         emit("status", label="Listening")
                         continue
                     handover = "Gemini Live didn't start on the task"
-                elif acted and silent > NUDGE_AFTER:
+                elif acted and silent > (NUDGE_AFTER if turn_over or quiet else NUDGE_SILENT):
+                    # Gemini takes about a second to decide: a nudge at 1 s interrupted it, and it answered both (the
+                    # same action twice). Only a turn it ended without acting, or a long silence, gets one; once it
+                    # hasn't answered a nudge, the next ones come every second, so a stall is found as fast as before.
+                    agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'})")
                     quiet += 1
                     if quiet > QUIET_LIMIT and not voice and restarts < RESTARTS:
                         try:
@@ -1376,6 +1397,7 @@ def run(prompt, emit, voice=False):
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
             if not calls:
                 quiet_messages += 1
+                turn_over = turn_over or bool(content.get("turnComplete"))
                 if content.get("turnComplete") and said.strip() and not acted and not task.idle:
                     # A question about the screen, answered in words without a tool.
                     reply = said.strip()
@@ -1478,6 +1500,7 @@ def run(prompt, emit, voice=False):
                     live.frame(png)
                 live.answer(responses)
             agent.log_line(step_line(time.time() - asked, quiet_messages))
+            turn_over = False
             STEP.clear()
             quiet_messages = 0
             asked, acted, quiet, said = time.time(), True, 0, ""

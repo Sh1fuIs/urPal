@@ -2401,6 +2401,19 @@ def is_dialog(hwnd):
         return False
 
 
+def dialog_question(hwnd):
+    """The message a dialog box asks ("x.txt already exists. Do you want to replace it?"), so an approval card says
+    what Yes does; "" for a window that isn't a dialog (a page isn't read: it would be slow and long)."""
+    if not hwnd or not is_dialog(hwnd):
+        return ""
+    try:
+        texts = [" ".join(str(item.get("name") or "").split()) for item in (visible_controls(hwnd) or [])
+                 if item.get("kind") == "text"]
+    except Exception:  # noqa: BLE001
+        return ""
+    return " ".join(t for t in texts if len(t) > 3)[:240]
+
+
 def confirms_loss(window, target, hwnd=None):
     """Yes / OK / Replace in a window that asks before replacing, overwriting or deleting ("Confirm Folder
     Replace", "Replace or Skip Files"): the click that does it, so it gets a card like any other risky click. When
@@ -2492,8 +2505,9 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         stop, warning = final_hold(prompt, f"click {target[:60]} in {window[:60]}", ("click", window.casefold()), emit)
         if stop:
             return stop
+        question = dialog_question(hwnd)  # "python-facts.txt already exists. Do you want to replace it?"
         if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                            warning + f"Click {target}?", emit, confirm="Click",
+                            warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
                             app=autopilot.from_window(window, exe), always_ask=bool(warning)):
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     spot = same_spot(exe or window, x, y)
