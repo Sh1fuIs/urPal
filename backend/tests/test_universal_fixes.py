@@ -862,6 +862,20 @@ class UniversalFixes(unittest.TestCase):
                 task.keys_go_to()
             self.assertEqual(task.hwnd, want)
 
+    def test_the_next_spoken_task_is_looked_over_on_its_own(self):
+        task = live_mode.Task("first", lambda *a, **k: None)
+        for prompt in ("first", "second"):
+            task.prompt, task.done = prompt, []
+            for n in range(live_mode.REVIEW_FROM):
+                task.tell_story("click", {"name": f"{prompt} {n}"}, True)
+                task.done.append("x")
+            over = task.review()
+            self.assertIn(f"{prompt} 3", over)
+            self.assertEqual("first 3" in over, prompt == "first")
+            self.assertEqual(task.review(), "")                    # once for each task
+        self.assertEqual(live_mode.in_short("keyboard", {"steps": [{"keys": "f2"}, {"text": "b-kept", "enter": True}]}),
+                         "keyboard: f2, 'b-kept' enter")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -663,6 +663,27 @@ class FastTask(FastSetup):
             live = self.fast("write it", [call("done", reply="Saved."), None, call("done", reply="Not saved.")])
         self.assertIn("unsaved changes", json.dumps(live.answers))
 
+    def test_a_long_task_is_looked_over_once_before_done(self):
+        # "Renamed b.txt to b-kept.txt" was reported after 33 actions; no action had renamed it.
+        self.start(patch.object(live_mode.Task, "act", return_value={"ok": True}))
+        work = [call("type_text", text=f"line {n}") for n in range(live_mode.REVIEW_FROM)]
+        live = self.fast("write the lines, then rename b to b-kept", work + [
+            call("done", reply="Renamed."), None, call("keyboard", steps=[{"keys": "f2"}, {"text": "b-kept", "enter": True}]),
+            None, call("done", reply="All done.")])
+        held = [r["response"]["error"] for a in live.answers for r in a if r["name"] == "done" and not r["response"]["ok"]]
+        self.assertEqual(len(held), 1)
+        self.assertIn("then rename b to b-kept", held[0])
+        self.assertIn("type text 'line 3'", held[0])
+        self.assertNotIn("f2", held[0])
+        self.assertEqual(self.finished, ["All done."])
+
+    def test_a_short_task_is_never_looked_over(self):
+        self.start(patch.object(live_mode.Task, "act", return_value={"ok": True}))
+        live = self.fast("write it", [call("type_text", text=f"line {n}") for n in range(live_mode.REVIEW_FROM - 1)]
+                         + [call("done", reply="Written.")])
+        self.assertNotIn("Look it over", json.dumps(live.answers))
+        self.assertEqual(self.finished, ["Written."])
+
     def test_waiting_on_a_changing_screen_is_not_taken_for_a_stall(self):
         # A Reddit video upload: Gemini ended turn after turn while the progress moved, and the task was given up.
         self.controls = [control("button", "Upload", 50, 50)]

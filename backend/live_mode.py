@@ -737,6 +737,18 @@ def clipboard_changed(before):
     return True
 
 
+def in_short(name, args):
+    """One action in a few words: "keyboard: f2, 'b-kept', enter"."""
+    if name == "keyboard":
+        steps = [s for s in args.get("steps") or [] if isinstance(s, dict)]
+        return "keyboard: " + ", ".join(
+            str(s["keys"])[:30] if s.get("keys") else f"'{' '.join(str(s.get('text') or '').split())[-70:]}'"
+            + (" enter" if s.get("enter") else "") for s in steps)
+    what = args.get("text") or args.get("keys") or args.get("name") or args.get("url") or args.get("direction") or ""
+    extra = " (double)" if args.get("double") else " (also selected)" if args.get("also") else ""
+    return f"{name.replace('_', ' ')} '{' '.join(str(what).split())[-70:]}'{extra}"
+
+
 def shown_document(title):
     """The document a window's title names: "*b.txt - Notepad" -> "b.txt"."""
     return re.split(r"\s+[-–—]\s+", " ".join(str(title or "").split()).lstrip("*●• "))[0].rstrip("*●• ")
@@ -910,6 +922,26 @@ class Task:
         return found[0] if len(found) == 1 else None
 
     unsaved_told = False
+    story_of, story, reviewed = None, (), None  # this task's actions in short, and the task already looked over
+
+    def tell_story(self, name, args, worked, error=""):
+        """Keeps each action in a few words for review(). self.done is a new list for every task (voice mode runs
+        several), so a story that belongs to another list is an old task's."""
+        if self.story_of is not self.done:
+            self.story_of, self.story = self.done, []
+        if worked:
+            self.story.append(in_short(name, args))
+        elif name == "keyboard" and "already done" in str(error):
+            self.story.append(f"{in_short(name, args)} (stopped partway)")
+
+    def review(self):
+        """For a long task, once, when Gemini says it's done: its actions next to the request, so a part it skipped
+        shows. "Renamed b.txt to b-kept.txt", it said, and never had. "" when there's nothing to look over."""
+        if len(self.done) < REVIEW_FROM or self.reviewed is self.done:
+            return ""
+        self.reviewed = self.done
+        did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
+        return REVIEW.format(task=" ".join(self.prompt.split())[:2000], did=did)
 
     def unsaved(self):
         """The title of a window this task worked in that shows unsaved changes (Notepad, Word, VS Code and most
@@ -1572,6 +1604,10 @@ SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where ur
 COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboard
 NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now would give something old or nothing. Select it first, "
                   "then copy. For the path in File Explorer's or a browser's address bar: ctrl+l, then ctrl+c.")
+REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
+REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}. Go through every part of the "
+          "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
+          "done again straight away, and say only what these actions did.")
 MAX_STEPS = 12  # keyboard steps in one call
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
@@ -1980,6 +2016,11 @@ def run(prompt, emit, voice=False):
                         "asks to save, save it and check the save went through; otherwise call done again and say "
                         "it isn't saved.")}})
                     continue
+                missed = task.review() if name == "done" else ""
+                if missed:
+                    agent.log_line(f"FAST done held: looking over {len(task.done)} actions once")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": missed}})
+                    continue
                 if name == "done":
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
@@ -2014,6 +2055,7 @@ def run(prompt, emit, voice=False):
                 agent.log_line(f"FAST {what} -> {outcome} "
                                f"({time.time() - began:.1f}s, waited {began - asked:.1f}s)")
                 task.attempts += 1
+                task.tell_story(name, args, worked, (result or {}).get("error") if isinstance(result, dict) else "")
                 if worked:
                     task.done.append(what)
                     task.trail = task.trail[-3:] + [(worked_in, title_before, step_key(name, args))]
