@@ -220,6 +220,33 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(agent, "is_dialog", return_value=False):
             self.assertEqual(agent.dialog_question(5), "")
 
+    def test_a_key_that_answers_a_replace_dialog_asks_like_a_click(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 7
+        with patch.object(live_mode, "usable", return_value=True), patch.object(live_mode, "point_at_focus"), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "Confirm Save As", "app": "Notepad"}), \
+             patch.object(agent, "dialog_asks_loss", return_value=True), \
+             patch.object(agent, "dialog_question", return_value="python-facts.txt already exists. Replace it?"), \
+             patch.object(agent, "press_keys", return_value={"ok": False, "error": "Not approved."}) as asked, \
+             patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as pressed:
+            task.keys("Confirm Save As", "enter", None)
+            task.keys("Confirm Save As", "y", None)
+        self.assertEqual(asked.call_count, 2)
+        self.assertIn("already exists", asked.call_args.args[2])
+        self.assertFalse(pressed.called)
+        self.assertFalse(live_mode.answers_dialog([("ctrl", "s")]))  # a shortcut, not a dialog answer
+
+    def test_done_is_held_once_while_a_window_has_unsaved_changes(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 7
+        agent.TASK.windows = {}
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "*Designer - Notepad", "app": "Notepad"}):
+            self.assertEqual(task.unsaved(), "*Designer - Notepad")
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "python-facts.txt - Notepad", "app": "Notepad"}):
+            self.assertEqual(task.unsaved(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

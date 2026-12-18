@@ -444,6 +444,16 @@ def is_search_box(box):
     return box.get("kind") == "combobox" or "search" in name or "find" in name
 
 
+def answers_dialog(combos):
+    """Keys that press a dialog's button: Enter or Space (the default one), a button's letter (y, alt+y)."""
+    for combo in combos:
+        combo = tuple(combo)
+        if combo in (("enter",), ("space",)) or (len(combo) == 1 and len(combo[0]) == 1 and combo[0].isalpha()) or (
+                len(combo) == 2 and combo[0] == "alt" and len(combo[1]) == 1 and combo[1].isalpha()):
+            return True
+    return False
+
+
 def card_for(combos, box, program=""):
     """Why these keys need the user's OK in Fast mode, or "" when they don't. program: the app they go to."""
     for combo in combos:
@@ -685,6 +695,19 @@ class Task:
         found = [(n, item) for n, item in newest.items() if want and want in agent._forms(item["name"])]
         return found[0] if len(found) == 1 else None
 
+    unsaved_told = False
+
+    def unsaved(self):
+        """The title of a window this task worked in that shows unsaved changes (Notepad, Word, VS Code and most
+        editors put * or ● in front), or ""."""
+        windows = set((getattr(agent.TASK, "windows", None) or {}).values()) | {self.hwnd}
+        for hwnd in windows:
+            if hwnd and usable(hwnd):
+                title = desktop_apps.describe(hwnd)["title"]
+                if title.lstrip().startswith(("*", "●", "•")):
+                    return title
+        return ""
+
     def into_dialog(self):
         """A dialog the working window opened (Save as, after ctrl+s) that came up after the action had already been
         checked for a new window: work in it. Once the file name was typed and Enter pressed in Notepad behind its
@@ -785,6 +808,10 @@ class Task:
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         why = card_for(combos, box, program_of(self.hwnd))
+        if not why and answers_dialog(combos) and agent.dialog_asks_loss(self.hwnd, self.title()):
+            # Enter in "Confirm Save As" after its Yes click was held: a key answers a dialog just as a click does.
+            question = agent.dialog_question(self.hwnd)
+            why = f"answers the dialog: {question}" if question else "answers a dialog that replaces or deletes something"
         if why:
             return agent.press_keys(where, text, f"Fast urPal: {why}", self.emit, self.prompt)
         agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}")
@@ -1426,6 +1453,17 @@ def run(prompt, emit, voice=False):
                         "ok": False, "error": f"Not clicked: '{args.get('name')}' was just clicked {streak} times in a "
                         "row and that didn't get you further. Don't click it again. Look at the newest frame and try "
                         "another way: pick a suggestion from the list, press Enter in the box, or use another button."}})
+                    continue
+                unsaved = task.unsaved() if name == "done" and not task.unsaved_told else ""
+                if unsaved:
+                    # "Saved python-facts.txt", while Notepad still said *: the save had been cancelled. Told once;
+                    # a second done goes through (the user may not have asked to save).
+                    task.unsaved_told = True
+                    agent.log_line(f"FAST done held: unsaved changes in '{unsaved[:60]}'")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": (
+                        f"Not finished yet: '{unsaved}' still has unsaved changes (the * in its title). If the task "
+                        "asks to save, save it and check the save went through; otherwise call done again and say "
+                        "it isn't saved.")}})
                     continue
                 if name == "done":
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."

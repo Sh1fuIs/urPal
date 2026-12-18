@@ -2421,6 +2421,12 @@ def confirms_loss(window, target, hwnd=None):
     you want to replace it?"): read only for a Yes/OK-type click, so other clicks cost nothing."""
     if not LOSS_YES.search(str(target or "")):
         return False
+    return dialog_asks_loss(hwnd, window)
+
+
+def dialog_asks_loss(hwnd, window=""):
+    """The window asks before replacing, overwriting or deleting: its title says so, or (a dialog box only) its
+    message does."""
     if LOSS_WINDOW.search(str(window or "")):
         return True
     if not hwnd or not is_dialog(hwnd):

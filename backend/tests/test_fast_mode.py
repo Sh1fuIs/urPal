@@ -656,6 +656,11 @@ class FastTask(FastSetup):
             live_mode.run("type 44", lambda kind, **data: None)
         self.assertEqual(done, ["Four", "Four"])  # the first repeat held, the one after it done
 
+    def test_saying_done_with_unsaved_work_is_held_once(self):
+        with patch.object(live_mode.Task, "unsaved", return_value="*notes - Notepad"):
+            live = self.fast("write it", [call("done", reply="Saved."), None, call("done", reply="Not saved.")])
+        self.assertIn("unsaved changes", json.dumps(live.answers))
+
     def test_gemini_still_deciding_is_not_interrupted_by_a_nudge(self):
         # A nudge after 1 s came just as Gemini answered: it answered both, and sent the same action twice.
         self.controls = [control("button", "Save", 50, 50)]
