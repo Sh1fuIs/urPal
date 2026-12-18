@@ -972,7 +972,11 @@ class Task:
         info = ui_tree.focus_info() or {}
         if into and not fits(item["name"] if item else into, info.get("name") or ""):
             return ""  # another box in the window (Find, a font size)
-        return name if desktop_apps.focus_is_document(self.hwnd) or info.get("kind") == DOCUMENT_KIND else ""
+        if not desktop_apps.focus_is_document(self.hwnd) and info.get("kind") != DOCUMENT_KIND:
+            return ""
+        # Saved while still empty (index.txt, named first and written after): this is its own text, not another file's.
+        have = desktop_apps.control_text(self.hwnd)
+        return "" if have is not None and not have.strip() else name
 
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
