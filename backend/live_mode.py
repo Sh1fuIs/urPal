@@ -987,7 +987,8 @@ class Task:
         if name == "press_keys":
             return self.keys(where, str(args.get("keys") or ""), typed_into)
         if name == "scroll":
-            direction = "up" if str(args.get("direction")).casefold() == "up" else "down"
+            # "up, seconds:1" was taken as down: the first word decides.
+            direction = "up" if re.match(r"\W*up\b", str(args.get("direction") or "").casefold()) else "down"
             return agent.scroll_window(where, direction, 5, grid(args.get("x")), grid(args.get("y")), self.emit)
         return {"ok": False, "error": f"Unknown tool {name}."}
 

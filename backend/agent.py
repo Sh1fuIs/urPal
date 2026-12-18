@@ -1961,7 +1961,8 @@ def press_keys(query, keys_text, explanation, emit, prompt):
 
 LOOK_DIFF, LOOK_SHARE = 24, 0.01  # a sample moved by more than 24 grey levels; over 1% of them moved = the screen changed
 SAMPLE_WIDTH = 64  # pixels across, for telling whether a window changed
-PRESS_CHECK, PRESS_LOOK = 0.8, 0.08  # how long a press in a browser gets to show it did something, and how often to look
+PRESS_CHECK, PRESS_LOOK = 0.8, 0.08
+SCROLL_SETTLE = 0.3  # a wheel scroll's page has moved by then  # how long a press in a browser gets to show it did something, and how often to look
 
 
 def screen_moved(before, after):
@@ -2102,7 +2103,17 @@ def scroll_window(query, direction, steps, x, y, emit):
         return with_screenshot(hwnd, {"ok": True, "window": desktop_keys.title(hwnd)}, 0.3)
     if moved is False and steps:  # it can scroll there, but it's at the end already
         log_line(f"SCROLL end reached | {direction} | {desktop_keys.title(hwnd)[:60]}")
+    before = window_sample(hwnd)
     result = desktop_apps.scroll(hwnd, direction, steps, x, y)
+    if result.get("ok") and before:
+        # "ok" for a scroll that moved nothing kept Gemini scrolling a Reddit page 20 times over. Say so instead.
+        time.sleep(SCROLL_SETTLE)
+        if not screen_moved(before, window_sample(hwnd)):
+            log_line(f"SCROLL moved nothing | {direction} | {desktop_keys.title(hwnd)[:60]}")
+            return with_screenshot(hwnd, dict(result, moved=False, note=(
+                f"Nothing moved: this part of the window is already at the {'top' if direction == 'up' else 'bottom'}"
+                ". Scrolling again here won't show anything new. Use what's on screen, scroll another part (give its "
+                "x and y), or press a key such as end or page down.")), 0.2)
     return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
 
 

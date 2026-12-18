@@ -382,6 +382,37 @@ class UniversalFixes(unittest.TestCase):
         self.assertEqual(result, {"ok": False, "error": "Not typed: there's no file X."})
         check.assert_called_once_with("Open", "C:\\made\\up.mp4")
 
+    def scroll_page(self, frames, moved):
+        looks = iter(frames)
+        with patch.object(agent, "target_window", return_value=(1, None)), \
+             patch.object(agent.desktop_keys, "title", return_value="Submit - Google Chrome"), \
+             patch.object(agent, "show_buddy"), \
+             patch.object(agent.desktop_apps, "screen_point", return_value=(10, 10)), \
+             patch.object(agent.ui_tree, "scroll_at", return_value=moved), \
+             patch.object(agent.desktop_apps, "scroll", return_value={"ok": True}), \
+             patch.object(agent, "window_sample", side_effect=lambda h: next(looks)), \
+             patch.object(agent, "SCROLL_SETTLE", 0), \
+             patch.object(agent, "with_screenshot", side_effect=lambda h, r, *a: r):
+            return agent.scroll_window("Submit", "down", 5, 500, 500, lambda *a, **k: None)
+
+    def test_a_scroll_that_moved_nothing_says_so(self):
+        page = bytes(range(256)) * 4
+        result = self.scroll_page([page, page], False)
+        self.assertIs(result["moved"], False)
+        self.assertIn("Nothing moved", result["note"])
+
+    def test_a_scroll_that_moved_the_page_is_plain_ok(self):
+        page = bytes(range(256)) * 4
+        result = self.scroll_page([page, bytes(reversed(page))], None)
+        self.assertNotIn("moved", result)
+
+    def test_a_scroll_direction_with_extra_words_keeps_its_direction(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        with patch.object(task, "where", return_value="Page - Google Chrome"), \
+             patch.object(agent, "scroll_window", return_value={"ok": True}) as scrolled:
+            task.act("scroll", {"direction": "up, seconds:1", "x": 500, "y": 500})
+        self.assertEqual(scrolled.call_args[0][1], "up")
+
 
 if __name__ == "__main__":
     unittest.main()
