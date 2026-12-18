@@ -1,27 +1,33 @@
-<div align="center">
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/urpal-kyoto.png">
+    <img src="docs/media/urpal-kyoto.webp" width="100%" alt="Fast urPal — Pal watches a bullet train pass through the hills at sunset.">
+  </picture>
+</p>
 
-<sub>Looking for the original assistant? See <b><a href="CLASSIC-URPAL.md">classic urPal</a></b>.</sub>
+<h1 align="center">Best alternative to OpenAI Skydive</h1>
 
-# Fast urPal: the open-source alternative to OpenAI Skydive
+<p align="center">
+  Tell <strong>Fast urPal</strong> what you need. Watch it work across your Windows apps.<br>
+  Open source. Powered by Gemini Live with your own <strong>free Gemini API key</strong>.
+</p>
 
-An AI that works your Windows apps while you watch.<br>
-Free, open source, and runs on your own free Gemini key.
+<p align="center">
+  <a href="https://github.com/user-attachments/assets/de47d2dd-4076-4c8f-9878-519c7dd89e03"><img width="220" alt="Watch the 27-second concept demo" src="docs/media/urpal-play.png"></a>&nbsp;&nbsp;
+  <a href="https://github.com/Sh1fuIs/urPal/releases/latest"><img width="205" alt="Check Windows release status" src="docs/media/urpal-status.png"></a>
+</p>
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-ff7a30?style=flat-square)](LICENSE)
-![Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-ff6a50?style=flat-square&logo=windows&logoColor=white)
-![Gemini Live](https://img.shields.io/badge/model-Gemini%20Live-ff5e62?style=flat-square&logo=googlegemini&logoColor=white)
-![Free](https://img.shields.io/badge/price-free-ff5478?style=flat-square)
+<p align="center">
+  ⭐ Like Fast urPal? <a href="https://github.com/Sh1fuIs/urPal"><strong>Give it a star</strong></a> — it helps more people discover it.
+</p>
 
-<br>
+<p align="center">
+  <sub><strong>Download on hold.</strong> Please wait for a fix before installing <a href="https://github.com/Sh1fuIs/urPal/releases/tag/fast-v0.1.0">Fast urPal 0.1.0</a>. &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+</p>
 
-[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-ff7a30?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Sh1fuIs/urPal/releases/latest)
-
-<br><br>
-
-
-</div>
-
-https://github.com/user-attachments/assets/de47d2dd-4076-4c8f-9878-519c7dd89e03
+<p align="center">
+  <a href="https://github.com/user-attachments/assets/de47d2dd-4076-4c8f-9878-519c7dd89e03"><img width="100%" src="docs/media/urpal-meet.png" alt="Play the illustrated concept film. Pal checks a train, maps a route through Kyoto and prepares an invitation for Sam."></a>
+</p>
 
 <div align="center">
 
