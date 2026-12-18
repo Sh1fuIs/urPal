@@ -25,9 +25,7 @@
   <sub><strong>Download on hold.</strong> Please wait for a fix before installing <a href="https://github.com/Sh1fuIs/urPal/releases/tag/fast-v0.1.0">Fast urPal 0.1.0</a>. &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
-<p align="center">
-  <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838"><img width="100%" src="docs/media/urpal-meet.png" alt="Play the illustrated concept film. Pal checks a train, maps a route through Kyoto and prepares an invitation for Sam."></a>
-</p>
+https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
 
 <div align="center">
 
