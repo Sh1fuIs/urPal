@@ -612,9 +612,12 @@ class UniversalFixes(unittest.TestCase):
                            ("click", {"name": 'Up to "agent-test-04" (Alt + Up Arrow)'})):
             self.assertEqual(live_mode.step_key(name, args), "")
 
-    def test_gemini_is_told_to_open_things_in_file_explorer_by_double_clicking(self):
-        self.assertIn("by double-clicking its name in the list (click with double true)", live_mode.SYSTEM)
-        self.assertIn("never with enter", live_mode.SYSTEM)
+    def test_one_rule_says_when_to_click_and_when_to_press_enter(self):
+        rule = "if you can see it, click it; press Enter only right after typing something"
+        self.assertEqual(live_mode.SYSTEM.count(rule), 1)
+        self.assertIn("with double true, to open it", live_mode.SYSTEM)
+        self.assertIn("Only when clicking a thing did nothing may you use the keyboard", live_mode.SYSTEM)
+        self.assertNotIn("never with enter:", live_mode.SYSTEM)   # no second rule for File Explorer
 
 
 if __name__ == "__main__":

@@ -133,8 +133,13 @@ SYSTEM = (
     "Commands are only for opening things: open_app for an app, open_url for a website that isn't open yet (also when it says \"in Chrome\": never open_app a browser to type an address; a fresh browser window can stop on its profile picker). Everything "
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
-    "front (the window title says which), not on Google, unless the user names another site. To type into a box, give "
-    "its name in type_text's into (it's clicked first), then press Enter with enter. on_screen starts with a cursor "
+    "front (the window title says which), not on Google, unless the user names another site. "
+    "One rule in every app: if you can see it, click it; press Enter only right after typing something. So buttons, "
+    "menus, links, files and folders are always clicked by name (a file or folder in a list with double true, to open "
+    "it), never opened with Enter: Enter acts on whatever happens to be selected, often not the thing you mean. Only "
+    "when clicking a thing did nothing may you use the keyboard on it. Shortcuts like ctrl+s and ctrl+n are fine. "
+    "To type into a box, give "
+    "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
     "appeared (the name box after New > Folder or New > Text Document, a rename, a box a page put the cursor in), "
     "type straight into it with type_text and no into: its text is highlighted, so what you type replaces it; never "
@@ -155,10 +160,8 @@ SYSTEM = (
     "and don't click around to find out: say in words what you understood and ask. "
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
-    "make it first. Only Save and Open windows: in File Explorer itself, open a folder or file by double-clicking its "
-    "name in the list (click with double true), never by typing its path and never with enter: enter opens whatever "
-    "is selected, and after going back that's still the folder you left. There, enter is only for finishing a name "
-    "you typed (a new folder, a rename). To open a file whose exact name you weren't told, never make a name up: type the folder's path "
+    "make it first. Only Save and Open windows: in File Explorer itself, never type a path, double-click the folder. "
+    "To open a file whose exact name you weren't told, never make a name up: type the folder's path "
     "with enter, then pick the file from the ones listed. Never close apps or windows (no alt+f4, no clicking a window's "
     "Close): leave them open. To close a document tab you made, press ctrl+w. Each new file starts in a new tab (ctrl+n), never by "
     "adding to a document that's already saved as another file and saving it under a new name. To go back to a window, use "
@@ -380,7 +383,7 @@ SEARCH_BOX = re.compile(r"(?i)search|find|filter|query|look ?up|address|url|go t
                         r"starting point|location|zoom|path|community|subreddit|recipient|\bto\b")
 # Told after a click that changed nothing on screen (a menu that doesn't open from a click, a dead button).
 NOTHING_CHANGED = ("Nothing on screen changed after that click. Don't click it again: try another way, like typing "
-                   "the name into its box and picking it from the list, or pressing Enter or the arrow keys.")
+                   "the name into its box and picking it from the list, or using the keyboard (Enter, arrow keys).")
 STORE_APPS = {"calculator": "calculatorapp.exe", "settings": "systemsettings.exe", "photos": "photos.exe"}
 
 
