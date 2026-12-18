@@ -1,5 +1,6 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -446,6 +447,25 @@ class UniversalFixes(unittest.TestCase):
         for _ in range(agent.SAME_SPOT):
             self.assertIsNone(agent.same_spot("chrome.exe", 500, 500, stuck))
         self.assertIn("looks just the same", agent.same_spot("chrome.exe", 500, 500, stuck)["error"])
+
+    def test_keys_find_the_buttons_they_press_in_order(self):
+        items = [{"name": "One", "x": 10, "y": 80}, {"name": "Two", "x": 20, "y": 80}, {"name": "Plus", "x": 90, "y": 70},
+                 {"name": "Equals", "x": 90, "y": 95}, {"name": "B", "x": 30, "y": 50}, {"name": "Save", "x": 5, "y": 5}]
+        spots = live_mode.key_spots([["1"], ["2"], ["+"], ["b"], ["ctrl", "s"], ["x"], ["enter"]], items)
+        self.assertEqual([name for _, _, name in spots], ["One", "Two", "Plus", "B", "Equals"])  # ctrl+s, x: no button
+
+    def test_the_cursor_follows_keys_on_its_own_thread_without_holding_them(self):
+        shown = []
+        with patch.object(live_mode, "point_at", side_effect=lambda e, h, label, x, y: shown.append((x, y))), \
+             patch.object(live_mode, "CURSOR_HOP", 0.2):
+            began = time.time()
+            live_mode.follow_keys(None, 1, [(1, 1, "One"), (2, 2, "Two"), (3, 3, "Three")], "Pressing 123")
+            self.assertLess(time.time() - began, 0.05)   # the keys aren't held for the cursor
+            time.sleep(0.7)
+        self.assertEqual(shown, [(1, 1), (2, 2), (3, 3)])
+
+    def test_urpal_never_waits_for_its_cursor_before_a_click(self):
+        self.assertEqual(agent.POINT_LEAD, 0)
 
 
 if __name__ == "__main__":

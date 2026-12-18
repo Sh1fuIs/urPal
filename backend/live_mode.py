@@ -36,8 +36,8 @@ SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the 
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
 WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.25, 1.0, 160  # wait: done once still 1 s
-NUDGE_CAP = 10
-REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
+NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
+REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
 FIRST_WAIT = 12  # seconds for the first action after the request
@@ -598,6 +598,43 @@ def continuing(prompt, done):
             f"again:\n{steps}\n\nLook at the window as it is now and do only what's left of the task:\n{prompt}")
 
 
+
+# A key and the names its button goes by on screen (Calculator's are words: "One", "Plus", "Multiply by").
+KEY_BUTTONS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven",
+               "8": "eight", "9": "nine", "+": "plus", "-": "minus", "*": "multiply by", "/": "divide by",
+               "=": "equals", "enter": "equals", ".": "decimal separator", "%": "percent"}
+CURSOR_HOP = 0.09  # seconds between the cursor's stops on the buttons a run of keys presses: a smooth glide, not a jump
+
+
+def key_spots(combos, items):
+    """The visible buttons a run of plain keys presses, in order: (x, y, name) in the window's 0-1000 grid. A key
+    with no button of its own on screen (a letter in a text box, ctrl+s) is skipped."""
+    by_name = {}
+    for item in items:
+        name = " ".join(str(item.get("name") or "").split()).casefold()
+        if name and name not in by_name and item.get("x") is not None:
+            by_name[name] = item
+    spots = []
+    for combo in combos:
+        if len(combo) != 1:
+            continue
+        key = str(combo[0]).casefold()
+        item = by_name.get(KEY_BUTTONS.get(key, key)) or by_name.get(key)
+        if item:
+            spots.append((item["x"], item["y"], item.get("name") or key))
+    return spots
+
+
+def follow_keys(emit, hwnd, spots, label):
+    """Moves urPal's cursor over the buttons the keys press, one after another, on its own thread: the keys go out at
+    full speed and never wait for it. The cursor glides between stops (Buddy.cs eases it), so it reads as one move."""
+    def run():
+        for x, y, _ in spots:
+            point_at(emit, hwnd, label, x, y)
+            time.sleep(CURSOR_HOP)
+    threading.Thread(target=run, daemon=True, name="urPal cursor").start()
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -884,7 +921,12 @@ class Task:
             return agent.press_keys(where, text, f"Fast urPal: {why}", self.emit, self.prompt)
         agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}")
         self.emit("status", label=f"Pressing {text[:40]}")
-        self.emit("pointer", label=f"Pressing {text[:40]}")
+        newest = self.marks[-1] if self.marks else {}
+        spots = key_spots(combos, list(newest.values()))
+        if len(spots) >= 2:  # a run of keys on buttons you can see (Calculator): the cursor follows them
+            follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
+        else:
+            self.emit("pointer", label=f"Pressing {text[:40]}")
         return desktop_apps.press(self.hwnd, combos)
 
     def browser_after_open(self, before, was):

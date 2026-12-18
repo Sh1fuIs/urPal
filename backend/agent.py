@@ -2046,7 +2046,7 @@ def thinking_level(struggling):
     return "high" if struggling else "low"
 
 
-POINT_LEAD = 0.25  # seconds the buddy's purple cursor shows the spot before urPal clicks it
+POINT_LEAD = 0  # seconds urPal waits for its cursor before clicking: none, the cursor glides there as it clicks
 
 
 def show_buddy(emit, label, hwnd=None, x=None, y=None):

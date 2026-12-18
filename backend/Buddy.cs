@@ -76,6 +76,18 @@ static class Buddy {
     static float scale = 1;
     static bool working, shown;
     static PointF ghostAt, ghostTo, drawnAt;
+    static float speedX, speedY;                // the cursor's speed, pixels a second, for its glide
+    static DateTime lastTick = DateTime.Now;
+    const float GlideTime = 0.06f;              // seconds: about 0.2 s to settle on a far spot, a smooth ease both ends
+
+    // One step of a critically damped spring from `at` toward `to` (smooth start and stop, no overshoot).
+    static float Glide(float at, float to, ref float speed, float dt) {
+        float omega = 2f / GlideTime, x = omega * dt;
+        float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+        float change = at - to, temp = (speed + omega * change) * dt;
+        speed = (speed - omega * temp) * decay;
+        return to + (change + temp) * decay;
+    }
     static string label = "", drawnLabel = null;
     static Bitmap ghostImage;
     static DateTime heard = DateTime.Now, pointed = DateTime.MinValue;
@@ -109,7 +121,7 @@ static class Buddy {
             label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
             int x, y;
             if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
-                if (!shown) ghostAt = new PointF(x, y);  // appears right where urPal acts
+                if (!shown) { ghostAt = new PointF(x, y); speedX = speedY = 0; }  // appears right where urPal acts
                 ghostTo = new PointF(x, y);
                 shown = true;
                 pointed = DateTime.Now;
@@ -129,9 +141,17 @@ static class Buddy {
             drawnLabel = null;
             return;
         }
-        ghostAt.X += (ghostTo.X - ghostAt.X) * 0.45f;  // quick: most of the way in about 60 ms
-        ghostAt.Y += (ghostTo.Y - ghostAt.Y) * 0.45f;
-        if (Math.Abs(ghostTo.X - ghostAt.X) < 0.5f && Math.Abs(ghostTo.Y - ghostAt.Y) < 0.5f) ghostAt = ghostTo;
+        // A spring that eases out and in and keeps its speed when the spot changes mid-move, so a run of stops
+        // (the buttons a run of keys presses) reads as one smooth path. It moves as urPal acts and never holds it up.
+        DateTime now = DateTime.Now;
+        float dt = (float)Math.Min(0.05, Math.Max(0.001, (now - lastTick).TotalSeconds));
+        lastTick = now;
+        ghostAt.X = Glide(ghostAt.X, ghostTo.X, ref speedX, dt);
+        ghostAt.Y = Glide(ghostAt.Y, ghostTo.Y, ref speedY, dt);
+        if (Math.Abs(ghostTo.X - ghostAt.X) < 0.5f && Math.Abs(ghostTo.Y - ghostAt.Y) < 0.5f && Math.Abs(speedX) + Math.Abs(speedY) < 20f) {
+            ghostAt = ghostTo;
+            speedX = speedY = 0;
+        }
         bool relabel = label != drawnLabel || ghostImage == null;
         if (relabel) {
             if (ghostImage != null) ghostImage.Dispose();
