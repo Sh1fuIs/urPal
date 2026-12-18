@@ -517,8 +517,13 @@ def click_text_box(hwnd, x, y):
                 result = _mouse_at(hwnd, px, py, _left_click)
                 if not result["ok"]:
                     return result
-                time.sleep(0.25)
-                inside = ui_focus.focus_in_text_box()
+                # Checked every 20 ms up to 0.25 s (a fixed 0.25 s made each typing into a named box ~1 s slower).
+                end = time.time() + 0.25
+                while True:
+                    inside = ui_focus.focus_in_text_box()
+                    if inside or inside is None or time.time() >= end:
+                        break
+                    time.sleep(0.02)
                 if inside is None:
                     return dict(result, checked=False)
                 if inside:

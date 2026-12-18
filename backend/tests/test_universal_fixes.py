@@ -487,6 +487,39 @@ class UniversalFixes(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(task.hwnd, 42)
 
+    def test_text_the_task_typed_in_pieces_is_still_its_own(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, task.typed_all = 5, ["alpha", "bravo"]
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="alphabravo"):
+            self.assertFalse(task.foreign_text())
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="alphabravo\nthe user's notes"):
+            self.assertTrue(task.foreign_text())
+
+    def test_going_to_the_same_path_again_is_never_held(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        path = "C:\\Users\\sahar\\Documents\\agent-test-04\\inbox"
+        task.typed_all = [path]
+        with patch.object(task, "where", return_value="archive - File Explorer"), \
+             patch.object(agent, "missing_file", return_value="stop here") as reached:
+            task.act("type_text", {"text": path, "into": "Address Bar", "enter": True})
+        reached.assert_called_once()   # went on to type it
+
+    def test_a_windows_close_button_is_never_clicked_but_a_dialogs_is(self):
+        self.assertTrue(live_mode.closes_window("Close", 980, 10))
+        self.assertFalse(live_mode.closes_window("Close", 500, 900))      # a dialog's Close button
+        self.assertFalse(live_mode.closes_window("Close Tab", 300, 20))   # a tab the task made
+
+    def test_file_explorer_goes_to_folders_by_clicks_not_typed_paths(self):
+        with patch.object(live_mode, "program_of", return_value="explorer.exe"):
+            self.assertTrue(live_mode.explorer_path_typing(1, "archive - File Explorer", "C:\\Users\\me\\Documents\\inbox"))
+            self.assertTrue(live_mode.explorer_path_typing(1, "archive - File Explorer", "inbox", "Address Bar"))
+            self.assertFalse(live_mode.explorer_path_typing(1, "inbox - File Explorer", "b-kept"))          # a rename
+            self.assertFalse(live_mode.explorer_path_typing(1, "Save as", "C:\\Users\\me\\a.txt"))      # a Save window
+        with patch.object(live_mode, "program_of", return_value="notepad.exe"):
+            self.assertFalse(live_mode.explorer_path_typing(1, "a.txt - Notepad", "C:\\Users\\me\\a.txt"))
+
 
 if __name__ == "__main__":
     unittest.main()

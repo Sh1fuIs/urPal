@@ -1763,7 +1763,7 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
         clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
         if not clicked.get("ok"):
             return with_screenshot(hwnd, clicked, 0.2)
-        time.sleep(0.2)
+        time.sleep(0.05)  # the box already has the cursor (click_text_box checked): just let it settle
     result = desktop_apps.type_into(hwnd, text, new_document, replace)
     if result.get("password_field"):
         return result

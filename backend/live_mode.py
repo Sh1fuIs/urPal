@@ -37,6 +37,8 @@ NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an a
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
 WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.25, 1.0, 160  # wait: done once still 1 s
 NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
+GOES_SOMEWHERE = re.compile(r"^(?:[a-z]:\\|\\\\|https?://|www\.)[^\n]*$")  # a path or address: going there again is normal
+GOES_BOX = re.compile(r"(?i)address|search|location|url|file name")
 REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
@@ -153,9 +155,11 @@ SYSTEM = (
     "and don't click around to find out: say in words what you understood and ask. "
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
-    "make it first. To open a file whose exact name you weren't told, never make a name up: type the folder's path "
+    "make it first. Only Save and Open windows: in File Explorer itself, open a folder by double-clicking it in the "
+    "list (much faster than typing its path into the address bar). To open a file whose exact name you weren't told, never make a name up: type the folder's path "
     "with enter, then pick the file from the ones listed. Never close apps or windows (no alt+f4, no clicking a window's "
-    "Close): leave them open. To close a document tab you made, press ctrl+w. To go back to a window, use "
+    "Close): leave them open. To close a document tab you made, press ctrl+w. Each new file starts in a new tab (ctrl+n), never by "
+    "adding to a document that's already saved as another file and saving it under a new name. To go back to a window, use "
     "switch_window, never alt+tab.")
 
 
@@ -646,6 +650,33 @@ def follow_keys(emit, hwnd, spots, label):
     threading.Thread(target=run, daemon=True, name="urPal cursor").start()
 
 
+
+CLOSE_REFUSED = ("Not clicked: urPal never closes apps or windows. Leave it open and go on; to close a document tab you "
+                 "made, press ctrl+w.")
+
+
+def closes_window(name, x, y):
+    """The Close button of a window's title bar: top right, named Close. A dialog's Close button (lower down) and a
+    tab's "Close Tab" are fine. Gemini was told not to close windows and clicked Notepad's anyway."""
+    plain = " ".join(str(name or "").casefold().split())
+    try:
+        x, y = int(x), int(y)
+    except (TypeError, ValueError):
+        return False
+    return plain in ("close", "close window") and x >= 850 and y <= 60
+
+
+
+def explorer_path_typing(hwnd, where, text, into=""):
+    """Typing a folder path into File Explorer itself (its address bar) instead of double-clicking the folder: 2.6 s a
+    time against 0.5 s, and easy to get wrong. Save and Open windows are left alone: there one full path replaces
+    clicking through folders."""
+    if agent.is_save_dialog(where) or program_of(hwnd) != "explorer.exe":
+        return False
+    plain = " ".join(str(text or "").casefold().split())
+    return bool(GOES_SOMEWHERE.match(plain) or re.search(r"(?i)address", str(into or "")))
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -909,8 +940,10 @@ class Task:
             have = None
         if not have or not have.strip():
             return False
-        ours = " ".join(" ".join(getattr(self, "typed_all", [])).split())
-        return any(" ".join(line.split()) not in ours for line in have.splitlines() if line.strip())
+        # Spacing doesn't count: pieces typed one after another run together ("alpha" then "bravo" is "alphabravo"),
+        # and a guard that joined them with a space called the task's own text the user's.
+        ours = "".join("".join(getattr(self, "typed_all", [])).split())
+        return any("".join(line.split()) not in ours for line in have.splitlines() if line.strip())
 
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
@@ -1022,7 +1055,7 @@ class Task:
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
             same = " ".join(text.split()).casefold()
-            if len(same) >= REPEAT_TEXT and same in {" ".join(t.split()).casefold() for t in getattr(self, "typed_all", [])} \
+            if len(same) >= REPEAT_TEXT and not GOES_SOMEWHERE.match(same) and not GOES_BOX.search(into) and same in {" ".join(t.split()).casefold() for t in getattr(self, "typed_all", [])} \
                     and same not in self.repeat_told:
                 # A fresh session after a stall typed a Reddit post's whole body a second time. Asked again, it's typed:
                 # the first time may really not have landed.
@@ -1031,6 +1064,10 @@ class Task:
                 return {"ok": False, "error": "Not typed: you already typed this exact text earlier in this task. Look at "
                         "the window: if it's there, don't type it again, go on with the next step. Only if it really "
                         "isn't there, type it again."}
+            if explorer_path_typing(self.hwnd, where, text, into):
+                agent.log_line(f"FAST typing refused: a path in File Explorer | {first_line(text)[:60]}")
+                return {"ok": False, "error": "Not typed: in File Explorer, go to a folder by double-clicking it in the "
+                        "list (Documents is open_app 'Documents'), not by typing its path: clicks are faster and safer."}
             missing = agent.missing_file(where, text)
             if missing:
                 agent.log_line(f"FAST typing refused: no such file {first_line(text)[:80]}")
@@ -1112,6 +1149,9 @@ class Task:
                 return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
                         "clicked. Find the thing you mean in the newest on_screen list and use its number."}
             self.closeup = None
+            if closes_window(item["name"], item["x"], item["y"]):
+                agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
+                return {"ok": False, "error": CLOSE_REFUSED}
             moved = self.moved_away(item)
             if moved and not self.off_limits(item["x"], item["y"], ads=False):
                 # Something sits over its spot (an ad's label over a player's buttons): pressed by its exact name.
