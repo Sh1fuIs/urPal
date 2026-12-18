@@ -184,7 +184,9 @@ TOOLS = [{"functionDeclarations": [
          "text": {"type": "STRING"},
          "into": {"type": "STRING", "description": "The box to type in, by its label or placeholder. Leave out to "
                   "type where the cursor already is (the box on_screen marks \"has the cursor\")."},
-         "enter": {"type": "BOOLEAN", "description": "true to press Enter after typing."}},
+         "enter": {"type": "BOOLEAN", "description": "true to press Enter after typing."},
+         "same_file": {"type": "BOOLEAN", "description": "true only to add to or change a document you already saved "
+                       "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
@@ -686,6 +688,7 @@ class Task:
         self.prompt, self.emit = prompt, emit
         self.hwnd = front_window()
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
+        self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
@@ -955,6 +958,22 @@ class Task:
                 return True
         return False
 
+    def saved_document(self, into="", item=None):
+        """The name of the file this document was saved as in this task, when typing would go into it; else "". Gemini
+        saved a.txt, then typed the next file's text in the same document. The title is read first, so a task that
+        has saved nothing pays nothing, and one that has asks Windows about the cursor only in that document."""
+        if not self.saved_files or not usable(self.hwnd):
+            return ""
+        title = desktop_apps.describe(self.hwnd)["title"].casefold().strip().lstrip("*●•").strip()
+        shown = re.split(r"\s+[-–—]\s+", title)[0].rstrip("*●• ")
+        name = next((n for n in self.saved_files if shown in (n.casefold(), os.path.splitext(n)[0].casefold())), "")
+        if not name:
+            return ""
+        info = ui_tree.focus_info() or {}
+        if into and not fits(item["name"] if item else into, info.get("name") or ""):
+            return ""  # another box in the window (Find, a font size)
+        return name if desktop_apps.focus_is_document(self.hwnd) or info.get("kind") == DOCUMENT_KIND else ""
+
     def keys(self, where, text, box):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
         something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter in a box that isn't
@@ -1093,6 +1112,10 @@ class Task:
                     agent.log_line(f"FAST typing refused: no box '{into[:40]}' in {where[:60]}")
                     return {"ok": False, "error": f"Not typed: there's no box called '{into}' in this window now (it "
                             "may have closed). Look at the new list, then type into a box that's there."}
+            saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
+            if saved:
+                agent.log_line(f"FAST typing refused: the document is already saved as {saved[:60]}")
+                return {"ok": False, "error": SAVED_DOC.format(name=saved)}
             if not into and self.foreign_text() and desktop_apps.focus_is_document(self.hwnd):
                 # Notepad opened on an old file: the new lines went after its text and were saved over it.
                 agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
@@ -1111,6 +1134,10 @@ class Task:
             if result.get("ok"):
                 # The box it typed into; one that couldn't be found by name is the one that has the focus now.
                 self.box = (item if into else None) or ui_tree.focused_box()
+            if result.get("ok") and agent.is_save_dialog(where) and where.strip().casefold().startswith("save"):
+                name = os.path.basename(first_line(text).strip().strip('"'))
+                if name and not os.path.isdir(first_line(text).strip().strip('"')):
+                    self.saved_files.add(name)
             if result.get("ok") and args.get("enter"):
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box)
@@ -1277,6 +1304,9 @@ NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the 
              "ctrl+t in a browser), then type there.")
 
 
+DOCUMENT_KIND = 50030  # UI Automation's Document control type (Word, VS Code, the new Notepad)
+SAVED_DOC = ("Not typed: this document is already saved as '{name}'. Text for another file starts in a new document: press "
+             "ctrl+n, then type it there. Only if this text belongs in '{name}' itself, type it again with same_file true.")
 NOT_YOURS_DOC = ("Not typed: this document already holds text you didn't write in this task, the user's own. New "
                  "writing never goes into it: open a new document first (ctrl+n), then type there.")
 

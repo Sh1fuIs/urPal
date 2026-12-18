@@ -527,6 +527,57 @@ class UniversalFixes(unittest.TestCase):
              patch.object(live_mode.desktop_apps, "control_text", return_value="alphacharlie"):
             self.assertFalse(task.foreign_text())
 
+    def _saved_doc(self, title, args, focus=None, document=True, saved=("a.txt",)):
+        """(the tool's answer, what reached the window) for typing in a window with this title."""
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, task.typed_all, task.saved_files = 5, ["alpha"], set(saved)
+        typed = []
+        items = [{"kind": "textbox", "name": n, "x": 5, "y": 5, "enabled": True} for n in ("Text editor", "Find")]
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+             patch.object(task, "where", return_value=title, create=True), \
+             patch.object(task, "foreign_text", return_value=False), \
+             patch.object(live_mode, "point_at"), patch.object(live_mode, "point_at_focus"), \
+             patch.object(agent, "visible_controls", return_value=items), \
+             patch.object(agent, "missing_file", return_value=""), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": title}), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=document), \
+             patch.object(live_mode.ui_tree, "focused_box", return_value=None), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value=focus or {"kind": 50030, "name": "Text editor"}), \
+             patch.object(agent, "type_in_window", side_effect=lambda w, text, *a, **k: typed.append(text) or {"ok": True}):
+            return task.act("type_text", args), typed, task
+
+    def test_another_files_text_never_goes_into_a_saved_file(self):
+        for title in ("a.txt - Notepad", "*a.txt - Notepad", "a - Notepad", "a.txt - inbox - Visual Studio Code"):
+            for args in ({"text": "bravo"}, {"text": "bravo", "into": "Text editor"}):
+                result, typed, _ = self._saved_doc(title, args)
+                self.assertFalse(result["ok"], (title, args))
+                self.assertIn("ctrl+n", result["error"])
+                self.assertEqual(typed, [])
+
+    def test_a_new_document_other_boxes_and_the_same_file_on_purpose_still_work(self):
+        find = {"kind": 50004, "name": "Find"}
+        for title, args, focus, document in (
+                ("Untitled - Notepad", {"text": "bravo"}, None, True),
+                ("data.txt - Notepad", {"text": "bravo"}, None, True),          # not a.txt
+                ("a.txt - Notepad", {"text": "more", "same_file": True}, None, True),
+                ("a.txt - Notepad", {"text": "alpha", "into": "Find"}, None, True),
+                ("a.txt - Notepad", {"text": "alpha"}, find, False)):
+            result, typed, _ = self._saved_doc(title, args, focus, document)
+            self.assertTrue(result["ok"], (title, args, result))
+            self.assertEqual(typed, [args["text"]])
+
+    def test_a_name_typed_in_a_save_window_marks_that_file_saved_and_an_open_one_does_not(self):
+        path = "C:\\nowhere\\inbox\\b.txt"
+        self.assertEqual(self._saved_doc("Save as", {"text": path}, saved=())[2].saved_files, {"b.txt"})
+        self.assertEqual(self._saved_doc("Open", {"text": path}, saved=())[2].saved_files, set())
+
+    def test_the_saved_file_check_asks_windows_nothing_until_a_file_is_saved(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        with patch.object(live_mode.desktop_apps, "describe", side_effect=AssertionError("asked")), \
+             patch.object(live_mode.ui_tree, "focus_info", side_effect=AssertionError("asked")):
+            self.assertEqual(task.saved_document(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
