@@ -268,6 +268,18 @@ class UniversalFixes(unittest.TestCase):
         self.assertGreaterEqual(result["waited_seconds"], 3.0)   # waited through the changes
         self.assertLess(result["waited_seconds"], 6.0)           # and stopped soon after they ended
 
+    def test_a_wait_with_no_time_given_is_short_even_on_a_page_that_never_goes_still(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        clock, n = [0.0], [0]
+        def look():
+            n[0] += 1
+            return str(n[0])  # never still (animations, a blinking cursor)
+        with patch.object(task, "look", side_effect=look), patch.object(agent, "stopping", return_value=None), \
+             patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            result = task.wait(None)
+        self.assertLessEqual(result["waited_seconds"], live_mode.WAIT_DEFAULT + 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

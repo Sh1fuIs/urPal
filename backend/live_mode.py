@@ -36,7 +36,7 @@ FRAME_GAP = 1.0  # seconds between frames
 SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the window to change before the fresh frame
 NUDGE_AFTER = 1.0  # seconds of silence after Gemini ended its turn without an action, before it's told to carry on
 NUDGE_TURN = 0.3  # seconds after Gemini ended its turn without an action: that's a clear signal, so no long wait
-WAIT_MAX, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 0.5, 2.0, 160  # the wait tool: up to 30 s, done once still 2 s
+WAIT_MAX, WAIT_DEFAULT, WAIT_STEP, WAIT_STILL, LOOK_WIDTH = 30.0, 5.0, 0.5, 2.0, 160  # the wait tool: up to 30 s, done once still 2 s
 NUDGE_CAP = 20  # nudges in a row while the screen keeps changing, before it counts as stalled anyway
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
@@ -182,8 +182,8 @@ TOOLS = [{"functionDeclarations": [
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
     {"name": "wait", "description": "Wait while something on screen finishes (an upload, a page or app loading, "
-     "processing). Returns as soon as the window stops changing, or after the seconds given (at most 30). Use this, not "
-     "silence, when you're waiting.",
+     "processing). Returns as soon as the window stops changing, or after the seconds given (5 if none, at most 30); "
+     "wait again if it isn't done. Use this, not silence, when you're waiting.",
      "parameters": {"type": "OBJECT", "properties": {"seconds": {"type": "INTEGER"},
                                                      "for": {"type": "STRING", "description": "What you're waiting for."}}}},
     {"name": "scroll", "description": "Scroll the window.",
@@ -740,9 +740,9 @@ class Task:
         """Waits while the window keeps changing (an upload's progress, a page loading), up to WAIT_MAX seconds;
         returns once it has been still for WAIT_STILL seconds. Stop still works."""
         try:
-            limit = min(WAIT_MAX, max(1.0, float(seconds or WAIT_MAX)))
+            limit = min(WAIT_MAX, max(1.0, float(seconds or WAIT_DEFAULT)))
         except (TypeError, ValueError):
-            limit = WAIT_MAX
+            limit = WAIT_DEFAULT  # no time given: a short wait (Reddit's page never went still, and 30 s were lost)
         self.emit("status", label=("Waiting for " + what)[:60] if what else "Waiting")
         began, last, still_since = time.time(), self.look(), time.time()
         switch = agent.stopping()
