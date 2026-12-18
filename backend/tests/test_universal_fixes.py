@@ -359,6 +359,29 @@ class UniversalFixes(unittest.TestCase):
         pressed, clicked = self.press_on_page("Select Community", [page], front=False)  # the screen shows another window
         self.assertEqual(clicked.call_count, 0)
 
+    def test_a_made_up_file_name_in_an_open_window_is_refused_with_the_real_files(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("Fast-urPal-60fps.mp4", "notes.txt"):
+                open(os.path.join(folder, name), "w").close()
+            made_up = os.path.join(folder, "Video.mp4")
+            error = agent.missing_file("Open", made_up)
+            self.assertIn("no file", error)
+            self.assertLess(error.index("Fast-urPal-60fps.mp4"), error.index("notes.txt"))  # the typed kind first
+            self.assertEqual(agent.missing_file("Open", os.path.join(folder, "Fast-urPal-60fps.mp4")), "")  # real file
+            self.assertEqual(agent.missing_file("Open", folder), "")                    # a folder: Enter goes there
+            self.assertEqual(agent.missing_file("Save As", made_up), "")                # saving makes a new file
+            self.assertEqual(agent.missing_file("Notepad", made_up), "")                # not an Open window
+            self.assertIn("no folder", agent.missing_file("Open", os.path.join(folder, "nope", "a.mp4")))
+
+    def test_fast_never_types_a_made_up_path_into_an_open_window(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        with patch.object(task, "where", return_value="Open"), \
+             patch.object(agent, "missing_file", return_value="Not typed: there's no file X.") as check:
+            result = task.act("type_text", {"text": "C:\\made\\up.mp4", "enter": True})
+        self.assertEqual(result, {"ok": False, "error": "Not typed: there's no file X."})
+        check.assert_called_once_with("Open", "C:\\made\\up.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1791,6 +1791,31 @@ def is_save_dialog(window):
     return bool(SAVE_DIALOG.match(str(window or "")))
 
 
+def missing_file(window, text, limit=12):
+    """In an Open window (a site's upload, an app's Open): a full path typed into the File name box that isn't there.
+    Gemini made up "Downloads\\Video.mp4" for a video called Fast-urPal-60fps.mp4; Windows said no, and it gave up.
+    The error names the files that are in that folder (the typed kind first, newest first), so the next try is a
+    real one. "" when the path is there, isn't a full path, or the window saves rather than opens. Under 5 ms."""
+    if not is_save_dialog(window) or str(window).strip().lower().startswith("save"):
+        return ""
+    path = str(text or "").strip().splitlines()[0].strip().strip('"') if str(text or "").strip() else ""
+    if not re.match(r"^(?:[A-Za-z]:\\|\\\\)", path) or os.path.exists(path):
+        return ""
+    folder = os.path.dirname(path.rstrip("\\"))
+    if not os.path.isdir(folder):
+        return (f"Not typed: there's no folder {folder}. Type a folder from 'The user's folders' and press enter to see "
+                "its files, then pick one.")
+    kind = os.path.splitext(path)[1].lower()
+    try:
+        names = [e for e in os.scandir(folder) if e.is_file()]
+    except OSError:
+        names = []
+    names.sort(key=lambda e: (os.path.splitext(e.name)[1].lower() != kind, -e.stat().st_mtime))
+    shown = ", ".join(e.name for e in names[:limit]) or "no files"
+    return (f"Not typed: there's no file {path}. The files in {folder} are: {shown}. Type the full path of the one "
+            "the user meant; if none fits, ask the user which file.")
+
+
 RECEIVED = "Received"  # in urPal's folder, Documents\\urPal
 
 

@@ -152,7 +152,8 @@ SYSTEM = (
     "and don't click around to find out: say in words what you understood and ask. "
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
-    "make it first.")
+    "make it first. To open a file whose exact name you weren't told, never make a name up: type the folder's path "
+    "with enter, then pick the file from the ones listed.")
 
 
 def folders_note():
@@ -946,6 +947,10 @@ class Task:
             text = str(args.get("text") or "")[:5000]
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
+            missing = agent.missing_file(where, text)
+            if missing:
+                agent.log_line(f"FAST typing refused: no such file {first_line(text)[:80]}")
+                return {"ok": False, "error": missing}
             if into:
                 items = agent.visible_controls(self.hwnd) or []
                 item, _ = agent.find_box(items, into)
