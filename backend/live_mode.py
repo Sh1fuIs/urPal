@@ -156,7 +156,8 @@ SYSTEM = (
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
     "make it first. Only Save and Open windows: in File Explorer itself, open a folder by double-clicking it in the "
-    "list (much faster than typing its path into the address bar). To open a file whose exact name you weren't told, never make a name up: type the folder's path "
+    "list (much faster than typing its path into the address bar); after going back, the folder you left is still "
+    "selected, so enter would open that one again. To open a file whose exact name you weren't told, never make a name up: type the folder's path "
     "with enter, then pick the file from the ones listed. Never close apps or windows (no alt+f4, no clicking a window's "
     "Close): leave them open. To close a document tab you made, press ctrl+w. Each new file starts in a new tab (ctrl+n), never by "
     "adding to a document that's already saved as another file and saving it under a new name. To go back to a window, use "
@@ -671,6 +672,17 @@ def closes_window(name, x, y):
 
 
 
+def step_key(name, args):
+    """What went_round() compares: only actions that can open the same thing again by mistake, "" for the rest."""
+    if name == "press_keys":
+        keys = str(args.get("keys") or "").strip().casefold()
+        return keys if keys in ("enter", "return", "space") else ""
+    if name == "click":
+        label = " ".join(str(args.get("name") or "").split()).casefold()
+        return "" if not label or GOES_BACK.match(label) else "click " + label
+    return ""
+
+
 def explorer_path_typing(hwnd, where, text, into=""):
     """Typing a folder path into File Explorer itself (its address bar) instead of double-clicking the folder: 2.6 s a
     time against 0.5 s, and easy to get wrong. Save and Open windows are left alone: there one full path replaces
@@ -688,6 +700,7 @@ class Task:
         self.prompt, self.emit = prompt, emit
         self.hwnd = front_window()
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
+        self.trail = []  # the last few actions that worked: (window, its title before, the action), for went_round()
         self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
@@ -958,6 +971,24 @@ class Task:
                 return True
         return False
 
+    def went_round(self, name, args):
+        """Where this action led last time, when the very next thing done was to come back from there; else "". File
+        Explorer keeps the folder just left selected, so Enter opened 'archive' again each time Gemini wanted
+        'inbox': 30 s back and forth. Enter and space act on whatever is selected, so once is enough to know; a
+        click names what it wants, so it gets a second try. Anything else done in between (an arrow key, a click
+        that selects, typing) changes what comes next and starts over."""
+        step = step_key(name, args)
+        rounds = 1 if name == "press_keys" else 2
+        if not step or len(self.trail) < 2 * rounds:
+            return ""
+        here, away = (self.hwnd, self.title(), step), ""
+        for n in range(rounds):
+            went, back = self.trail[-2 * n - 2], self.trail[-2 * n - 1]
+            if went != here or back[0] != self.hwnd or back[1] == here[1]:
+                return ""
+            away = back[1]
+        return away
+
     def saved_document(self, into="", item=None):
         """The name of the file this document was saved as in this task, when typing would go into it; else "". Gemini
         saved a.txt, then typed the next file's text in the same document. The title is read first, so a task that
@@ -1038,6 +1069,10 @@ class Task:
         agent.check_stop()
         agent.TASK.more_after = True  # no screenshot after each action: Gemini sees the video
         agent.TASK.streak = ("", 0)  # many clicks in one window are normal here; MAX_ACTIONS bounds the task
+        away = self.went_round(name, args)
+        if away:
+            agent.log_line(f"FAST back and forth refused | {step_key(name, args)[:60]} -> {away[:60]}")
+            return {"ok": False, "error": WENT_ROUND.format(away=away[:80])}
         typed_last, self.typed_last = getattr(self, "typed_last", None), None
         if name == "type_text" and typed_last and not args.get("into") and typed_last == (self.hwnd, first_line(args.get("text"))):
             # Notepad got the whole plan twice: Gemini typed a better version straight after the first, which only
@@ -1308,6 +1343,10 @@ NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the 
              "ctrl+t in a browser), then type there.")
 
 
+GOES_BACK = re.compile(r"(?i)(?:go )?(?:back|forward|up|close|cancel|next|previous)\b")
+WENT_ROUND = ("Not done: that just took you to '{away}' and you came straight back, so it would only open '{away}' again "
+              "(after going back, the thing you left is still selected, and enter opens it). If you want something "
+              "else, open it itself: in File Explorer, click it in the list with double true.")
 DOCUMENT_KIND = 50030  # UI Automation's Document control type (Word, VS Code, the new Notepad)
 SAVED_DOC = ("Not typed: this document is already saved as '{name}'. Text for another file starts in a new document: press "
              "ctrl+n, then type it there. Only if this text belongs in '{name}' itself, type it again with same_file true.")
@@ -1708,7 +1747,7 @@ def run(prompt, emit, voice=False):
                     break
                 with task.sending:
                     task.busy, task.hold = True, False
-                began, before, title_before = time.time(), front_window(), task.title()
+                began, before, title_before, worked_in = time.time(), front_window(), task.title(), task.hwnd
                 if "gemini deciding" not in STEP:
                     STEP["gemini deciding"] = began - asked
                 try:
@@ -1738,6 +1777,7 @@ def run(prompt, emit, voice=False):
                 task.attempts += 1
                 if worked:
                     task.done.append(what)
+                    task.trail = task.trail[-3:] + [(worked_in, title_before, step_key(name, args))]
                 if worked or (isinstance(result, dict) and result.get("closeup")):
                     task.failures = 0
                 else:

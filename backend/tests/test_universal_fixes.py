@@ -527,7 +527,7 @@ class UniversalFixes(unittest.TestCase):
              patch.object(live_mode.desktop_apps, "control_text", return_value="alphacharlie"):
             self.assertFalse(task.foreign_text())
 
-    def _saved_doc(self, title, args, focus=None, document=True, saved=("a.txt",)):
+    def _saved_doc(self, title, args, focus=None, document=True, saved=("a.txt",), have="alpha"):
         """(the tool's answer, what reached the window) for typing in a window with this title."""
         task = live_mode.Task("p", lambda *a, **k: None)
         task.hwnd, task.typed_all, task.saved_files = 5, ["alpha"], set(saved)
@@ -542,6 +542,7 @@ class UniversalFixes(unittest.TestCase):
              patch.object(agent, "missing_file", return_value=""), \
              patch.object(live_mode.desktop_apps, "describe", return_value={"title": title}), \
              patch.object(live_mode.desktop_apps, "focus_is_document", return_value=document), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value=have), \
              patch.object(live_mode.ui_tree, "focused_box", return_value=None), \
              patch.object(live_mode.ui_tree, "focus_info", return_value=focus or {"kind": 50030, "name": "Text editor"}), \
              patch.object(agent, "type_in_window", side_effect=lambda w, text, *a, **k: typed.append(text) or {"ok": True}):
@@ -567,6 +568,10 @@ class UniversalFixes(unittest.TestCase):
             self.assertTrue(result["ok"], (title, args, result))
             self.assertEqual(typed, [args["text"]])
 
+    def test_a_file_saved_while_empty_gets_its_text_without_a_refusal(self):
+        self.assertTrue(self._saved_doc("a.txt - Notepad", {"text": "line"}, have="")[0]["ok"])
+        self.assertFalse(self._saved_doc("a.txt - Notepad", {"text": "line"}, have=None)[0]["ok"])  # can't be read
+
     def test_a_name_typed_in_a_save_window_marks_that_file_saved_and_an_open_one_does_not(self):
         path = "C:\\nowhere\\inbox\\b.txt"
         self.assertEqual(self._saved_doc("Save as", {"text": path}, saved=())[2].saved_files, {"b.txt"})
@@ -577,6 +582,35 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(live_mode.desktop_apps, "describe", side_effect=AssertionError("asked")), \
              patch.object(live_mode.ui_tree, "focus_info", side_effect=AssertionError("asked")):
             self.assertEqual(task.saved_document(), "")
+
+    def _round(self, trail, title, name, args, hwnd=5):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, task.trail = hwnd, trail
+        with patch.object(task, "title", return_value=title):
+            return task.went_round(name, args)
+
+    def test_enter_never_reopens_the_folder_just_left(self):
+        enter = ("press_keys", {"keys": "enter"})
+        trail = [(5, "agent-test-04", "enter"), (5, "archive", "")]   # opened archive, came back
+        self.assertEqual(self._round(trail, "agent-test-04", *enter), "archive")
+        self.assertEqual(self._round(trail + [(5, "agent-test-04", "")], "agent-test-04", *enter), "")  # selected another
+        self.assertEqual(self._round(trail, "Documents", *enter), "")                    # somewhere else now
+        self.assertEqual(self._round(trail, "agent-test-04", *enter, hwnd=6), "")          # another window
+        self.assertEqual(self._round(trail, "agent-test-04", "press_keys", {"keys": "down,enter"}), "")  # the next one
+        self.assertEqual(self._round([], "agent-test-04", *enter), "")
+
+    def test_a_clicked_thing_can_be_opened_twice_but_not_round_and_round(self):
+        click, trip = ("click", {"name": "Reviews"}), [(5, "Shop", "click reviews"), (5, "Reviews page", "")]
+        self.assertEqual(self._round(trip, "Shop", *click), "")
+        self.assertEqual(self._round(trip * 2, "Shop", *click), "Reviews page")
+        other = [(5, "Shop", "click photos"), (5, "Photos page", "")]
+        self.assertEqual(self._round(trip + other, "Shop", *click), "")
+
+    def test_going_back_is_never_called_a_loop(self):
+        # Every item page has the same title: open one, back, open the next, back.
+        for name, args in (("press_keys", {"keys": "alt+left"}), ("click", {"name": "Back"}),
+                           ("click", {"name": 'Up to "agent-test-04" (Alt + Up Arrow)'})):
+            self.assertEqual(live_mode.step_key(name, args), "")
 
 
 if __name__ == "__main__":

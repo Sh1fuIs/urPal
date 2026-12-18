@@ -694,6 +694,22 @@ class FastTask(FastSetup):
         self.assertEqual(done, ["Search", "Search"])
         self.assertIn("Don't click it again", json.dumps(live.answers))
 
+    def test_going_back_and_forth_between_two_folders_is_stopped(self):
+        # The real loop: enter opened archive again after every alt+left, 30 s lost.
+        place, pressed = ["agent-test-04"], []
+
+        def keys(task, where, text, box):
+            pressed.append(text)
+            place[0] = "archive" if text == "enter" else "agent-test-04"
+            return {"ok": True}
+        with patch.object(live_mode.Task, "keys", keys), \
+             patch.object(live_mode.Task, "title", lambda task: place[0]):
+            live = self.fast("open the inbox folder", [call("press_keys", keys=k) for k in
+                             ("enter", "alt+left", "enter", "alt+left")])
+        self.assertEqual(pressed[:2], ["enter", "alt+left"])
+        self.assertEqual(pressed.count("enter"), 1)
+        self.assertIn("came straight back", json.dumps(live.answers))
+
     def test_a_text_box_holding_an_address_is_never_a_risky_button(self):
         # Google Maps' start box: "..., Block 1, ..." asked for a card, as if it were a Block button.
         address = "Some Office, Block 1, Survey No 13"
