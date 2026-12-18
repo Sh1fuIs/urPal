@@ -7,6 +7,7 @@ point Gemini saw on the video when the name isn't listed. Anything that isn't cl
 bulk, commands, research, messages to people), or a Live session that fails or goes quiet, goes on in normal urPal,
 which is told what was already done.
 """
+import ctypes
 import base64
 import json
 import os
@@ -722,6 +723,19 @@ def opens_something(combo):
     return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
 
 
+def only_document(hwnd):
+    """The one document area a window shows (Notepad's page), wherever its cursor is; None for none or several."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(child, _):
+        if desktop_apps.user32.IsWindowVisible(child) and desktop_apps._is_document(child):
+            found.append(child)
+        return True
+    desktop_apps.user32.EnumChildWindows(hwnd, each, 0)
+    return found[0] if len(found) == 1 else None
+
+
 def clipboard_count():
     """Windows' count of clipboard changes: it goes up with every copy, even of the same text. Nothing is read."""
     return desktop_apps.user32.GetClipboardSequenceNumber()
@@ -1150,7 +1164,7 @@ class Task:
         opens = bool(step.get("enter")) or any(opens_something(c) for c in str(step.get("keys") or "").casefold().split(","))
         if not opens:
             return ""
-        to_type, began = not following.get("keys"), time.time()
+        to_type, began, again = not following.get("keys"), time.time(), False
         if to_type and str(step.get("keys") or "").strip().casefold() in ("enter", "return") and self.state() == before \
                 and desktop_apps.focus_is_document(self.hwnd):
             return ""  # a new line in a document: nothing is meant to open
@@ -1164,6 +1178,16 @@ class Task:
             changed = self.state() != before
             if changed and (not to_type or ui_focus.focus_in_text_box() is not False):
                 break
+            if to_type and not again and not changed and time.time() - began >= STEP_AGAIN:
+                again = True
+                if self.cursor_back(step):
+                    agent.log_line(f"FAST {step['keys']} did nothing with no cursor in the window: cursor put in, pressed again")
+                    before = self.state()  # with the cursor in: that alone isn't what the shortcut opens
+                    result = self.act("press_keys", {"keys": step["keys"]})
+                    if not result.get("ok"):
+                        return result.get("error") or "it didn't work."
+                    began = time.time()
+                    continue
             if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
                 if to_type and not (ui_focus.focus_in_text_box() and desktop_apps.control_text(self.hwnd) == ""):
                     return "nothing opened to type in."  # (an empty new document looks like the empty one before it)
@@ -1174,6 +1198,27 @@ class Task:
             return f"the window '{title[:80]}' is open now: look at it first."  # "Replace the file?", a save that failed
         seen.add(self.hwnd)
         return ""
+
+    def cursor_back(self, step):
+        """After a shortcut that did nothing: puts the cursor in the window's one document when the window had none, so
+        the shortcut can be pressed again. Notepad, just brought forward with no cursor, ignored ctrl+n, and three files
+        were then made by hand. Only for shortcuts that do no harm if the first one was only slow."""
+        if str(step.get("keys") or "").replace(" ", "").casefold() not in PRESS_AGAIN or ui_focus.focus_in_text_box() is not False:
+            return False
+        document = only_document(self.hwnd)
+        return bool(document) and ui_tree.focus_control(document) and ui_focus.focus_in_text_box() is True
+
+    def address_bar(self, name):
+        """Clicking File Explorer's or a browser's address bar, done with ctrl+l: the same thing, with the address
+        selected. A click there lands on a folder's name in it: refused three times, or nothing to copy. None when
+        this isn't an address bar."""
+        if agent._plain(name) not in ADDRESS_BAR or not (program_of(self.hwnd) == "explorer.exe" or is_browser(self.hwnd)):
+            return None
+        result = desktop_apps.press(self.hwnd, [("ctrl", "l")])
+        if not result.get("ok"):
+            return result
+        point_at_focus(self.emit, "Clicked the address bar")  # the cursor goes to it
+        return {"ok": True, "clicked": "the address bar: its address is selected"}
 
     def words_to_nowhere(self, text):
         """What to tell Gemini when it sends words as key presses where there's a text box; else "". Only type_text
@@ -1453,6 +1498,9 @@ class Task:
             number = int(args["mark"]) if args.get("mark") not in (None, "") else None
         except (TypeError, ValueError):
             number = None
+        went = None if double else self.address_bar(label)
+        if went:
+            return went
         if number is not None:
             item = self.marked(number, label)
             if item is None:
@@ -1609,6 +1657,9 @@ REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you rea
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
 MAX_STEPS = 12  # keyboard steps in one call
+STEP_AGAIN = 0.5  # seconds before a shortcut that did nothing is looked into
+PRESS_AGAIN = {"ctrl+n", "ctrl+o", "ctrl+s", "ctrl+shift+s", "ctrl+f", "ctrl+h", "ctrl+g"}  # open a box or an empty document
+ADDRESS_BAR = {"address bar", "address and search bar"}
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
          "delete", "pageup", "pagedown"}  # with ctrl or alone: select, copy, paste, undo, bold, move

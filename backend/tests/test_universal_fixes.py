@@ -876,6 +876,44 @@ class UniversalFixes(unittest.TestCase):
         self.assertEqual(live_mode.in_short("keyboard", {"steps": [{"keys": "f2"}, {"text": "b-kept", "enter": True}]}),
                          "keyboard: f2, 'b-kept' enter")
 
+    def test_a_shortcut_that_did_nothing_without_a_cursor_is_pressed_again_once(self):
+        for keys, document, works, want in (("ctrl+n", 8, True, 1), ("ctrl+n", 8, False, 1), ("ctrl+n", None, True, 0),
+                                            ("ctrl+enter", 8, True, 0)):
+            task, pressed = live_mode.Task("p", lambda *a, **k: None), []
+            task.hwnd, now = 5, ["index.txt - Notepad", False]
+
+            def focus(_):
+                now[1] = True
+                return True
+
+            def act(name, args):
+                pressed.append(args["keys"])
+                now[0] = "Untitled - Notepad" if works else now[0]
+                return {"ok": True}
+            with patch.object(task, "act", side_effect=act), patch.object(live_mode, "front_window", return_value=5), \
+                 patch.object(task, "title", side_effect=lambda: now[0]), \
+                 patch.object(live_mode.ui_tree, "focus_info", side_effect=lambda: {"name": "", "rect": now[1]}), \
+                 patch.object(live_mode.ui_tree, "focus_control", side_effect=focus), \
+                 patch.object(live_mode, "only_document", return_value=document), \
+                 patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: now[1]), \
+                 patch.object(live_mode.desktop_apps, "control_text", return_value="old"), \
+                 patch.multiple(live_mode, STEP_LOOK=0.001, STEP_AGAIN=0.005, STEP_OPENS=0.03):
+                error = task.ready(task.state(), {"keys": keys}, {"text": "alpha"}, {5})
+            self.assertEqual(len(pressed), want, keys)
+            self.assertEqual(error == "", bool(want and works), (keys, error))   # never typed into the old document
+
+    def test_clicking_the_address_bar_selects_the_address(self):
+        for program, browser, name, want in (("explorer.exe", False, "Address Bar", True), ("chrome.exe", True, "Address and search bar", True),
+                                             ("notepad.exe", False, "Address Bar", False), ("explorer.exe", False, "archive", False)):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 5
+            with patch.object(live_mode, "program_of", return_value=program), patch.object(live_mode, "is_browser", return_value=browser), \
+                 patch.object(live_mode, "point_at_focus") as points, \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press:
+                result = task.address_bar(name)
+            self.assertEqual(bool(result), want, name)
+            self.assertEqual(press.called and points.called, want)
+
 
 if __name__ == "__main__":
     unittest.main()
