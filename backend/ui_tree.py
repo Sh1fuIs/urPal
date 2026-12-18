@@ -6,6 +6,7 @@ import ctypes
 import threading
 import time
 
+import ui_focus
 from ui_focus import GUID, VARIANT, _automation, _method, _release
 
 oleaut32 = ctypes.OleDLL("oleaut32")
@@ -77,6 +78,78 @@ def _bounds(element):
 
 
 FAST_SCAN = True
+
+
+# ---- Apps that show a web page in a window of its own -------------------------------------------------------------
+# WhatsApp and other WebView2 apps draw their page in a second, hidden-from-view top-level window laid over their own.
+# Asked about its own window, WhatsApp listed that page 26 times over (1537 controls for 59, 4 s): past WAIT, so urPal
+# had no list at all and clicked by eye, missing small buttons. Asked about the page's window: the 59, in 0.06 s.
+WEB_CLASS, WEB_PROGRAM, WEB_COVERS = "Chrome_WidgetWin_1", "msedgewebview2.exe", 0.9
+_web_owner = {}  # page window -> the process that opened it
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", ctypes.c_ulong), ("cntUsage", ctypes.c_ulong), ("pid", ctypes.c_ulong),
+                ("heap", ctypes.c_size_t), ("module", ctypes.c_ulong), ("threads", ctypes.c_ulong),
+                ("parent", ctypes.c_ulong), ("priority", ctypes.c_long), ("flags", ctypes.c_ulong),
+                ("exe", ctypes.c_wchar * 260)]
+
+
+def _parents():
+    """{process id: (its program, the process that started it)} for everything running. A few ms."""
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snapshot, entry, found = kernel32.CreateToolhelp32Snapshot(2, 0), _PROCESSENTRY32W(), {}
+    entry.dwSize = ctypes.sizeof(entry)
+    more = kernel32.Process32FirstW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    while more:
+        found[entry.pid] = (entry.exe.casefold(), entry.parent)
+        more = kernel32.Process32NextW(ctypes.c_void_p(snapshot), ctypes.byref(entry))
+    kernel32.CloseHandle(ctypes.c_void_p(snapshot))
+    return found
+
+
+def _web_windows():
+    """[(window, its process, its rect)] of the visible top-level windows web pages are drawn in."""
+    user32 = ctypes.WinDLL("user32")  # its own copy: argument types set elsewhere don't apply
+    user32.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user32.FindWindowExW.restype = ctypes.c_void_p
+    found, window = [], None
+    for _ in range(200):
+        window = user32.FindWindowExW(None, window, WEB_CLASS, None)
+        if not window:
+            break
+        if user32.IsWindowVisible(ctypes.c_void_p(window)):
+            found.append((window,) + _place(window))
+    return found
+
+
+def _place(hwnd):
+    """(the process, the rect) of a window."""
+    user32 = ctypes.WinDLL("user32")
+    pid, rect = ctypes.c_ulong(), RECT()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect))
+    return pid.value, (rect.left, rect.top, rect.right, rect.bottom)
+
+
+def web_part(hwnd):
+    """The window an app's web page is really drawn in, when that's a separate one filling hwnd; else None. Only one
+    the app itself opened: another app's page lying over it is never taken for its own."""
+    try:
+        mine, (l, t, r, b) = _place(hwnd)
+        for window, pid, (wl, wt, wr, wb) in _web_windows():
+            if window == hwnd or pid == mine or wl < l - 2 or wt < t - 2 or wr > r + 2 or wb > b + 2 \
+                    or (wr - wl) * (wb - wt) < WEB_COVERS * (r - l) * (b - t):
+                continue
+            if (window, pid) not in _web_owner:
+                program, parent = _parents().get(pid, ("", 0))
+                _web_owner[window, pid] = parent if program == WEB_PROGRAM else 0
+            if _web_owner[window, pid] == mine:
+                return window
+    except (OSError, ctypes.ArgumentError):
+        pass
+    return None
 
 
 def _on_screen_only(auto, condition):
@@ -153,7 +226,7 @@ def _once(hwnd, wait):
 
     def go():
         try:
-            box["items"] = _read(hwnd)
+            box["items"] = _read(web_part(hwnd) or hwnd)
         except OSError:
             box["items"] = []
     helper = threading.Thread(target=go, daemon=True, name="urPal read window")
@@ -357,7 +430,7 @@ def focused_box():
     from ui_focus import _kind
     element = ctypes.c_void_p()
     try:
-        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        ui_focus._focused(_automation(), element)
         if not element:
             return None
         return {"kind": "combobox" if _kind(element) == 50003 else "textbox", "name": _name(element) or ""}
@@ -471,7 +544,7 @@ def focus_info():
     from ui_focus import _kind, _takes_text
     element = ctypes.c_void_p()
     try:
-        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        ui_focus._focused(_automation(), element)
         if not element:
             return None
         box = RECT()
@@ -490,7 +563,7 @@ def focus_box_at(x, y):
     from ui_focus import _takes_text
     element = ctypes.c_void_p()
     try:
-        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        ui_focus._focused(_automation(), element)
         if not element or not _takes_text(element):
             return False
         box = RECT()
@@ -571,7 +644,7 @@ def press_named(hwnd, name, x, y, rows=False):
 
     def go():
         try:
-            box["name"] = _press_named(hwnd, name, x, y, rows)
+            box["name"] = _press_named(web_part(hwnd) or hwnd, name, x, y, rows)
         except (OSError, ctypes.ArgumentError):
             box["name"] = None
     helper = threading.Thread(target=go, daemon=True, name="urPal press by name")

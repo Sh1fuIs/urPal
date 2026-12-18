@@ -1503,7 +1503,13 @@ class Task:
         if not item.get("name"):
             return ""
         try:
-            names = ui_tree.names_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"]))
+            x, y = desktop_apps.screen_point(self.hwnd, item["x"], item["y"])
+            if ui_tree.web_part(self.hwnd):
+                # Windows can't say what's at a spot of such a page, but lists the whole page in 0.06 s.
+                at = [i["name"] for i in ui_tree.controls(self.hwnd) if i["name"] and i["rect"][0] <= x < i["rect"][2]
+                      and i["rect"][1] <= y < i["rect"][3]]
+                return "" if not at or any(fits(item["name"], n) or fits(n, item["name"]) for n in at) else at[-1]
+            names = ui_tree.names_at(x, y)
         except Exception:  # noqa: BLE001 - can't check: click as listed
             return ""
         if not names or any(fits(item["name"], name) or fits(name, item["name"]) for name in names):

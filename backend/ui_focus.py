@@ -6,7 +6,7 @@ import threading
 
 ole32 = ctypes.OleDLL("ole32")
 
-EDIT, DOCUMENT = 50004, 50030
+EDIT, DOCUMENT, PANE, HAS_FOCUS = 50004, 50030, 50033, 30008
 # Things a click would set off: never clicked while looking for a text box.
 CONTROLS = {50000, 50002, 50003, 50005, 50011, 50013, 50019, 50031, 50015, 50024}  # button, checkbox, combo box,
 # link, menu item, radio button, tab, split button, slider, tree item
@@ -96,6 +96,43 @@ def _parent(element):
     return parent
 
 
+def _focused(auto, out):
+    """Puts the thing with the keyboard focus in out. An app that draws its page in another window (WhatsApp) only says
+    "somewhere in my window": the page is then asked which of its boxes has the cursor. Without that, every box there
+    read as "no cursor", and Enter in WhatsApp's search box asked as if it sent a message."""
+    _method(auto, 8, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(out))
+    if not out or _kind(out) != PANE:
+        return
+    import ui_tree
+    page = ui_tree.web_part(ctypes.WinDLL("user32").GetForegroundWindow())
+    if not page:
+        return
+    root, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    value = VARIANT()
+    value.vt, value.val = VT_BOOL, 0xFFFF
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, page, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return
+        _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
+            auto, HAS_FOCUS, value, ctypes.byref(condition))  # CreatePropertyCondition
+        _method(root, 6, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, 4, condition, ctypes.byref(found))  # FindAll, descendants
+        count, inner = ctypes.c_int(), ctypes.c_void_p()
+        if found:
+            _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+        if count.value:  # the page itself can say it has the focus too: the innermost, listed last, is the box
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, count.value - 1, ctypes.byref(inner))
+        if inner:
+            _release(out)
+            out.value = inner.value
+    except OSError:
+        pass  # the page can't say: what Windows said stands
+    finally:
+        for ptr in (found, condition, root):
+            _release(ptr)
+
+
 def _ask(get):
     element = ctypes.c_void_p()
     try:
@@ -137,7 +174,7 @@ def what_is_at(x, y):
 
 def focus_in_text_box():
     """True if the keyboard focus is in a text box, False if it isn't, None if Windows can't say."""
-    return _ask(lambda auto, out: _method(auto, 8, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(out)))
+    return _ask(_focused)
 
 
 def focus_is_password():
@@ -145,7 +182,7 @@ def focus_is_password():
     browser password inputs all set it), False if not, None if Windows can't say."""
     element = ctypes.c_void_p()
     try:
-        _method(_automation(), 8, ctypes.POINTER(ctypes.c_void_p))(_automation(), ctypes.byref(element))
+        _focused(_automation(), element)
         return _flag(element, PASSWORD) if element else None
     except OSError:
         return None

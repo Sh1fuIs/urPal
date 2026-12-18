@@ -923,6 +923,51 @@ class UniversalFixes(unittest.TestCase):
             self.assertFalse(self._notice("press_keys", {"keys": "ctrl+n"}, **extra)[1], extra)
         self.assertFalse(self._notice("press_keys", {"keys": "enter"})[1])
 
+    def test_an_app_that_draws_its_page_in_another_window_is_read_there(self):
+        ui = live_mode.ui_tree
+        host, page = (25, (778, 377, 1978, 1277)), (72, (789, 378, 1967, 1266))
+        parents = {72: ("msedgewebview2.exe", 25), 80: ("msedgewebview2.exe", 99), 81: ("chrome.exe", 25)}
+        small = (72, (800, 400, 1000, 600))                                      # a web corner in a native app
+        for window, want in ((page, 9), ((80, page[1]), None), ((81, page[1]), None), (small, None),
+                             ((72, (700, 378, 1967, 1266)), None)):                # another app's, Chrome, sticking out
+            with patch.object(ui, "_web_owner", {}), patch.object(ui, "_place", return_value=host), \
+                 patch.object(ui, "_web_windows", return_value=[(9,) + window]), patch.object(ui, "_parents", return_value=parents):
+                self.assertEqual(ui.web_part(5), want, window)
+        with patch.object(ui, "web_part", return_value=9), patch.object(ui, "_read", return_value=[]) as read:
+            ui._once(5, 1)
+        read.assert_called_once_with(9)
+
+    def test_a_button_in_such_a_page_is_still_checked_before_the_click(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, item = 5, {"name": "Clear search", "x": 5, "y": 5}
+        for there, moved in (("Clear search", ""), ("Archived", "Archived")):
+            with patch.object(live_mode.ui_tree, "web_part", return_value=9), \
+                 patch.object(live_mode.desktop_apps, "screen_point", return_value=(15, 15)), \
+                 patch.object(live_mode.ui_tree, "controls", return_value=[{"name": there, "rect": (10, 10, 20, 20)}]):
+                self.assertEqual(task.moved_away(item), moved)
+
+    def test_the_cursor_is_found_inside_a_page_drawn_in_another_window(self):
+        focus, kinds = live_mode.ui_focus, {1: 50033, 2: 50004}       # 1 the app's window, 2 the search box in its page
+
+        def method(obj, index, *types):
+            def call(*args):
+                if index == 8:
+                    args[-1]._obj.value = 1                            # GetFocusedElement
+                elif index in (6, 23):
+                    args[-1]._obj.value = 7                            # the page, the condition, what it found
+                elif index == 3:
+                    args[-1]._obj.value = 1
+                elif index == 4:
+                    args[-1]._obj.value = 2
+            return call
+        for page, want in ((9, 2), (None, 1)):
+            out = live_mode.ctypes.c_void_p()
+            with patch.object(focus, "_method", side_effect=method), patch.object(focus, "_release"), \
+                 patch.object(focus, "_kind", side_effect=lambda e: kinds[e.value]), \
+                 patch.object(live_mode.ui_tree, "web_part", return_value=page):
+                focus._focused(live_mode.ctypes.c_void_p(99), out)
+            self.assertEqual(out.value, want)
+
 
 if __name__ == "__main__":
     unittest.main()
