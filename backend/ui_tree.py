@@ -260,6 +260,28 @@ def _select_old_way(element):
         _release(pattern)
 
 
+def select_also(x, y):
+    """Adds the file, folder or row at screen pixel (x, y) to what's already selected, as a ctrl+click does, without
+    the mouse or the ctrl key. Its name, or None when the list doesn't allow it."""
+    from ui_focus import POINT, _kind, _parent
+    auto, element = _automation(), ctypes.c_void_p()
+    try:
+        _method(auto, 7, POINT, ctypes.POINTER(ctypes.c_void_p))(auto, POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(PRESS_DEPTH):
+            if not element:
+                return None
+            if _kind(element) in SELECTABLE:
+                return (_name(element) or "the item") if _run(element, SELECTION_PATTERN, IID_SELECTION, 4) else None  # AddToSelection
+            parent = _parent(element)
+            _release(element)
+            element = parent
+        return None
+    except OSError:
+        return None
+    finally:
+        _release(element)
+
+
 def _press(x, y, double=False):
     global LAST_MISS
     from ui_focus import POINT, _kind, _parent

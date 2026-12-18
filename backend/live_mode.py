@@ -144,6 +144,8 @@ SYSTEM = (
     "ctrl+l, a new browser tab ctrl+t, open a file ctrl+o, save as ctrl+shift+s, print ctrl+p, redo ctrl+y, the next "
     "tab ctrl+tab (only among tabs you opened), the top or bottom ctrl+home or ctrl+end, bold ctrl+b, paste without "
     "formatting ctrl+shift+v, back alt+left, reload ctrl+r, and any other shortcut you know for the app. "
+    "To make text files, open Notepad and do each file in one keyboard call: ctrl+n, its text, ctrl+s, its full path with "
+    "enter; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
     "To type into a box, give "
     "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
@@ -188,7 +190,9 @@ TOOLS = [{"functionDeclarations": [
          "y": {"type": "INTEGER", "description": "Only with no number: where it is down the frame, 0-1000."},
          "closeup_x": {"type": "INTEGER", "description": "After a close-up: the exact spot across the close-up, 0-1000."},
          "closeup_y": {"type": "INTEGER", "description": "After a close-up: the exact spot down the close-up, 0-1000."},
-         "double": {"type": "BOOLEAN", "description": "true to double-click: opens a file or folder in a list."}},
+         "double": {"type": "BOOLEAN", "description": "true to double-click: opens a file or folder in a list."},
+         "also": {"type": "BOOLEAN", "description": "true to select this file as well, keeping the ones already selected: "
+                  "click the first file, then each other one with also true, then ctrl+x or ctrl+c."}},
          "required": ["name"]}},
     {"name": "type_text", "description": "Type text into the window.",
      "parameters": {"type": "OBJECT", "properties": {
@@ -515,9 +519,15 @@ def answers_dialog(combos):
 
 def card_for(combos, box, program=""):
     """Why these keys need the user's OK in Fast mode, or "" when they don't. program: the app they go to."""
+    combos = [tuple("delete" if key == "del" else key for key in combo) for combo in combos]
     for combo in combos:
         if tuple(combo) == ("alt", "f4") and program in NOTHING_TO_LOSE:
             continue
+        # Delete with the cursor in text rubs out a letter; anywhere else it deletes what's selected: a file, an email,
+        # a photo. "up, del" in File Explorer deleted the task's a.txt without asking.
+        if (combo[-1] == "delete" or combo == ("ctrl", "d") and program == "explorer.exe") \
+                and combo not in RISKY and ui_focus.focus_in_text_box() is not True:
+            return "deletes what's selected"
         if tuple(combo) in RISKY:
             return RISKY[tuple(combo)]
     enter = any(tuple(combo) == ("enter",) for combo in combos)
@@ -1081,6 +1091,9 @@ class Task:
         if not opens:
             return ""
         to_type, began = not following.get("keys"), time.time()
+        if to_type and str(step.get("keys") or "").strip().casefold() in ("enter", "return") and self.state() == before \
+                and desktop_apps.focus_is_document(self.hwnd):
+            return ""  # a new line in a document: nothing is meant to open
         while True:
             agent.check_stop()
             front = front_window()
@@ -1184,7 +1197,14 @@ class Task:
             name = shown_document(self.title())
             if os.path.splitext(name)[1]:
                 self.saved_files.add(name)
-        return desktop_apps.press(self.hwnd, combos)
+        result = desktop_apps.press(self.hwnd, combos)
+        pressed = {tuple(c) for c in combos}
+        if pressed & {("ctrl", "c"), ("ctrl", "x")}:
+            self.copied = True
+        if getattr(self, "copied", False) and ("ctrl", "v") in pressed:
+            # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
+            self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
+        return result
 
     def browser_after_open(self, before, was):
         """The browser window a site was just opened in, brought to the front: the one to work in from now on.
@@ -1254,6 +1274,12 @@ class Task:
             return self.wait(args.get("seconds"), str(args.get("for") or ""))
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
+        if desktop_apps.user32.IsWindow(self.hwnd):
+            self.was_open = self.hwnd
+        elif getattr(self, "was_open", None) == self.hwnd:
+            # ctrl+w closed Notepad's last tab and the window with it: the next click looked for it for 9 s.
+            return {"ok": False, "error": "The window you were working in has closed. Go to another one with "
+                    "switch_window, or open the app again with open_app."}
         if name == "keyboard":
             return self.keyboard(args.get("steps"))
         self.into_dialog()
@@ -1396,6 +1422,13 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"], ads=False)
             if blocked:
                 return {"ok": False, "error": blocked}
+            if args.get("also") and not double and item.get("kind") in agent.ROWS:
+                added = ui_tree.select_also(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"]))
+                if not added:
+                    return {"ok": False, "error": f"'{item['name'][:60]}' couldn't be added to the selection here. Do one "
+                            "file at a time."}
+                point_at(self.emit, self.hwnd, "Also selecting " + item["name"][:50], item["x"], item["y"])
+                return {"ok": True, "clicked": f"number {number}: '{item['name'][:60]}' selected too"}
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
                                            double, self.emit, self.prompt, kind=item.get("kind", ""))
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'")

@@ -786,6 +786,53 @@ class UniversalFixes(unittest.TestCase):
         self.assertEqual(where(cut, box, marks_for=9), [(150, 110)])    # the list is of another window
         self.assertEqual(where({}, None), [(500, 500)])                 # nothing has the focus: the window
 
+    def test_deleting_by_key_always_asks_first(self):
+        ask = lambda keys, program, typing: self._with_focus(typing, lambda: live_mode.card_for(
+            live_mode.desktop_apps.parse_keys(keys), None, program))
+        for typing in (False, None):
+            for keys, program in (("del", "explorer.exe"), ("up, delete", "explorer.exe"), ("ctrl+d", "explorer.exe"),
+                                  ("delete", "olk.exe"), ("del", "photos.exe")):
+                self.assertTrue(ask(keys, program, typing), (keys, program, typing))
+        for keys in ("shift+del", "shift+delete"):                          # for good: asks wherever the cursor is
+            self.assertIn("for good", ask(keys, "explorer.exe", True))
+        self.assertEqual(ask("delete", "notepad.exe", True), "")             # a letter in a text
+        self.assertEqual(ask("ctrl+d", "chrome.exe", False), "")             # a bookmark
+
+    def _with_focus(self, typing, do):
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=typing):
+            return do()
+
+    def test_a_second_file_is_added_to_the_selection(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        task.marks = [{3: {"kind": "listitem", "name": "c", "x": 10, "y": 10}}]
+        for added in ("c", None):
+            with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=""), \
+                 patch.object(live_mode, "point_at"), patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), \
+                 patch.object(live_mode.ui_tree, "select_also", return_value=added) as also, \
+                 patch.object(agent, "click_in_window", side_effect=AssertionError("a plain click drops the first file")):
+                self.assertEqual(task.click("inbox", {"mark": 3, "name": "c", "also": True})["ok"], bool(added))
+            also.assert_called_once_with(1, 2)
+
+    def test_a_window_that_closed_is_said_at_once(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = task.was_open = 5
+        with patch.object(live_mode.desktop_apps, "user32") as user32, \
+             patch.object(agent, "click_in_window", side_effect=AssertionError("looked for it")):
+            user32.IsWindow.return_value = 0
+            self.assertIn("has closed", task.act("click", {"name": "Close", "x": 1, "y": 1})["error"])
+
+    def test_text_the_task_copied_and_pasted_is_its_own(self):
+        for copied, want in ((True, ["C:\\x"]), (False, [])):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd, task.typed_all, task.copied = 5, [], copied
+            with patch.object(task, "title", return_value="x"), patch.object(live_mode, "point_at"), \
+                 patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+                 patch.object(live_mode.desktop_keys, "get_clipboard", return_value="C:\\x"), \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+                task.keys("x", "ctrl+v", None)
+            self.assertEqual(task.typed_all, want)
+
 
 if __name__ == "__main__":
     unittest.main()
