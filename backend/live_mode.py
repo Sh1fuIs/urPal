@@ -828,6 +828,10 @@ class Task:
                 items = agent.visible_controls(self.hwnd) or []
                 item, _ = agent.find_box(items, into)
                 at = (item["x"], item["y"]) if item else None
+            if not into and self.foreign_text() and desktop_apps.focus_is_document(self.hwnd):
+                # Notepad opened on an old file: the new lines went after its text and were saved over it.
+                agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
+                return {"ok": False, "error": NOT_YOURS_DOC}
             if not into and program_of(self.hwnd) == "explorer.exe":
                 text = file_name_as_shown(text, ui_tree.focus_info())
             if not into and len(text) > 20:
@@ -1002,6 +1006,10 @@ def shown(hwnd, x, y):
 NOT_YOURS = ("Not pressed: the box holds text you didn't type in this task, the user's own. Never select it all to "
              "clear or type over it. To write something new, open a new document or tab first (ctrl+n in Notepad, "
              "ctrl+t in a browser), then type there.")
+
+
+NOT_YOURS_DOC = ("Not typed: this document already holds text you didn't write in this task, the user's own. New "
+                 "writing never goes into it: open a new document first (ctrl+n), then type there.")
 
 
 def fits(want, have):

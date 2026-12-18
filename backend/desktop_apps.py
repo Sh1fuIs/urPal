@@ -284,6 +284,19 @@ def control_text(hwnd):
     return buffer.value
 
 
+def focus_is_document(hwnd):
+    """The cursor is in a document (a multi-line text area: Notepad, WordPad, a code editor), not a one-line box
+    such as a file name being renamed."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(hwnd, None)
+    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)) or not info.hwndFocus:
+        return False
+    kind = class_name(info.hwndFocus).casefold()
+    if kind.startswith(("richedit", "windowsforms10.richedit", "scintilla")):
+        return True
+    return kind.startswith(TEXT_CLASSES) and bool(user32.GetWindowLongW(info.hwndFocus, -16) & 0x0004)  # ES_MULTILINE
+
+
 KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
 
 

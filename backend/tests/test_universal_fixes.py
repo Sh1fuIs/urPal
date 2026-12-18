@@ -120,6 +120,41 @@ class UniversalFixes(unittest.TestCase):
         self.assertTrue(self._wipe("", [])[1])
         self.assertTrue(self._wipe(None, [])[1])  # Windows can't say (a browser page): as before
 
+    def test_replacing_a_file_asks_even_when_only_the_message_says_so(self):
+        dialog = patch.object(agent, "is_dialog", return_value=True)
+        dialog.start()
+        self.addCleanup(dialog.stop)
+        message = [{"name": "python-facts.txt already exists."}, {"name": "Do you want to replace it?"}, {"name": "Yes"}]
+        with patch.object(agent, "visible_controls", return_value=message):
+            self.assertTrue(agent.confirms_loss("Confirm Save As", "Yes", 5))
+        with patch.object(agent, "visible_controls", return_value=[{"name": "Do you want to save changes?"}]):
+            self.assertFalse(agent.confirms_loss("Notepad", "Yes", 5))
+        with patch.object(agent, "visible_controls", side_effect=AssertionError("read only for Yes/OK")):
+            self.assertFalse(agent.confirms_loss("Confirm Save As", "Cancel", 5))
+        dialog.stop()
+        with patch.object(agent, "is_dialog", return_value=False), \
+             patch.object(agent, "visible_controls", side_effect=AssertionError("a whole page isn't read")):
+            self.assertFalse(agent.confirms_loss("Survey - Google Chrome", "Yes", 5))
+
+    def _type(self, box_text, document):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 3
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(task, "where", return_value="Notepad"), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value=box_text), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=document), \
+             patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}) as typed:
+            result = task.act("type_text", {"text": "Designer: Guido van Rossum"})
+        return result, typed.called
+
+    def test_new_writing_never_goes_into_the_users_document(self):
+        result, typed = self._type("Designer: old\nAge at release: 35", True)
+        self.assertFalse(typed)
+        self.assertIn("ctrl+n", result["error"])
+        self.assertTrue(self._type("", True)[1])            # a new, empty document
+        self.assertTrue(self._type("New folder", False)[1])  # a one-line box (a file name being renamed)
+
 
 if __name__ == "__main__":
     unittest.main()

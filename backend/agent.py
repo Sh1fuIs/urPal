@@ -2386,10 +2386,37 @@ LOSS_WINDOW = re.compile(r"(?i)\b(replace|overwrite|delete|remove|discard|erase|
 LOSS_YES = re.compile(r"(?i)^\s*(yes|ok|replace|overwrite|continue|delete|remove|discard|erase|move|skip)\b")
 
 
-def confirms_loss(window, target):
+LOSS_MESSAGE = re.compile(r"(?i)\balready exists\b|\b(replace|overwrite|delete|erase)\b.{0,40}\?|"
+                          r"\bpermanently\b|\bcan(no|')t be undone\b")
+
+
+def is_dialog(hwnd):
+    """A Windows dialog box (a question with Yes/No, a message): small to read, unlike a whole page or app."""
+    try:
+        if desktop_apps.class_name(hwnd) == "#32770":
+            return True
+        box = desktop_apps.visible_rect(hwnd)
+        return bool(box) and box[2] * box[3] <= 800 * 500
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def confirms_loss(window, target, hwnd=None):
     """Yes / OK / Replace in a window that asks before replacing, overwriting or deleting ("Confirm Folder
-    Replace", "Replace or Skip Files"): the click that does it, so it gets a card like any other risky click."""
-    return bool(LOSS_WINDOW.search(str(window or "")) and LOSS_YES.search(str(target or "")))
+    Replace", "Replace or Skip Files"): the click that does it, so it gets a card like any other risky click. When
+    the title doesn't say ("Confirm Save As"), the dialog's own message does ("python-facts.txt already exists. Do
+    you want to replace it?"): read only for a Yes/OK-type click, so other clicks cost nothing."""
+    if not LOSS_YES.search(str(target or "")):
+        return False
+    if LOSS_WINDOW.search(str(window or "")):
+        return True
+    if not hwnd or not is_dialog(hwnd):
+        return False
+    try:
+        texts = " ".join(str(item.get("name") or "") for item in (visible_controls(hwnd) or []))
+    except Exception:  # noqa: BLE001 - a dialog that can't be read: the title decided
+        return False
+    return bool(LOSS_MESSAGE.search(texts))
 
 
 def risky_click(target, kind=""):
@@ -2432,7 +2459,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    risky = risky_click(target, kind) or confirms_loss(window, target)
+    risky = risky_click(target, kind) or confirms_loss(window, target, hwnd)
     stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck
