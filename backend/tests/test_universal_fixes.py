@@ -1037,6 +1037,33 @@ class UniversalFixes(unittest.TestCase):
         self.assertNotIn("if you can see it, click it", live_mode.SYSTEM)
         self.assertLess(live_mode.SYSTEM.index("has a keyboard shortcut"), live_mode.SYSTEM.index("without a shortcut is clicked"))
 
+    def test_a_small_thing_that_changed_is_not_clicked_again(self):
+        # A cinema seat turned green: too small for the window's look, so it was clicked again, which unselected it.
+        before = (b"\x20" * 256, (("available seat 5", None, None, None),))
+        green, named = (b"\xc0" * 256, before[1]), (before[0], (("selected seat 5", None, None, None),))
+        ticked = (before[0], (("available seat 5", 1, None, None),))
+        ring = (b"\xc0" * 40 + b"\x20" * 216, before[1])
+        for after, changed in ((green, True), (named, True), (ticked, True), (ring, False), (before, False), ((b"", ()), False)):
+            self.assertEqual(agent.spot_changed(before, after), changed)
+        with patch.object(agent, "window_sample", return_value=b"same" * 100), patch.object(agent, "PRESS_CHECK", 0.05):
+            with patch.object(agent, "spot_look", return_value=green):
+                self.assertFalse(agent.press_did_nothing(5, b"same" * 100, before, 1, 1))
+            with patch.object(agent, "spot_look", return_value=before):
+                self.assertTrue(agent.press_did_nothing(5, b"same" * 100, before, 1, 1))  # a dead press is still clicked
+
+    def test_every_seat_fits_in_the_list(self):
+        seats = [{"kind": "button", "enabled": True, "name": f"available seat, row {row}, column {n}, price 345", "x": 100 + 30 * n, "y": 100 + 40 * r}
+                 for r, row in enumerate("ABCDEFGHIJKLMNOP") for n in range(1, 26) if (row, n) != ("H", 9)]
+        chosen = live_mode.pick_marks(seats)
+        lines = live_mode.list_lines(chosen)
+        self.assertEqual((len(chosen), len(lines)), (399, 16))
+        self.assertIn('"available seat, row H, column #, price 345" with # = 1-8, 10-25', lines[7])
+        self.assertEqual(live_mode.ranges([2, 3, 4, 10]), "2-4, 10")
+        self.assertEqual(live_mode.ranges([9, 8, 7, 5]), "9-7, 5")
+        plain = [(1, dict(seats[0], name="Home")), (2, dict(seats[1], name="Cart 2")), (3, dict(seats[2], name="Help"))]
+        self.assertEqual(len(live_mode.list_lines(plain)), 3)          # ordinary things keep a line each
+        self.assertIn("(has the cursor)", live_mode.list_lines(plain, 2)[1])
+
     def test_number_0_means_no_number(self):
         args = {"mark": 0, "to_mark": "0", "x": 0, "y": 480, "to_x": 500, "to_y": 550}
         self.assertEqual(live_mode.without_number_0(args), {"x": 0, "y": 480, "to_x": 500, "to_y": 550})

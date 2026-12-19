@@ -53,7 +53,9 @@ MAX_ACTIONS = 60  # a nested task (look things up, work out a sum, make a folder
 MAX_SECONDS = 300
 NEAR = 120  # 0-1000 grid: how far Windows' place for a named thing may be from where Gemini sees it
 SHORT_NAME = 12  # a name cut short is only matched by its start from this many letters: shorter ones are too common
-MARK_LIMIT = 140  # things in the on_screen list (80 cut off Wikipedia's infobox below its menus)
+MARK_LIMIT = 140  # lines in the on_screen list (80 cut off Wikipedia's infobox below its menus)
+MARK_MOST = 800  # things in it: a cinema's seats are one line a row, so all of them fit
+RUN = 4  # this many alike in a row, different only by a number, go in one line
 MARK_NAME = 70  # letters of each name in the list
 SAME_SPOT = 30  # 0-1000 grid: one thing listed twice by Windows (a link and its text) within this is listed once
 BIG = 0.4  # a control covering more of the window than this (a page, a video) isn't listed: it's a backdrop
@@ -121,7 +123,9 @@ SYSTEM = (
     "call. With the task and after each action you get on_screen: a numbered "
     "list of the things in the window you can click or type in, top to bottom, each with its name and where it is "
     "(x,y on a 0-1000 grid across the frame; 0,0 is the top-left corner). To click one, give its number from the newest "
-    "list as mark, with its name. Use the positions to match the list to what you see: \"the second video\" is the "
+    "list as mark, with its name. A line like '9-12: 4 buttons \"seat, row W, column #\" with # = 2-4, 10' is several "
+    "things side by side, numbered in that order: name one with its own number in place of #. A gap (4, then 10) means "
+    "they aren't next to each other. Use the positions to match the list to what you see: \"the second video\" is the "
     "second video on the page, whatever its number. Skip ads and sponsored results: never click one, and don't "
     "count them (the second video is the second one that isn't an ad). Work only in the tab or window you opened "
     "or are working in for this task: the user's other tabs are theirs, so never switch to one unless the task asks "
@@ -967,8 +971,7 @@ class Task:
             if box and is_browser(self.hwnd):
                 return "\n".join(lines + ["nothing listed yet: the page is still loading; wait for the next list"])
             return "\n".join(lines + ["nothing listed: click by name and x, y"])
-        lines += [f'{n}: {item["kind"]} "{" ".join(item["name"].split())[:MARK_NAME]}" at {item["x"]},{item["y"]}'
-                  + (" (has the cursor)" if n == at else "") for n, item in chosen]
+        lines += list_lines(chosen, at)[:MARK_LIMIT]
         return "\n".join(lines)
 
     def cursor(self, chosen, box):
@@ -1765,6 +1768,9 @@ class Task:
                                                                   and label != items[-1]["name"]):
                 return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
                         "and number exactly as in the newest list."}
+            if item["kind"] != "button" and any(i is item for i in items):
+                return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is in there more than once. Give each "
+                        "different thing's own name and number from the newest list."}
             if agent.risky_click(item["name"], item.get("kind", "")):
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
@@ -2043,11 +2049,52 @@ def fits(want, have):
     return bool(a & b)
 
 
+def ranges(numbers):
+    """[2, 3, 4, 10] -> "2-4, 10": what follows on without a gap shows as one range. Counting down works too."""
+    out, start = [], 0
+    for at in range(1, len(numbers) + 1):
+        step = numbers[start + 1] - numbers[start] if start + 1 < len(numbers) else 0
+        if at < len(numbers) and step in (1, -1) and numbers[at] - numbers[at - 1] == step:
+            continue
+        out.append(str(numbers[start]) if at - start == 1 else f"{numbers[start]}-{numbers[at - 1]}")
+        start = at
+    return ", ".join(out)
+
+
+def list_lines(chosen, at=None):
+    """The on_screen list's lines: one for each thing, but things beside each other that differ only by one number
+    (seats, days, pages) share one: '9-12: 4 buttons "seat, row W, column #" with # = 2-4, 10'. A cinema's 300 seats
+    filled the list before its middle rows: Gemini chose from the front row, the only one it was shown."""
+    lines, start = [], 0
+    parts = [re.split(r"(\d+)", " ".join(item["name"].split())) for _, item in chosen]
+    while start < len(chosen):
+        n, item = chosen[start]
+        end, varies = start + 1, None
+        while end < len(chosen) and chosen[end][1]["kind"] == item["kind"] and abs(chosen[end][1]["y"] - item["y"]) < 15 \
+                and at not in (n, chosen[end][0]) and len(parts[end]) == len(parts[start]):
+            other = [i for i, (a, b) in enumerate(zip(parts[end - 1], parts[end])) if a != b]
+            if len(other) != 1 or other[0] % 2 == 0 or varies not in (None, other[0]):
+                break
+            varies, end = other[0], end + 1
+        if end - start >= RUN:
+            last = chosen[end - 1][1]
+            name = "".join("#" if i == varies else part for i, part in enumerate(parts[start]))
+            lines.append(f'{n}-{chosen[end - 1][0]}: {end - start} {item["kind"]}s "{name[:2 * MARK_NAME]}" with # = '
+                         f'{ranges([int(p[varies]) for p in parts[start:end]])}, from {item["x"]},{item["y"]} to '
+                         f'{last["x"]},{last["y"]}')
+            start = end
+            continue
+        lines.append(f'{n}: {item["kind"]} "{" ".join(item["name"].split())[:MARK_NAME]}" at {item["x"]},{item["y"]}'
+                     + (" (has the cursor)" if n == at else ""))
+        start += 1
+    return lines
+
+
 def pick_marks(items, box=None):
     """[(number, control)] for the on_screen list: each thing that can be clicked or typed in, in reading order (top
     to bottom in rows, then left to right). Backdrops (the page, the video) and disabled things are left out, and one
     thing Windows lists twice (a link and its text, with the same name in the same place) is listed once."""
-    chosen = []
+    chosen, named = [], {}
     rows = [item for item in items if item["kind"] in ROWS and item.get("rect")]
     for item in sorted(items, key=lambda i: (i["y"] // 15, i["x"])):
         if item["kind"] not in MARKABLE or not item.get("enabled", True) or not " ".join(item["name"].split()):
@@ -2062,11 +2109,11 @@ def pick_marks(items, box=None):
         if box and rect and (rect[2] - rect[0]) * (rect[3] - rect[1]) > BIG * box[2] * box[3]:
             continue
         name = agent._plain(item["name"])
-        if any(agent._plain(c["name"]) == name and abs(c["x"] - item["x"]) < SAME_SPOT and abs(c["y"] - item["y"]) < SAME_SPOT
-               for _, c in chosen):
+        if any(abs(c["x"] - item["x"]) < SAME_SPOT and abs(c["y"] - item["y"]) < SAME_SPOT for c in named.get(name, ())):
             continue
+        named.setdefault(name, []).append(item)
         chosen.append((len(chosen) + 1, item))
-        if len(chosen) >= MARK_LIMIT:
+        if len(chosen) >= MARK_MOST:
             break
     return chosen
 

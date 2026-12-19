@@ -488,6 +488,36 @@ def names_at(x, y):
     return [name for name in names if name]
 
 
+STATES = (30086, 30079, 30070)  # ticked or pressed, selected, expanded
+
+
+def state_at(x, y):
+    """What the thing at screen pixel (x, y) and the two it sits in say about themselves: name, ticked, selected,
+    opened; () if Windows can't say. Compared before and after a press to see that it worked."""
+    from ui_focus import POINT, _parent
+    element, found = ctypes.c_void_p(), []
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(
+            _automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(3):
+            if not element:
+                break
+            said = [_name(element)]
+            for prop in STATES:
+                value = VARIANT()
+                _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
+                said.append(value.val & 0xFFFF if value.vt in (3, 11) else None)
+            found.append(tuple(said))
+            parent = _parent(element)
+            _release(element)
+            element = parent
+    except OSError:
+        return ()
+    finally:
+        _release(element)
+    return tuple(found)
+
+
 def things_at(x, y):
     """[(kind, name)] of the thing at screen pixel (x, y) and the two things it sits in; [] if Windows can't say.
     About 8 ms: used to check a click isn't on another tab or an ad."""

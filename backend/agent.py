@@ -1974,11 +1974,11 @@ def screen_moved(before, after):
     return changed > len(before) * LOOK_SHARE
 
 
-def window_sample(hwnd, width=SAMPLE_WIDTH):
+def window_sample(hwnd, width=SAMPLE_WIDTH, rect=None):
     """Grey values of the window as it shows on screen now, shrunk to `width` pixels across the plain way (no
     smoothing, no picture file), or b"". Only for telling whether it changed: about 5 ms."""
     try:
-        left, top, w, h = desktop_apps.visible_rect(hwnd)
+        left, top, w, h = rect or desktop_apps.visible_rect(hwnd)
         if w <= 0 or h <= 0:
             return b""
         out_w, out_h = max(1, min(width, w)), max(1, min(width, w) * h // w)
@@ -2004,13 +2004,36 @@ def window_sample(hwnd, width=SAMPLE_WIDTH):
         return b""
 
 
-def press_did_nothing(hwnd, before):
+SPOT = 16  # pixels: the middle of the thing pressed
+
+
+def spot_look(hwnd, x, y):
+    """(the middle of the thing at x, y as it looks, what it says about itself): a small thing's own change, which the
+    whole window's look misses."""
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, x, y)
+    except Exception:  # noqa: BLE001 - no spot: the window's look decides
+        return b"", ()
+    return window_sample(hwnd, SPOT, (int(sx) - SPOT // 2, int(sy) - SPOT // 2, SPOT, SPOT)), ui_tree.state_at(sx, sy)
+
+
+def spot_changed(before, after):
+    """A third of its middle looks different, or its name or state is another. A thin focus ring around it isn't."""
+    (look, said), (look_now, said_now) = before, after
+    if said and said_now and said != said_now:
+        return True
+    return bool(look) and len(look) == len(look_now) and \
+        sum(1 for a, b in zip(look, look_now) if abs(a - b) > LOOK_DIFF) * 3 > len(look)
+
+
+def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
     """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
-    change, so a press that works costs one look."""
+    change, so a press that works costs one look. `spot` is the thing's own spot_look() before: a cinema seat turned
+    green, too small to count in the whole window, so it was clicked again and unselected."""
     end = time.time() + PRESS_CHECK
     while True:
         after = window_sample(hwnd)
-        if not after or screen_moved(before, after):
+        if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
             return False
         if time.time() >= end:
             return True
@@ -2660,8 +2683,9 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     # a final button (post, send, delete): those are pressed once only.
     check = not double and not risky and exe in BROWSERS and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
     before = look if check else b""
+    small = spot_look(hwnd, x, y) if before else None
     pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
-    if pressed and before and press_did_nothing(hwnd, before):
+    if pressed and before and press_did_nothing(hwnd, before, small, x, y):
         log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | clicking it with the mouse")
         ui_tree.LAST_MISS, pressed = "the press changed nothing on screen", None
     if pressed:  # a button, link or menu item: pressed through Windows, no mouse, no focus needed
