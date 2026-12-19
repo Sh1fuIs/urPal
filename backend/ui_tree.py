@@ -724,6 +724,57 @@ def _press_named(hwnd, name, x, y, rows=False):
             _release(ptr)
 
 
+TEXT_PATTERN = 10014
+IID_TEXT = "{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}"
+TEXT_WAIT = 1.5  # seconds an app gets to hand over its text
+
+
+def _document_text(hwnd, limit):
+    """The text of the window's document (a web page, a Word or Notepad file), the part below the screen included."""
+    auto = _automation()
+    root, condition, found, text = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    pattern = whole = None
+    kind = VARIANT()
+    kind.vt, kind.val = 3, 50030  # VT_I4, document
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return ""
+        _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
+            auto, CONTROL_TYPE, kind, ctypes.byref(condition))  # CreatePropertyCondition
+        _method(root, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, DESCENDANTS, condition, ctypes.byref(found))  # FindFirst
+        pattern = _pattern(found, TEXT_PATTERN, IID_TEXT) if found else None
+        if not pattern:
+            return ""
+        whole = ctypes.c_void_p()
+        _method(pattern, 7, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(whole))  # get_DocumentRange
+        if not whole:
+            return ""
+        _method(whole, 12, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(whole, limit, ctypes.byref(text))  # GetText
+        return ctypes.wstring_at(text) if text else ""
+    finally:
+        if text:
+            oleaut32.SysFreeString(text)
+        for ptr in (whole, pattern, found, condition, root):
+            _release(ptr)
+
+
+def document_text(hwnd, limit=8000):
+    """_document_text, given at most TEXT_WAIT seconds. "" for an app without a document or that doesn't answer."""
+    box = {}
+
+    def go():
+        try:
+            box["text"] = _document_text(web_part(hwnd) or hwnd, limit)
+        except (OSError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal read text")
+    helper.start()
+    helper.join(TEXT_WAIT)
+    return box.get("text") or ""
+
+
 def press_named(hwnd, name, x, y, rows=False):
     """Like press_at, but finds the control by its exact name in the window (nearest the spot). Its name, or None."""
     if not name or len(name) > 300:
