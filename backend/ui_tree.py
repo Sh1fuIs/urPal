@@ -276,6 +276,10 @@ IID_INVOKE = "{fb377fbe-8ea6-46d5-9c73-6499642d3059}"
 LEGACY_PATTERN = 10018
 IID_LEGACY = "{828055ad-355b-4435-86d5-3b51c14a9b1b}"
 DEFAULT_ACTION = {50000, 50005, 50011, 50031, 50002, 50013, 50019}  # those four, checkbox, radio, tab item
+# A button that stays on or off (WhatsApp's Calls and Chats, a web page's aria-pressed button) offers Toggle in place of
+# Invoke. Its default action says it worked and does nothing.
+TOGGLE_PATTERN = 10015
+IID_TOGGLE = "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}"
 # Files and folders (File Explorer's list, its left pane, a grid's rows): a click selects one (SelectionItem, which in
 # the left pane also goes there) and a double-click opens one (its default action is Open). Both without the mouse.
 SELECTABLE = {50007, 50024, 50029}  # list item, tree item, data item
@@ -451,6 +455,8 @@ def _press(x, y, double=False):
                     if kind == 50000 and _framework(element) == "XAML":
                         LAST_MISS = ON_OFF
                         return None
+                    if kind == 50000 and _run(element, TOGGLE_PATTERN, IID_TOGGLE, 3):  # Toggle
+                        return name
                 pattern = _pattern(element, LEGACY_PATTERN, IID_LEGACY)
                 if pattern:
                     try:
@@ -703,6 +709,8 @@ def _press_named(hwnd, name, x, y, rows=False):
         element, kind = best
         try:
             if kind in INVOKABLE and _run(element, INVOKE_PATTERN, IID_INVOKE, 3):  # Invoke
+                return name
+            if kind == 50000 and _framework(element) != "XAML" and _run(element, TOGGLE_PATTERN, IID_TOGGLE, 3):  # Toggle
                 return name
             if _run(element, LEGACY_PATTERN, IID_LEGACY, 4):  # DoDefaultAction
                 return name

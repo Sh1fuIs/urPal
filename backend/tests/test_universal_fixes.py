@@ -1126,6 +1126,27 @@ class UniversalFixes(unittest.TestCase):
                 self.assertEqual(ui._press(5, 5), pressed, (kind, framework, selected))
                 self.assertEqual(ui.LAST_MISS == ui.ALREADY, pressed is None)
 
+    def test_an_on_off_button_gets_the_press_for_its_kind(self):
+        # WhatsApp's Calls and Chats: the default action did nothing and said it worked. Toggle is what they offer.
+        ui = agent.ui_tree
+        for offers, framework, used in (({"invoke", "toggle", "default"}, "Chrome", "invoke"), ({"toggle", "default"}, "Chrome", "toggle"),
+                                        ({"default"}, "Chrome", "default"), ({"toggle", "default"}, "XAML", None)):
+            did = []
+            patterns = {ui.INVOKE_PATTERN: "invoke", ui.TOGGLE_PATTERN: "toggle", ui.LEGACY_PATTERN: "default"}
+
+            def pattern(element, number, iid):
+                return patterns[number] if patterns[number] in offers else None
+
+            def method(thing, *a):
+                return lambda *b: did.append(thing) if thing in patterns.values() else None
+            with patch.object(ui, "_automation"), patch.object(ui, "_method", side_effect=method), patch.object(ui, "_pattern", side_effect=pattern), \
+                 patch("ui_focus._kind", return_value=50000), patch.object(ui, "_framework", return_value=framework), \
+                 patch.object(ui, "_enabled", return_value=True), patch.object(ui, "_name", return_value="Calls"), \
+                 patch.object(ui, "_release"), patch.object(ui.ctypes, "c_void_p", return_value=True), \
+                 patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), patch.object(ui, "LAST_MISS", ""):
+                self.assertEqual(ui._press(5, 5), "Calls" if used else None)
+            self.assertEqual(did, [used] if used else [])
+
     def test_words_that_describe_another_row_are_not_the_thing_itself(self):
         # File Explorer's Home: the grey "Documents" under a recent file only says where it is. Clicking it opened the file.
         row = lambda kind, name, top: {"kind": kind, "name": name, "value": "", "password": False, "enabled": True, "rect": (10, top, 90, top + 10)}
