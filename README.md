@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.5 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.6 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -45,6 +45,7 @@ https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
 ## What it does
 
 - ⚡ **Live, not turn-by-turn.** It watches the window it's working in and acts as it goes, instead of stopping to take a screenshot and think after every step.
+- 🎯 **Clicks by name, not by guessing.** Windows tells it what each button is called, what type it is and exactly where it sits. [See how](#how-it-clicks-fast-and-hits-the-right-button).
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
@@ -66,6 +67,41 @@ https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
 
 <sub>Stills from the concept animation above.</sub>
 
+## How it clicks fast and hits the right button
+
+Many screen agents look at a picture, guess where a button is, and move your mouse there. **Fast urPal asks Windows first.** Windows already knows the buttons in most apps: their names, their types and their exact places. It's the same information screen readers use.
+
+<table>
+<tr>
+<td width="25%" align="center" valign="top">🪟<br><strong>1. Ask Windows</strong><br><sub>It gets a list of what's on screen: names, types, exact places.</sub></td>
+<td width="25%" align="center" valign="top">🧠<br><strong>2. Pick by name</strong><br><sub>Gemini says "Calls". It doesn't have to guess a spot in a picture.</sub></td>
+<td width="25%" align="center" valign="top">👆<br><strong>3. Press it right</strong><br><sub>Each type of button gets its own kind of press, mostly without your mouse.</sub></td>
+<td width="25%" align="center" valign="top">✅<br><strong>4. Check it worked</strong><br><sub>If nothing changed on screen, it looks again before it tries another way.</sub></td>
+</tr>
+</table>
+
+**The right press for each thing**
+
+| What Windows says it is | What Fast urPal does |
+|---|---|
+| Button or link | Presses it directly. Your mouse doesn't move. |
+| On/off button, like WhatsApp's Calls and Chats | Uses the on/off press. A normal press does nothing there, even though Windows says it worked. |
+| A row that's already highlighted | Uses a real click, because highlighting it again would do nothing. |
+| Send, Pay or Delete | Asks you first, and never presses twice. |
+| Nothing useful, like games and drawing areas | Gemini finds it in the picture, and urPal clicks that spot. |
+
+When a real click is needed, your mouse is borrowed for a moment and put back where it was.
+
+**What that did for speed in 0.1.6**
+
+| | 0.1.5 | 0.1.6 |
+|---|---|---|
+| A click in Chrome, with the wait after it | 2.3 s | **1.15 s** |
+| Our 10-click test, start to finish with Gemini | 33.9 s | **24.1 s** |
+| Targets hit in that test | 10 of 10 | 10 of 10 |
+
+<sub>One run of each on our own PC and test page. Your times depend on your PC, your internet and how fast Gemini answers.</sub>
+
 ## Safety built in
 
 - ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you click.
@@ -83,7 +119,8 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 | Price | Free, with your own Gemini key | Paid plan |
 | Source code | Open (GPL-3.0) | Closed |
 | Works in | Your real Windows apps and browser | Often a remote browser |
-| Your mouse | Left alone | Often taken over |
+| Your mouse | Left alone for most clicks | Often taken over |
+| Finding a button | Asks Windows for its name and exact place | Often guessed from a screenshot |
 | Sending and buying | Always asks you first | Varies |
 
 ## Get started
@@ -98,6 +135,61 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.1.6
+
+- 🎯 **Buttons that ignored it now work.** WhatsApp's Calls and Chats opened first time in our test. Before, nothing happened.
+- 📁 **Going back to a pinned folder works.** Clicking Documents from a folder inside it used to do nothing.
+- ✅ **It notices single clicks that did nothing,** in every app, and looks before trying again.
+- ⚡ **Clicks in Chrome take about half the time,** because it stops waiting once the window is still.
+- 🎙 **Voice starts sooner.** Say "open YouTube and search for lofi", and it can open YouTube while you're still talking. It clicks nothing until it has heard the rest.
+
+<details>
+<summary><strong>Every fix so far</strong></summary>
+
+<br>
+
+Each fix is made for every app, not just the one where the problem showed up.
+
+**🎯 Clicking**
+- Picks the press that fits the type of button.
+- Uses a real click when an app or website ignores the normal press, and remembers which apps do.
+- Presses Send, Post and Delete once only, so nothing is sent twice.
+- Leaves small seats and tick boxes alone once they've changed, instead of undoing them.
+- Clicks several things in one go: seats, filters, number pads.
+- Reads the buttons of WhatsApp and apps built like it directly, at any window size.
+- Goes by the name when Gemini's number and name don't match.
+- Doesn't mix up a folder with the grey text that says where a file is kept.
+
+**⌨️ Keyboard and files**
+- Uses shortcuts first for copy, paste, rename, undo and save.
+- Drags, so it can draw shapes in Paint.
+- Reads a selected file's type, size and dimensions without opening it.
+- Refuses made-up file names and shows Gemini the real files in the folder.
+- Opens folders by clicking, and types full paths only in Open and Save windows.
+
+**🎙 Voice**
+- Listens from your first word, even while it's still connecting.
+- Starts opening apps and sites before you finish the sentence.
+- Tells you when your microphone is muted in Windows.
+
+**⚡ Speed**
+- Watches for a download and a new page at the same time, not one after the other.
+- Waits only while something on screen is still changing.
+- Doesn't wait for its cursor to arrive before it clicks.
+- Waits for uploads and loading pages without mistaking them for a stall.
+
+**🛡 Safety**
+- Asks before deleting or replacing a file.
+- Never closes your windows or presses Alt+F4.
+- Never types over text it didn't write.
+- Stops when it keeps going round in circles.
+
+</details>
+
+**Still not perfect:** Gemini can choose badly, so check before you book or buy. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
+
+Found a button it can't press? [Tell us](https://github.com/Sh1fuIs/urPal/issues), and we'll try to fix it for every app.
 
 ## License
 
