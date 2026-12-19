@@ -199,7 +199,7 @@ class UniversalFixes(unittest.TestCase):
         # ctrl+s in Notepad: Save as came up a moment late, and the file name and Enter went to Notepad behind it.
         task = live_mode.Task("p", lambda *a, **k: None)
         task.hwnd = 10
-        user32 = type("U", (), {"GetWindow": lambda self, h, kind: 10 if h == 20 else None,
+        user32 = type("U", (), {"IsWindow": lambda self, h: True, "GetWindow": lambda self, h, kind: 10 if h == 20 else None,
                                 "GetAncestor": lambda self, h, kind: 10})()
         with patch.object(live_mode, "front_window", return_value=20), patch.object(live_mode, "usable", return_value=True), \
              patch.object(live_mode.desktop_apps, "user32", user32), \
@@ -813,6 +813,42 @@ class UniversalFixes(unittest.TestCase):
                  patch.object(agent, "click_in_window", side_effect=AssertionError("a plain click drops the first file")):
                 self.assertEqual(task.click("inbox", {"mark": 3, "name": "c", "also": True})["ok"], bool(added))
             also.assert_called_once_with(1, 2)
+
+    def test_the_first_file_is_said_to_be_dropped_when_a_second_is_clicked_plainly(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        task.marks = [{3: {"kind": "listitem", "name": "c", "x": 10, "y": 10}, 1: {"kind": "listitem", "name": "a", "x": 9, "y": 9}}]
+
+        def click(mark, name, straight_after):
+            task.picked_last = straight_after
+            with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=""), \
+                 patch.object(task, "title", return_value="inbox"), patch.object(agent, "click_in_window", return_value={"ok": True}):
+                return live_mode.tell(task.click("inbox", {"mark": mark, "name": name}), None).get("check")
+
+        self.assertIsNone(click(1, "a", False))
+        self.assertEqual(click(3, "c", True), live_mode.ONLY_THIS_ONE)
+        self.assertIsNone(click(1, "a", False))  # after a copy in between, it's just the next file
+
+    def test_after_a_save_window_closes_the_document_is_worked_in_again(self):
+        # 8.8 s and a "window has closed" went by on keys meant for a Save window that had saved and gone.
+        alive = {5, 6}
+        with patch.object(live_mode.desktop_apps, "user32") as user32, patch.object(live_mode, "front_window", return_value=5), \
+             patch.object(live_mode, "usable", side_effect=lambda h: h in alive):
+            user32.IsWindow.side_effect = lambda h: h in alive
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 6                              # Save as, over the document
+            self.assertFalse(task.back_from_closed())  # still open
+            alive.discard(6)
+            with patch.object(live_mode, "front_window", return_value=9):  # the user is somewhere else: never grabbed
+                self.assertFalse(task.back_from_closed())
+            self.assertTrue(task.back_from_closed())
+            self.assertEqual(task.hwnd, 5)
+
+    def test_a_short_follow_up_to_try_again_is_a_task(self):
+        for prompt in ("try now", "try bniw", "again", "retry"):
+            self.assertFalse(live_mode.not_a_task(prompt), prompt)
+        for prompt in ("hi", "thanks", "ok cool"):
+            self.assertTrue(live_mode.not_a_task(prompt), prompt)
 
     def test_a_window_that_closed_is_said_at_once(self):
         task = live_mode.Task("p", lambda *a, **k: None)

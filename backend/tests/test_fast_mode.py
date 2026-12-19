@@ -1,6 +1,7 @@
 """Fast urPal (live_mode.py): one task over Gemini Live, clicks through the name finder, hand-over to normal urPal."""
 import json
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -988,7 +989,7 @@ class VoiceMode(FastSetup):
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it
         self.assertTrue(live.sound)
-        self.assertIn(("heard", {"text": "open settings", "turn": 1}), events)
+        self.assertIn(("heard", {"text": "open settings", "turn": 1, "caption": "open settings"}), events)
         self.assertIn(("said", {"text": "Settings is open."}), events)
         self.assertEqual(kept, [("open settings", "Settings is open.")])  # the history keeps the words
 
@@ -997,7 +998,7 @@ class VoiceMode(FastSetup):
                                          None, None, said("now open bluetooth"), call("done", reply="Bluetooth is open."),
                                          self.CLOSED])
         self.assertEqual(kept, [("open settings", "Settings is open."), ("now open bluetooth", "Bluetooth is open.")])
-        self.assertIn(("heard", {"text": "now open bluetooth", "turn": 2}), events)
+        self.assertIn(("heard", {"text": "now open bluetooth", "turn": 2, "caption": "now open bluetooth"}), events)
         self.assertEqual([r[0]["response"] for r in live.answers if r and r[0]["name"] == "done"], [{"ok": True}] * 2)
         self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
         self.assertIn("Turn voice on again", dict(events[-2:])["said"]["text"])
@@ -1048,6 +1049,74 @@ class VoiceMode(FastSetup):
         self.assertGreaterEqual(listening["prefixPaddingMs"], 200)
         self.assertGreaterEqual(listening["silenceDurationMs"], 600)
         self.assertNotIn("realtimeInputConfig", sent[1]["setup"])  # typed tasks are unchanged
+
+    def test_a_follow_up_is_a_new_caption_but_the_task_keeps_both(self):
+        script = [said("open settings"), call("press", keys="win+i"), None, said(" the bluetooth page"),
+                  call("done", reply="Open."), self.CLOSED]
+        with patch.object(live_mode, "CAPTION_GAP", 0):
+            live, events, kept = self.voice(script)
+        heard = [fields for kind, fields in events if kind == "heard"]
+        self.assertEqual([h["caption"] for h in heard], ["open settings", "the bluetooth page"])
+        self.assertEqual(kept, [("open settings the bluetooth page", "Open.")])
+        live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Open."), self.CLOSED])
+        self.assertEqual([f["caption"] for k, f in events if k == "heard"], ["open", "open settings"])  # one sentence
+
+    def test_the_microphone_opens_before_the_session_is_ready_and_nothing_is_lost(self):
+        order = []
+
+        class Early(FakeMic):
+            def start(self):
+                order.append("mic")
+                for piece in (b"1", b"2", b"3"):
+                    self.on_sound(piece)
+
+        def connect(key, voice=False, context=""):
+            time.sleep(0.05)
+            order.append("connected")
+            return live
+
+        live = FakeLive([self.CLOSED])
+        with patch.object(live_mode, "Live", side_effect=connect), patch.object(live_mode.mic, "Mic", side_effect=Early):
+            live_mode.run(live_mode.VOICE_PROMPT, quiet, voice=True)
+        self.assertEqual(order, ["mic", "connected"])
+        self.assertEqual(live.sound, [b"1", b"2", b"3"])
+
+    def test_the_microphone_closes_when_gemini_doesnt_connect(self):
+        FakeMic.opened, events = [], []
+        with patch.object(live_mode, "Live", side_effect=OSError("offline")), patch.object(live_mode.mic, "Mic", side_effect=FakeMic):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **f: events.append((kind, f)), voice=True)
+        self.assertTrue(FakeMic.opened[0].stopped)
+        self.assertIn("couldn't start", dict(events)["said"]["text"])
+
+    def test_a_slow_connection_never_holds_up_the_microphone(self):
+        feed, sent, go = live_mode.mic.Feed(), [], threading.Event()
+        feed.send_to(lambda piece: (go.wait(2), sent.append(piece)))
+        began = time.time()
+        for piece in (b"a", b"b", b"c"):
+            feed(piece)
+        self.assertLess(time.time() - began, 0.5)
+        go.set()
+        until = time.time() + 2
+        while len(sent) < 3 and time.time() < until:
+            time.sleep(0.01)
+        feed.over = True
+        self.assertEqual(sent, [b"a", b"b", b"c"])
+        self.assertEqual(feed.lost, 0)
+
+    def test_the_bars_follow_how_loud_it_is(self):
+        levels = []
+        feed = live_mode.mic.Feed(levels.append)
+        for top in (0, 0, 2000, 2100, 20000, 0):
+            feed(top.to_bytes(2, "little", signed=True) * 100)
+        self.assertEqual(levels, [2, 4, 0])  # only when it changes
+        self.assertEqual(live_mode.mic.loudness(b""), 0)
+
+    def test_a_muted_microphone_is_said(self):
+        with patch.object(live_mode.mic, "muted", return_value=True):
+            live, events, kept = self.voice([None, None, self.CLOSED])
+        self.assertIn(("status", {"label": live_mode.MIC_MUTED}), events)
+        live, events, kept = self.voice([None, None, self.CLOSED])
+        self.assertNotIn(("status", {"label": live_mode.MIC_MUTED}), events)
 
     def test_a_spoken_message_task_stays_in_voice_mode(self):
         live, events, kept = self.voice([said("email my boss"), call("done", reply="Drafted."), self.CLOSED])

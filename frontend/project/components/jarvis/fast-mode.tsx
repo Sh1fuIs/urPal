@@ -184,7 +184,7 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 12  // px: the box's padding above and below
 const ORB = 48
-const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode)/i
+const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode|Mic is muted)/i
 const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
@@ -354,10 +354,11 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     </button>
                   </div>
                   <div className="px-[14px]" aria-live="polite">
-                    <p className="line-clamp-2 text-[14.5px] leading-snug font-semibold">
-                      {voice!.heard ? `“${voice!.heard}”` : <span className="opacity-70">Say a task. {voiceKey ? `${voiceKey} to stop.` : 'The button turns it off.'}</span>}
-                    </p>
-                    {voice!.said && <p className="mt-1 line-clamp-3 text-[13px] leading-snug font-medium opacity-80">{voice!.said}</p>}
+                    <AnimatePresence initial={false} mode="popLayout">
+                    {voice!.heard ? <motion.p key="heard" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="line-clamp-2 text-[14.5px] leading-snug font-semibold">“{voice!.heard}”</motion.p>
+                      : listening && <motion.p key="say" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="text-[14.5px] leading-snug font-semibold"><span className="opacity-70">Say a task. {voiceKey ? `${voiceKey} to stop.` : 'The button turns it off.'}</span></motion.p>}
+                    {voice!.said && <motion.p key="said" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="mt-1 line-clamp-3 text-[13px] leading-snug font-medium opacity-80">{voice!.said}</motion.p>}
+                    </AnimatePresence>
                   </div>
                 </div>
               ) : view === 'working' ? (

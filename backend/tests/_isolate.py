@@ -12,3 +12,9 @@ os.environ["LOCALAPPDATA"] = os.environ["URPAL_TEST_DATA"]
 import ui_tree  # noqa: E402
 
 ui_tree.focus_info = lambda: None
+
+# Nor whether the real microphone is muted.
+import mic  # noqa: E402
+
+mic.real_muted = mic.muted
+mic.muted = lambda: False

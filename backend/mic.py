@@ -2,9 +2,12 @@
 waveIn (no extra packages). It's on only while a spoken task runs; Windows shows its microphone-in-use icon meanwhile.
 Works while urPal's window doesn't have focus: the sound comes from the device, not from a window.
 """
+import array
 import ctypes
 import ctypes.wintypes as w
+import queue
 import threading
+import uuid
 
 RATE = 16000
 PIECE = RATE * 2 // 10  # bytes in 100 ms
@@ -34,6 +37,90 @@ def _winmm():
     for name in ("waveInStart", "waveInReset", "waveInClose"):
         getattr(lib, name).argtypes = [ctypes.c_void_p]
     return lib
+
+
+def muted():
+    """True when Windows has the microphone muted (its mute key, or Settings): it opens and sends only silence, so
+    voice mode seemed to listen and heard nothing. Only looks, never changes it. False when Windows can't say."""
+    def call(thing, slot, *args):
+        table = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        kinds = [kind for kind, _ in args]
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *kinds)(table[slot])(thing, *[v for _, v in args])
+
+    def name(text):
+        return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
+
+    P, held, ole = ctypes.c_void_p, [], ctypes.WinDLL("ole32")
+    ready = ole.CoInitializeEx(None, 0) >= 0
+    try:
+        finder, device, volume, answer = P(), P(), P(), w.BOOL()
+        if ole.CoCreateInstance(name("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
+                                name("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(finder)) < 0:
+            return False
+        held.append(finder)
+        if call(finder, 4, (ctypes.c_int, 1), (ctypes.c_int, 0), (P, ctypes.addressof(device))) < 0:
+            return False  # GetDefaultAudioEndpoint(recording): no microphone
+        held.append(device)
+        which = name("5CDF2C82-841E-4546-9722-0CF74078229A")
+        if call(device, 3, (P, ctypes.addressof(which)), (w.DWORD, 23), (P, None), (P, ctypes.addressof(volume))) < 0:
+            return False
+        held.append(volume)
+        # IAudioEndpointVolume: 14 is SetMute (never call it: one place off muted a real microphone), 15 is GetMute.
+        return call(volume, 15, (P, ctypes.addressof(answer))) >= 0 and bool(answer.value)
+    except OSError:
+        return False
+    finally:
+        for thing in reversed(held):
+            call(thing, 2)
+        if ready:
+            ole.CoUninitialize()
+
+
+def loudness(sound):
+    """How loud a piece of sound is, 0 (quiet) to 4 (loud), for the bars next to "Listening"."""
+    samples = array.array("h", sound[:len(sound) // 2 * 2])
+    top = max(max(samples), -min(samples)) if samples else 0
+    return sum(top >= step for step in (400, 1200, 3500, 9000))
+
+
+class Feed:
+    """What the microphone hears, on its way to Gemini. Nothing is lost: sound from before the session is ready waits
+    here (the mic used to open 1.3 s after the button, and the first words were gone), and a slow connection
+    holds up this queue, never the microphone."""
+    MOST = 300  # pieces (30 s): a connection further behind than this is as good as gone
+
+    def __init__(self, on_level=None):
+        self.waiting, self.on_level, self.level = queue.Queue(), on_level, 0
+        self.pieces, self.lost, self.loudest, self.over = 0, 0, 0, False
+
+    def __call__(self, sound):
+        self.pieces += 1
+        if self.waiting.qsize() >= self.MOST:
+            self.lost += 1
+        else:
+            self.waiting.put(sound)
+        level = loudness(sound)
+        self.loudest = max(self.loudest, level)
+        if level != self.level and self.on_level:
+            self.level = level
+            self.on_level(level)
+
+    def send_to(self, send):
+        """The session is ready: what has waited goes out first, then everything as it comes."""
+        while not self.waiting.empty():
+            send(self.waiting.get())
+        threading.Thread(target=self._send, args=(send,), daemon=True).start()
+
+    def _send(self, send):
+        while not self.over:
+            try:
+                sound = self.waiting.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                send(sound)
+            except OSError:  # the Live session is gone
+                return
 
 
 class Mic:

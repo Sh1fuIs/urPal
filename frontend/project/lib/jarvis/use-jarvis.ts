@@ -6,6 +6,10 @@ import { stepLabel } from './steps'
 
 const DONE_VISIBLE_MS = 2400
 const ERROR_VISIBLE_MS = 4000
+// Voice subtitles: what you said stays this long after your last word; an answer stays longer, by its length.
+const HEARD_VISIBLE_MS = 5000
+const SAID_VISIBLE_MS = 7000
+const SAID_LONGEST_MS = 20000
 const CONNECTION_ERROR_TEXT = "Couldn't reach urPal. Check that the backend is running."
 // Status lines a tool sends about itself; they replace its step's generic text ("Researching" → "Researching · …").
 const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking at|Researching|Reading|Checking the newest upload|Running PowerShell|Running Python|Changing files)/
@@ -19,6 +23,13 @@ export function useJarvis() {
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
   const [voice, setVoice] = useState<{ heard: string; said: string } | null>(null)
   const voiceTurn = useRef(0)
+  // The subtitles go away after a moment; any new word starts the wait again.
+  useEffect(() => {
+    if (!voice || (!voice.heard && !voice.said)) return
+    const visible = voice.said ? Math.min(SAID_LONGEST_MS, SAID_VISIBLE_MS + voice.said.length * 40) : HEARD_VISIBLE_MS
+    const timer = window.setTimeout(() => setVoice(current => current && { heard: '', said: '' }), visible)
+    return () => window.clearTimeout(timer)
+  }, [voice])
   const [steps, setSteps] = useState<TaskStep[]>([])
   const [startedAt, setStartedAt] = useState(0)
   const [finishedAt, setFinishedAt] = useState(0)
@@ -74,7 +85,7 @@ export function useJarvis() {
           if (event.type === 'heard') {
             const words = event.text
             const turn = event.turn ?? 1
-            setVoice({ heard: words, said: '' })
+            setVoice({ heard: event.caption ?? words, said: '' })
             if (turn !== voiceTurn.current) {
               voiceTurn.current = turn
               appendMessage('user', words)
@@ -84,6 +95,11 @@ export function useJarvis() {
                 return at < 0 ? current : current.map((message, index) => index === at ? { ...message, text: words } : message)
               })
             }
+            continue
+          }
+          if (event.type === 'level') {
+            // Straight to the page's style: up to 10 a second, too many to redraw the island for.
+            document.documentElement.style.setProperty('--voice-level', String(event.value))
             continue
           }
           if (event.type === 'said') {

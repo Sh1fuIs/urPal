@@ -453,6 +453,9 @@
 .fast-orb[data-ring='voice'] { --fast-spin: 2.2s; }
 .voice-bars { display: flex; align-items: center; gap: 2.5px; height: 18px; flex-shrink: 0; }
 .voice-bars i { display: block; width: 3px; height: 5px; border-radius: 2px; background: currentColor; animation: voice-bar 0.95s ease-in-out infinite; }
+/* While listening the bars are as tall as the microphone is loud (--voice-level, 0 to 4): flat means it hears nothing. */
+.voice-bars:not(.voice-bars-busy) i { animation-name: voice-hear; }
+@keyframes voice-hear { 0%, 100% { height: 4px; } 50% { height: calc(4px + var(--voice-level, 0) * 3.5px); } }
 .voice-bars i:nth-child(2) { animation-delay: -0.3s; }
 .voice-bars i:nth-child(3) { animation-delay: -0.6s; }
 .voice-bars i:nth-child(4) { animation-delay: -0.15s; }

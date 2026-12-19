@@ -61,8 +61,11 @@ export type JarvisEvent =
   | { type: 'undo'; id: string; approval: string; title: string; explanation: string; changes?: FileChange[] }
   | { type: 'status'; label: string; help?: SkipHelp }
   | { type: 'step'; tool: string; target?: string }
-  /** Voice mode: what urPal has heard of the current spoken task (turn counts the tasks), as live subtitles. */
-  | { type: 'heard'; text: string; turn?: number }
+  /** Voice mode: what urPal has heard of the current spoken task (turn counts the tasks). caption: only what was said
+   *  last, for the live subtitles (a follow-up starts a new one). */
+  | { type: 'heard'; text: string; turn?: number; caption?: string }
+  /** Voice mode: how loud the microphone is, 0 to 4, for the bars next to "Listening". */
+  | { type: 'level'; value: number }
   /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. */
   | { type: 'said'; text: string }
   /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. */
