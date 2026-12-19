@@ -808,6 +808,79 @@ class UniversalFixes(unittest.TestCase):
                 user32.GetAncestor.side_effect = lambda child, _: 100 + child
                 self.assertEqual(files.save_name_box(9), want)
 
+    def _shortcut(self, name, title="Untitled - Paint", program="mspaint.exe", kind="button", beside=(), focus=50033, browser=False, web=None,
+                  works=True, task=None):
+        """What a click on the named thing does: the keys pressed instead, or "clicked"; and what Gemini hears."""
+        task = task or live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd, pressed = 5, []
+        item = {"kind": kind, "name": name, "x": 100, "y": 100}
+        task.marks, task.marks_for = [{1: item, **{n: {"kind": "button", "name": b, "x": 200, "y": 100} for n, b in enumerate(beside, 2)}}], 5
+        with patch.object(task, "title", return_value=title), patch.object(live_mode, "program_of", return_value=program), \
+             patch.object(live_mode, "is_browser", return_value=browser), patch.object(live_mode.ui_tree, "web_part", return_value=web), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value={"kind": focus, "rect": (0, 0, 9, 9)}), \
+             patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=""), \
+             patch.object(task, "address_bar", return_value=None), \
+             patch.object(task, "keys", side_effect=lambda where, keys, box: pressed.append(keys) or {"ok": works}), \
+             patch.object(agent, "click_in_window", side_effect=lambda *a, **k: pressed.append("clicked") or {"ok": True}):
+            result = task.click(title, {"mark": 1, "name": name})
+        return pressed, result, task
+
+    def test_a_click_on_something_with_a_shortcut_goes_on_the_keyboard(self):
+        """Told only in words that shortcuts come first, a long task clicked Save and New folder, one call for each step."""
+        pressed, told, task = self._shortcut("Save")
+        self.assertEqual(pressed, ["ctrl+s"])
+        self.assertIn("one keyboard call", told["faster"])
+        pressed, _, task = self._shortcut("Save", task=task)                      # nothing came of it: the button itself
+        self.assertEqual(pressed, ["clicked"])
+        self.assertEqual(self._shortcut("Save", task=task)[0], ["ctrl+s"])
+        self.assertEqual(self._shortcut("Save (Ctrl+S)")[0], ["ctrl+s"])
+        pressed, told, _ = self._shortcut("New folder", "Save as")
+        self.assertEqual(pressed, ["ctrl+shift+n"])
+        self.assertIn("keys enter (opens it)", told["faster"])
+        pressed, told, _ = self._shortcut("New folder", "Documents - File Explorer", "explorer.exe")
+        self.assertEqual(pressed, ["ctrl+shift+n"])
+        self.assertNotIn("opens it", told["faster"])
+        for name, keys in (("Cut", "ctrl+x"), ("Copy", "ctrl+c"), ("Paste", "ctrl+v"), ("Rename", "f2")):
+            self.assertEqual(self._shortcut(name, "Documents - File Explorer", "explorer.exe", focus=50007)[0], [keys])
+            self.assertEqual(self._shortcut(name, "Documents - File Explorer", "explorer.exe", focus=50004)[0], ["clicked"])  # a box has it
+            self.assertEqual(self._shortcut(name)[0], ["clicked"])                # another app: its button may mean more
+
+    def test_a_button_whose_shortcut_does_something_else_is_clicked(self):
+        for where in ({"title": "Save as"}, {"beside": ("Don't save", "Cancel")}, {"browser": True}, {"web": 9}, {"kind": "link"},
+                      {"kind": "listitem"}, {"title": "Documents - File Explorer", "program": "explorer.exe"}):
+            self.assertEqual(self._shortcut("Save", **where)[0], ["clicked"], where)
+        self.assertEqual(self._shortcut("New folder")[0], ["clicked"])            # an app's own New folder
+        for name in ("Save as", "Saved games", "OK", "Send"):
+            self.assertEqual(self._shortcut(name)[0], ["clicked"], name)
+        self.assertEqual(self._shortcut("Save", works=False)[0], ["ctrl+s", "clicked"])  # the keys were refused
+
+    def test_enter_after_text_on_a_drawing_is_left_out(self):
+        """In Paint it added an empty line, which pushed the text out of its box: the picture was saved without it."""
+        for canvas, place, settings, want in (((100, 100, 900, 900), (300, 300, 400, 330), False, False),  # on the drawing
+                                              ((100, 100, 900, 900), (20, 20, 60, 40), False, True),       # the font size box
+                                              ((100, 100, 900, 900), (300, 300, 400, 330), True, True),    # a settings box over it
+                                              (None, (300, 300, 400, 330), False, True)):                  # no drawing here
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd, task.canvas = 5, canvas
+            with patch.object(task, "title", return_value="Untitled - Paint"), patch.object(live_mode, "point_at_focus"), \
+                 patch.object(live_mode, "program_of", return_value="mspaint.exe"), patch.object(task, "settings_box", return_value=settings), \
+                 patch.object(live_mode.ui_tree, "focus_info", return_value={"kind": 50030, "rect": place}), \
+                 patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
+                 patch.object(agent, "dialog_asks_loss", return_value=False), \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press:
+                result = task.keys("Untitled - Paint", "enter", {"kind": "textbox", "name": ""})
+            self.assertTrue(result["ok"])
+            self.assertEqual(press.called, want, (canvas, place, settings))
+
+    def test_a_new_folders_name_is_never_taken_for_the_users_document(self):
+        for title, program, want in (("Save as", "mspaint.exe", False), ("Documents - File Explorer", "explorer.exe", False),
+                                     ("letter.txt - Notepad", "notepad.exe", True)):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 5
+            with patch.object(task, "title", return_value=title), patch.object(live_mode, "program_of", return_value=program), \
+                 patch.object(live_mode, "usable", return_value=True), patch.object(live_mode.desktop_apps, "control_text", return_value="New folder"):
+                self.assertEqual(task.foreign_text(), want, title)
+
     def test_enter_in_a_save_window_is_pressed_at_once(self):
         """Naming a new folder there went the long way round: a fixed 1.2 s after every Enter."""
         task = live_mode.Task("p", lambda *a, **k: None)

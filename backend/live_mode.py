@@ -233,6 +233,7 @@ THINK_WHEN = (
     "(write a plan, a post or notes, choose the best of several things, compare, sum up, explain, work out), call think "
     "first, before any other action, even before opening the app or site it goes in. You get back the finished part or a plan: "
     "do the steps that are left at once. Not for opening, clicking, playing, searching or typing words they gave you.")
+KEPT_OFF = 3  # times the window in front is guarded while a plan starts somewhere else; after that, Gemini's way
 THINK_TURNS = 3  # times one task may be thought about: the plan, the writing, and one more
 THINKER_TOOLS = ("type_text", "done")  # what the thinking session may do itself, besides plan: allowed to click, it did every step
 PAGES_LENGTH = 12000  # characters of the pages seen on the way that go along when there's something to think about again
@@ -252,7 +253,9 @@ PLAN = {"name": "plan", "description": "Hand the plain steps to your quick helpe
         "parameters": {"type": "OBJECT", "properties": {
             "steps": {"type": "STRING", "description": "The steps in order, one per line, short: every page or item to look at by name."},
             "watch": {"type": "STRING", "description": "What counts on each: every limit, charge, date and condition to hold it against, "
-                      "and the sum to do."}}, "required": ["steps", "watch"]}}
+                      "and the sum to do."},
+            "start": {"type": "STRING", "description": "The app or site to open first (Paint, youtube.com), or 'this window' only when "
+                      "the window in front now holds something the task needs."}}, "required": ["steps", "watch", "start"]}}
 HELPER = (
     "\n\nYou do the thinking and all the writing; a quick helper does the plain steps (opening, clicking, scrolling, saving). When "
     "what you need is in the text you got, do the part that needs thought yourself, now. Asked a question: answer it with done, and "
@@ -267,6 +270,12 @@ PLANNED = (
 READY = (
     "You have everything. Decide it now from the exact texts you got: hold each one against what counts, do the sums for each, then "
     "call done with the answer (what, why, the total and its catch), or write it where they want it. Don't call think again.")
+# Given a plan to start in Paint together with the text and buttons of the window in front, the quick session pressed "Close
+# find bar" in the user's own chat window, twice, and gave up. Such a window is left out, and nothing in it can be touched.
+ELSEWHERE = ("The window in front, '{title}', is the user's own and no part of this task: leave it alone, whatever it shows. Start now: "
+             "open {start} yourself with open_app, or open_url for a website. Don't ask first.")
+IN_FRONT = re.compile(r"(?i)\b(this|current|front|same|already open)\b|^\W*(none|n/?a|no)?\W*$")
+IN_A_WINDOW = {"click", "click_several", "type_text", "press_keys", "keyboard", "scroll", "drag", "done"}
 WRITTEN = "The text is written. ALREADY DONE, don't do any of it again:\n{steps}\n\n"
 GO_ON = ("Thinking it through isn't possible now, so do the task yourself, carefully, from the exact text here. What you write or "
          "answer is complete: what you chose, why, the total worked out and its catch, never a bare name. Don't call think again.")
@@ -1352,9 +1361,10 @@ class Task:
             have = None
         if not have or not have.strip():
             return False
-        if program_of(self.hwnd) == "explorer.exe":
+        if program_of(self.hwnd) == "explorer.exe" or agent.is_save_dialog(self.title()):
             # No documents there, only names being changed: with large icons Windows makes that box a multi-line one
-            # like Notepad's page, and after F2 the new name was refused.
+            # like Notepad's page, and after F2 the new name was refused. The same in any app's Save window, where a
+            # new folder in Pictures couldn't be named and an empty "New folder" was left behind.
             return False
         # Spacing doesn't count: pieces typed one after another run together ("alpha" then "bravo" is "alphabravo"),
         # and a guard that joined them with a space called the task's own text the user's.
@@ -1594,6 +1604,10 @@ class Task:
             point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
+        if [tuple(combo) for combo in combos] == [("enter",)] and box and self.text_in_drawing(box):
+            agent.log_line(f"FAST Enter left out: it would push the text out of its box in the drawing | {where[:60]}")
+            return {"ok": True, "enter": "Not needed, so not pressed: in a drawing it adds an empty line and pushes the text out of "
+                    "its box. The text is in. Go on: picking another tool or saving keeps it."}
         why = card_for(combos, box, program_of(self.hwnd))
         if why == MAY_SEND and (agent.is_save_dialog(self.title()) or box and self.settings_box(box)):
             why = ""  # in a Save window Enter names a folder or a file
@@ -1915,6 +1929,49 @@ class Task:
             return x, y
         return min(max(x, left), right), min(max(y, top), bottom)
 
+    def text_in_drawing(self, box):
+        """The box just typed in is a piece of text placed on a drawing (Paint's Text tool), not one of the app's own
+        boxes. A drawing app only: everywhere else this asks Windows nothing."""
+        area = getattr(self, "canvas", None)
+        if not area or self.settings_box(box):
+            return False
+        rect = (ui_tree.focus_info() or {}).get("rect")
+        if not rect:
+            return False
+        left, top = desktop_apps.screen_point(self.hwnd, area[0], area[1])
+        right, bottom = desktop_apps.screen_point(self.hwnd, area[2], area[3])
+        return left <= (rect[0] + rect[2]) // 2 <= right and top <= (rect[1] + rect[3]) // 2 <= bottom
+
+    def by_shortcut(self, where, item):
+        """The shortcuts-first rule, kept by urPal itself: a click on a button that has one is done on the keyboard, and
+        Gemini is told to do the rest there. As an instruction alone it was followed in short tasks and forgotten in
+        long ones (Save and New folder clicked, one call each). None: click it. Only where the shortcut surely does
+        what the button does; clicked again straight after, the button itself is pressed."""
+        name = re.sub(r"\s*\([^()]*\)$", "", agent._plain(item.get("name"))).lstrip("&")  # "Save (Ctrl+S)", "&Save"
+        if item.get("kind") not in ("button", "splitbutton", "menuitem") or name not in KEYS_FOR:
+            return None
+        before, self.swapped = getattr(self, "swapped", None), None
+        if before == (self.hwnd, name) or is_browser(self.hwnd):
+            return None
+        saving, files = agent.is_save_dialog(self.title()), program_of(self.hwnd) == "explorer.exe"
+        if name == "save":
+            names = {agent._plain(i["name"]) for i in (self.marks[-1] if self.marks else {}).values() if i["kind"] == "button"}
+            if saving or files or names & ASKS_TO_SAVE or ui_tree.web_part(self.hwnd):
+                return None  # the Save of a question or a Save window answers it; on a web page ctrl+s saves the page
+        elif name == "new folder":
+            if not (saving or files):
+                return None
+        elif not files or (ui_tree.focus_info() or {}).get("kind") not in LIST_ITEMS:
+            return None  # cut, copy, paste, rename: the keys go to the files only when the focus is on them
+        keys = KEYS_FOR[name]
+        result = self.keys(where, keys, None)
+        if not result.get("ok"):
+            return None
+        self.swapped = (self.hwnd, name)
+        agent.log_line(f"FAST {keys} pressed for a click on '{name}': shortcuts come first")
+        rest = REST_OF_SAVING if name == "save" else NAME_IT + (THEN_THE_FILE if saving else "") if name == "new folder" else ""
+        return dict(result, faster=f"Done with {keys}: anything with a shortcut goes on the keyboard." + rest)
+
     def settings_box(self, box):
         """Enter in this box only presses the OK of a box of settings (Paint's Resize and skew): there's an OK and a
         Cancel side by side under it, nothing there sends, pays or deletes, and it isn't a web page."""
@@ -2083,6 +2140,9 @@ class Task:
                 return {"ok": True, "clicked": f"number {number}: '{item['name'][:60]}' selected too"
                         + (". You hadn't clicked another file in this folder, so it's probably the only one selected: click "
                            "the others with also true before cutting or copying" if first else "")}
+            pressed = None if double or args.get("also") else self.by_shortcut(where, item)
+            if pressed:
+                return dict(pressed, clicked=f"number {number}: '{item['name'][:80]}'")
             row = item.get("kind") in agent.ROWS and not double
             # A second file clicked straight after the first, without also: the first is no longer selected, and the
             # copy that followed took one file instead of two.
@@ -2114,7 +2174,8 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"])
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, item["x"], item["y"], label, double, self.emit, self.prompt)
+            result = (None if double else self.by_shortcut(where, item)) or agent.click_in_window(
+                where, item["x"], item["y"], label, double, self.emit, self.prompt)
             return dict(result, clicked="by name")
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
@@ -2194,6 +2255,15 @@ SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where ur
     "ctrl+u": ("underline",), "ctrl+f": ("find", "search"), "ctrl+t": ("new tab", "add new tab"),
     "ctrl+l": ("address and search bar", "address bar"), "ctrl+r": ("reload", "refresh"), "f5": ("reload", "refresh"),
     "alt+left": ("back",), "alt+right": ("forward",), "alt+up": ("up to", "up")}
+# Clicks urPal does with the keyboard instead, and what Gemini hears then.
+KEYS_FOR = {"save": "ctrl+s", "new folder": "ctrl+shift+n", "cut": "ctrl+x", "copy": "ctrl+c", "paste": "ctrl+v", "rename": "f2"}
+ASKS_TO_SAVE = {"cancel", "dont save", "don't save", "don’t save", "no", "discard"}  # buttons next to the Save of a question
+LIST_ITEMS = {50007, 50029}  # UI Automation's list item and data item: a file or folder that's selected
+REST_OF_SAVING = (" If a Save window is open now, do all the rest in one keyboard call: text the folder's full path with enter (goes "
+                  "there); for a new folder keys ctrl+shift+n, text its name with enter, keys enter (opens it); then text the "
+                  "file's name with enter.")
+NAME_IT = " Now in one keyboard call: text its name with enter"
+THEN_THE_FILE = ", keys enter (opens it), text the file's name with enter."
 COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboard
 CANVAS_AT = ("from x {0} to {2} and from y {1} to {3}, as places in this window (0-1000), which are not the picture's own "
              "pixels.")
@@ -2536,6 +2606,7 @@ def run(prompt, emit, voice=False):
     resting, owed = None, []  # the quick session meanwhile, and its calls that get their answer when it goes on
     wrote, steps_before = "", 0  # the text the thinking session wrote; how many steps were done before it
     stalled = False  # whether a thinking session stayed silent already
+    elsewhere, kept_off = "", 0  # the app or site a plan starts in, until it's opened; times something else was tried first
     plan, read, pages = "", "", {}  # its plan; the window's text sent last; the text of every page seen since
 
     def restart(old, why):
@@ -2612,19 +2683,25 @@ def run(prompt, emit, voice=False):
 
     def hand_back(deep, note):
         """The thinking is done: the quick session, open all along, gets what came of it and does the rest."""
-        nonlocal thinking, resting, owed, read
+        nonlocal thinking, resting, owed, read, kept_off
         quick, calls, thinking, resting, owed = resting, owed, False, None, []
         agent.log_line(f"FAST back to the quick session: {' '.join(note.split())[:160]}")
         emit("status", label="Working")
         try:
             if not quick.forget():
                 raise ConnectionError("closed")
-            read = page_text()
-            png = task.picture()
-            if png:
-                quick.frame(png)
+            kept_off = 0
+            if elsewhere:  # the plan starts in another app or site: nothing of the window in front goes along
+                pages.pop(task.title(), None)
+                read, here = "", {"next": ELSEWHERE.format(title=task.title()[:60], start=elsewhere)}
+            else:
+                read = page_text()
+                here = {"on_screen": task.listing(), "text": read}
+                png = task.picture()
+                if png:
+                    quick.frame(png)
             quick.answer([{"id": c.get("id"), "name": c.get("name"), "response": {
-                "ok": bool(wrote) or c.get("name") == "think", "thought": note, "on_screen": task.listing(), "text": read} if not n else {
+                "ok": bool(wrote) or c.get("name") == "think", "thought": note, **here} if not n else {
                     "ok": False, "next": "See the first result."}} for n, c in enumerate(calls)])
             seen.clear()
         except OSError:
@@ -2853,6 +2930,8 @@ def run(prompt, emit, voice=False):
             if planned is not None and resting:
                 plan = f"{planned.get('steps')}\nWhat counts: {planned.get('watch')}"
                 steps = "\n".join(task.done[steps_before:]) + f"\nWhat was written: {wrote[:1500]}"
+                start = " ".join(str(planned.get("start") or "").split())[:60]
+                elsewhere = "" if IN_FRONT.search(start) or task.done else start
                 live = hand_back(live, (WRITTEN.format(steps=steps) if wrote else "") + PLANNED.format(
                     steps=planned.get("steps"), watch=planned.get("watch")))
                 asked, acted, quiet, said, turn_over = time.time(), True, 0, "", False
@@ -2863,6 +2942,13 @@ def run(prompt, emit, voice=False):
                 name, args = call.get("name"), call.get("args") or {}
                 # A step decided before their latest words were heard counts too: "the other one" was clicked while
                 # "the second video" was on its way.
+                if elsewhere and name in IN_A_WINDOW and kept_off < KEPT_OFF:
+                    kept_off += 1
+                    agent.log_line(f"FAST kept off '{task.title()[:50]}': the plan starts in {elsewhere} | {name}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {
+                        "ok": False, "error": "Not done. " + ELSEWHERE.format(title=task.title()[:60], start=elsewhere)}})
+                    continue
+                elsewhere = ""
                 early = bool(pieces and (pieces.talking() or pieces.unheard()))
                 if early and not (name in EARLY and said_by_name(name, args, heard)):
                     # Nothing is clicked, typed or finished on half a sentence: "click the first one ... no, the other".

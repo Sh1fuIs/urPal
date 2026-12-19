@@ -200,6 +200,37 @@ class ThinkingItThrough(FastSetup):
         self.assertEqual((self.finished, self.normal), (["Coral House, Rs 10,200."], []))
         self.assertTrue(quick.closed and deep.closed)
 
+    def test_a_plan_that_starts_in_another_app_leaves_the_window_in_front_alone(self):
+        """The plan came with the text and buttons of the user's own chat window, which was in front: "Close find bar" was
+        pressed in it twice, and Paint was never opened."""
+        self.controls = [control("button", "Close find bar", 880, 60)]
+        self.page = "a private chat about something else"
+        for start, left_alone in (("Paint", True), ("this window", False), ("", False)):
+            self.clicks.clear(), self.finished.clear()
+            quick = FakeLive([call("think", about="the steps"), call("click", name="Close find bar", x=880, y=60),
+                              call("done", reply="I can't close the find bar. Shall I open Paint?"),
+                              call("open_app", name="Paint"), call("done", reply="Drawn.")])
+            with patch.object(agent, "open_app", return_value={"ok": True, "window": "Paint"}) as opened:
+                made = self.sessions("compare the shapes and draw them for me", quick, FakeLive([call("plan", steps="open Paint", watch="size", start=start)]))
+            self.assertEqual((made, self.normal), ([False, True], []))
+            told = quick.answers[0][0]["response"]
+            if left_alone:
+                self.assertNotIn("private chat", json.dumps(told))
+                self.assertNotIn("find bar", json.dumps(told))
+                self.assertIn("open Paint yourself", told["next"])
+                self.assertEqual((self.clicks, opened.call_count, self.finished), ([], 1, ["Drawn."]))
+                self.assertIn("no part of this task", quick.answers[1][0]["response"]["error"])
+            else:
+                self.assertIn("a private chat", told["text"])
+                self.assertEqual([c[0] for c in self.clicks], ["Close find bar"])
+                self.assertEqual(len(self.finished), 1)
+
+    def test_a_window_is_guarded_only_a_few_times(self):
+        quick = FakeLive([call("think", about="the steps")] + [call("click", name=f"Button {n}", x=80, y=60) for n in range(live_mode.KEPT_OFF)]
+                         + [call("done", reply="Paint isn't on this PC.")])
+        self.sessions("compare the shapes and draw them for me", quick, FakeLive([call("plan", steps="open Paint", watch="size", start="Paint")]))
+        self.assertEqual((self.clicks, self.finished), ([], ["Paint isn't on this PC."]))
+
     def test_the_text_of_a_new_page_comes_with_the_step_that_opened_it_and_only_once(self):
         self.controls = [control("link", "Next", 80, 300), control("link", "More", 80, 400)]
         self.page = "first page"
