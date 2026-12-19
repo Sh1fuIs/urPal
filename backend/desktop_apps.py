@@ -183,6 +183,24 @@ PASSWORD_FIELD = ("That box is a password field, so urPal did not type into it. 
                   "ask the user to type it in themselves, then carry on.")
 
 
+PASTE_WAIT, PASTE_LOOK = 0.6, 0.02  # seconds: the longest a paste gets to land, and between looks
+
+
+def wait_for_paste(hwnd, text, before):
+    """Waits until the pasted text is in the box, at most PASTE_WAIT. Windows usually has it there in well under 0.1 s,
+    and every typed text waited the whole 0.6. A box whose text can't be read that way (a web page), or that held the
+    text already, gets the whole wait: the clipboard mustn't be put back before the app has read it."""
+    end, want = time.time() + PASTE_WAIT, " ".join(text.split())
+    if before is None or not want or want in " ".join(before.split()):
+        time.sleep(PASTE_WAIT)
+        return
+    while time.time() < end:
+        now = control_text(hwnd)
+        if now != before and want in " ".join((now or "").split()):
+            return
+        time.sleep(PASTE_LOOK)
+
+
 def type_into(hwnd, text, new_document=False, replace=False):
     """Paste text at the cursor in hwnd and confirm it arrived; with replace, in place of what the box holds.
     Returns a result for Gemini."""
@@ -212,8 +230,9 @@ def type_into(hwnd, text, new_document=False, replace=False):
         if replace and not new_document:
             keys.tap("ctrl", "a")  # only ever inside the box: the check above made sure the cursor is in one
             time.sleep(0.1)
+        before = control_text(hwnd)
         keys.tap("ctrl", "v")
-        time.sleep(0.6)
+        wait_for_paste(hwnd, text, before)
     finally:
         keys.set_clipboard(saved)
     # Read the text back: the focused control's own text if it's a classic text box, otherwise select all + copy,

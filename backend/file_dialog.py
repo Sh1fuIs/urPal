@@ -11,6 +11,7 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_COMMAND, WM_CLOSE = 0x000C, 0x000D, 0x000E, 0x0111, 0x0010
 SMTO_ABORTIFHUNG = 0x0002
 IDOK = 1
+SAVE_NAME_BOX = 1001  # ...and in a Save window
 FILE_NAME_BOX = 1148  # the File name box's id in every Windows Open dialog, old style and new
 GW_OWNER = 4
 DIALOG = "#32770"
@@ -25,6 +26,8 @@ user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetDlgItem.restype = wintypes.HWND
 user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.GetWindow.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+user32.GetAncestor.restype = wintypes.HWND
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
@@ -66,6 +69,14 @@ def windows(parent=None):
     else:
         user32.EnumWindows(callback, 0)
     return found
+
+
+def save_name_box(dialog):
+    """The File name box's edit control in a Save or an Open window: a Save window's has another id (the address bar's
+    has the same one, so the edit has to sit in a combo box)."""
+    return file_name_box(dialog) or next((child for child in windows(dialog) if user32.GetDlgCtrlID(child) == SAVE_NAME_BOX
+                                          and class_name(child) == "Edit"
+                                          and class_name(user32.GetAncestor(child, 1)) == "ComboBox"), None)
 
 
 def file_name_box(dialog):

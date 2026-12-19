@@ -715,7 +715,7 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(task, "act", side_effect=act), \
              patch.object(live_mode, "front_window", side_effect=lambda: now[0][0]), \
              patch.object(task, "title", side_effect=lambda: now[0][1] if now[0] else ""), \
-             patch.object(live_mode.ui_tree, "focus_info", side_effect=lambda: {"name": now[0][1], "rect": now[0][2]}), \
+             patch.object(live_mode.ui_tree, "focus_info", side_effect=lambda: {"name": now[0][1], "rect": now[0][2], "kind": (now[0][3:] or (None,))[0]}), \
              patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: now[0][2]), \
              patch.object(live_mode.desktop_apps, "control_text", return_value="old"), \
              patch.multiple(live_mode, STEP_LOOK=0.001, STEP_OPENS=0.02, STEP_CHANGES=0.01):
@@ -738,6 +738,101 @@ class UniversalFixes(unittest.TestCase):
             result, did = self._steps(steps, dict(world, **{"a.txt\n": asks}))
             self.assertIn("look at it first", result["error"])
             self.assertEqual(len(did), 4)                                     # the next ctrl+n is never pressed
+
+    def test_a_file_is_saved_into_a_new_folder_in_one_keyboard_call(self):
+        """In a Save window the steps stopped after the new folder's name, so making it, opening it and naming the
+        file were five clicks, in every app."""
+        steps = [{"keys": "ctrl+s"}, {"text": "C:\\Docs", "enter": True}, {"keys": "ctrl+shift+n"}, {"text": "inbox", "enter": True},
+                 {"keys": "enter"}, {"keys": "alt+n"}, {"text": "shapes.png", "enter": True}, {"keys": "ctrl+n"}]
+        world = {"ctrl+s": (6, "Save as", True, 50004), "ctrl+shift+n": (6, "Save as", "New folder", 50004),
+                 "inbox\n": (6, "Save as", False, 50007), "enter": (6, "Save as", False, 50008),
+                 "alt+n": (6, "Save as", True, 50004), "shapes.png\n": (5, "shapes - Paint", False, 50033)}
+        with patch.object(live_mode.os.path, "isdir", side_effect=lambda path: path == "C:\\Docs"):
+            result, did = self._steps(steps, world, "Untitled - Paint")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(len(did), 8)
+            for key, after, count in (("shapes.png\n", (6, "Save as", True, 50004), 7),      # the save didn't go through
+                                      ("inbox\n", (7, "Confirm Folder Replace", False, 50000), 4),  # a folder with that name
+                                      ("C:\\Docs\n", (8, "Save as", False, 50000), 2)):        # "Path does not exist"
+                result, did = self._steps(steps, dict(world, **{key: after}), "Untitled - Paint")
+                self.assertIn("look at it first", result["error"], key)
+                self.assertEqual(len(did), count, key)
+            # The file's name typed right after opening the folder: no box has the cursor, and it's typed all the same...
+            short = steps[:5] + steps[6:]
+            result, did = self._steps(short, dict(world, enter=(6, "Save as", False, 50008)), "Untitled - Paint")
+            self.assertTrue(result["ok"], result)
+            # ...but not after only naming the folder: the file would land next to it, not in it.
+            result, did = self._steps(steps[:4] + steps[6:], world, "Untitled - Paint")
+            self.assertIn("not open yet. Press enter", result["error"])
+            self.assertEqual(len(did), 4)
+        result, did = self._steps(steps, world, "Untitled - Paint")                            # no such folder
+        self.assertEqual((result["ok"], len(did)), (False, 2))
+
+    def test_in_a_save_window_a_name_with_no_cursor_goes_in_the_file_name_box(self):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        items = [{"kind": "textbox", "name": "Search Box", "x": 800, "y": 100}, {"kind": "textbox", "name": "Dateiname:", "x": 500, "y": 700}]
+
+        def place(_hwnd, pointer):
+            pointer._obj.left, pointer._obj.top, pointer._obj.right, pointer._obj.bottom = 100, 690, 900, 710
+            return True
+        with patch.object(live_mode.file_dialog, "save_name_box", return_value=77) as box, \
+             patch.object(live_mode.file_dialog, "user32") as user32, \
+             patch.object(agent, "visible_controls", return_value=items), \
+             patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)):
+            user32.GetWindowRect.side_effect = place
+            self.assertEqual(task.file_name_spot(), (500, 700))
+            box.return_value = None
+            self.assertIsNone(task.file_name_spot())
+        for title, has_cursor, want in (("Save as", False, (500, 700)), ("Save as", True, None), ("Notes - Notepad", False, None)):
+            with patch.object(task, "into_dialog"), patch.object(task, "keys_go_to"), patch.object(task, "clear_notice", return_value=""), \
+                 patch.object(task, "where", return_value=title), patch.object(task, "title", return_value=title), \
+                 patch.object(task, "file_name_spot", return_value=(500, 700)), patch.object(task, "foreign_text", return_value=False), \
+                 patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=has_cursor), \
+                 patch.object(live_mode.ui_tree, "focused_box", return_value=None), patch.object(live_mode, "usable", return_value=True), \
+                 patch.object(live_mode, "program_of", return_value="mspaint.exe"), patch.object(live_mode, "point_at"), \
+                 patch.object(live_mode, "point_at_focus"), \
+                 patch.object(agent, "type_in_window", return_value={"ok": True}) as typed:
+                task.act("type_text", {"text": f"{title}{has_cursor}.png"})
+            self.assertEqual(typed.call_args.kwargs["at"], want, title)
+
+    def test_the_file_name_box_is_found_in_save_and_open_windows(self):
+        files = live_mode.file_dialog
+        # child: (id, class, parent's class). The address bar of a Save window has the same id as its File name box.
+        save = {1: (1001, "ToolbarWindow32", "Breadcrumb Parent"), 2: (1001, "Edit", "ComboBox"), 3: (1, "Button", "#32770")}
+        for children, want in ((save, 2), ({1: save[1], 3: save[3]}, None), ({1: save[1], 4: (1148, "Edit", "#32770")}, 4)):
+            names = {**{k: v[1] for k, v in children.items()}, **{100 + k: v[2] for k, v in children.items()}}
+            with patch.object(files, "windows", return_value=list(children)), patch.object(files, "user32") as user32, \
+                 patch.object(files, "class_name", side_effect=names.get):
+                user32.GetDlgCtrlID.side_effect = lambda child: children[child][0]
+                user32.GetAncestor.side_effect = lambda child, _: 100 + child
+                self.assertEqual(files.save_name_box(9), want)
+
+    def test_enter_in_a_save_window_is_pressed_at_once(self):
+        """Naming a new folder there went the long way round: a fixed 1.2 s after every Enter."""
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        for title, at_once in (("Save as", True), ("Chat with Sam", False)):
+            with patch.object(task, "title", return_value=title), patch.object(live_mode, "point_at_focus"), \
+                 patch.object(live_mode, "program_of", return_value="someapp.exe"), patch.object(task, "settings_box", return_value=False), \
+                 patch.object(agent, "dialog_asks_loss", return_value=False), \
+                 patch.object(agent, "press_keys", return_value={"ok": True}) as asks, \
+                 patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as pressed:
+                task.keys(title, "enter", {"kind": "textbox", "name": "New folder"})
+            self.assertEqual((pressed.called, asks.called), (at_once, not at_once), title)
+
+    def test_a_paste_is_waited_for_only_until_it_is_there(self):
+        apps = live_mode.desktop_apps
+        for shows, before, least, most in ((["", "", "hello there"], "", 0, 0.3), ([""], "", 0.6, 1.0),   # landed / never did
+                                           ([None], None, 0.6, 1.0),                                     # can't be read
+                                           (["hello there"], "hello there", 0.6, 1.0)):                   # there already
+            looks, slept = list(shows), []
+            clock = [100.0]
+            with patch.object(apps, "control_text", side_effect=lambda h: looks.pop(0) if len(looks) > 1 else looks[0]), \
+                 patch.object(apps.time, "sleep", side_effect=lambda s: (slept.append(s), clock.__setitem__(0, clock[0] + s))), \
+                 patch.object(apps.time, "time", side_effect=lambda: clock[0]):
+                apps.wait_for_paste(5, "hello  there", before)
+            self.assertTrue(least - 0.001 <= sum(slept) <= most, (shows, sum(slept)))
 
     def test_text_is_never_typed_when_nothing_opened_or_a_step_failed(self):
         result, did = self._steps([{"keys": "ctrl+shift+n"}, {"text": "inbox", "enter": True}], {})

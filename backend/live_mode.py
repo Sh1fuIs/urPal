@@ -8,6 +8,7 @@ bulk, commands, research, messages to people), or a Live session that fails or g
 which is told what was already done.
 """
 import ctypes
+from ctypes import wintypes
 import base64
 import json
 import os
@@ -22,6 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 import agent
+import file_dialog
 import picked_file
 import ui_tree
 import ui_focus
@@ -180,7 +182,7 @@ SYSTEM = (
     "front (the window title says which), not on Google, unless the user names another site. "
     "How to do a step, in every app: first ask whether it has a keyboard shortcut. If it does, use the keyboard, "
     "even when its button or menu is on screen, with several steps in one keyboard call: new "
-    "folder ctrl+shift+n, rename the selected file f2, copy, cut and paste ctrl+c, ctrl+x and ctrl+v, undo ctrl+z, "
+    "folder ctrl+shift+n (in a Save window too), rename the selected file f2, copy, cut and paste ctrl+c, ctrl+x and ctrl+v, undo ctrl+z, "
     "select all ctrl+a, new document ctrl+n, save ctrl+s, find ctrl+f, the folder above alt+up, the address bar "
     "ctrl+l, a new browser tab ctrl+t, open a file ctrl+o, save as ctrl+shift+s, print ctrl+p, redo ctrl+y, the next "
     "tab ctrl+tab (only among tabs you opened), the top or bottom ctrl+home or ctrl+end, bold ctrl+b, paste without "
@@ -342,7 +344,9 @@ TOOLS = [{"functionDeclarations": [
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
      "tells you if one doesn't work. Examples: a new folder in File Explorer: keys ctrl+shift+n, text inbox with "
-     "enter. A new text file from Notepad: keys ctrl+n, text hello, keys ctrl+s, text C:\\full\\path\\note.txt with enter.",
+     "enter. A new text file from Notepad: keys ctrl+n, text hello, keys ctrl+s, text C:\\full\\path\\note.txt with enter. "
+     "Saving into a folder that doesn't exist yet, from any app: keys ctrl+s, text C:\\full\\path with enter (goes there), keys "
+     "ctrl+shift+n, text inbox with enter, keys enter (opens it, always needed), text note.png with enter.",
      "parameters": {"type": "OBJECT", "properties": {"steps": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
          "keys": {"type": "STRING", "description": "A shortcut or key, like ctrl+s. Give keys or text, not both."},
          "text": {"type": "STRING", "description": "Text to type where the cursor is."},
@@ -552,14 +556,13 @@ RISKY = {("shift", "delete"): "deletes for good, without the Recycle Bin", ("alt
          ("ctrl", "enter"): "often sends", ("ctrl", "shift", "enter"): "often sends"}
 # Apps where Enter only does something on this PC (confirms a rename, opens a file, works out a sum, starts a new
 # line): it can't send anything to anyone, so it never needs a card there. Not terminals: Enter runs a command.
-LOCAL_ONLY = {"explorer.exe", "notepad.exe", "mspaint.exe", "calculatorapp.exe", "systemsettings.exe", "taskmgr.exe",
-              "photos.exe", "snippingtool.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
+ENTER_IS_LOCAL = {"explorer.exe", "notepad.exe", "mspaint.exe", "calculatorapp.exe", "systemsettings.exe", "taskmgr.exe",
+                  "photos.exe", "snippingtool.exe", "winword.exe", "excel.exe", "powerpnt.exe", "wordpad.exe", "notepad++.exe",
+                  "vlc.exe", "paintdotnet.exe", "audacity.exe", "inkscape.exe", "blender.exe", "7zfm.exe"}
 # Of those, the ones with no work to lose: closing one (alt+f4) needs no card either.
 NOTHING_TO_LOSE = {"explorer.exe", "calculatorapp.exe", "systemsettings.exe", "taskmgr.exe", "photos.exe"}
 TERMINALS = {"windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
              "openconsole.exe", "wsl.exe", "bash.exe", "mintty.exe"}
-# Enter can't send anything in these: a rename, a sum, a new line.
-ENTER_IS_LOCAL = NOTHING_TO_LOSE | {"notepad.exe"}
 # A box whose Enter searches, goes somewhere or picks a name: no card. Any other box (a title, a message, a comment)
 # may send or post what was typed, so Enter there waits for the user's OK.
 SEARCH_BOX = re.compile(r"(?i)search|find|filter|query|look ?up|address|url|go to|jump|where|destination|"
@@ -1417,7 +1420,8 @@ class Task:
             if not error:
                 did.append(what)
                 if number + 1 < len(steps):
-                    error = self.ready(before, step, steps[number + 1], seen)
+                    naming = number and str(steps[number - 1].get("keys") or "").replace(" ", "").casefold() in NAMES_SOMETHING
+                    error = self.ready(before, step, steps[number + 1], seen, naming)
             if error:
                 agent.log_line(f"FAST keyboard stopped at step {number + 1} of {len(steps)} ({what}): {error[:80]}")
                 return {"ok": False, "error": f"Stopped at step {number + 1} ({what}): {error} Steps already done, "
@@ -1425,11 +1429,11 @@ class Task:
         return {"ok": True}
 
     def state(self):
-        """What a keyboard step can change: the window in front, its title and the box with the cursor."""
+        """What a keyboard step can change: the window in front, its title and the box or thing with the focus."""
         info = ui_tree.focus_info() or {}
-        return front_window(), self.title(), info.get("name"), info.get("rect")
+        return front_window(), self.title(), info.get("name"), info.get("rect"), info.get("kind")
 
-    def ready(self, before, step, following, seen):
+    def ready(self, before, step, following, seen, naming=False):
         """Waits until what a step opened is there for the next one, checking every STEP_LOOK seconds: "" when it is,
         else why to stop. Never a fixed wait: it goes on as soon as the window, title or cursor's box has changed."""
         opens = bool(step.get("enter")) or any(opens_something(c) for c in str(step.get("keys") or "").casefold().split(","))
@@ -1440,6 +1444,8 @@ class Task:
                 and desktop_apps.focus_is_document(self.hwnd):
             return ""  # a new line in a document: nothing is meant to open
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
+        # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
+        opened_folder = str(step.get("keys") or "").strip().casefold() in ("enter", "return") and before[4] not in TYPED_IN
         while True:
             agent.check_stop()
             front = front_window()
@@ -1451,15 +1457,23 @@ class Task:
             changed = now != before
             # ctrl+n that leaves the same file showing made nothing new, whatever else moved: "alpha" went into index.txt.
             same = new and now[:2] == before[:2] and bool(os.path.splitext(shown_document(now[1]))[1])
-            if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False):
+            if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
+                                         and agent.is_save_dialog(now[1])):
                 break
             if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
                 if to_type and (same or not ui_focus.focus_in_text_box() or desktop_apps.control_text(self.hwnd) != ""):
+                    if naming and agent.is_save_dialog(now[1]):
+                        return "the folder is made and selected, but not open yet. Press enter to open it, then type the file's name."
                     return "nothing opened to type in."  # (an empty new document looks like the empty one before it)
                 break
             time.sleep(STEP_LOOK)
         title = self.title()
-        if not to_type and (self.hwnd not in seen or agent.is_save_dialog(title)):
+        # Still the Save window after Enter in its File name box: the save failed. Not after naming a new folder there,
+        # opening one in its list, or going to a folder by its path: the steps stopped at each, so it was five clicks.
+        typed = str(step.get("text") or "").strip().strip('"')
+        failed = agent.is_save_dialog(title) and not naming and before[4] in TYPED_IN and not (
+            typed and os.path.isdir(typed))
+        if not to_type and (self.hwnd not in seen or failed):
             return f"the window '{title[:80]}' is open now: look at it first."  # "Replace the file?", a save that failed
         seen.add(self.hwnd)
         return ""
@@ -1521,6 +1535,18 @@ class Task:
             return ""
         return NO_CURSOR.format(boxes=", ".join(f"'{b[:50]}'" for b in boxes[:4]))
 
+    def file_name_spot(self):
+        """Where a Save or Open window's File name box is (0-1000 across and down the window), or None. Found by the id
+        Windows gives it, so it's the same in every language."""
+        box, rect = file_dialog.save_name_box(self.hwnd), wintypes.RECT()
+        if not box or not file_dialog.user32.GetWindowRect(wintypes.HWND(box), ctypes.byref(rect)):
+            return None
+        for item in agent.visible_controls(self.hwnd) or []:
+            x, y = desktop_apps.screen_point(self.hwnd, item["x"], item["y"])
+            if item["kind"] in agent.TEXT_BOXES and rect.left <= x < rect.right and rect.top <= y < rect.bottom:
+                return item["x"], item["y"]
+        return None
+
     def saved_document(self, into="", item=None):
         """The name of the file this document was saved as in this task, when typing would go into it; else "". Gemini
         saved a.txt, then typed the next file's text in the same document. The title is read first, so a task that
@@ -1569,8 +1595,8 @@ class Task:
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         why = card_for(combos, box, program_of(self.hwnd))
-        if why == MAY_SEND and box and self.settings_box(box):
-            why = ""
+        if why == MAY_SEND and (agent.is_save_dialog(self.title()) or box and self.settings_box(box)):
+            why = ""  # in a Save window Enter names a folder or a file
         if not why and answers_dialog(combos) and agent.dialog_asks_loss(self.hwnd, self.title()):
             # Enter in "Confirm Save As" after its Yes click was held: a key answers a dialog just as a click does.
             question = agent.dialog_question(self.hwnd)
@@ -1725,6 +1751,8 @@ class Task:
             if missing:
                 agent.log_line(f"FAST typing refused: no such file {first_line(text)[:80]}")
                 return {"ok": False, "error": missing}
+            if not into and agent.is_save_dialog(where) and ui_focus.focus_in_text_box() is False:
+                at = self.file_name_spot()  # a folder was just opened in its list: the file's name goes in its box
             if into:
                 items = agent.visible_controls(self.hwnd) or []
                 item, _ = agent.find_box(items, into)
@@ -2236,6 +2264,8 @@ GOES_BACK = re.compile(r"(?i)(?:go )?(?:back|forward|up|close|cancel|next|previo
 WENT_ROUND = ("Not done: that just took you to '{away}' and you came straight back, so it would only open '{away}' again "
               "(after going back, the thing you left is still selected, and enter opens it). If you want something "
               "else, open it itself: in File Explorer, click it in the list with double true.")
+NAMES_SOMETHING = {"ctrl+shift+n", "f2"}  # shortcuts that put the cursor in a file's or folder's name
+TYPED_IN = {None, 50003, 50004}  # UI Automation's combo box and edit box, or one Windows can't name
 DOCUMENT_KIND = 50030  # UI Automation's Document control type (Word, VS Code, the new Notepad)
 SAVED_DOC = ("Not typed: this document is already saved as '{name}'. Text for another file starts in a new document: press "
              "ctrl+n, then type it there. Only if this text belongs in '{name}' itself, type it again with same_file true.")

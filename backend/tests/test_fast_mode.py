@@ -684,6 +684,13 @@ class FastTask(FastSetup):
         self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Choose starting point", 400, 900)), "")
         self.assertIn("for good", live_mode.card_for([("shift", "delete")], None))
         self.assertIn("send", live_mode.card_for([("ctrl", "enter")], search))
+        # Paint's Resize box asked twice a task: the list of apps where Enter stays on this PC was there, and unused.
+        for program in ("mspaint.exe", "winword.exe", "excel.exe", "powerpnt.exe", "photos.exe", "snippingtool.exe", "vlc.exe"):
+            for name in ("Horizontal", "Width: Minimum1 Maximum99999", ""):
+                self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 400), program), "", program)
+            self.assertIn("send", live_mode.card_for([("ctrl", "enter")], None, program))  # posts a comment in Word
+        for program in ("whatsapp.root.exe", "telegram.exe", "olk.exe", "discord.exe", "someapp.exe", ""):  # could send: still asks
+            self.assertIn("send", live_mode.card_for([("enter",)], control("textbox", "Horizontal", 400, 400), program), program)
         # Where Enter can't send anything: a rename in File Explorer, a sum in Calculator, a new line in Notepad.
         rename = control("textbox", "New folder", 300, 300)
         self.assertEqual(live_mode.card_for([("enter",)], rename, "explorer.exe"), "")
