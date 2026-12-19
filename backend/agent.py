@@ -2064,6 +2064,33 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
         time.sleep(PRESS_LOOK)
 
 
+# Programs whose buttons ignore a press made through Windows and only act on the mouse (WhatsApp's side buttons do),
+# learned when a press changed nothing and the mouse then worked on the same thing. Only program names are kept.
+_mouse_apps = None
+
+
+def mouse_apps():
+    global _mouse_apps
+    if _mouse_apps is None:
+        try:
+            _mouse_apps = {str(n) for n in json.loads((LOG.parent / "mouse_apps.json").read_text(encoding="utf-8"))}
+        except (OSError, ValueError, TypeError):
+            _mouse_apps = set()
+    return _mouse_apps
+
+
+def learn_mouse_app(exe):
+    """Not a browser (one site isn't all of them) nor File Explorer (a second click on a file's name renames it)."""
+    if not exe or exe in BROWSERS or exe == "explorer.exe" or exe in mouse_apps():
+        return
+    mouse_apps().add(exe)
+    log_line(f"LEARNED: {exe[:60]} ignores presses, so its clicks use the mouse from now on")
+    try:
+        (LOG.parent / "mouse_apps.json").write_text(json.dumps(sorted(mouse_apps())), encoding="utf-8")
+    except OSError:
+        pass  # learned for this run only
+
+
 def busy_for(hwnd):
     """Seconds the window took to answer an empty message: next to nothing, unless the app is busy."""
     began = time.time()
@@ -2103,7 +2130,7 @@ def press_in(hwnd, x, y, double=False, name=""):
         ui_tree.LAST_MISS = "another window is on top of the spot"
     else:
         pressed = ui_tree.press_at(sx, sy, double) if double else ui_tree.press_at(sx, sy)
-    if not pressed and name and not double and ui_tree.LAST_MISS != ui_tree.ON_OFF:
+    if not pressed and name and not double and ui_tree.LAST_MISS not in (ui_tree.ON_OFF, ui_tree.ALREADY):
         pressed = ui_tree.press_named(hwnd, str(name), sx, sy)  # about 40 ms, only when the spot didn't work
         if pressed:
             log_line(f"PRESSED by name (the spot had {ui_tree.LAST_MISS or 'nothing'}) | {str(name)[:60]}")
@@ -2745,8 +2772,11 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     doubt = ""
     dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
     TASK.dead_press, ui_tree.LAST_PRESS = None, ""
-    if dead == (hwnd, str(target)) and not double and not risky:
+    retry = dead == (hwnd, str(target)) and not double and not risky
+    if retry:
         ui_tree.LAST_MISS, pressed = "its press changed nothing before", None
+    elif not double and exe in mouse_apps():
+        ui_tree.LAST_MISS, pressed = "this app ignores presses", None
     else:
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
     how = ui_tree.LAST_PRESS if pressed else ""
@@ -2773,9 +2803,12 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     else:
         log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST_MISS or 'not this window at the spot'}")
         result = desktop_apps.click(hwnd, x, y, double)
-        if result.get("ok") and before and not moving and press_did_nothing(hwnd, before, small, x, y):
-            log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
-            doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
+        if result.get("ok") and before and not moving:
+            if press_did_nothing(hwnd, before, small, x, y):
+                log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
+                doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
+            elif retry:
+                learn_mouse_app(exe)
     if doubt and result.get("ok"):
         result["check"] = doubt
     if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
@@ -2866,7 +2899,20 @@ def visible_controls(hwnd):
         cx, cy = (l + r) / 2, (t + b) / 2
         if left <= cx < left + width and top <= cy < top + height:  # else scrolled out of sight: a click would miss
             found.append(dict(item, x=round((cx - left) * 1000 / width), y=round((cy - top) * 1000 / height)))
+    rows = [i for i in found if i["kind"] in ROWS]
+    for item in found if rows else ():
+        if item["kind"] == "text":
+            (l, t, r, b), name = item["rect"], _plain(item["name"])
+            row = next((i for i in rows if i["rect"][0] <= (l + r) / 2 < i["rect"][2] and i["rect"][1] <= (t + b) / 2 < i["rect"][3]), None)
+            if row and name not in _plain(row["name"]):
+                item["part_of"] = row["name"]
     return found
+
+
+def not_parts(items):
+    """Without the words that only describe another row, unless there's nothing else. "Documents" under a recent file in
+    File Explorer's Home says where it's kept: clicked for the Documents folder, it opened that file."""
+    return [i for i in items if not i.get("part_of")] or items
 
 
 def _forms(name):
@@ -2892,6 +2938,8 @@ def find_named(items, name):
     usable = [i for i in items if i["kind"] in ui_tree.CLICKABLE or i["kind"] == "text"]
     wanted = {want, _bare(want)}
     exact = [i for i in usable if {_plain(i["name"]), _bare(_plain(i["name"]))} & wanted]
+    if all(i.get("part_of") for i in exact):
+        exact = not_parts([i for i in usable if _forms(i["name"]) & wanted])
     found = exact or [i for i in usable if _forms(i["name"]) & wanted]
     if not found:
         return None, "missing"

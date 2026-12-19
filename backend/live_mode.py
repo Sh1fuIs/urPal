@@ -1043,6 +1043,7 @@ class Task:
         with self.lock:
             newest = self.marks[-1] if self.marks else {}
         found = [(n, item) for n, item in newest.items() if want and want in agent._forms(item["name"])]
+        found = [(n, item) for n, item in found if not item.get("part_of")] or found
         if not found and re.search(r"\d", want):
             # "row A, column 11" for "row A, column 11, price 50": the one thing with all of that in its name, and never
             # "column 1" for "column 11".
@@ -1880,7 +1881,8 @@ class Task:
                 return {"ok": False, "error": f"There's no number {number} in on_screen. Use a number from the newest "
                         "list, or give x and y for where you see it."}
             exact = self.named_exactly(label)
-            if exact and exact[1] is not item and agent._plain(label) not in agent._forms(item["name"]):
+            if exact and exact[1] is not item and (agent._plain(label) not in agent._forms(item["name"])
+                                                   or item.get("part_of") and not exact[1].get("part_of")):
                 # Gemini said "urPal test" but gave the number of the "urPal" folder next to it: the name decides.
                 agent.log_line(f"FAST number {number} is '{item['name'][:60]}' but '{label[:60]}' is number "
                                f"{exact[0]}: clicked that")

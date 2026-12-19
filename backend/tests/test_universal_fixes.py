@@ -1083,7 +1083,8 @@ class UniversalFixes(unittest.TestCase):
              patch.object(agent.desktop_keys, "title", return_value="Some app"), patch.object(agent.desktop_keys, "program", return_value="some.exe"), \
              patch.object(agent, "window_sample", side_effect=lambda *a: next(looks) if moving else b"a" * 100), \
              patch.object(agent, "spot_look", return_value=(b"", ())), patch.object(agent, "SCROLL_SETTLE", 0.01), \
-             patch.object(agent, "press_did_nothing", return_value=nothing_changes), patch.object(agent, "press_in", side_effect=press), \
+             patch.object(agent, "press_did_nothing", **({"side_effect": nothing_changes} if isinstance(nothing_changes, list) else {"return_value": nothing_changes})), \
+             patch.object(agent, "press_in", side_effect=press), \
              patch.object(desktop_apps, "click", side_effect=lambda *a: made.append("mouse") or {"ok": True}), \
              patch.object(agent, "ask_approval", return_value=True), patch.object(agent, "final_hold", return_value=(None, "")), \
              patch.object(agent, "confirms_loss", return_value=False), patch.object(agent, "show_buddy"), patch.object(agent.time, "sleep"):
@@ -1095,6 +1096,47 @@ class UniversalFixes(unittest.TestCase):
         self.assertEqual([r["check"] for r in results], [agent.RETRY, agent.NO_CHANGE])
         results, made = self.click_button(False)
         self.assertEqual((made, results[0].get("check")), (["press"], None))
+
+    def test_an_app_that_ignores_presses_is_learned_and_gets_the_mouse_first(self):
+        import pathlib, tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent, "LOG", pathlib.Path(folder, "tasks.log")), \
+             patch.object(agent, "_mouse_apps", None):
+            made = self.click_button([True, False, False], times=3)[1]  # dead, then the mouse works
+            self.assertEqual(made, ["press", "mouse", "mouse"])
+            agent._mouse_apps = None  # urPal started again
+            self.assertEqual(self.click_button(False)[1], ["mouse"])
+            for exe in ("chrome.exe", "explorer.exe", ""):
+                agent.learn_mouse_app(exe)
+            self.assertEqual(agent.mouse_apps(), {"some.exe"})
+        with patch.object(agent, "_mouse_apps", set()):
+            self.assertEqual(self.click_button(False, times=2)[1], ["press", "press"])  # presses that work stay
+
+    def test_a_row_selected_already_gets_a_real_click_except_a_file(self):
+        # "Documents" in File Explorer's left pane stays selected in a folder inside it: going back was a dead click.
+        ui = agent.ui_tree
+        for kind, framework, selected, pressed in ((50024, "Win32", True, None), (50024, "Win32", False, "Documents"),
+                                                   (50007, "Chrome", True, None), (50007, "DirectUI", True, "Documents")):
+            with patch.object(ui, "_automation"), patch.object(ui, "_method", return_value=lambda *a: None), \
+                 patch("ui_focus._kind", return_value=kind), patch.object(ui, "_framework", return_value=framework), \
+                 patch.object(ui, "_selected", return_value=selected), patch.object(ui, "_run", return_value=True), \
+                 patch.object(ui, "_name", return_value="Documents"), patch.object(ui, "_release"), \
+                 patch.object(ui.ctypes, "c_void_p", return_value=True), patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), \
+                 patch.object(ui, "LAST_MISS", ""):
+                self.assertEqual(ui._press(5, 5), pressed, (kind, framework, selected))
+                self.assertEqual(ui.LAST_MISS == ui.ALREADY, pressed is None)
+
+    def test_words_that_describe_another_row_are_not_the_thing_itself(self):
+        # File Explorer's Home: the grey "Documents" under a recent file only says where it is. Clicking it opened the file.
+        row = lambda kind, name, top: {"kind": kind, "name": name, "value": "", "password": False, "enabled": True, "rect": (10, top, 90, top + 10)}
+        listed = [row("treeitem", "Documents (pinned)", 0), row("listitem", "notes", 20), row("text", "notes", 20), row("text", "Documents", 22)]
+        with patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 100, 100)), patch.object(agent.ui_tree, "controls", return_value=listed):
+            items = agent.visible_controls(5)
+        self.assertEqual([i.get("part_of") for i in items], [None, None, None, "notes"])
+        self.assertEqual(agent.find_named(items, "Documents")[0]["kind"], "treeitem")
+        self.assertEqual(agent.find_named(items[1:], "Documents")[0]["kind"], "text")  # nothing else has that name
+        task = live_mode.Task("open it", lambda *a, **k: None)
+        task.marks = [dict(enumerate(items, 1))]
+        self.assertEqual(task.named_exactly("Documents")[0], 1)
 
     def test_a_final_button_is_never_pressed_again(self):
         results, made = self.click_button(True, target="Send")

@@ -325,6 +325,20 @@ def _run(element, pattern_id, iid, method):
         _release(pattern)
 
 
+ALREADY = "selected already: only a real click acts on it"
+FILE_LISTS = ("DirectUI", "Win32")  # how File Explorer, Open and Save windows and the desktop draw their lists
+
+
+def _selected(element):
+    """True when Windows says this row is selected now. Under 1 ms."""
+    value = VARIANT()
+    try:
+        _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, 30079, ctypes.byref(value))
+    except OSError:
+        return False
+    return value.vt == 11 and bool(value.val & 0xFFFF)
+
+
 def _select_old_way(element):
     """Selects (and focuses) an item through the older accessibility interface, for lists that don't offer the
     newer Select. False if it doesn't have that either."""
@@ -409,6 +423,12 @@ def _press(x, y, double=False):
                 return None
             if not double and kind in SELECTABLE:
                 LAST_PRESS = "select"
+                # Selecting what's selected already does nothing, and Windows still says it worked: "Documents" in File
+                # Explorer's left pane stays selected in a folder inside it, so going back there was a dead click. A real
+                # click works. Not in lists of files, where a second click on a name renames it.
+                if _selected(element) and (kind == 50024 or _framework(element) not in FILE_LISTS):
+                    LAST_MISS = ALREADY
+                    return None
                 if _run(element, SELECTION_PATTERN, IID_SELECTION, 3):  # Select
                     return _name(element) or "the item"
                 if _select_old_way(element):  # File Explorer's Home page has only this
