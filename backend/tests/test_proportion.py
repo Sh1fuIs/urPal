@@ -38,6 +38,7 @@ class StopsDigging(unittest.TestCase):
         events = []
         with patch.object(agent, "gemini", side_effect=replies[:agent.COMMAND_STOP] + [say("Screen Scan is a screen capture app.")]), \
              patch.object(agent, "run_powershell", return_value={"ok": True, "output": "files"}), \
+             patch.object(agent, "run_read_only", return_value={"ok": True, "output": "files"}), \
              patch.object(agent, "saved_context", return_value=""), \
              patch.object(agent, "remember"):
             agent.run("check what the app named screen scan is", lambda kind, **k: events.append((kind, k)))

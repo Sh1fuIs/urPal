@@ -115,8 +115,10 @@ def not_a_task(prompt):
 
 SYSTEM = (
     "You are urPal in Fast mode, working for the user in one Windows app window. You see that window as live video, "
-    "one frame a second: the newest frame is how it is now. Do the user's task with the tools, one action at a time, "
-    "quickly, without explaining. With the task and after each action you get on_screen: a numbered "
+    "one frame a second: the newest frame is how it is now. Do the user's task with the tools, quickly, in as few calls as "
+    "you can, without explaining. Several things to click that are all on screen now (seats, boxes to tick, filters, a "
+    "number pad) go in one click_several call, never one click at a time; several keys or shortcuts in one keyboard "
+    "call. With the task and after each action you get on_screen: a numbered "
     "list of the things in the window you can click or type in, top to bottom, each with its name and where it is "
     "(x,y on a 0-1000 grid across the frame; 0,0 is the top-left corner). To click one, give its number from the newest "
     "list as mark, with its name. Use the positions to match the list to what you see: \"the second video\" is the "
@@ -138,21 +140,24 @@ SYSTEM = (
     "screen, messages, emails and posts too: write it, then press Send or Post; that click waits for the user's OK "
     "on a card, so never stop before it or hand the task on. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
     "a single word, chat), don't act at all: answer them in words. "
+    "Asked only to pick or select something, stop once it's selected: never go on to the next stage (Proceed, Continue, "
+    "Checkout, Pay) or leave the page unless the task asks for that. "
     "Once the screen shows what a part of the task asked for, stop changing it (no other travel modes, no removing "
     "and adding again): read what you need from it and go on to the next part. "
     "Commands are only for opening things: open_app for an app, open_url for a website that isn't open yet (also when it says \"in Chrome\": never open_app a browser to type an address; a fresh browser window can stop on its profile picker). Everything "
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
     "front (the window title says which), not on Google, unless the user names another site. "
-    "One rule in every app: if you can see it, click it; press Enter only right after typing something. So buttons, "
-    "menus, links, files and folders are always clicked by name (a file or folder in a list with double true, to open "
-    "it), never opened with Enter: Enter acts on whatever happens to be selected, often not the thing you mean. Only "
-    "when clicking a thing did nothing may you use the keyboard on it. Simple things with a shortcut are done by keyboard, several steps in one keyboard call, not through menus: new "
+    "How to do a step, in every app: first ask whether it has a keyboard shortcut. If it does, use the keyboard, "
+    "even when its button or menu is on screen, with several steps in one keyboard call: new "
     "folder ctrl+shift+n, rename the selected file f2, copy, cut and paste ctrl+c, ctrl+x and ctrl+v, undo ctrl+z, "
     "select all ctrl+a, new document ctrl+n, save ctrl+s, find ctrl+f, the folder above alt+up, the address bar "
     "ctrl+l, a new browser tab ctrl+t, open a file ctrl+o, save as ctrl+shift+s, print ctrl+p, redo ctrl+y, the next "
     "tab ctrl+tab (only among tabs you opened), the top or bottom ctrl+home or ctrl+end, bold ctrl+b, paste without "
     "formatting ctrl+shift+v, back alt+left, reload ctrl+r, and any other shortcut you know for the app. "
+    "Everything without a shortcut is clicked by name: links, options, seats, and files and folders (in a list with "
+    "double true, to open them). Never open those with Enter: it acts on whatever happens to be selected, often not "
+    "the thing you mean; only if clicking it did nothing may you select it and use Enter. Press Enter only right after typing something. "
     "To make text files, open Notepad and do each file in one keyboard call: ctrl+n, its text, ctrl+s, its full path with "
     "enter, and leave it open; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
     "To type into a box, give "
@@ -168,7 +173,7 @@ SYSTEM = (
     "the newest on_screen list. "
     "A short request usually continues the last one (\"search core\" after \"open YouTube\" means search YouTube; "
     "\"the second one\" means in the results on screen): read it with the recent conversation and the window in front. "
-    "Each call is one action, done once: never send a call twice to be sure; wait for its result. "
+    "Never send a call twice to be sure; wait for its result. "
     "A request often has several parts: do every one, in the order asked, and skip none. Before calling done, go "
     "through the parts and check each one is done on screen; if one couldn't be done, say which in the reply. "
     "Never call done just because an action went through (ok only means it was sent): first check the newest frame "
@@ -205,6 +210,14 @@ TOOLS = [{"functionDeclarations": [
          "also": {"type": "BOOLEAN", "description": "true to select this file as well, keeping the ones already selected: "
                   "click the first file, then each other one with also true, then ctrl+x or ctrl+c."}},
          "required": ["name"]}},
+    {"name": "click_several", "description": "Click several things that are all on screen now, in order, in one go: "
+     "seats, boxes to tick, filters, options, a number pad. Much faster than one click call each. It stops and tells you "
+     "if one can't be clicked or the page changes. Not for a button that sends, pays, deletes or goes to another page: "
+     "click that on its own after.",
+     "parameters": {"type": "OBJECT", "properties": {"clicks": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+         "mark": {"type": "INTEGER", "description": "Its number in the newest on_screen list."},
+         "name": {"type": "STRING", "description": "Its name exactly as listed."}}, "required": ["name"]}}},
+         "required": ["clicks"]}},
     {"name": "type_text", "description": "Type text into the window.",
      "parameters": {"type": "OBJECT", "properties": {
          "text": {"type": "STRING"},
@@ -784,6 +797,8 @@ def in_short(name, args):
         return "keyboard: " + ", ".join(
             str(s["keys"])[:30] if s.get("keys") else f"'{' '.join(str(s.get('text') or '').split())[-70:]}'"
             + (" enter" if s.get("enter") else "") for s in steps)
+    if name == "click_several":
+        return "click " + ", ".join(f"'{str(c.get('name'))[:40]}'" for c in args.get("clicks") or [] if isinstance(c, dict))
     what = args.get("text") or args.get("keys") or args.get("name") or args.get("url") or args.get("direction") or ""
     extra = " (double)" if args.get("double") else " (also selected)" if args.get("also") else ""
     return f"{name.replace('_', ' ')} '{' '.join(str(what).split())[-70:]}'{extra}"
@@ -1486,7 +1501,11 @@ class Task:
         typed_into, self.box = self.box, None
         self.picked_last, self.last_tool = getattr(self, "last_tool", "") == "click", name
         if name == "click":
+            self.enter_held = None
             return self.click(where, args)
+        if name == "click_several":
+            self.enter_held = None
+            return self.click_several(where, args.get("clicks"))
         if name == "type_text":
             text = str(args.get("text") or "")[:5000]
             into = " ".join(str(args.get("into") or "").split())[:120]
@@ -1553,6 +1572,12 @@ class Task:
                 name = os.path.basename(first_line(text).strip().strip('"'))
                 if name and not os.path.isdir(first_line(text).strip().strip('"')):
                     self.saved_files.add(name)
+            more = self.more_settings(self.box) if result.get("ok") and args.get("enter") else []
+            if more:
+                agent.log_line(f"FAST Enter held: this box of settings has more to fill in | {', '.join(more)[:80]}")
+                return dict(result, enter="NOT pressed yet: it would close this box of settings, and it has more: "
+                            + ", ".join(f"'{m[:40]}'" for m in more[:4]) + ". Type in the others the task needs now, while "
+                            "it's open, then click OK. If no other needs changing, click OK.")
             if result.get("ok") and args.get("enter"):
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box)
@@ -1574,6 +1599,9 @@ class Task:
         onto = ""
         for mark, x, y, end in (("mark", "x", "y", "start"), ("to_mark", "to_x", "to_y", "end")):
             at = (grid(args.get(x)), grid(args.get(y)))
+            if args.get(mark) not in (None, "") and None not in at and self.stray_number(args[mark], what, at):
+                agent.log_line(f"FAST drag: number {args[mark]} isn't at the {end} {at} given with it: used the spot")
+                args = dict(args, **{mark: None})
             if args.get(mark) not in (None, ""):
                 try:
                     item = self.marked(int(args[mark]), "")
@@ -1642,6 +1670,17 @@ class Task:
             return False
         return bool(things) and things[0][0] in ("pane", "group", "custom", "window") and not things[0][1]
 
+    def stray_number(self, number, what, at):
+        """A number given along with a spot it isn't at, for a thing the drag isn't about: "draw the red rectangle" at
+        485,480 came with 26, the colour Black in the toolbar, and every drag started there."""
+        try:
+            item = self.marked(int(number), "")
+        except (TypeError, ValueError):
+            item = None
+        if item is None:
+            return True
+        return max(abs(item["x"] - at[0]), abs(item["y"] - at[1])) > 30 and not fits(what, item["name"])
+
     def off_the_edge(self, x, y):
         """A spot on the canvas's edge, moved just inside it; any other spot as it is."""
         area = getattr(self, "canvas", None)
@@ -1673,6 +1712,21 @@ class Task:
         except Exception:  # noqa: BLE001 - can't tell: ask
             return False
 
+    def more_settings(self, box):
+        """The other boxes to type in of the box of settings just typed in, the first time Enter is asked there. Width,
+        Enter, then the box opened again for the height left Paint's canvas 125 x 300: it had gone back to keeping the
+        shape. Asked again (the second box typed in), Enter is pressed."""
+        if not box or getattr(self, "enter_held", None) == self.hwnd or not self.settings_box(box):
+            self.enter_held = None
+            return []
+        items = list(self.marks[-1].values())
+        ok = next(i for i in items if i["kind"] == "button" and agent._plain(i["name"]) == "ok")
+        name = agent._plain(box.get("name"))
+        more = [i["name"] for i in items if i["kind"] in agent.TEXT_BOXES and agent._plain(i["name"]) != name
+                and i["y"] < ok["y"] and abs(i["x"] - ok["x"]) <= 300]
+        self.enter_held = self.hwnd if more else None
+        return more
+
     def moved_away(self, item):
         """What's at a listed item's spot now, when it isn't that item any more (a page or folder that changed after
         the list was made: clicking there would hit something else); "" when it's still there or Windows can't
@@ -1692,6 +1746,49 @@ class Task:
         if not names or any(fits(item["name"], name) or fits(name, item["name"]) for name in names):
             return ""
         return names[0]
+
+    def click_several(self, where, clicks):
+        """Several clicks in one call, each through click() with all its checks. Every one is found in the list before
+        the first is clicked, so a wrong name clicks nothing. Four seats took four Gemini turns and 17 seconds."""
+        clicks = [c for c in clicks if isinstance(c, dict)] if isinstance(clicks, list) else []
+        if not clicks or len(clicks) > MAX_STEPS:
+            return {"ok": False, "error": f"Give 1 to {MAX_STEPS} clicks, each with its name and number from on_screen."}
+        items = []
+        for spot in clicks:
+            label = " ".join(str(spot.get("name") or "").split())[:120]
+            exact = self.named_exactly(label)
+            try:
+                item = exact[1] if exact else self.marked(int(spot.get("mark")), label)
+            except (TypeError, ValueError):
+                item = None
+            if item is None or not fits(label, item["name"]) or (not exact and label and len(items) and item in items
+                                                                  and label != items[-1]["name"]):
+                return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
+                        "and number exactly as in the newest list."}
+            if agent.risky_click(item["name"], item.get("kind", "")):
+                return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
+                        "in one go, look, then click that one on its own."}
+            items.append(item)
+        did, before, agent.TASK.series_from = [], (front_window(), self.title()), time.time()
+        try:
+            for at, item in enumerate(items):
+                agent.check_stop()
+                agent.TASK.series = at + 1 < len(items)  # the waits after a click (a download, the new frame) once, at the end
+                number = next((n for n, i in self.marks[-1].items() if i is item), None)
+                result = self.click(where, {"mark": number, "name": item["name"]} if number is not None
+                                    else {"name": item["name"], "x": item["x"], "y": item["y"]})
+                error = "" if result.get("ok") else result.get("error") or "it didn't work."
+                if not error:
+                    did.append(item["name"][:60])
+                    if at + 1 < len(items) and (front_window(), self.title()) != before:
+                        error = "the window or page changed after it. Look at the newest frame."
+                if error:
+                    agent.log_line(f"FAST click_several stopped at {at + 1} of {len(items)}: {error[:80]}")
+                    return {"ok": False, "error": f"Stopped at '{item['name'][:60]}': {error} Already clicked, don't click "
+                            f"them again: {'; '.join(did) or 'none'}."}
+        finally:
+            agent.TASK.series, agent.TASK.series_from = False, None
+        return {"ok": True, "clicked": "; ".join(did)}
 
     def click(self, where, args):
         label = " ".join(str(args.get("name") or "").split())[:120]

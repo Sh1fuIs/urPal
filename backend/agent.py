@@ -2686,6 +2686,9 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
             sent.add((window.casefold(), tuple(TASK.typed)))
             TASK.typed = []
     answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "program": exe, "ok": result["ok"]})
+    if getattr(TASK, "series", False) and result.get("ok"):
+        return result  # more clicks follow in the same call: one look for downloads, and one wait, after the last
+    clicked_at = getattr(TASK, "series_from", None) or clicked_at
     downloaded = watch_for_download(clicked_at) if result.get("ok") and exe in BROWSERS else None
     if downloaded:
         return downloaded

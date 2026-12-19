@@ -615,10 +615,10 @@ class UniversalFixes(unittest.TestCase):
             self.assertEqual(live_mode.step_key(name, args), "")
 
     def test_one_rule_says_when_to_click_and_when_to_press_enter(self):
-        rule = "if you can see it, click it; press Enter only right after typing something"
+        rule = "Press Enter only right after typing something"
         self.assertEqual(live_mode.SYSTEM.count(rule), 1)
-        self.assertIn("with double true, to open it", live_mode.SYSTEM)
-        self.assertIn("Only when clicking a thing did nothing may you use the keyboard", live_mode.SYSTEM)
+        self.assertIn("with double true, to open them", live_mode.SYSTEM)
+        self.assertIn("only if clicking it did nothing may you select it and use Enter", live_mode.SYSTEM)
         self.assertNotIn("never with enter:", live_mode.SYSTEM)   # no second rule for File Explorer
 
     def test_the_same_row_in_another_folder_is_another_place(self):
@@ -752,7 +752,7 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("never closes", result["error"])
 
     def test_every_shortcut_gemini_is_told_about_can_be_pressed(self):
-        told = live_mode.SYSTEM[live_mode.SYSTEM.index("Simple things with a shortcut"):live_mode.SYSTEM.index("any other shortcut you know")]
+        told = live_mode.SYSTEM[live_mode.SYSTEM.index("has a keyboard shortcut"):live_mode.SYSTEM.index("any other shortcut you know")]
         combos = re.findall(r"\b(?:(?:ctrl|alt|shift)\+)+\w+|\bf\d+\b", told)
         self.assertGreaterEqual(len(combos), 24)
         for combo in combos:
@@ -973,6 +973,69 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(live_mode.picked_file, "_read", side_effect=lambda *a: time.sleep(1) or "late"), \
              patch.object(live_mode.picked_file, "WAIT", 0.02):
             self.assertEqual(live_mode.picked_file.selected(5, "x"), "")  # a slow drive isn't waited for
+
+    def test_a_stray_number_never_moves_the_drag(self):
+        spot = {"name": "draw the red rectangle", "x": 485, "y": 480, "to_x": 515, "to_y": 550}
+        for number in (2, 77):  # the Recycle Bin, far from the spot; a number that isn't listed
+            result, did, _ = self._drag(dict(spot, mark=number))
+            self.assertEqual(did, [((485, 480), (515, 550))], number)
+        _, did, _ = self._drag(dict(spot, name="turn the volume up", mark=1))
+        self.assertEqual(did[0][0], (100, 200))  # the number of the thing it's about still wins
+        _, did, _ = self._drag(dict(spot, x=101, y=199, mark=1))
+        self.assertEqual(did[0][0], (100, 200))  # and one at the spot
+
+    def test_enter_waits_until_every_setting_can_be_typed(self):
+        # Paint's Resize: width, Enter, opened again, height: the canvas was 125 x 300.
+        item = lambda kind, name, y: {"kind": kind, "name": name, "x": 450, "y": y}  # noqa: E731
+        task = live_mode.Task("resize", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        task.marks = [dict(enumerate([item("textbox", "Horizontal", 400), item("textbox", "Vertical", 450),
+                                      item("button", "OK", 700), item("textbox", "Zoom", 950)], 1))]
+        with patch.object(task, "settings_box", return_value=True):
+            self.assertEqual(task.more_settings({"name": "Horizontal"}), ["Vertical"])
+            self.assertEqual(task.more_settings({"name": "Vertical"}), [])      # the second time Enter is pressed
+            task.marks = [{1: item("textbox", "Name", 400), 2: item("button", "OK", 700)}]
+            self.assertEqual(task.more_settings({"name": "Name"}), [])          # only one box: Enter straight away
+        with patch.object(task, "settings_box", return_value=False):
+            self.assertEqual(task.more_settings({"name": "Search"}), [])
+
+    def _several(self, clicks, results=None, titles=None, risky=()):
+        task, did = live_mode.Task("select them", lambda *a, **k: None), []
+        task.hwnd = task.marks_for = 5
+        task.marks = [{n: {"kind": "button", "name": f"available seat, row G, column {n}", "x": 100 * n, "y": 200} for n in (5, 6, 7, 8)}]
+        titles = iter(titles or ["Tickets"] * 99)
+        def click(where, args):
+            did.append((args["name"], agent.TASK.series))
+            return (results or {}).get(len(did), {"ok": True})
+        with patch.object(task, "click", side_effect=click), patch.object(live_mode, "front_window", return_value=5), \
+             patch.object(task, "title", side_effect=lambda: next(titles)), \
+             patch.object(agent, "risky_click", side_effect=lambda n, k="": n in risky):
+            return task.click_several("Tickets", clicks), did
+
+    def test_seats_are_clicked_in_one_call(self):
+        seat = lambda n, mark=72: {"name": f"available seat, row G, column {n}", "mark": mark}  # noqa: E731
+        result, did = self._several([seat(5), seat(6), seat(7), seat(8)])  # the name decides, not a stale number
+        self.assertTrue(result["ok"])
+        self.assertEqual([n[-1] for n, _ in did], ["5", "6", "7", "8"])
+        self.assertEqual([more for _, more in did], [True, True, True, False])  # waits only after the last
+        self.assertFalse(agent.TASK.series)
+        result, did = self._several([seat(5), {"name": "Balcony box", "mark": 99}])
+        self.assertFalse(result["ok"] or did)                                # one wrong name: nothing is clicked
+        result, did = self._several([seat(5), seat(6)], risky=("available seat, row G, column 6",))
+        self.assertFalse(result["ok"] or did)                                # a final button goes on its own
+        self.assertFalse(self._several([])[0]["ok"])
+
+    def test_a_series_of_clicks_stops_when_something_goes_wrong(self):
+        seats = [{"name": f"available seat, row G, column {n}", "mark": n} for n in (5, 6, 7)]
+        result, did = self._several(seats, results={2: {"ok": False, "error": "taken"}})
+        self.assertEqual(len(did), 2)
+        self.assertIn("column 5", result["error"])                           # what's done, so it isn't done again
+        result, did = self._several(seats, titles=["Tickets", "Payment"])
+        self.assertEqual(len(did), 1)                                        # the page changed: the rest isn't clicked
+
+    def test_shortcuts_come_before_clicking(self):
+        self.assertNotIn("if you can see it, click it", live_mode.SYSTEM)
+        self.assertLess(live_mode.SYSTEM.index("has a keyboard shortcut"), live_mode.SYSTEM.index("without a shortcut is clicked"))
 
     def test_number_0_means_no_number(self):
         args = {"mark": 0, "to_mark": "0", "x": 0, "y": 480, "to_x": 500, "to_y": 550}
