@@ -2165,11 +2165,32 @@ def show_buddy(emit, label, hwnd=None, x=None, y=None):
 BATCHABLE = {"click_in_window", "type_in_window", "press_keys", "scroll_window", "attach_file", "hands_on"}
 
 
+def settled(hwnd, longest):
+    """Waits until the window has held still for STILL seconds, `longest` at most: a page that opens at once isn't
+    waited for as long as a slow one. All of `longest` when the window isn't the one in front."""
+    end, last, since = time.time() + longest, None, time.time()
+    while time.time() < end:
+        try:
+            now = window_sample(hwnd) if int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd) else b""
+        except (TypeError, ValueError, OSError):
+            now = b""
+        if not now:
+            return time.sleep(max(0, end - time.time()))
+        if last is None or screen_moved(last, now):
+            last, since = now, time.time()
+        elif time.time() - since >= STILL:
+            return
+        time.sleep(0.03)
+
+
+STILL = 0.1
+
+
 def with_screenshot(hwnd, result, wait=0.8):
     """Attach a fresh screenshot so Gemini sees what an action did. When more steps of the same reply follow, the
     picture waits for the last of them: one screenshot per reply instead of one per step."""
     if getattr(TASK, "more_after", False):
-        time.sleep(min(wait, 0.3))
+        settled(hwnd, min(wait, 0.3))
         return dict(result, note="Done. The next step of your reply runs now; you'll see the window after the last one.")
     TASK.unchecked_typing = False
     time.sleep(wait)

@@ -436,9 +436,9 @@ def clear_view(hwnd, point=None):
             user32.SetWindowPos(other, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # and on top again
 
 
-def _at_mouse(hwnd, x, y, action):
+def _at_mouse(hwnd, x, y, action, quick=False):
     with jarvis_hidden():
-        return _mouse(hwnd, x, y, action)
+        return _mouse(hwnd, x, y, action, quick)
 
 
 def own_popup(on_top, hwnd):
@@ -464,16 +464,16 @@ def covered_error(on_top):
             "page so it moves into the clear, then try again.")
 
 
-def _mouse(hwnd, x, y, action):
+def _mouse(hwnd, x, y, action, quick=False):
     """Move the mouse to (x, y) in hwnd, act, then put the user's mouse back."""
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
     px, py = screen_point(hwnd, x, y)
     with clear_view(hwnd, (px, py)):
-        return _mouse_at(hwnd, px, py, action)
+        return _mouse_at(hwnd, px, py, action, quick)
 
 
-def _mouse_at(hwnd, px, py, action):
+def _mouse_at(hwnd, px, py, action, quick=False):
     on_top = user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2)  # GA_ROOT
     if on_top != hwnd and not own_popup(on_top, hwnd):
         return {"ok": False, "error": covered_error(on_top)}
@@ -490,7 +490,7 @@ def _mouse_at(hwnd, px, py, action):
             return {"ok": False, "error": "The window lost focus, so nothing was done."}
         action()
     finally:
-        time.sleep(0.15)
+        let_it_land(hwnd) if quick else time.sleep(0.15)
         user32.SetCursorPos(saved.x, saved.y)
     return {"ok": True}
 
@@ -538,11 +538,32 @@ def click_text_box(hwnd, x, y):
 
 def click(hwnd, x, y, double=False):
     def act():
-        for _ in range(2 if double else 1):
+        for again in range(2 if double else 1):
+            if again:
+                time.sleep(0.05)
             user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
             user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
-            time.sleep(0.05)
-    return _at_mouse(hwnd, x, y, act)
+    if clear_at(hwnd, x, y):  # nothing to hide, so nothing to wait for
+        return _mouse(hwnd, x, y, act, quick=True)
+    return _at_mouse(hwnd, x, y, act, quick=True)
+
+
+def clear_at(hwnd, x, y):
+    """True when hwnd is in front and the spot shows hwnd itself, not urPal or another window over it."""
+    try:
+        if user32.GetForegroundWindow() != hwnd:
+            return False
+        on_top = user32.GetAncestor(user32.WindowFromPoint(POINT(*screen_point(hwnd, x, y))), 2)
+        return on_top == hwnd or own_popup(on_top, hwnd)
+    except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+        return False
+
+
+def let_it_land(hwnd):
+    """Waits after a click, before the user's mouse goes back: 0.05 s, and up to 0.15 s in all while the app is too
+    busy to answer. A fixed 0.2 s made every mouse click slow."""
+    time.sleep(0.05)
+    user32.SendMessageTimeoutW(hwnd, 0, 0, None, 2, 100, ctypes.byref(ctypes.c_size_t()))
 
 
 DRAG_MOVES, DRAG_GAP, DRAG_HOLD = 10, 0.01, 0.05  # steps on the way, seconds between, and at each end

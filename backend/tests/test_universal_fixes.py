@@ -2,6 +2,7 @@
 import sys
 import re
 import struct
+import itertools
 import time
 import unittest
 from pathlib import Path
@@ -1073,7 +1074,7 @@ class UniversalFixes(unittest.TestCase):
     def click_button(self, nothing_changes, target="Open", times=1, moving=False, how="press"):
         """click_in_window in an app that isn't a browser; gives the results and how each click was made."""
         agent.new_task("click it")
-        agent.TASK.more_after, made, looks = True, [], iter([b"a" * 100, b"z" * 100] * 50)
+        agent.TASK.more_after, made, looks = True, [], itertools.cycle([b"a" * 100, b"z" * 100])
 
         def press(*a, **k):
             made.append("press")
@@ -1137,6 +1138,22 @@ class UniversalFixes(unittest.TestCase):
         task = live_mode.Task("open it", lambda *a, **k: None)
         task.marks = [dict(enumerate(items, 1))]
         self.assertEqual(task.named_exactly("Documents")[0], 1)
+
+    def test_a_mouse_click_hides_urpal_only_when_something_is_in_the_way(self):
+        for clear, hidden in ((True, 0), (False, 1)):
+            with patch.object(desktop_apps, "clear_at", return_value=clear), patch.object(desktop_apps, "jarvis_hidden") as hide, \
+                 patch.object(desktop_apps, "_mouse", return_value={"ok": True}) as mouse:
+                self.assertTrue(desktop_apps.click(5, 1, 1)["ok"])
+            self.assertEqual((hide.call_count, mouse.call_count), (hidden, 1))
+
+    def test_the_wait_after_a_click_ends_when_the_window_is_still(self):
+        for looks, least, most in (([b"a" * 100], 0.09, 0.25), ([b"a" * 100, b"z" * 100], 0.38, 0.6), ([b""], 0.38, 0.6)):
+            turn = iter(looks * 200)
+            with patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5), \
+                 patch.object(agent, "window_sample", side_effect=lambda *a: next(turn)):
+                began = time.time()
+                agent.settled(5, 0.4)
+            self.assertTrue(least <= time.time() - began < most, looks)
 
     def test_a_final_button_is_never_pressed_again(self):
         results, made = self.click_button(True, target="Send")
