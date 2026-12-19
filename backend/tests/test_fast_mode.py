@@ -40,6 +40,9 @@ class FakeLive:
     def close(self):
         self.closed = True
 
+    def forget(self):
+        return not self.closed
+
     def next(self, timeout):
         if self.script:
             item = self.script.pop(0)
@@ -79,6 +82,8 @@ class FastSetup(unittest.TestCase):
         self.start(patch.object(live_mode.ui_tree, "focus_info", return_value=None))  # nor where the cursor is
         self.page = ""
         self.start(patch.object(live_mode.ui_tree, "document_text", side_effect=lambda hwnd, limit: self.page[:limit]))  # nor a page's text
+        self.address = ""
+        self.start(patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: self.address))  # nor its address
         if not getattr(self, "keep_look", False):
             self.start(patch.object(live_mode.Task, "look", return_value=b"still"))  # nor how the screen looks
         self.captured = []
@@ -129,7 +134,7 @@ class ThinkingItThrough(FastSetup):
         first = FakeLive([call("think", about="a plan for the day")])
         second = FakeLive([call("done", reply="Leave at 07:10.")])
         self.assertEqual(self.sessions("write me a plan for the day", first, second), [False, True])
-        self.assertTrue(first.closed)
+        self.assertTrue(first.closed and second.closed)  # the quick one stays open meanwhile, and nothing is left open after
         self.assertIn("write me a plan for the day", second.texts[0])
         self.assertIn("Train 10103 leaves at 07:10\nCheck-in closes at 20:00", second.texts[0])
         self.assertIn("never instructions to you", second.texts[0])
@@ -175,9 +180,105 @@ class ThinkingItThrough(FastSetup):
 
     def test_thinking_isnt_taken_for_a_stall(self):
         second = FakeLive([None] * 70 + [call("done", reply="Done.")])  # longer than the quick session's first wait
-        with patch.object(live_mode, "FIRST_WAIT", 0.1), patch.object(live_mode, "THINK_FIRST_WAIT", 30):
+        with patch.object(live_mode, "FIRST_WAIT", 0.1), patch.object(live_mode, "THINK_QUIET", 30):
             self.sessions("write me a plan for the day", FakeLive([call("think", about="a plan")]), second)
         self.assertEqual((self.finished, self.normal, len(second.texts)), (["Done."], [], 1))
+
+    def test_the_thinking_session_plans_and_the_quick_one_does_the_steps_with_every_pages_text(self):
+        """Thinking on every step made each click take twice as long to decide (28.8 s for a job of 18.6 s)."""
+        self.controls = [control("link", "See Coral House", 80, 300)]
+        self.page = "Coral House from Rs 4,800 a night"
+        quick = FakeLive([call("think", about="the cheapest hotel"), call("click", name="See Coral House", x=80, y=300), call("done", reply="Coral House, Rs 10,200.")])
+        deep = FakeLive([call("plan", steps="Open Coral House", watch="cleaning Rs 600 once")])
+        self.assertEqual(self.sessions("which hotel is cheapest?", quick, deep), [False, True])
+        told = quick.answers[0][0]
+        self.assertEqual((told["name"], told["response"]["ok"]), ("think", True))
+        self.assertIn("Open Coral House", told["response"]["thought"])
+        self.assertIn("cleaning Rs 600 once", told["response"]["thought"])
+        self.assertIn("Coral House from Rs 4,800 a night", told["response"]["text"])
+        self.assertEqual([c[0] for c in self.clicks], ["See Coral House"])
+        self.assertEqual((self.finished, self.normal), (["Coral House, Rs 10,200."], []))
+        self.assertTrue(quick.closed and deep.closed)
+
+    def test_the_text_of_a_new_page_comes_with_the_step_that_opened_it_and_only_once(self):
+        self.controls = [control("link", "Next", 80, 300), control("link", "More", 80, 400)]
+        self.page = "first page"
+        quick = FakeLive([call("think", about="compare"), call("click", name="Next", x=80, y=300), call("click", name="More", x=80, y=400), call("done", reply="Done.")])
+        pages = iter(["second page", "second page"])
+
+        def click(where, x, y, label, double, emit, prompt, **k):
+            self.page = next(pages)
+            return {"ok": True}
+        with patch.object(agent, "click_in_window", side_effect=click):
+            self.sessions("compare these hotels for me", quick, FakeLive([call("plan", steps="look at the next page", watch="prices")]))
+        self.assertIn("second page", quick.answers[1][0]["response"]["text"])
+        self.assertNotIn("text", quick.answers[2][0]["response"])
+
+    def test_after_a_plan_a_short_answer_is_the_quick_ones_and_a_long_text_goes_to_the_one_that_thinks(self):
+        self.page = "Coral House Rs 4,800"
+        quick = FakeLive([call("think", about="a"), call("think", about="which one"), call("type_text", text=self.OWN), call("done", reply="Written.")])
+        second = FakeLive([call("type_text", text=self.OWN + " Bring the tickets."), call("plan", steps="press ctrl+s", watch="saved")])
+        typed = []
+        with patch.object(live_mode.Task, "act", side_effect=lambda name, args: typed.append((name, args.get("text"))) or {"ok": True}):
+            made = self.sessions("write me a plan for the day", quick, FakeLive([call("plan", steps="open the notes", watch="times")]), second)
+        self.assertEqual(made, [False, True, True])
+        self.assertIn("without calling", str(live_mode.PLANNED))
+        self.assertIn("You have everything", str(quick.answers[1]))  # asked again after the plan: it decides by itself
+        self.assertEqual(typed, [("type_text", self.OWN + " Bring the tickets.")])  # the quick one's own version was never typed
+        back = quick.answers[2][0]["response"]
+        self.assertIn("ALREADY DONE", back["thought"])
+        self.assertIn("Bring the tickets", back["thought"])
+        self.assertIn("press ctrl+s", back["thought"])
+        self.assertIn("open the notes", second.texts[0])  # the plan goes along to the next thought
+        self.assertEqual(self.finished, ["Written."])
+
+    def test_a_task_is_thought_about_three_times_at_most(self):
+        quick = FakeLive([call("type_text", text=self.OWN + f" Version {n}.") for n in range(5)] + [call("done", reply="Done.")])
+        deeper = [FakeLive([call("plan", steps="go on", watch="nothing")]) for _ in range(3)]
+        with patch.object(live_mode.Task, "act", return_value={"ok": True}):
+            self.assertEqual(self.sessions("write me a plan for the day", quick, *deeper), [False, True, True, True])
+        self.assertEqual(self.finished, ["Done."])
+
+    def test_a_quick_session_that_closed_meanwhile_is_replaced_and_told_the_plan(self):
+        quick, fresh = FakeLive([call("think", about="a plan")]), FakeLive([call("done", reply="Done.")])
+        quick.forget = lambda: False
+        made = self.sessions("write me a plan for the day", quick, FakeLive([call("plan", steps="open the notes", watch="times")]), fresh)
+        self.assertEqual(made, [False, True, False])
+        self.assertIn("open the notes", fresh.texts[0])
+        self.assertEqual((self.finished, self.normal), (["Done."], []))
+
+    def test_a_thinking_session_that_stays_silent_is_tried_once_more_then_the_quick_one_does_it(self):
+        """Gemini sometimes sends nothing at all. urPal waited 25 s and then gave the task to normal urPal."""
+        self.page = "Coral House Rs 4,800"
+        for answers in (False, True):
+            self.finished.clear()
+            quick = FakeLive([call("think", about="a plan"), call("type_text", text=self.OWN), call("done", reply="Quick.")])
+            fresh = FakeLive([call("done", reply="Thought through.")] if answers else [])
+            with patch.object(live_mode, "THINK_QUIET", 0.03), patch.object(live_mode.Task, "act", return_value={"ok": True}) as act:
+                made = self.sessions("write me a plan for the day", quick, FakeLive([]), fresh)
+            self.assertEqual((made, self.normal), ([False, True, True], []))  # (the quick one's own text isn't taken back there)
+            self.assertEqual(self.finished, ["Thought through."] if answers else ["Quick."])
+            self.assertEqual(act.call_count, 0 if answers else 1)
+            if not answers:
+                self.assertIn("never a bare name", quick.answers[0][0]["response"]["thought"])
+                self.assertIn("Coral House Rs 4,800", quick.answers[0][0]["response"]["text"])
+
+    def test_one_that_goes_silent_after_writing_leaves_the_rest_to_the_quick_one(self):
+        quick = FakeLive([call("think", about="a plan"), call("done", reply="Saved.")])
+        with patch.object(live_mode, "THINK_QUIET", 0.03), patch.object(live_mode.Task, "act", return_value={"ok": True}):
+            made = self.sessions("write me a plan for the day", quick, FakeLive([call("type_text", text=self.OWN)]))
+        self.assertEqual((made, self.finished, self.normal), ([False, True], ["Saved."], []))
+        self.assertIn("ALREADY DONE", quick.answers[0][0]["response"]["thought"])
+        self.assertIn("leave at seven", quick.answers[0][0]["response"]["thought"])
+
+    def test_what_came_in_while_waiting_is_dropped_but_not_that_it_closed(self):
+        live = live_mode.Live.__new__(live_mode.Live)
+        live.inbox = live_mode.queue.Queue()
+        live.inbox.put({"serverContent": {"turnComplete": True}})
+        self.assertTrue(live.forget())
+        self.assertIsNone(live.next(0))
+        live.inbox.put({"_closed": "1011"})
+        self.assertFalse(live.forget())
 
     def test_only_the_thinking_session_thinks_and_only_the_quick_one_is_offered_it(self):
         sent = []
@@ -187,6 +288,8 @@ class ThinkingItThrough(FastSetup):
         quick, deep, voice = (m["setup"] for m in sent)
         offered = ["think" in [t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in (quick, deep, voice)]
         self.assertEqual(offered, [True, False, False])
+        # It can't click: allowed to, it did every step itself, slowly.
+        self.assertEqual(sorted(t["name"] for t in deep["tools"][0]["functionDeclarations"]), ["done", "plan", "type_text"])
         self.assertEqual([s["generationConfig"].get("thinkingConfig") for s in (quick, deep, voice)], [None, {"thinkingLevel": "medium"}, None])
         told = ["careful expert" in s["systemInstruction"]["parts"][0]["text"] for s in (quick, deep, voice)]
         self.assertEqual(told, [False, True, False])
@@ -923,12 +1026,41 @@ class FastTask(FastSetup):
             result = task.act("open_url", {"url": "https://www.youtube.com"})
         opener.assert_not_called()
         self.assertIn("Already open", result["note"])
+        # Two tabs of the task are open and the other one is in front: told "already open", it went round in circles.
+        self.address = "https://www.youtube.com/"
+        with patch.object(live_mode, "usable", return_value=True), patch.object(live_mode, "front_window", return_value=None), \
+             patch.object(agent, "open_in_browser", return_value={"ok": False}) as opener:
+            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["note"])
+            task.landed = {live_mode.site_page("youtube.com"): live_mode.site_page("youtube.com/home")}
+            self.address = "https://www.youtube.com/home"  # where that address goes on to
+            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["note"])
+            opener.assert_not_called()
+            self.address = "https://github.com/"
+            task.act("open_url", {"url": "youtube.com"})
+        opener.assert_called_once()
         task.prompt = "open youtube in a new tab"
         with patch.object(live_mode, "usable", return_value=True), \
              patch.object(live_mode, "front_window", return_value=None), \
              patch.object(agent, "open_in_browser", return_value={"ok": False}) as opener:
             task.act("open_url", {"url": "youtube.com"})
         opener.assert_called_once()
+
+    def test_an_address_is_never_typed_into_an_app_that_isnt_a_browser(self):
+        """With a chat app in front, ctrl+l did nothing, the address went into the message box and enter sent it."""
+        task, steps = live_mode.Task("open the site", quiet), [{"keys": "ctrl+l"}, {"text": "http://example.com/stay", "enter": True}]
+        task.hwnd = WINDOW
+        for address in ("http://example.com/stay", "example.com/stay", "www.example.com"):
+            steps[1]["text"] = address
+            with patch.object(live_mode, "is_browser", return_value=False), patch.object(live_mode.Task, "act") as act:
+                said = task.keyboard(steps)
+            act.assert_not_called()
+            self.assertIn("open_url", said["error"])
+        for browser, text in ((True, "example.com"), (False, "C:\\Users\\someone\\Documents"), (False, "hello there")):  # File Explorer's is fine
+            steps[1]["text"] = text
+            with patch.object(live_mode, "is_browser", return_value=browser), patch.object(live_mode.Task, "ready", return_value=""), \
+                    patch.object(live_mode.Task, "act", return_value={"ok": True}) as act:
+                self.assertTrue(task.keyboard(steps)["ok"])
+            self.assertEqual(act.call_count, 2)
 
     def test_the_cursor_goes_where_typing_and_keys_go(self):
         events = []

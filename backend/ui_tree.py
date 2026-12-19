@@ -760,6 +760,48 @@ def _document_text(hwnd, limit):
             _release(ptr)
 
 
+def _document_url(hwnd):
+    """The address of the page in a browser window: the value Windows has for its document."""
+    auto = _automation()
+    root, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    kind = VARIANT()
+    kind.vt, kind.val = 3, 50030  # VT_I4, document
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return ""
+        _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
+            auto, CONTROL_TYPE, kind, ctypes.byref(condition))  # CreatePropertyCondition
+        _method(root, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, DESCENDANTS, condition, ctypes.byref(found))  # FindFirst
+        if not found:
+            return ""
+        value = VARIANT()
+        _method(found, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(found, VALUE, ctypes.byref(value))  # GetCurrentPropertyValue
+        address = ctypes.wstring_at(ctypes.c_void_p(value.val)).strip() if value.vt == 8 and value.val else ""  # VT_BSTR
+        if value.vt == 8 and value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+        return address
+    finally:
+        for ptr in (found, condition, root):
+            _release(ptr)
+
+
+def document_url(hwnd):
+    """_document_url, given at most TEXT_WAIT seconds. "" when the window has no page or doesn't say."""
+    box = {}
+
+    def go():
+        try:
+            box["url"] = _document_url(web_part(hwnd) or hwnd)
+        except (OSError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal read address")
+    helper.start()
+    helper.join(TEXT_WAIT)
+    return str(box.get("url") or "")
+
+
 def document_text(hwnd, limit=8000):
     """_document_text, given at most TEXT_WAIT seconds. "" for an app without a document or that doesn't answer."""
     box = {}
