@@ -844,6 +844,94 @@ class UniversalFixes(unittest.TestCase):
             self.assertTrue(task.back_from_closed())
             self.assertEqual(task.hwnd, 5)
 
+    def _drag(self, args, under=(), approve=True, blocked="", looks=(0, 9)):
+        task, did, asked = live_mode.Task("draw", lambda *a, **k: None), [], []
+        task.hwnd, looks = 5, [bytes([n]) * live_mode.LOOK_WIDTH * 100 for n in looks]
+        task.marks = [{1: {"kind": "thumb", "name": "Volume", "x": 100, "y": 200}, 2: {"kind": "listitem", "name": "Recycle Bin", "x": 10, "y": 900}}]
+        with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=blocked), \
+             patch.object(live_mode, "point_at"), patch.object(task, "look", side_effect=lambda: looks.pop(0)), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("pane", n) for n in under]), \
+             patch.object(agent, "ask_approval", side_effect=lambda *a, **k: asked.append(k.get("always_ask")) or approve), \
+             patch.object(live_mode.desktop_apps, "drag", side_effect=lambda h, a, b: did.append((a, b)) or {"ok": True}):
+            return task.drag("Paint", args), did, asked
+
+    def test_a_drag_goes_from_one_spot_to_the_other(self):
+        result, did, asked = self._drag({"name": "draw a rectangle", "x": 100, "y": 100, "to_x": 400, "to_y": 300})
+        self.assertEqual((did, asked, result["ok"]), ([((100, 100), (400, 300))], [], True))
+        result, did, asked = self._drag({"name": "turn it up", "mark": 1, "to_x": 500, "to_y": 200})
+        self.assertEqual(did, [((100, 200), (500, 200))])  # a listed thing: its exact place, not a guess
+
+    def test_a_drag_with_an_end_missing_or_not_allowed_never_starts(self):
+        for args in ({"name": "a", "x": 1, "y": 1, "to_x": 5}, {"name": "a", "x": 5, "y": 5, "to_x": 5, "to_y": 5},
+                     {"name": "a", "mark": 77, "to_x": 5, "to_y": 5}, {"name": "a", "x": 2000, "y": 5, "to_x": 5, "to_y": 5}):
+            result, did, _ = self._drag(args)
+            self.assertFalse(result["ok"] or did, args)
+        result, did, _ = self._drag({"name": "a", "x": 1, "y": 1, "to_x": 5, "to_y": 5}, blocked="the user's own tab: not clicked")
+        self.assertFalse(result["ok"] or did)
+
+    def test_dropping_something_in_the_bin_asks_first(self):
+        spot = {"x": 1, "y": 1, "to_x": 5, "to_y": 5}
+        for args, under in ((dict(spot, name="move a.txt"), ["Recycle Bin"]), (dict(spot, name="drag it to the trash"), []),
+                            ({"name": "move a.txt", "x": 1, "y": 1, "to_mark": 2}, [])):
+            result, did, asked = self._drag(args, under, approve=False)
+            self.assertEqual((did, asked, result["ok"]), ([], [True], False))
+            self.assertEqual(len(self._drag(args, under)[1]), 1)  # approved: done
+        self.assertEqual(self._drag(dict(spot, name="move a.txt"), ["archive"])[2], [])
+
+    def test_a_drag_that_changed_nothing_is_said(self):
+        spot = {"name": "draw", "x": 1, "y": 1, "to_x": 5, "to_y": 5}
+        result = live_mode.tell(self._drag(spot, looks=(7, 7))[0], None)
+        self.assertFalse(result["ok"])  # a failed step: "I've drawn the ellipse" was said over an empty canvas
+        self.assertIn("nothing was drawn or moved", result["error"])
+        self.assertTrue(self._drag(spot)[0]["ok"])
+
+    def test_only_the_dragged_part_of_the_screen_counts_as_a_change(self):
+        width, blank = live_mode.LOOK_WIDTH, bytearray(live_mode.LOOK_WIDTH * 100)
+        status_bar, line = bytearray(blank), bytearray(blank)
+        status_bar[99 * width + 2] = 200
+        line[30 * width + width // 4] = 200
+        part = lambda sample: live_mode.part_of(bytes(sample), (400, 400), (200, 200))  # noqa: E731
+        self.assertEqual(part(blank), part(status_bar))
+        self.assertNotEqual(part(blank), part(line))
+
+    def test_an_on_off_button_isnt_pressed_by_name_either(self):
+        def at(miss):
+            def press(*_):
+                agent.ui_tree.LAST_MISS = miss
+            with patch.object(desktop_apps, "screen_point", return_value=(1, 1)), patch.object(desktop_apps, "user32") as user32, \
+                 patch.object(agent.ui_tree, "press_at", side_effect=press), \
+                 patch.object(agent.ui_tree, "press_named", return_value="Fill") as named:
+                user32.GetAncestor.return_value = 5
+                return agent.press_in(5, 1, 1, name="Fill"), named.called
+        self.assertEqual(at(agent.ui_tree.ON_OFF), (None, False))  # the caller clicks it with the mouse
+        self.assertEqual(at("nothing pressable at the spot"), ("Fill", True))
+
+    def test_the_mouse_button_is_always_let_go(self):
+        for fail in (False, True):
+            events, moves = [], []
+
+            class Mouse:
+                def GetAncestor(self, h, kind): return 5  # noqa: N802,E704
+                def WindowFromPoint(self, p): return 5  # noqa: N802,E704
+                def mouse_event(self, kind, *rest): events.append(kind)  # noqa: E704
+
+
+            def move(x, y):
+                moves.append((x, y))
+                if fail and len(moves) > 2:
+                    raise OSError("gone")
+            with patch.object(desktop_apps, "user32", Mouse()), patch.object(desktop_apps.time, "sleep"), \
+                 patch.object(desktop_apps, "_move_mouse", side_effect=move), \
+                 patch.object(desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
+                 patch.object(desktop_apps, "_at_mouse", side_effect=lambda h, x, y, act: act() or {"ok": True}):
+                if fail:
+                    self.assertRaises(OSError, desktop_apps.drag, 5, (0, 0), (160, 80))
+                else:
+                    self.assertTrue(desktop_apps.drag(5, (0, 0), (160, 80))["ok"])
+                    self.assertEqual(moves[-1], (160, 80))
+            self.assertEqual(events, [0x0002, 0x0004])
+
     def test_a_short_follow_up_to_try_again_is_a_task(self):
         for prompt in ("try now", "try bniw", "again", "retry"):
             self.assertFalse(live_mode.not_a_task(prompt), prompt)

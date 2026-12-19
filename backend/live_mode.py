@@ -160,7 +160,9 @@ SYSTEM = (
     "appeared (the name box after New > Folder or New > Text Document, a rename, a box a page put the cursor in), "
     "type straight into it with type_text and no into: its text is highlighted, so what you type replaces it; never "
     "click it first. Never type when the cursor line says no box has it (in a list of files, typing jumps to a file "
-    "and Enter opens it): click the box first. Type a name only once its box is on screen. Anything that opens, "
+    "and Enter opens it): click the box first. To draw, move a slider or select an area, use drag: pick the tool first, "
+    "for a filled shape draw its outline, then pick the fill tool (the bucket) and click inside the shape (an outline "
+    "isn't filled), and keep both ends inside the canvas.  Type a name only once its box is on screen. Anything that opens, "
     "closes or changes the window (Enter, a double-click, a menu, a new page) makes the old numbers wrong: use only "
     "the newest on_screen list. "
     "A short request usually continues the last one (\"search core\" after \"open YouTube\" means search YouTube; "
@@ -232,6 +234,18 @@ TOOLS = [{"functionDeclarations": [
          "x": {"type": "INTEGER", "description": "Where to scroll, 0-1000 (the part of the window that scrolls)."},
          "y": {"type": "INTEGER"}},
          "required": ["direction"]}},
+    {"name": "drag", "description": "Press the mouse at one spot, move to another and let go: draw a line or shape "
+     "with the tool picked, move a slider, resize something, select an area, or move a thing. Not for what a click, "
+     "a key or a number typed in a box can do. Give each end by its number in on_screen, or by x and y.",
+     "parameters": {"type": "OBJECT", "properties": {
+         "name": {"type": "STRING", "description": "What this does, e.g. draw the red rectangle."},
+         "mark": {"type": "INTEGER", "description": "Start: its number, when it's a listed thing."},
+         "x": {"type": "INTEGER", "description": "Start: across the frame, 0-1000."},
+         "y": {"type": "INTEGER", "description": "Start: down the frame, 0-1000."},
+         "to_mark": {"type": "INTEGER", "description": "End: the number of the thing to drop it on."},
+         "to_x": {"type": "INTEGER", "description": "End: across the frame, 0-1000."},
+         "to_y": {"type": "INTEGER", "description": "End: down the frame, 0-1000."}},
+         "required": ["name"]}},
     {"name": "open_url", "description": "Open a website that isn't open yet, in a new browser tab. Not for searching or moving around a site that's already open: do that by hand.",
      "parameters": {"type": "OBJECT", "properties": {"url": {"type": "STRING", "description": "The full https address."}},
                     "required": ["url"]}},
@@ -1532,7 +1546,60 @@ class Task:
             # "up, seconds:1" was taken as down: the first word decides.
             direction = "up" if re.match(r"\W*up\b", str(args.get("direction") or "").casefold()) else "down"
             return agent.scroll_window(where, direction, 5, grid(args.get("x")), grid(args.get("y")), self.emit)
+        if name == "drag":
+            return self.drag(where, args)
         return {"ok": False, "error": f"Unknown tool {name}."}
+
+    def drag(self, where, args):
+        """Drags from one spot to another. An end given by number is checked like a click on it; the user's own tabs
+        are left alone, and dropping something in a bin asks first, like the Delete key."""
+        what, ends = " ".join(str(args.get("name") or "drag").split())[:80], []
+        onto = ""
+        for mark, x, y, end in (("mark", "x", "y", "start"), ("to_mark", "to_x", "to_y", "end")):
+            at = (grid(args.get(x)), grid(args.get(y)))
+            if args.get(mark) not in (None, ""):
+                try:
+                    item = self.marked(int(args[mark]), "")
+                except (TypeError, ValueError):
+                    item = None
+                if item is None:
+                    return {"ok": False, "error": f"Not dragged: there's no number {args[mark]} in on_screen for the {end}. "
+                            "Use the newest list, or x and y."}
+                moved = self.moved_away(item)
+                if moved:
+                    return {"ok": False, "error": f"Not dragged: '{item['name'][:60]}' isn't at its spot any more. Use "
+                            "the newest on_screen list."}
+                at, onto = (item["x"], item["y"]), item["name"] if end == "end" else ""
+            if None in at:
+                return {"ok": False, "error": f"Not dragged: the {end} is missing. Give its number, or both x and y."}
+            blocked = self.off_limits(*at)
+            if blocked:
+                return {"ok": False, "error": blocked.replace("clicked", "dragged")}
+            ends.append(at)
+        if ends[0] == ends[1]:
+            return {"ok": False, "error": "Not dragged: the start and the end are the same spot."}
+        try:
+            under = [n for _, n in ui_tree.things_at(*desktop_apps.screen_point(self.hwnd, *ends[1]))[:3]]
+        except Exception:  # noqa: BLE001 - Windows can't say what's there: the name and the list decide
+            under = []
+        if any(BIN.search(str(text)) for text in (what, onto, *under)):
+            if not agent.ask_approval("click", "Delete by dragging in " + where[:60], what, f"This drops it in the bin: {what}.",
+                                      self.emit, confirm="Delete", always_ask=True):
+                return {"ok": False, "error": "The user did not approve this. Don't retry it; explain or ask."}
+        point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[0])
+        before = self.look()
+        result = desktop_apps.drag(self.hwnd, *ends)
+        if result.get("ok"):
+            point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[1])
+            agent.log_line(f"DRAGGED with the mouse | {what[:60]} | {ends[0]} to {ends[1]}")
+            after = self.look()
+            # Exactly the same, not screen_moved(): that leaves out small changes, and a thin line drawn in Paint is one.
+            # Only where it was dragged: Paint shows the pointer's place at the bottom, so something always changes.
+            if before and part_of(before, *ends) == part_of(after, *ends):
+                return {"ok": False, "error": "The mouse was dragged, but nothing changed there: nothing was drawn or moved. "
+                        "Check in the newest frame that the right tool is picked and that the start is on the thing (or the "
+                        "canvas) itself, then drag again."}
+        return result
 
     def moved_away(self, item):
         """What's at a listed item's spot now, when it isn't that item any more (a page or folder that changed after
@@ -1724,6 +1791,16 @@ SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where ur
     "ctrl+l": ("address and search bar", "address bar"), "ctrl+r": ("reload", "refresh"), "f5": ("reload", "refresh"),
     "alt+left": ("back",), "alt+right": ("forward",), "alt+up": ("up to", "up")}
 COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboard
+def part_of(sample, a, b, width=LOOK_WIDTH):
+    """The rows and columns of a look() between two spots on the 0-1000 grid, and a little around them."""
+    height = len(sample) // width
+    (x1, x2), (y1, y2) = sorted((a[0], b[0])), sorted((a[1], b[1]))
+    left, right = max(0, x1 - 10) * width // 1000, min(1000, x2 + 10) * width // 1000 + 1
+    rows = range(max(0, y1 - 10) * height // 1000, min(height, min(1000, y2 + 10) * height // 1000 + 1))
+    return b"".join(sample[row * width + left:row * width + min(width, right)] for row in rows)
+
+
+BIN = re.compile(r"(?i)\b(recycle bin|trash|rubbish|bin)\b")  # dropping something here deletes it
 ONLY_THIS_ONE = ("Only this one is selected now: the one clicked just before isn't any more. To have both, click the other "
                  "one again with also true.")
 NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now would give something old or nothing. Select it first, "

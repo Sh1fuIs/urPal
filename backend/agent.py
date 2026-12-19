@@ -2033,7 +2033,7 @@ def press_in(hwnd, x, y, double=False, name=""):
         ui_tree.LAST_MISS = "another window is on top of the spot"
     else:
         pressed = ui_tree.press_at(sx, sy, double) if double else ui_tree.press_at(sx, sy)
-    if not pressed and name and not double:
+    if not pressed and name and not double and ui_tree.LAST_MISS != ui_tree.ON_OFF:
         pressed = ui_tree.press_named(hwnd, str(name), sx, sy)  # about 40 ms, only when the spot didn't work
         if pressed:
             log_line(f"PRESSED by name (the spot had {ui_tree.LAST_MISS or 'nothing'}) | {str(name)[:60]}")

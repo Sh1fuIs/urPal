@@ -481,7 +481,11 @@ def _mouse_at(hwnd, px, py, action):
     user32.GetCursorPos(ctypes.byref(saved))
     try:
         user32.SetCursorPos(px, py)
-        time.sleep(0.08)
+        # A few small real moves: an app can ignore a press from a mouse it hasn't seen move over the spot. Paint's
+        # fill bucket and the first shape after picking a tool did nothing. Part of the 0.08 s it always waited here.
+        for away in (3, 2, 1, 0):
+            _move_mouse(px + away, py + away)
+            time.sleep(0.02)
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": "The window lost focus, so nothing was done."}
         action()
@@ -539,6 +543,41 @@ def click(hwnd, x, y, double=False):
             user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
             time.sleep(0.05)
     return _at_mouse(hwnd, x, y, act)
+
+
+DRAG_MOVES, DRAG_GAP, DRAG_HOLD = 10, 0.01, 0.05  # steps on the way, seconds between, and at each end
+
+
+def _move_mouse(x, y):
+    """Moves the mouse to a screen pixel as a real mouse does. SetCursorPos only puts the pointer there: Paint's shape
+    tools took no notice of it and drew nothing."""
+    left, top, width, height = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))  # all screens together
+    user32.mouse_event(0xC001, ((x - left) * 65536 + 32768) // width & 0xFFFFFFFF,
+                       ((y - top) * 65536 + 32768) // height & 0xFFFFFFFF, 0, 0)  # move, absolute, all screens
+
+
+def drag(hwnd, start, end):
+    """Presses the left button at start, moves to end in small steps and lets go there: draws a shape, moves a slider
+    or a file, selects an area. start and end are (x, y) on the 0-1000 grid. The button is always let go."""
+    why = []
+
+    def act():
+        (ax, ay), (bx, by) = screen_point(hwnd, *start), screen_point(hwnd, *end)
+        on_top = user32.GetAncestor(user32.WindowFromPoint(POINT(bx, by)), 2)
+        if on_top != hwnd and not own_popup(on_top, hwnd):
+            why.append(covered_error(on_top))
+            return
+        user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
+        try:
+            time.sleep(DRAG_HOLD)
+            for step in range(1, DRAG_MOVES + 1):
+                _move_mouse(ax + round((bx - ax) * step / DRAG_MOVES), ay + round((by - ay) * step / DRAG_MOVES))
+                time.sleep(DRAG_GAP)
+            time.sleep(DRAG_HOLD)  # a list or canvas takes the drop where the mouse has come to rest
+        finally:
+            user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
+    result = _at_mouse(hwnd, *start, act)
+    return {"ok": False, "error": why[0]} if why else result
 
 
 def scroll(hwnd, direction, steps=5, x=500, y=500):

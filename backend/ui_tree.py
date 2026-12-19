@@ -355,6 +355,22 @@ def select_also(x, y):
         _release(element)
 
 
+# An on/off button of a newer Windows app has no plain press (Invoke), only "toggle", which flips how it's reported and
+# nothing else: Paint's Fill said it was pressed and the Oval tool stayed. Those get a real click.
+ON_OFF = "an on/off button, which only a real click works"
+
+
+def _framework(element):
+    """What drew the element: "XAML" for newer Windows apps, "Chrome", "Win32"..."""
+    text = ctypes.c_void_p()
+    _method(element, 40, ctypes.POINTER(ctypes.c_void_p))(element, ctypes.byref(text))  # get_CurrentFrameworkId
+    try:
+        return ctypes.wstring_at(text) if text else ""
+    finally:
+        if text:
+            oleaut32.SysFreeString(text)
+
+
 def _press(x, y, double=False):
     global LAST_MISS
     from ui_focus import POINT, _kind, _parent
@@ -402,6 +418,9 @@ def _press(x, y, double=False):
                             return name
                         finally:
                             _release(pattern)
+                    if kind == 50000 and _framework(element) == "XAML":
+                        LAST_MISS = ON_OFF
+                        return None
                 pattern = _pattern(element, LEGACY_PATTERN, IID_LEGACY)
                 if pattern:
                     try:
