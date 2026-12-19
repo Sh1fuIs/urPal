@@ -1432,6 +1432,7 @@ class Task:
             return {"ok": False, "error": "Not typed: you just typed text that starts the same way here, so it would "
                     "be in twice. To replace it, press ctrl+a first and then type the new text; if it's already right, "
                     "go on."}
+        args = without_number_0(args)
         if name == "open_url":
             url = str(args.get("url") or "").strip()[:2000]
             if url and "://" not in url:
@@ -1881,6 +1882,11 @@ def drawing_area(items, box):
     l, t, r, b = max(l + inset, left), max(t + inset, top), min(r - inset, left + width), min(b - inset, top + height)
     return (-(-(l - left) * 1000 // width), -(-(t - top) * 1000 // height), (r - left) * 1000 // width,
             (b - top) * 1000 // height)
+
+
+def without_number_0(args):
+    """The list starts at 1: Gemini sends "mark": 0 next to an x and y to mean no number, and its drag was refused."""
+    return {k: v for k, v in args.items() if k not in ("mark", "to_mark") or str(v).strip() not in ("0", "0.0")}
 
 
 def part_of(sample, a, b, width=LOOK_WIDTH):

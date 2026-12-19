@@ -503,6 +503,7 @@ class UniversalFixes(unittest.TestCase):
         path = "C:\\Users\\sahar\\Documents\\agent-test-04\\inbox"
         task.typed_all = [path]
         with patch.object(task, "where", return_value="archive - File Explorer"), \
+             patch.object(live_mode, "explorer_path_typing", return_value=False), \
              patch.object(agent, "missing_file", return_value="stop here") as reached:
             task.act("type_text", {"text": path, "into": "Address Bar", "enter": True})
         reached.assert_called_once()   # went on to type it
@@ -972,6 +973,17 @@ class UniversalFixes(unittest.TestCase):
         with patch.object(live_mode.picked_file, "_read", side_effect=lambda *a: time.sleep(1) or "late"), \
              patch.object(live_mode.picked_file, "WAIT", 0.02):
             self.assertEqual(live_mode.picked_file.selected(5, "x"), "")  # a slow drive isn't waited for
+
+    def test_number_0_means_no_number(self):
+        args = {"mark": 0, "to_mark": "0", "x": 0, "y": 480, "to_x": 500, "to_y": 550}
+        self.assertEqual(live_mode.without_number_0(args), {"x": 0, "y": 480, "to_x": 500, "to_y": 550})
+        self.assertEqual(live_mode.without_number_0({"mark": 10}), {"mark": 10})
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        with patch.object(live_mode, "is_browser", return_value=False), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(task, "title", return_value="Paint"), patch.object(task, "drag", return_value={"ok": True}) as drag:
+            task.hwnd = 5
+            task.act("drag", args)
+        self.assertNotIn("mark", drag.call_args[0][1])
 
     def test_the_mouse_button_is_always_let_go(self):
         for fail in (False, True):
