@@ -849,7 +849,7 @@ class UniversalFixes(unittest.TestCase):
         task.hwnd, looks = 5, [bytes([n]) * live_mode.LOOK_WIDTH * 100 for n in looks]
         task.marks = [{1: {"kind": "thumb", "name": "Volume", "x": 100, "y": 200}, 2: {"kind": "listitem", "name": "Recycle Bin", "x": 10, "y": 900}}]
         with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=blocked), \
-             patch.object(live_mode, "point_at"), patch.object(task, "look", side_effect=lambda: looks.pop(0)), \
+             patch.object(live_mode, "point_at"), patch.object(task, "look", side_effect=lambda: looks.pop(0) if len(looks) > 1 else looks[0]), \
              patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), \
              patch.object(live_mode.ui_tree, "things_at", return_value=[("pane", n) for n in under]), \
              patch.object(agent, "ask_approval", side_effect=lambda *a, **k: asked.append(k.get("always_ask")) or approve), \
@@ -885,6 +885,7 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(result["ok"])  # a failed step: "I've drawn the ellipse" was said over an empty canvas
         self.assertIn("nothing was drawn or moved", result["error"])
         self.assertTrue(self._drag(spot)[0]["ok"])
+        self.assertTrue(self._drag(spot, looks=(7, 7, 9))[0]["ok"])  # it showed a moment later
 
     def test_only_the_dragged_part_of_the_screen_counts_as_a_change(self):
         width, blank = live_mode.LOOK_WIDTH, bytearray(live_mode.LOOK_WIDTH * 100)
@@ -906,6 +907,71 @@ class UniversalFixes(unittest.TestCase):
                 return agent.press_in(5, 1, 1, name="Fill"), named.called
         self.assertEqual(at(agent.ui_tree.ON_OFF), (None, False))  # the caller clicks it with the mouse
         self.assertEqual(at("nothing pressable at the spot"), ("Fill", True))
+
+    def test_the_canvas_is_listed_by_its_place_in_the_window(self):
+        # Paint's 400 x 300 canvas in a 2048 x 1280 window: Gemini took the picture's pixels for places.
+        canvas = {"kind": "canvas", "name": "Using Text tool on Canvas", "rect": (1078, 749, 1478, 1049)}
+        area = live_mode.drawing_area([canvas], (255, 159, 2048, 1280))
+        self.assertEqual(area, (408, 471, 591, 685))  # a little inside, clear of its resize handles
+        self.assertIsNone(live_mode.drawing_area([], (0, 0, 10, 10)))
+        self.assertIsNone(live_mode.drawing_area([canvas, dict(canvas, rect=(0, 0, 5, 5))], (0, 0, 2000, 2000)))
+        self.assertTrue(agent.ui_tree.CANVAS.search("Drawing canvas"))
+        self.assertFalse(agent.ui_tree.CANVAS.search("Canvas size"))
+
+    def test_a_drag_beside_the_canvas_is_refused(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        task.canvas = (402, 461, 597, 695)
+        def beside(x, y, thing):
+            with patch.object(desktop_apps, "screen_point", return_value=(1, 1)), \
+                 patch.object(agent.ui_tree, "things_at", return_value=[thing]):
+                return task.beside_canvas(x, y)
+        self.assertTrue(beside(250, 210, ("pane", "")))
+        self.assertFalse(beside(450, 500, ("group", "Canvas")))
+        self.assertFalse(beside(400, 460, ("pane", "")))         # its corner handle
+        self.assertFalse(beside(900, 975, ("slider", "Zoom")))   # a slider of the app's
+        task.canvas = None
+        self.assertFalse(beside(250, 210, ("pane", "")))         # an app that doesn't say where its canvas is
+
+    def test_a_drag_on_the_canvas_edge_starts_just_inside(self):
+        # Right on the corner is Paint's resize handle: the canvas shrank from 300 to 2 px high.
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        task.canvas = (408, 471, 591, 685)
+        self.assertEqual(task.off_the_edge(402, 461), (408, 471))
+        self.assertEqual(task.off_the_edge(597, 695), (591, 685))
+        self.assertEqual(task.off_the_edge(500, 500), (500, 500))
+        self.assertEqual(task.off_the_edge(900, 975), (900, 975))  # the zoom slider
+        self.assertTrue(live_mode.RESIZES.search("resize the canvas"))
+        self.assertFalse(live_mode.RESIZES.search("draw a red rectangle in the top-left corner"))
+
+    def test_enter_in_a_box_of_settings_needs_no_card(self):
+        item = lambda kind, name, x, y: {"kind": kind, "name": name, "x": x, "y": y}  # noqa: E731
+        def settings(box="Horizontal", buttons=("OK", "Cancel"), now=("OK",), browser=False):
+            task = live_mode.Task("resize", lambda *a, **k: None)
+            task.hwnd = task.marks_for = 5
+            things = [item("textbox", box, 450, 400)] + [item("button", b, 450 + 60 * n, 700) for n, b in enumerate(buttons)]
+            task.marks = [dict(enumerate(things, 1))]
+            with patch.object(live_mode, "is_browser", return_value=browser), patch.object(agent.ui_tree, "web_part", return_value=None), \
+                 patch.object(desktop_apps, "screen_point", return_value=(1, 1)), \
+                 patch.object(agent.ui_tree, "names_at", return_value=list(now)):
+                return task.settings_box({"kind": "textbox", "name": box})
+        self.assertTrue(settings())
+        self.assertFalse(settings(browser=True))
+        self.assertFalse(settings(box="Message"))
+        self.assertFalse(settings(box="Amount to pay"))
+        self.assertFalse(settings(buttons=("OK",)))
+        self.assertFalse(settings(buttons=("OK", "Cancel", "Send")))
+        self.assertFalse(settings(now=("Chat",)))                # the box has closed since it was listed
+
+    def test_a_selected_file_comes_with_its_details(self):
+        with patch.object(live_mode.picked_file, "_read", return_value='"a.png"; Dimensions: 400 x 300'):
+            self.assertIn("400 x 300", live_mode.picked_file.selected(5, "x"))
+        with patch.object(live_mode.picked_file, "_read", side_effect=OSError("closing")):
+            self.assertEqual(live_mode.picked_file.selected(5, "x"), "")
+        with patch.object(live_mode.picked_file, "_read", side_effect=lambda *a: time.sleep(1) or "late"), \
+             patch.object(live_mode.picked_file, "WAIT", 0.02):
+            self.assertEqual(live_mode.picked_file.selected(5, "x"), "")  # a slow drive isn't waited for
 
     def test_the_mouse_button_is_always_let_go(self):
         for fail in (False, True):

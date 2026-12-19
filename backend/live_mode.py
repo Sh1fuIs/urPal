@@ -22,6 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 import agent
+import picked_file
 import ui_tree
 import ui_focus
 import desktop_apps
@@ -162,7 +163,7 @@ SYSTEM = (
     "click it first. Never type when the cursor line says no box has it (in a list of files, typing jumps to a file "
     "and Enter opens it): click the box first. To draw, move a slider or select an area, use drag: pick the tool first, "
     "for a filled shape draw its outline, then pick the fill tool (the bucket) and click inside the shape (an outline "
-    "isn't filled), and keep both ends inside the canvas.  Type a name only once its box is on screen. Anything that opens, "
+    "isn't filled), and keep both ends inside the canvas on_screen gives. In File Explorer, click a file once: on_screen then says its type, size and dimensions, so don't open Properties for that. Type a name only once its box is on screen. Anything that opens, "
     "closes or changes the window (Enter, a double-click, a menu, a new page) makes the old numbers wrong: use only "
     "the newest on_screen list. "
     "A short request usually continues the last one (\"search core\" after \"open YouTube\" means search YouTube; "
@@ -539,6 +540,9 @@ def answers_dialog(combos):
     return False
 
 
+MAY_SEND = "Enter may send or post what was typed"
+
+
 def card_for(combos, box, program=""):
     """Why these keys need the user's OK in Fast mode, or "" when they don't. program: the app they go to."""
     combos = [tuple("delete" if key == "del" else key for key in combo) for combo in combos]
@@ -559,7 +563,7 @@ def card_for(combos, box, program=""):
     # comment) may send or post it. Enter in a search or address box, or in a local app, just happens.
     if enter and box and program not in ENTER_IS_LOCAL and box.get("kind") != "combobox" \
             and not SEARCH_BOX.search(str(box.get("name") or "")):
-        return "Enter may send or post what was typed"
+        return MAY_SEND
     return ""
 
 
@@ -920,9 +924,12 @@ class Task:
         """The on_screen list Gemini gets as text: each thing it can click or type in, numbered, with its name and
         place. Numbers drawn on the frames didn't work: Live shrinks the video and Gemini misread them (it asked for
         83 again and again); text it reads reliably. The numbers are remembered to click the exact thing."""
+        canvas = None
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
-            chosen = pick_marks(in_view(self.hwnd, agent.visible_controls(self.hwnd) or []), box) if box else []
+            items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
+            chosen = pick_marks(items, box) if box else []
+            canvas = drawing_area(items, box) if box else None
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
         page = (self.hwnd, self.title())
@@ -932,8 +939,15 @@ class Task:
             self.marks_page = page
             self.marks_for = self.hwnd  # the window these numbers and places belong to
             self.marks = (self.marks + [{n: item for n, item in chosen}])[-MARKS_KEPT:]
+            self.canvas = canvas
         cursor, at = self.cursor(chosen, box)
         lines = [cursor] if cursor else []
+        if canvas:
+            lines.append("canvas (the drawing area): " + CANVAS_AT.format(*canvas))
+        if box and program_of(self.hwnd) == "explorer.exe":
+            picked = picked_file.selected(self.hwnd, page[1])
+            if picked:
+                lines.append("selected: " + picked)
         if not chosen:
             if box and is_browser(self.hwnd):
                 return "\n".join(lines + ["nothing listed yet: the page is still loading; wait for the next list"])
@@ -1349,6 +1363,8 @@ class Task:
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         why = card_for(combos, box, program_of(self.hwnd))
+        if why == MAY_SEND and box and self.settings_box(box):
+            why = ""
         if not why and answers_dialog(combos) and agent.dialog_asks_loss(self.hwnd, self.title()):
             # Enter in "Confirm Save As" after its Yes click was held: a key answers a dialog just as a click does.
             question = agent.dialog_question(self.hwnd)
@@ -1575,6 +1591,12 @@ class Task:
             blocked = self.off_limits(*at)
             if blocked:
                 return {"ok": False, "error": blocked.replace("clicked", "dragged")}
+            if args.get(mark) in (None, "") and self.beside_canvas(*at):
+                agent.log_line(f"FAST drag refused: its {end} {at} is beside the canvas {self.canvas}")
+                return {"ok": False, "error": f"Not dragged: the {end} is on the empty part beside the canvas, where nothing "
+                        "can be drawn. The canvas is " + CANVAS_AT.format(*self.canvas) + " Drag again inside it."}
+            if args.get(mark) in (None, "") and not RESIZES.search(what):
+                at = self.off_the_edge(*at)
             ends.append(at)
         if ends[0] == ends[1]:
             return {"ok": False, "error": "Not dragged: the start and the end are the same spot."}
@@ -1596,10 +1618,59 @@ class Task:
             # Exactly the same, not screen_moved(): that leaves out small changes, and a thin line drawn in Paint is one.
             # Only where it was dragged: Paint shows the pointer's place at the bottom, so something always changes.
             if before and part_of(before, *ends) == part_of(after, *ends):
+                time.sleep(DRAG_LATE)  # Paint's text box can take a moment to show: one more look before saying it failed
+                after = self.look()
+            if before and part_of(before, *ends) == part_of(after, *ends):
                 return {"ok": False, "error": "The mouse was dragged, but nothing changed there: nothing was drawn or moved. "
                         "Check in the newest frame that the right tool is picked and that the start is on the thing (or the "
                         "canvas) itself, then drag again."}
         return result
+
+    def beside_canvas(self, x, y):
+        """The spot is on the empty space around the drawing area (the canvas's own corner handles and the app's
+        buttons and sliders don't count). Only asks Windows for a spot outside the canvas: about 8 ms."""
+        area = getattr(self, "canvas", None)
+        if not area or getattr(self, "marks_for", None) != self.hwnd:
+            return False
+        left, top, right, bottom = area
+        if left - EDGE <= x <= right + EDGE and top - EDGE <= y <= bottom + EDGE:
+            return False
+        try:
+            things = ui_tree.things_at(*desktop_apps.screen_point(self.hwnd, x, y))
+        except Exception:  # noqa: BLE001 - can't tell: let it try
+            return False
+        return bool(things) and things[0][0] in ("pane", "group", "custom", "window") and not things[0][1]
+
+    def off_the_edge(self, x, y):
+        """A spot on the canvas's edge, moved just inside it; any other spot as it is."""
+        area = getattr(self, "canvas", None)
+        if not area or getattr(self, "marks_for", None) != self.hwnd:
+            return x, y
+        left, top, right, bottom = area
+        if not (left - EDGE <= x <= right + EDGE and top - EDGE <= y <= bottom + EDGE):
+            return x, y
+        return min(max(x, left), right), min(max(y, top), bottom)
+
+    def settings_box(self, box):
+        """Enter in this box only presses the OK of a box of settings (Paint's Resize and skew): there's an OK and a
+        Cancel side by side under it, nothing there sends, pays or deletes, and it isn't a web page."""
+        if not self.marks or getattr(self, "marks_for", None) != self.hwnd or is_browser(self.hwnd):
+            return False
+        items = list(self.marks[-1].values())
+        name = agent._plain(box.get("name"))
+        typed = next((i for i in items if i["kind"] in agent.TEXT_BOXES and agent._plain(i["name"]) == name), None)
+        ok = next((i for i in items if i["kind"] == "button" and agent._plain(i["name"]) == "ok"), None)
+        if not (typed and ok) or typed["y"] >= ok["y"] or abs(typed["x"] - ok["x"]) > 300 or NOT_SETTINGS.search(name):
+            return False
+        beside = [agent._plain(i["name"]) for i in items if i["kind"] == "button" and abs(i["y"] - ok["y"]) < 15
+                  and abs(i["x"] - ok["x"]) <= 300]
+        if "cancel" not in beside or any(agent.RISKY_CLICK.search(b) for b in beside if b != "apply"):
+            return False
+        try:  # still open, not a list from before it closed
+            return not ui_tree.web_part(self.hwnd) and "ok" in [
+                agent._plain(n) for n in ui_tree.names_at(*desktop_apps.screen_point(self.hwnd, ok["x"], ok["y"]))]
+        except Exception:  # noqa: BLE001 - can't tell: ask
+            return False
 
     def moved_away(self, item):
         """What's at a listed item's spot now, when it isn't that item any more (a page or folder that changed after
@@ -1791,6 +1862,27 @@ SHORTCUT_BUTTONS = {  # the button that does the same, as apps name it: where ur
     "ctrl+l": ("address and search bar", "address bar"), "ctrl+r": ("reload", "refresh"), "f5": ("reload", "refresh"),
     "alt+left": ("back",), "alt+right": ("forward",), "alt+up": ("up to", "up")}
 COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboard
+CANVAS_AT = ("from x {0} to {2} and from y {1} to {3}, as places in this window (0-1000), which are not the picture's own "
+             "pixels.")
+DRAG_LATE = 0.2
+HANDLE, EDGE = 12, 20  # screen pixels the drawing area stays inside the canvas's edge; places around it that count as that edge
+RESIZES = re.compile(r"(?i)resiz|handle|\bcrop|(bigger|larger|smaller|wider|taller) canvas|canvas (size|bigger|larger|smaller|wider|taller)")
+NOT_SETTINGS = re.compile(r"(?i)\b(message|comment|reply|post|chat|amount|pay\w*|price|password|pin|code|otp|to|recipient|subject)\b")
+
+
+def drawing_area(items, box):
+    """(left, top, right, bottom) on the 0-1000 grid of the part of the one canvas that's in the window, or None."""
+    found = {tuple(item["rect"]) for item in items if item["kind"] == "canvas"}
+    if len(found) != 1:
+        return None
+    (l, t, r, b), (left, top, width, height) = found.pop(), box
+    # A little inside its edge: a drag that started right on Paint's took its resize handle and shrank the picture to 2 px.
+    inset = min(HANDLE, (r - l) // 4, (b - t) // 4)
+    l, t, r, b = max(l + inset, left), max(t + inset, top), min(r - inset, left + width), min(b - inset, top + height)
+    return (-(-(l - left) * 1000 // width), -(-(t - top) * 1000 // height), (r - left) * 1000 // width,
+            (b - top) * 1000 // height)
+
+
 def part_of(sample, a, b, width=LOOK_WIDTH):
     """The rows and columns of a look() between two spots on the 0-1000 grid, and a little around them."""
     height = len(sample) // width

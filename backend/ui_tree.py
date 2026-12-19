@@ -2,6 +2,7 @@
 names and positions, from Windows UI Automation (the same thing screen readers use, built into Windows, called with
 plain ctypes). One cached request fetches everything at once, so even a big window takes a fraction of a second.
 Apps that draw everything themselves (games, video) have nothing to list; then the caller uses a screenshot."""
+import re
 import ctypes
 import threading
 import time
@@ -28,6 +29,8 @@ KINDS = {50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox
 USEFUL = {"button", "checkbox", "combobox", "textbox", "link", "listitem", "menuitem", "radio", "slider", "spinner",
           "tabitem", "text", "treeitem", "splitbutton", "dataitem", "headeritem", "document", "image", "custom"}
 CLICKABLE = USEFUL - {"text", "image", "document"}
+# A drawing area ("Using Text tool on Canvas" in Paint) is listed as "canvas": where it is can't be told by eye on a small one.
+CANVAS, AREAS = re.compile(r"(?i)\bcanvas$"), {"group", "image", "custom", "pane", "document"}
 MAX_ELEMENTS = 3000   # read at most this many from Windows (a huge web page has tens of thousands)
 WAIT = 2.5            # seconds; an app that doesn't answer by then is treated as having nothing to list
 
@@ -196,7 +199,9 @@ def _read(hwnd):
             _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
             try:
                 kind = KINDS.get(_number(element, CONTROL_TYPE), "")
-                if kind not in USEFUL or _flag(element, OFFSCREEN):
+                if kind in AREAS and CANVAS.search(_text(element, NAME)):
+                    kind = "canvas"
+                if kind not in USEFUL and kind != "canvas" or _flag(element, OFFSCREEN):
                     continue
                 left, top, right, bottom = _bounds(element)
                 if right - left < 2 or bottom - top < 2:
