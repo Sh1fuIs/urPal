@@ -617,7 +617,7 @@ class UniversalFixes(unittest.TestCase):
     def test_one_rule_says_when_to_click_and_when_to_press_enter(self):
         rule = "Press Enter only right after typing something"
         self.assertEqual(live_mode.SYSTEM.count(rule), 1)
-        self.assertIn("with double true, to open them", live_mode.SYSTEM)
+        self.assertIn("one click selects it, to copy, rename or delete it or see its details; double true opens it", live_mode.SYSTEM)
         self.assertIn("only if clicking it did nothing may you select it and use Enter", live_mode.SYSTEM)
         self.assertNotIn("never with enter:", live_mode.SYSTEM)   # no second rule for File Explorer
 
@@ -1063,6 +1063,41 @@ class UniversalFixes(unittest.TestCase):
         plain = [(1, dict(seats[0], name="Home")), (2, dict(seats[1], name="Cart 2")), (3, dict(seats[2], name="Help"))]
         self.assertEqual(len(live_mode.list_lines(plain)), 3)          # ordinary things keep a line each
         self.assertIn("(has the cursor)", live_mode.list_lines(plain, 2)[1])
+
+    def test_the_number_in_the_name_decides_which_seat(self):
+        # Seat 11 asked for with seat 9's place in the list: seat 9 was clicked.
+        task = live_mode.Task("select them", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        seat = lambda n: {"kind": "button", "name": f"available seat, row A, column {n}, price 50", "x": 30 * n, "y": 100}  # noqa: E731
+        task.marks = [{n + 1: seat(n) for n in range(1, 25)}]
+        self.assertEqual(task.named_exactly("available seat, row A, column 11")[0], 12)
+        self.assertEqual(task.named_exactly("row A, column 1")[0], 2)        # never column 10 to 19
+        self.assertIsNone(task.named_exactly("available seat, row A"))       # several fit: not guessed
+        self.assertTrue(live_mode.other_number("seat 11", "seat 9, price 50"))
+        self.assertFalse(live_mode.other_number("seat 11", "seat 11, price 50"))
+        self.assertFalse(live_mode.other_number("video 2", "How to cook rice"))  # no number to compare
+        did = []
+        with patch.object(task, "click", side_effect=lambda w, a: did.append(a["name"]) or {"ok": True}), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(task, "title", return_value="Seats"), \
+             patch.object(agent, "risky_click", return_value=False):
+            self.assertTrue(task.click_several("Seats", [{"name": f"available seat, row A, column {n}", "mark": n - 1} for n in (11, 12)])["ok"])
+            self.assertFalse(task.click_several("Seats", [{"name": "available seat, row A, column 77", "mark": 5}])["ok"])
+        self.assertEqual(did, [seat(11)["name"], seat(12)["name"]])
+
+    def test_a_word_is_not_a_website(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        with patch.object(agent, "open_in_browser", side_effect=AssertionError("opened")), \
+             patch.object(task, "went_round", return_value=""):
+            self.assertIn("isn't a website", task.act("open_url", {"url": "Blue"})["error"])
+
+    def test_a_file_can_be_renamed_in_icon_view(self):
+        task = live_mode.Task("rename it", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(live_mode, "usable", return_value=True), patch.object(desktop_apps, "control_text", return_value="drawing"):
+            with patch.object(live_mode, "program_of", return_value="explorer.exe"):
+                self.assertFalse(task.foreign_text())
+            with patch.object(live_mode, "program_of", return_value="notepad.exe"):
+                self.assertTrue(task.foreign_text())  # the user's own document is still protected
 
     def test_number_0_means_no_number(self):
         args = {"mark": 0, "to_mark": "0", "x": 0, "y": 480, "to_x": 500, "to_y": 550}

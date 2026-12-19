@@ -159,8 +159,8 @@ SYSTEM = (
     "ctrl+l, a new browser tab ctrl+t, open a file ctrl+o, save as ctrl+shift+s, print ctrl+p, redo ctrl+y, the next "
     "tab ctrl+tab (only among tabs you opened), the top or bottom ctrl+home or ctrl+end, bold ctrl+b, paste without "
     "formatting ctrl+shift+v, back alt+left, reload ctrl+r, and any other shortcut you know for the app. "
-    "Everything without a shortcut is clicked by name: links, options, seats, and files and folders (in a list with "
-    "double true, to open them). Never open those with Enter: it acts on whatever happens to be selected, often not "
+    "Everything without a shortcut is clicked by name: links, options, seats, files and folders. A file or folder in a "
+    "list: one click selects it, to copy, rename or delete it or see its details; double true opens it. Never open those with Enter: it acts on whatever happens to be selected, often not "
     "the thing you mean; only if clicking it did nothing may you select it and use Enter. Press Enter only right after typing something. "
     "To make text files, open Notepad and do each file in one keyboard call: ctrl+n, its text, ctrl+s, its full path with "
     "enter, and leave it open; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
@@ -1016,6 +1016,11 @@ class Task:
         with self.lock:
             newest = self.marks[-1] if self.marks else {}
         found = [(n, item) for n, item in newest.items() if want and want in agent._forms(item["name"])]
+        if not found and re.search(r"\d", want):
+            # "row A, column 11" for "row A, column 11, price 50": the one thing with all of that in its name, and never
+            # "column 1" for "column 11".
+            part = re.compile(r"(?<!\w)" + re.escape(want) + r"(?!\w)")
+            found = [(n, item) for n, item in newest.items() if part.search(agent._plain(item["name"]))]
         return found[0] if len(found) == 1 else None
 
     unsaved_told = False
@@ -1176,6 +1181,10 @@ class Task:
         except Exception:  # noqa: BLE001 - a box that can't be read: nothing to protect that we know of
             have = None
         if not have or not have.strip():
+            return False
+        if program_of(self.hwnd) == "explorer.exe":
+            # No documents there, only names being changed: with large icons Windows makes that box a multi-line one
+            # like Notepad's page, and after F2 the new name was refused.
             return False
         # Spacing doesn't count: pieces typed one after another run together ("alpha" then "bravo" is "alphabravo"),
         # and a guard that joined them with a space called the task's own text the user's.
@@ -1455,6 +1464,10 @@ class Task:
             url = str(args.get("url") or "").strip()[:2000]
             if url and "://" not in url:
                 url = "https://" + url
+            host = urlsplit(url).hostname or ""
+            if "." not in host and host != "localhost" and ":" not in host:
+                return {"ok": False, "error": f"'{url[:60]}' isn't a website's address. To click something in the window, "
+                        "use click with its name."}  # "Blue", for a colour in Paint
             page = site_page(url)
             if page in self.opened and usable(self.hwnd) and not AGAIN_ASKED.search(self.prompt):
                 # youtube.com, then www.youtube.com: the same page, so no second tab
@@ -1764,8 +1777,7 @@ class Task:
                 item = exact[1] if exact else self.marked(int(spot.get("mark")), label)
             except (TypeError, ValueError):
                 item = None
-            if item is None or not fits(label, item["name"]) or (not exact and label and len(items) and item in items
-                                                                  and label != items[-1]["name"]):
+            if item is None or not fits(label, item["name"]) or other_number(label, item["name"]):
                 return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
                         "and number exactly as in the newest list."}
             if item["kind"] != "button" and any(i is item for i in items):
@@ -1817,7 +1829,7 @@ class Task:
                 agent.log_line(f"FAST number {number} is '{item['name'][:60]}' but '{label[:60]}' is number "
                                f"{exact[0]}: clicked that")
                 number, item = exact
-            if label and not fits(label, item["name"]):
+            if label and (not fits(label, item["name"]) or other_number(label, item["name"])):
                 return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
                         "clicked. Find the thing you mean in the newest on_screen list and use its number."}
             self.closeup = None
@@ -1985,6 +1997,13 @@ def drawing_area(items, box):
     l, t, r, b = max(l + inset, left), max(t + inset, top), min(r - inset, left + width), min(b - inset, top + height)
     return (-(-(l - left) * 1000 // width), -(-(t - top) * 1000 // height), (r - left) * 1000 // width,
             (b - top) * 1000 // height)
+
+
+def other_number(want, have):
+    """True when both names have numbers and the one asked for has one the thing doesn't: seat 11 asked for, seat 9
+    at the number given. It was clicked; now the name decides."""
+    numbers = lambda text: set(re.findall(r"\d+", agent._plain(text)))  # noqa: E731
+    return bool(numbers(have)) and bool(numbers(want) - numbers(have))
 
 
 def without_number_0(args):
