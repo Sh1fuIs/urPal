@@ -3,10 +3,12 @@ waveIn (no extra packages). It's on only while a spoken task runs; Windows shows
 Works while urPal's window doesn't have focus: the sound comes from the device, not from a window.
 """
 import array
+import collections
 import ctypes
 import ctypes.wintypes as w
 import queue
 import threading
+import time
 import uuid
 
 RATE = 16000
@@ -121,6 +123,104 @@ class Feed:
                 send(sound)
             except OSError:  # the Live session is gone
                 return
+
+
+class Pieces:
+    """Cuts what the user says into pieces, so Gemini can start on the first while the rest is still being said.
+    Gemini's own listening waits for the end: "open YouTube ... and search for cats" began 2 s after the last word.
+    The first piece ends at a short pause (FIRST). What's said while Gemini decides on it waits here, because a new
+    piece makes Gemini drop the step it was deciding; the rest then goes as one piece, ended by a longer pause (REST).
+    It goes by how loud the sound is against the room, never by words."""
+    FIRST, REST = 3, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it
+    STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
+    BEFORE = 4              # pieces kept from before that, so the first word is whole
+    LONGEST = 100           # 10 s without a pause: a video or a fan, not a person; it's ended so Gemini can answer
+    HOLD = 1.8              # seconds the next piece waits for Gemini's answer to the last, at most
+    UNHEARD = 4.0           # seconds a piece without words holds back what Gemini does
+    QUIETEST = 60          # average loudness that's never speech
+
+    def __init__(self, send, mark, on_start=None, busy=lambda: False):
+        self.send, self.mark, self.on_start, self.busy = send, mark, on_start, busy
+        self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=self.BEFORE), collections.deque()
+        self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
+        self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
+        self.ended = 0     # when the last one ended
+        self.deciding = 0  # when the last piece went to Gemini, until it has answered
+
+    def loud(self, sound):
+        """Louder than the room: its level follows the quietest moments at once and noise that stays slowly."""
+        samples = array.array("h", sound[:len(sound) // 2 * 2])
+        level = sum(map(abs, samples)) // len(samples) if samples else 0
+        self.level, is_loud = level, level > max(self.QUIETEST, 3 * self.room)
+        self.room = level if level < self.room else self.room * 1.01 + 1
+        return is_loud
+
+    def __call__(self, sound):
+        loud = self.loud(sound)
+        self.quiet = 0 if loud else self.quiet + 1
+        self.waiting.append((sound, loud))
+        if self.deciding and (self.busy() or time.time() - self.deciding < self.HOLD):
+            return
+        self.deciding = 0
+        while self.waiting and not self.deciding:
+            self._pass_on(*self.waiting.popleft())
+        if not self.speaking and not self.deciding and self.quiet >= self.REST:
+            self.first = True  # what comes next is a new request
+
+    def _pass_on(self, sound, loud):
+        if not self.speaking:
+            self.recent.append((sound, loud))
+            if sum(was for _, was in list(self.recent)[-3:]) < self.STARTS:
+                return
+            self.speaking, self.gap, self.length = True, 0, 0
+            self.count += 1
+            self.mark("activityStart")
+            if self.on_start:
+                self.on_start()
+            for earlier, _ in self.recent:
+                self.send(earlier)
+            self.recent.clear()
+            return
+        self.send(sound)
+        self.gap, self.length = 0 if loud else self.gap + 1, self.length + 1
+        if self.length >= self.LONGEST:
+            self.room = max(self.room, self.level / 2)  # it's the room that is this loud, until a quieter moment
+        if self.gap >= (self.FIRST if self.first else self.REST) or self.length >= self.LONGEST:
+            self.speaking, self.first, self.deciding = False, False, time.time()
+            self.ended = self.deciding
+            self.mark("activityEnd")
+
+    def talking(self):
+        """The user is speaking now, or has said something Gemini hasn't been given yet."""
+        return self.speaking or sum(loud for _, loud in list(self.waiting)) >= self.STARTS
+
+    def awaited(self):
+        """The last piece is with Gemini and it hasn't answered yet (for HOLD at most)."""
+        return bool(self.deciding) and time.time() - self.deciding < self.HOLD
+
+    def words_came(self):
+        """Gemini wrote down what it heard. While a piece is still being said, those are the words of the one before."""
+        self.known = max(self.known, self.count - bool(self.speaking))
+
+    def unheard(self):
+        """Gemini hasn't written down the last piece yet, so whatever it does now was decided without it. Not for
+        longer than UNHEARD: a noise has no words."""
+        return self.known < self.count and time.time() - self.ended < self.UNHEARD
+
+    def answered(self):
+        """Gemini is done with the last piece: what was said meanwhile can go."""
+        self.deciding = 0
+
+    def turn_ended(self):
+        """Gemini's turn ended. Before it has heard the last piece, that's the turn the piece cut off, not its answer:
+        taken as one, the next words went too early and were lost ("don't delete it")."""
+        if not self.unheard():
+            self.answered()
+
+    def carry_on(self):
+        """An action's result just went to Gemini: give it a moment to end its turn before the next piece."""
+        if self.deciding:
+            self.deciding = time.time() - self.HOLD / 2
 
 
 class Mic:

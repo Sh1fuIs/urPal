@@ -60,6 +60,9 @@ class FakeLive:
     def audio(self, pcm):
         self.sound.append(pcm)
 
+    def mark(self, what):
+        self.sound.append(what)
+
 
 class FastSetup(unittest.TestCase):
     """A Fast task with Gemini, the window and the clicks faked."""
@@ -954,7 +957,8 @@ class FakeMic:
     def start(self):
         if self.broken:
             raise OSError("the microphone didn't open (waveIn error 2)")
-        self.on_sound(b"\0\0" * 160)
+        for piece in [b"\0\x10" * 160] * 4 + [b"\0\0" * 160] * 3:  # a few words, then a short pause
+            self.on_sound(piece)
 
     def stop(self):
         self.stopped = True
@@ -988,6 +992,11 @@ class VoiceMode(FastSetup):
     def test_what_is_said_is_the_task_and_is_shown_as_it_is_heard(self):
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it
+        live, events, kept = self.voice([said("press 1"), call("press", keys="1"),
+                                         {"serverContent": {"turnComplete": True}}, None, None,
+                                         call("done", reply="Pressed."), self.CLOSED])
+        self.assertEqual(live.texts, [live_mode.CARRY_ON])  # asked to go on once, and no nudge on top of it
+        live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertTrue(live.sound)
         self.assertIn(("heard", {"text": "open settings", "turn": 1, "caption": "open settings"}), events)
         self.assertIn(("said", {"text": "Settings is open."}), events)
@@ -1009,8 +1018,39 @@ class VoiceMode(FastSetup):
                                          said(" no, the bluetooth page"), call("done", reply="Bluetooth is open."), self.CLOSED])
         self.assertEqual(kept, [("open settings no, the bluetooth page", "Bluetooth is open.")])
 
+    def test_nothing_is_clicked_on_half_a_sentence(self):
+        # "Click the first one ... no, the second": Gemini decided on the first while the user was still talking.
+        talking = iter([True, False])
+        with patch.object(live_mode.mic.Pieces, "talking", side_effect=lambda: next(talking, False)):
+            live, events, kept = self.voice([said("press the first"), call("press", keys="1"), said(" no, the second"),
+                                             call("press", keys="2"), call("done", reply="Pressed 2."), self.CLOSED])
+        first, second = live.answers[0][0]["response"], live.answers[1][0]["response"]
+        self.assertIn("still talking", first["held"])
+        self.assertNotIn("held", second)
+        self.assertEqual(kept, [("press the first no, the second", "Pressed 2.")])
+
+    def test_the_list_of_the_window_is_never_the_answer(self):
+        listed = {"serverContent": {"outputTranscription": {"text": "on_screen: [1: notes.txt]"}, "turnComplete": True}}
+        live, events, kept = self.voice([said("don't delete it"), listed, self.CLOSED])
+        self.assertEqual(kept, [("don't delete it", "Okay.")])
+
+    def test_a_step_decided_before_the_latest_words_were_heard_waits(self):
+        with patch.object(live_mode.mic.Pieces, "talking", return_value=False):
+            live, events, kept = self.voice([call("press", keys="1"), said("press 2"), call("press", keys="2"),
+                                             call("done", reply="Pressed 2."), self.CLOSED])
+        self.assertIn("held", live.answers[0][0]["response"])
+        self.assertNotIn("held", live.answers[1][0]["response"])
+
+    def test_words_about_half_a_sentence_are_not_the_answer(self):
+        half = {"serverContent": {"outputTranscription": {"text": "Open what?"}, "turnComplete": True}}
+        talking = iter([True, False])
+        with patch.object(live_mode.mic.Pieces, "talking", side_effect=lambda: next(talking, False)):
+            live, events, kept = self.voice([said("open the"), half, said(" settings"), call("done", reply="Open."), self.CLOSED])
+        self.assertEqual(kept, [("open the settings", "Open.")])
+
     def test_noise_gemini_doesnt_act_on_is_dropped_and_listening_goes_on(self):
-        with patch.object(live_mode, "FIRST_WAIT", 0.02):
+        with patch.object(live_mode, "FIRST_WAIT", 0.02), patch.object(live_mode.mic.Pieces, "HOLD", 0.02), \
+             patch.object(live_mode.mic.Pieces, "UNHEARD", 0.02):
             live, events, kept = self.voice([said("hmm")] + [None] * 20
                                             + [said("open settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(kept, [("open settings", "Settings is open.")])
@@ -1038,16 +1078,16 @@ class VoiceMode(FastSetup):
         self.assertEqual(live_mode.join_heard("open", " settings"), "open settings")
         self.assertEqual(live_mode.join_heard("sett", "ings"), "settings")  # a word split in two stays one word
 
-    def test_voice_mode_asks_gemini_to_catch_the_first_word_and_wait_through_pauses(self):
+    def test_urpal_says_where_the_words_start_and_end(self):
         sent = []
         socket = SimpleNamespace(send=sent.append)
         with patch.object(live_mode, "Socket", return_value=socket), patch.object(live_mode.threading, "Thread"):
             live_mode.Live("test-key", voice=True)
             live_mode.Live("test-key")
         listening = sent[0]["setup"]["realtimeInputConfig"]["automaticActivityDetection"]
-        self.assertEqual(listening["startOfSpeechSensitivity"], "START_SENSITIVITY_HIGH")
-        self.assertGreaterEqual(listening["prefixPaddingMs"], 200)
-        self.assertGreaterEqual(listening["silenceDurationMs"], 600)
+        self.assertEqual(listening, {"disabled": True})
+        self.assertIn("in pieces", sent[0]["setup"]["systemInstruction"]["parts"][0]["text"])
+        self.assertNotIn("in pieces", sent[1]["setup"]["systemInstruction"]["parts"][0]["text"])
         self.assertNotIn("realtimeInputConfig", sent[1]["setup"])  # typed tasks are unchanged
 
     def test_a_follow_up_is_a_new_caption_but_the_task_keeps_both(self):
@@ -1063,11 +1103,12 @@ class VoiceMode(FastSetup):
 
     def test_the_microphone_opens_before_the_session_is_ready_and_nothing_is_lost(self):
         order = []
+        loud = [b"\0\x10" * 160, b"\0\x11" * 160, b"\0\x12" * 160]
 
         class Early(FakeMic):
             def start(self):
                 order.append("mic")
-                for piece in (b"1", b"2", b"3"):
+                for piece in loud:
                     self.on_sound(piece)
 
         def connect(key, voice=False, context=""):
@@ -1079,7 +1120,7 @@ class VoiceMode(FastSetup):
         with patch.object(live_mode, "Live", side_effect=connect), patch.object(live_mode.mic, "Mic", side_effect=Early):
             live_mode.run(live_mode.VOICE_PROMPT, quiet, voice=True)
         self.assertEqual(order, ["mic", "connected"])
-        self.assertEqual(live.sound, [b"1", b"2", b"3"])
+        self.assertEqual([s for s in live.sound if s in loud], loud)
 
     def test_the_microphone_closes_when_gemini_doesnt_connect(self):
         FakeMic.opened, events = [], []

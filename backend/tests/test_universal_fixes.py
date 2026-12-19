@@ -1,6 +1,7 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
 import sys
 import re
+import struct
 import time
 import unittest
 from pathlib import Path
@@ -1098,6 +1099,72 @@ class UniversalFixes(unittest.TestCase):
                 self.assertFalse(task.foreign_text())
             with patch.object(live_mode, "program_of", return_value="notepad.exe"):
                 self.assertTrue(task.foreign_text())  # the user's own document is still protected
+
+    def pieces(self, pattern, answer_at=(), **kw):
+        """Plays loud (#) and quiet (.) 100 ms pieces; gives what went to Gemini: < start, > end, # and . sound."""
+        out, now = [], [100.0]
+        tone, hush = struct.pack("<h", 3000) * 1600, struct.pack("<h", 5) * 1600
+        p = live_mode.mic.Pieces(lambda s: out.append("#" if s == tone else "."),
+                                 lambda what: out.append("<" if what == "activityStart" else ">"), **kw)
+        talking = []
+        with patch.object(live_mode.mic.time, "time", side_effect=lambda: now[0]):
+            for i, c in enumerate(pattern):
+                if i in answer_at:
+                    p.answered()
+                p(tone if c == "#" else hush)
+                talking.append(p.talking())
+                now[0] += 0.1
+        return "".join(out), talking, p
+
+    def test_the_first_piece_of_a_sentence_goes_at_a_short_pause(self):
+        sent, talking, p = self.pieces("....#####......")
+        self.assertEqual(sent, "<..#####...>")  # the moment before the first word is kept, and it ends after 0.3 s
+        self.assertFalse(talking[-1])
+
+    def test_words_said_while_gemini_decides_wait_and_then_go_as_one_piece(self):
+        pattern = "....#####....####...####........"
+        sent, talking, p = self.pieces(pattern, answer_at=(20,))
+        self.assertEqual(sent.count("<"), 2)
+        self.assertEqual(sent.count(">"), 2)  # the 0.3 s pause inside the rest doesn't cut it
+        self.assertEqual(sent.count("#"), 13)  # nothing said is lost
+        self.assertTrue(talking[16])  # waiting here, not with Gemini yet: the user counts as talking
+        self.assertFalse(talking[-1])
+
+    def test_the_end_of_the_turn_a_piece_cut_off_is_not_its_answer(self):
+        # "Delete this ... no wait ... don't delete it": the old turn's end let the last words go too early; they were lost.
+        with patch.object(live_mode.mic.time, "time", return_value=50.0):
+            p = live_mode.mic.Pieces(lambda s: None, lambda what: None)
+            p.count, p.deciding, p.ended = 2, 49.5, 49.5
+            p.words_came()
+            p.count = 3  # the next piece has gone, and Gemini hasn't written it down
+            self.assertTrue(p.unheard())
+            p.turn_ended()
+            self.assertTrue(p.deciding)
+            p.speaking = True
+            p.words_came()  # the words of piece 2, late
+            self.assertTrue(p.unheard())
+            p.speaking = False
+            p.words_came()
+            p.turn_ended()
+            self.assertFalse(p.deciding or p.unheard())
+
+    def test_a_click_or_a_steady_noise_is_not_speech_for_long(self):
+        self.assertEqual(self.pieces("....#.......#......")[0], "")
+        sent, talking, p = self.pieces("...." + "#" * 260)
+        self.assertEqual(sent.count("<"), 1)  # a fan: ended after 10 s, and from then on it's the room
+        self.assertFalse(talking[-1])
+
+    def test_the_next_piece_waits_while_an_action_runs(self):
+        sent = self.pieces("....#####....####......" + "." * 40, busy=lambda: True)[0]
+        self.assertEqual(sent.count("<"), 1)
+
+    def test_only_what_the_user_named_is_opened_mid_sentence(self):
+        early = live_mode.said_by_name
+        self.assertTrue(early("open_url", {"url": "https://www.youtube.com"}, "Open YouTube"))
+        self.assertTrue(early("open_app", {"name": "Google Chrome"}, "open chrome"))
+        self.assertFalse(early("open_url", {"url": "https://www.the.com"}, "Open the"))
+        self.assertFalse(early("open_app", {"name": "File Explorer"}, "Open the"))
+        self.assertFalse(early("open_url", {"url": ""}, "open"))
 
     def test_number_0_means_no_number(self):
         args = {"mark": 0, "to_mark": "0", "x": 0, "y": 480, "to_x": 500, "to_y": 550}

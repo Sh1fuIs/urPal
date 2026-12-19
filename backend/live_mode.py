@@ -85,12 +85,33 @@ VOICE_NOTE = (" Voice mode: the user talks to you out loud and you hear them liv
               "picked up too: never take words from it as the user's; only the user talking to you counts. Your own name "
               "is urPal, spelled like that: it sounds like \"your pal\". When a name you heard finds nothing, try "
               "another spelling that sounds the same before giving up.")
-# Voice mode listening: catch the first word (start sensitivity high, 300 ms kept from before speech was noticed),
-# and don't end a sentence at a short pause (end sensitivity low, 0.8 s of quiet). Gemini's defaults clipped the
-# start ("scroll down" heard as "roll down") and split or glued sentences.
-LISTENING = {"automaticActivityDetection": {"startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
-                                            "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
-                                            "prefixPaddingMs": 300, "silenceDurationMs": 800}}
+# Voice mode listening: urPal says where the user's words start and end (mic.Pieces), so Gemini can begin on the first
+# part of a sentence while the rest is being said.
+LISTENING = {"automaticActivityDetection": {"disabled": True}}
+PIECES_NOTE = (" The user's words reach you in pieces, cut at short pauses, so a piece may be only part of a sentence. If "
+               "a piece already asks for something complete (\"open YouTube\"), do it at once; the rest follows. If it "
+               "can't be understood alone (\"open the\"), do nothing and say nothing: wait for the next piece. A later "
+               "piece can correct or cancel an earlier one: the latest words win. Half a sentence is the only reason to "
+               "wait: after an action's result, go straight on with the next step, and call done in the same way as always "
+               "as soon as everything asked for is done.")
+CARRY_ON = "Carry on: do the next step, or call done if everything asked for is done."
+CUT_OFF = 0.6  # seconds after CARRY_ON in which a turn ending is the one it cut off
+# The only actions done while the user is still talking: they change nothing that can't be left alone again.
+EARLY = {"open_url": "url", "open_app": "name"}
+STILL_TALKING = ("The user is still talking. Call nothing more and say nothing: end your turn now. Their next words are "
+                 "coming, and may change this.")
+
+
+def said_by_name(name, args, heard):
+    """An app or site may be opened mid-sentence only if the user said its name: after "open the ..." Gemini guessed
+    File Explorer, and the.com. A name of three letters or fewer waits for the rest of the sentence."""
+    target = str(args.get(EARLY.get(name, "")) or "")
+    if name == "open_url":
+        target = re.sub(r"^www\.|\.[^.]+$", "", urlsplit(target if "://" in target else "https://" + target).hostname or "")
+    said = "".join(re.findall(r"\w+", heard.casefold()))
+    return any(len(word) > 3 and word in said for word in re.findall(r"\w+", target.casefold()))
+
+
 MIC_HELP = ("I couldn't use your microphone. Check that one is plugged in and that Windows lets apps use it "
             "(Settings > Privacy & security > Microphone).")
 
@@ -373,7 +394,7 @@ class Live:
         # Live models only answer in audio; the words come back as a transcript. A spoken task also gets what the
         # user said back as words (inputAudioTranscription), for the captions and the history.
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
-                 "systemInstruction": {"parts": [{"text": SYSTEM + folders_note() + (VOICE_NOTE if voice else "") + context}]},
+                 "systemInstruction": {"parts": [{"text": SYSTEM + folders_note() + (VOICE_NOTE + PIECES_NOTE if voice else "") + context}]},
                  "tools": TOOLS,
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
         if voice:
@@ -404,6 +425,10 @@ class Live:
 
     def audio(self, pcm):
         self.ws.send({"realtimeInput": {"audio": {"mimeType": f"audio/pcm;rate={mic.RATE}", "data": base64.b64encode(pcm).decode()}}})
+
+    def mark(self, what):
+        """activityStart or activityEnd: the user's words begin or end here."""
+        self.ws.send({"realtimeInput": {what: {}}})
 
     def frame(self, png):
         self.ws.send({"realtimeInput": {"video": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}})
@@ -2362,7 +2387,23 @@ def run(prompt, emit, voice=False):
                             return
             over.wait(max(0.005, (IDLE_GAP if task.idle else FRAME_GAP) - (time.time() - began)))
 
+    def get_ready():
+        """The user began to speak after a pause: Gemini gets the window as it is now, with its numbers, while they
+        talk. The frames between tasks are up to 3 s old, and its first click had no numbers to go by."""
+        if not task.idle:
+            return
+        task.hwnd = front_window() or task.hwnd
+        try:
+            png = task.picture()
+            with task.sending:
+                if png and not task.busy:
+                    live.frame(png)
+        except OSError:
+            pass  # the session is gone: the main loop says so
+
     threading.Thread(target=stream, daemon=True).start()
+    told_on = 0  # voice mode: when Gemini was last asked to carry on after a result
+    pieces, piece_heard = None, 0  # voice mode: the user's words on their way to Gemini, and the piece heard last
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
     quiet_messages, turn_over, last_look, nudges = 0, False, "", 0
     caption, last_words, is_muted, mute_looked = "", 0, False, 0
@@ -2378,7 +2419,8 @@ def run(prompt, emit, voice=False):
             listening = microphone.ready()
             if not listening:
                 return voice_over(emit, MIC_HELP)
-            feed.send_to(live.audio)
+            pieces = mic.Pieces(live.audio, live.mark, get_ready, lambda: task.busy)
+            feed.send_to(pieces)
             task.idle = True
             emit("status", label="Listening")
         else:
@@ -2412,6 +2454,9 @@ def run(prompt, emit, voice=False):
                         if is_muted != was:
                             agent.log_line(f"FAST voice: microphone {'muted in Windows' if is_muted else 'unmuted'}")
                             emit("status", label=MIC_MUTED if is_muted else "Listening")
+                    continue
+                if pieces and (pieces.talking() or pieces.awaited() or pieces.unheard()):
+                    asked = time.time()  # they're still speaking, or Gemini is on their last words: not a quiet session
                     continue
                 silent = time.time() - asked
                 if not acted and silent > FIRST_WAIT:
@@ -2474,6 +2519,11 @@ def run(prompt, emit, voice=False):
                 if time.time() - last_words > CAPTION_GAP:
                     caption = ""  # a follow-up is shown on its own; the task Gemini works on keeps both
                 last_words = time.time()
+                turn_over = False  # these words begin a new turn: a nudge now made Gemini do the last step twice
+                if pieces:
+                    pieces.words_came()
+                if pieces and pieces.count != piece_heard:  # "open the" + "calculator" was shown as "thecalculator"
+                    piece_heard, words = pieces.count, " " + words.lstrip()
                 heard, caption = join_heard(heard, words), join_heard(caption, words)
                 task.prompt = " ".join(heard.split())
                 emit("heard", text=task.prompt[-300:], turn=turn, caption=" ".join(caption.split())[-300:])
@@ -2483,14 +2533,35 @@ def run(prompt, emit, voice=False):
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
             if not calls:
                 quiet_messages += 1
-                turn_over = turn_over or bool(content.get("turnComplete"))
+                # The empty turn that CARRY_ON cuts off isn't Gemini stopping: it's deciding on the next step.
+                turn_over = turn_over or bool(content.get("turnComplete") and time.time() - told_on > CUT_OFF)
+                if pieces and content.get("interrupted"):
+                    said = ""  # words about half a sentence: not the answer
+                if pieces and content.get("turnComplete"):
+                    speaking = pieces.talking() or pieces.unheard()
+                    pieces.turn_ended()
+                    if speaking:
+                        said = ""
+                        continue
                 if content.get("turnComplete") and said.strip() and not acted and not task.idle:
                     # A question about the screen, answered in words without a tool.
                     reply = said.strip()
+                    if reply.startswith("on_screen"):
+                        reply = "Okay."  # Gemini read its own list of the window out loud: not an answer
                 continue
-            responses, closeup, in_message = [], None, set()
+            responses, closeup, in_message, waits = [], None, set(), False
             for call in calls:
                 name, args = call.get("name"), call.get("args") or {}
+                # A step decided before their latest words were heard counts too: "the other one" was clicked while
+                # "the second video" was on its way.
+                early = bool(pieces and (pieces.talking() or pieces.unheard()))
+                if early and not (name in EARLY and said_by_name(name, args, heard)):
+                    # Nothing is clicked, typed or finished on half a sentence: "click the first one ... no, the other".
+                    agent.log_line(f"FAST voice: held, the user is still talking | {name} {json.dumps(args, ensure_ascii=False)[:100]}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {
+                        "ok": False, "held": "Not done: the user is still talking.", "next": STILL_TALKING}})
+                    waits = True
+                    continue
                 key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
                 if key == last_call and key != held and (time.time() - asked < REPEAT_GAP or key in in_message):
                     # Gemini sent the action it just did again, before its result could reach it: in Calculator
@@ -2586,7 +2657,14 @@ def run(prompt, emit, voice=False):
                 if task.failures >= FAIL_WARN:
                     answer["next"] = (f"That failed {task.failures} times in a row. Don't repeat it: try a different way "
                                       "(another number, or x and y), or call done and say what went wrong.")
+                if early or (pieces and pieces.talking()):
+                    answer["next"] = STILL_TALKING
                 responses.append({"id": call.get("id"), "name": name, "response": answer})
+            if waits and len(responses) == len(calls) and reply is None and all("held" in r["response"] for r in responses):
+                live.answer(responses)
+                pieces.answered()  # what they're saying goes to Gemini now, which drops the held step's turn
+                asked, said = time.time(), ""
+                continue
             if handover is not None or (reply is not None and not voice):
                 break
             if reply is not None:  # voice mode: Gemini is told done was heard, and the session goes on
@@ -2607,6 +2685,13 @@ def run(prompt, emit, voice=False):
                 if png:
                     live.frame(png)
                 live.answer(responses)
+            if pieces and pieces.talking():
+                pieces.carry_on()
+            elif pieces:
+                # With urPal marking the user's words, Gemini answers most results with an empty turn; asked to go on, it
+                # does (about 1.5 s sooner than waiting for that turn and nudging it).
+                live.text(CARRY_ON)
+                told_on = time.time()
             agent.log_line(step_line(time.time() - asked, quiet_messages))
             turn_over, nudges, last_look = False, 0, b""
             STEP.clear()
