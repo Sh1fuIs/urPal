@@ -339,11 +339,22 @@ class UniversalFixes(unittest.TestCase):
             agent.click_in_window("Reddit", 300, 200, target, False, lambda *a, **k: None, "make a post")
         return pressed, clicked
 
-    def test_a_press_a_web_page_ignored_is_followed_by_a_real_click(self):
+    def test_a_press_a_web_page_ignored_gets_a_real_click_when_asked_again(self):
         page = bytes(range(256)) * 4
+        agent.TASK.dead_press = None
         pressed, clicked = self.press_on_page("Select Community", [page])          # nothing changed after the press
-        self.assertEqual(pressed.call_count, 1)
-        self.assertEqual(clicked.call_count, 1)
+        self.assertEqual((pressed.call_count, clicked.call_count), (1, 0))         # a slow page may still be opening it
+        pressed, clicked = self.press_on_page("Select Community", [page])
+        self.assertEqual((pressed.call_count, clicked.call_count), (0, 1))
+        agent.TASK.dead_press = (1, "Select Community")
+        agent.new_task("something else")
+        self.assertIsNone(agent.TASK.dead_press)
+
+    def test_an_app_that_stays_busy_does_not_hold_urpal(self):
+        with patch.object(agent, "window_sample", return_value=b"same" * 100), patch.object(agent, "PRESS_CHECK", 0), \
+             patch.object(agent, "SCROLL_SETTLE", 0.01), patch.object(agent, "busy_for", return_value=3) as asked:
+            self.assertTrue(agent.press_did_nothing(5, b"same" * 100))
+        asked.assert_called_once()
 
     def test_a_press_that_opened_something_is_not_clicked_again(self):
         page = bytes(range(256)) * 4
@@ -1050,7 +1061,66 @@ class UniversalFixes(unittest.TestCase):
             with patch.object(agent, "spot_look", return_value=green):
                 self.assertFalse(agent.press_did_nothing(5, b"same" * 100, before, 1, 1))
             with patch.object(agent, "spot_look", return_value=before):
-                self.assertTrue(agent.press_did_nothing(5, b"same" * 100, before, 1, 1))  # a dead press is still clicked
+                self.assertTrue(agent.press_did_nothing(5, b"same" * 100, before, 1, 1))  # a dead press is still found
+
+    def test_a_change_of_colour_alone_counts(self):
+        # Blue to green, as bright in green as before: taken for no change, and the button was clicked twice.
+        blue, green = agent.Colours(b"\xb4" * 100 + b"\x82" * 100 + b"\x46" * 100), agent.Colours(b"\x57" * 100 + b"\x8b" * 100 + b"\x2e" * 100)
+        self.assertTrue(agent.screen_moved(blue, green))
+        self.assertFalse(agent.screen_moved(blue, agent.Colours(blue)))
+        self.assertTrue(agent.spot_changed((blue, ()), (green, ())))
+
+    def click_button(self, nothing_changes, target="Open", times=1, moving=False, how="press"):
+        """click_in_window in an app that isn't a browser; gives the results and how each click was made."""
+        agent.new_task("click it")
+        agent.TASK.more_after, made, looks = True, [], iter([b"a" * 100, b"z" * 100] * 50)
+
+        def press(*a, **k):
+            made.append("press")
+            agent.ui_tree.LAST_PRESS = how
+            return target
+        with patch.object(agent, "target_window", return_value=(5, None)), patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5), \
+             patch.object(agent.desktop_keys, "title", return_value="Some app"), patch.object(agent.desktop_keys, "program", return_value="some.exe"), \
+             patch.object(agent, "window_sample", side_effect=lambda *a: next(looks) if moving else b"a" * 100), \
+             patch.object(agent, "spot_look", return_value=(b"", ())), patch.object(agent, "SCROLL_SETTLE", 0.01), \
+             patch.object(agent, "press_did_nothing", return_value=nothing_changes), patch.object(agent, "press_in", side_effect=press), \
+             patch.object(desktop_apps, "click", side_effect=lambda *a: made.append("mouse") or {"ok": True}), \
+             patch.object(agent, "ask_approval", return_value=True), patch.object(agent, "final_hold", return_value=(None, "")), \
+             patch.object(agent, "confirms_loss", return_value=False), patch.object(agent, "show_buddy"), patch.object(agent.time, "sleep"):
+            return [agent.click_in_window("app", 5, 5, target, False, lambda *a, **k: None, "click it") for _ in range(times)], made
+
+    def test_a_press_that_did_nothing_is_told_in_every_app_and_never_clicked_twice_by_itself(self):
+        results, made = self.click_button(True, times=2)
+        self.assertEqual(made, ["press", "mouse"])  # the second only because Gemini asked again
+        self.assertEqual([r["check"] for r in results], [agent.RETRY, agent.NO_CHANGE])
+        results, made = self.click_button(False)
+        self.assertEqual((made, results[0].get("check")), (["press"], None))
+
+    def test_a_final_button_is_never_pressed_again(self):
+        results, made = self.click_button(True, target="Send")
+        self.assertEqual((made, results[0]["check"]), (["press"], agent.NO_CHANGE_FINAL))
+
+    def test_a_moving_window_and_a_row_say_what_is_known(self):
+        self.assertEqual(self.click_button(False, moving=True)[0][0]["check"], agent.MOVING)
+        results, made = self.click_button(True, how="select")  # selected already: nothing changes, and that's fine
+        self.assertEqual((made, results[0]["check"]), (["press"], agent.ONLY_SELECTED))
+
+    def test_one_wait_after_a_click_watches_for_a_page_and_a_download(self):
+        task = live_mode.Task("click it", lambda *a, **k: None)
+        bad = {"ok": False, "error": "downloaded"}
+        with patch.object(live_mode, "CLICK_WATCH", 0.1), patch.object(live_mode, "LINK_WATCH", 0.4), patch.object(live_mode, "PAGE_DRAW", 0), \
+             patch.object(agent, "wants_download", return_value=False), patch.object(task, "title", return_value="Page"):
+            for kind, least, most in (("button", 0.1, 0.3), ("link", 0.4, 0.7)):
+                task.clicked_kind, began = kind, time.time()
+                with patch.object(agent, "unwanted_download", return_value=None):
+                    self.assertIsNone(task.after_click(began, "Page"))
+                self.assertTrue(least <= time.time() - began < most, kind)
+            with patch.object(agent, "unwanted_download", side_effect=[None, bad]):
+                self.assertEqual(task.after_click(time.time(), "Page"), bad)
+            with patch.object(agent, "unwanted_download", return_value=None):
+                began = time.time()
+                task.after_click(began, "The page before")  # a new page: no need to wait longer
+                self.assertLess(time.time() - began, 0.3)
 
     def test_every_seat_fits_in_the_list(self):
         seats = [{"kind": "button", "enabled": True, "name": f"available seat, row {row}, column {n}, price 345", "x": 100 + 30 * n, "y": 100 + 40 * r}

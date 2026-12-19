@@ -1965,17 +1965,33 @@ PRESS_CHECK, PRESS_LOOK = 0.8, 0.08
 SCROLL_SETTLE = 0.3  # a wheel scroll's page has moved by then  # how long a press in a browser gets to show it did something, and how often to look
 
 
+class Colours(bytes):
+    """A window_sample(): the blue of every pixel, then the green, then the red. Green alone took a blue button that
+    turned green for one that hadn't changed, and it was clicked twice."""
+
+
+def pixels_moved(before, after):
+    """How many places differ by more than LOOK_DIFF in any colour, and how many there are."""
+    if not isinstance(before, Colours) or not isinstance(after, Colours):
+        return sum(1 for a, b in zip(before, after) if abs(a - b) > LOOK_DIFF), len(before)
+    n = len(before) // 3
+    if before == after:
+        return 0, n
+    return sum(1 for a, b, c, d, e, f in zip(before[:n], after[:n], before[n:2 * n], after[n:2 * n], before[2 * n:], after[2 * n:])
+               if abs(a - b) > LOOK_DIFF or abs(c - d) > LOOK_DIFF or abs(e - f) > LOOK_DIFF), n
+
+
 def screen_moved(before, after):
     """True when a real part of the window changed: a progress bar, a page loading, a list opening. A blinking
     cursor, a spinner or an animated ad touches too few pixels to count, so waiting and stall checks aren't fooled."""
     if not before or not after or len(before) != len(after):
         return bool(before) != bool(after) or len(before) != len(after)
-    changed = sum(1 for x, y in zip(before, after) if abs(x - y) > LOOK_DIFF)
-    return changed > len(before) * LOOK_SHARE
+    changed, places = pixels_moved(before, after)
+    return changed > places * LOOK_SHARE
 
 
 def window_sample(hwnd, width=SAMPLE_WIDTH, rect=None):
-    """Grey values of the window as it shows on screen now, shrunk to `width` pixels across the plain way (no
+    """The colours of the window as it shows on screen now, shrunk to `width` pixels across the plain way (no
     smoothing, no picture file), or b"". Only for telling whether it changed: about 5 ms."""
     try:
         left, top, w, h = rect or desktop_apps.visible_rect(hwnd)
@@ -1999,7 +2015,8 @@ def window_sample(hwnd, width=SAMPLE_WIDTH, rect=None):
             gdi32.DeleteObject(bitmap)
             gdi32.DeleteDC(memory)
             user32.ReleaseDC(None, screen)
-        return pixels.raw[1::4]  # the green of every pixel
+        raw = pixels.raw
+        return Colours(raw[0::4] + raw[1::4] + raw[2::4])
     except Exception:  # noqa: BLE001 - no picture just means no check
         return b""
 
@@ -2022,8 +2039,10 @@ def spot_changed(before, after):
     (look, said), (look_now, said_now) = before, after
     if said and said_now and said != said_now:
         return True
-    return bool(look) and len(look) == len(look_now) and \
-        sum(1 for a, b in zip(look, look_now) if abs(a - b) > LOOK_DIFF) * 3 > len(look)
+    if not look or len(look) != len(look_now):
+        return False
+    moved, places = pixels_moved(look, look_now)
+    return moved * 3 > places
 
 
 def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
@@ -2031,13 +2050,41 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
     change, so a press that works costs one look. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
     end = time.time() + PRESS_CHECK
+    waited = False
     while True:
         after = window_sample(hwnd)
         if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
             return False
         if time.time() >= end:
-            return True
+            # The app may only be slow: a second click would undo the first. Asked if it's there, a busy app answers
+            # late (3 s at most are waited); then it gets one more moment to show what the press did.
+            if waited or busy_for(hwnd) < PRESS_LOOK:
+                return True
+            end, waited = time.time() + SCROLL_SETTLE, True  # once: an app that stays busy mustn't hold urPal
         time.sleep(PRESS_LOOK)
+
+
+def busy_for(hwnd):
+    """Seconds the window took to answer an empty message: next to nothing, unless the app is busy."""
+    began = time.time()
+    try:
+        desktop_apps.user32.SendMessageTimeoutW(hwnd, 0, 0, None, 2, 3000, ctypes.byref(ctypes.c_size_t()))
+    except Exception:  # noqa: BLE001 - can't ask: not counted as busy
+        return 0
+    return time.time() - began
+
+
+# Told with a click that worked as far as Windows says, so a dead one isn't taken for done. urPal never clicks a second
+# time by itself: a slow app, or one that shows nothing, got the click twice, which undid it. Gemini looks first.
+RETRY = ("Nothing on screen changed yet after this click. Look at the newest frame: if it's done after all, go on. If it "
+         "isn't, click it once more: the real mouse is used this time.")
+NO_CHANGE = ("Nothing on screen changed after this click. If you expected it to, it didn't work: don't click it again, "
+             "try another way (the keyboard, a menu, another button).")
+NO_CHANGE_FINAL = ("Nothing on screen changed yet after this click. It's a final button, so it was pressed once only: "
+                   "never press it again. Wait, then look whether it went through.")
+MOVING = ("Something in this window keeps moving, so urPal can't tell if this click worked. Check the newest frame: if it "
+          "isn't done, click it once more.")
+ONLY_SELECTED = "It's selected. If you meant to open it and it isn't open now, click it with double true."
 
 
 def press_in(hwnd, x, y, double=False, name=""):
@@ -2219,14 +2266,22 @@ def watch_for_download(clicked_at):
     if wants_download():
         return None
     for _ in range(4):
-        found = new_downloads(clicked_at)
+        found = unwanted_download(clicked_at)
         if found:
-            TASK.unwanted_downloads = getattr(TASK, "unwanted_downloads", []) + [clicked_at]
-            return {"ok": False, "error": "That click downloaded a file (" + found[0].name + "), which the user didn't "
-                    "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. To attach one of "
-                    "the user's files, click the attach or upload button, then use attach_file."}
+            return found
         time.sleep(0.2)
     return None
+
+
+def unwanted_download(clicked_at):
+    """One look: the error to give when that click started a download nobody asked for, else None."""
+    found = new_downloads(clicked_at)
+    if not found:
+        return None
+    TASK.unwanted_downloads = getattr(TASK, "unwanted_downloads", []) + [clicked_at]
+    return {"ok": False, "error": "That click downloaded a file (" + found[0].name + "), which the user didn't "
+            "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. To attach one of "
+            "the user's files, click the attach or upload button, then use attach_file."}
 
 
 def tidy_downloads():
@@ -2681,19 +2736,48 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     # opens on the mouse going down), and Windows still says "pressed", so Gemini clicked a dead box again and again.
     # In a browser in front, a press that changes nothing on screen is followed by a real click at the spot. Never on
     # a final button (post, send, delete): those are pressed once only.
-    check = not double and not risky and exe in BROWSERS and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
+    # Any app can do that (its button only looks like one to Windows), so it's checked everywhere, not only in browsers.
+    check = not double and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
     before = look if check else b""
     small = spot_look(hwnd, x, y) if before else None
-    pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
-    if pressed and before and press_did_nothing(hwnd, before, small, x, y):
-        log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | clicking it with the mouse")
-        ui_tree.LAST_MISS, pressed = "the press changed nothing on screen", None
+    # A video or an animation: the window changes by itself, so only the thing's own change says something.
+    moving = bool(before) and screen_moved(before, window_sample(hwnd))
+    doubt = ""
+    dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
+    TASK.dead_press, ui_tree.LAST_PRESS = None, ""
+    if dead == (hwnd, str(target)) and not double and not risky:
+        ui_tree.LAST_MISS, pressed = "its press changed nothing before", None
+    else:
+        pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
+    how = ui_tree.LAST_PRESS if pressed else ""
+    if pressed and moving:
+        end = time.time() + SCROLL_SETTLE
+        while not spot_changed(small, spot_look(hwnd, x, y)):
+            if time.time() >= end:
+                TASK.dead_press, doubt = (hwnd, str(target)), MOVING
+                break
+            time.sleep(PRESS_LOOK)
+    elif pressed and before and (how == "press" or exe in BROWSERS) and press_did_nothing(hwnd, before, small, x, y):
+        # Not a row that's selected already or a box that has the cursor: a second click on a file's name renames it.
+        if risky:
+            log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | a final button: not pressed again")
+            doubt = NO_CHANGE_FINAL
+        else:
+            log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | the mouse next time")
+            TASK.dead_press, doubt = (hwnd, str(target)), RETRY
+    if pressed and how == "select" and exe not in BROWSERS and exe != "explorer.exe":
+        doubt = doubt or ONLY_SELECTED
     if pressed:  # a button, link or menu item: pressed through Windows, no mouse, no focus needed
         log_line(f"PRESSED through Windows | {pressed[:80]}")
         result = {"ok": True, "pressed": pressed[:80]}
     else:
         log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST_MISS or 'not this window at the spot'}")
         result = desktop_apps.click(hwnd, x, y, double)
+        if result.get("ok") and before and not moving and press_did_nothing(hwnd, before, small, x, y):
+            log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
+            doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
+    if doubt and result.get("ok"):
+        result["check"] = doubt
     if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
         result = note_saved(result, clicked_at)
     if risky:
@@ -2713,7 +2797,10 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     if getattr(TASK, "series", False) and result.get("ok"):
         return result  # more clicks follow in the same call: one look for downloads, and one wait, after the last
     clicked_at = getattr(TASK, "series_from", None) or clicked_at
-    downloaded = watch_for_download(clicked_at) if result.get("ok") and exe in BROWSERS else None
+    watch = result.get("ok") and exe in BROWSERS
+    if watch and getattr(TASK, "watch_later", False):  # Fast mode watches for it while it waits for a new page
+        TASK.watch_from, watch = clicked_at, False
+    downloaded = watch_for_download(clicked_at) if watch else None
     if downloaded:
         return downloaded
     if "whatsapp" in exe and result.get("ok"):
@@ -4351,7 +4438,8 @@ def run(prompt, emit, fast=False, voice=False):
 def new_task(prompt):
     """Fresh per-task state, for a normal task and a Fast one alike."""
     TASK.turns = None
-    TASK.more_after = False
+    TASK.more_after = TASK.watch_later = False
+    TASK.dead_press = TASK.watch_from = None
     TASK.streak = ("", 0)
     TASK.acted = []
     TASK.windows = {}

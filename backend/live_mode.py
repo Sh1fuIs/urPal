@@ -74,6 +74,7 @@ REPEAT_GAP = 0.4
 SAME_CLICKS = 2
 RESTART_TRIES, RESTART_GAP = 3, 2.0  # a refused fresh session is tried once more before normal urPal takes over  # seconds: the same action again sooner than this after it was done is Gemini repeating itself
 SEARCH_START = 1.5  # after Enter, which nearly always loads something (a search): longer, so the results are seen
+CLICK_WATCH, LINK_WATCH = 1.1, 1.9  # browser: seconds after a click to watch for a download or a new page; after a link
 PAGE_DRAW = 0.7  # then for it to show, before Gemini looks
 SAME_WINDOW_WAIT = 0.8  # the browser was already in front: at most this long for its new tab to show
 VOICE_PROMPT = "(spoken)"  # what the page sends to start voice mode; the words heard replace it, task by task
@@ -881,6 +882,7 @@ class Task:
         self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
+        self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
@@ -1188,6 +1190,9 @@ class Task:
         time.sleep(SETTLE)
         loads = name == "click" or (name == "type_text" and args.get("enter")) or (
             name == "press_keys" and "enter" in str(args.get("keys") or "").casefold())
+        clicked_at, agent.TASK.watch_from = getattr(agent.TASK, "watch_from", None), None
+        if clicked_at:
+            return self.after_click(clicked_at, title_before)
         if not loads or not is_browser(self.hwnd):
             return
         enter = name != "click"
@@ -1196,6 +1201,23 @@ class Task:
             if self.title() != title_before:
                 time.sleep(PAGE_DRAW)
                 return
+            time.sleep(0.05)
+
+    def after_click(self, clicked_at, title_before):
+        """A click in a browser: one wait that watches for a new page and for a download nobody asked for (the error to
+        give then, else None). One after the other took 1.9 s after every click. A link gets that long to start its
+        page; anything else CLICK_WATCH. Counted from the click, and over as soon as the new page has shown."""
+        wanted = agent.wants_download()
+        until = clicked_at + (LINK_WATCH if self.clicked_kind in ("link", "") else CLICK_WATCH)
+        while True:
+            found = None if wanted else agent.unwanted_download(clicked_at)
+            if found:
+                return found
+            if self.title() != title_before:
+                time.sleep(max(PAGE_DRAW, clicked_at + CLICK_WATCH - time.time()))
+                return None if wanted else agent.unwanted_download(clicked_at)
+            if time.time() >= until:
+                return None
             time.sleep(0.05)
 
     def foreign_text(self):
@@ -1472,6 +1494,7 @@ class Task:
         """Run one tool. Returns what Gemini is told."""
         agent.check_stop()
         agent.TASK.more_after = True  # no screenshot after each action: Gemini sees the video
+        agent.TASK.watch_later = True  # settle() watches for a download together with a new page
         agent.TASK.streak = ("", 0)  # many clicks in one window are normal here; MAX_ACTIONS bounds the task
         away = self.went_round(name, args)
         if away:
@@ -1812,6 +1835,7 @@ class Task:
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
             items.append(item)
+        unsure = []  # nothing on screen changed after these
         did, before, agent.TASK.series_from = [], (front_window(), self.title()), time.time()
         try:
             for at, item in enumerate(items):
@@ -1823,6 +1847,8 @@ class Task:
                 error = "" if result.get("ok") else result.get("error") or "it didn't work."
                 if not error:
                     did.append(item["name"][:60])
+                    if result.get("check") in (agent.RETRY, agent.NO_CHANGE):
+                        unsure.append(item["name"][:60])
                     if at + 1 < len(items) and (front_window(), self.title()) != before:
                         error = "the window or page changed after it. Look at the newest frame."
                 if error:
@@ -1831,7 +1857,11 @@ class Task:
                             f"them again: {'; '.join(did) or 'none'}."}
         finally:
             agent.TASK.series, agent.TASK.series_from = False, None
-        return {"ok": True, "clicked": "; ".join(did)}
+        out = {"ok": True, "clicked": "; ".join(did)}
+        if unsure:
+            out["check"] = (f"Nothing on screen changed after clicking: {'; '.join(unsure)}. Look at the newest frame: click "
+                            "only the ones that really aren't done, one at a time.")
+        return out
 
     def click(self, where, args):
         label = " ".join(str(args.get("name") or "").split())[:120]
@@ -1840,6 +1870,7 @@ class Task:
             number = int(args["mark"]) if args.get("mark") not in (None, "") else None
         except (TypeError, ValueError):
             number = None
+        self.clicked_kind = ""
         went = None if double else self.address_bar(label)
         if went:
             return went
@@ -1857,7 +1888,7 @@ class Task:
             if label and (not fits(label, item["name"]) or other_number(label, item["name"])):
                 return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
                         "clicked. Find the thing you mean in the newest on_screen list and use its number."}
-            self.closeup = None
+            self.closeup, self.clicked_kind = None, item.get("kind", "")
             if closes_window(item["name"], item["x"], item["y"]):
                 agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
                 return {"ok": False, "error": CLOSE_REFUSED}
@@ -2616,7 +2647,8 @@ def run(prompt, emit, voice=False):
                         closeup, moved = result["closeup"], None
                     else:
                         with timed(f"waiting after {name}"):
-                            task.settle(name, args, title_before)
+                            late = task.settle(name, args, title_before)
+                        result = late or result
                         with timed("finding the window in front"):
                             moved = task.follow(before)
                 finally:
@@ -2675,7 +2707,8 @@ def run(prompt, emit, voice=False):
                     screen = task.listing()
                 last = responses[-1]
                 last["response"]["on_screen"] = screen
-                if last["name"] == "click" and last["response"].get("ok") and screen == last_screen:
+                if last["name"] == "click" and last["response"].get("ok") and screen == last_screen \
+                        and not last["response"].get("check"):
                     last["response"]["unchanged"] = NOTHING_CHANGED
                 last_screen = screen
             with timed("taking the frame"):

@@ -376,8 +376,12 @@ def _framework(element):
             oleaut32.SysFreeString(text)
 
 
+LAST_PRESS = ""  # what the last press was: "press" (a button, link), "select" (a list's row) or "focus" (a text box)
+
+
 def _press(x, y, double=False):
-    global LAST_MISS
+    global LAST_MISS, LAST_PRESS
+    LAST_PRESS = "press"
     from ui_focus import POINT, _kind, _parent
     auto = _automation()
     element = ctypes.c_void_p()
@@ -404,6 +408,7 @@ def _press(x, y, double=False):
                 LAST_MISS = f"double-click on {kind}"
                 return None
             if not double and kind in SELECTABLE:
+                LAST_PRESS = "select"
                 if _run(element, SELECTION_PATTERN, IID_SELECTION, 3):  # Select
                     return _name(element) or "the item"
                 if _select_old_way(element):  # File Explorer's Home page has only this
@@ -439,6 +444,7 @@ def _press(x, y, double=False):
             _release(element)
             element = parent
         if box is not None:
+            LAST_PRESS = "focus"
             _method(box, 3)(box)  # SetFocus
             return _name(box) or "the box"
         LAST_MISS = "nothing pressable at the spot (" + "<".join(seen) + ")"
