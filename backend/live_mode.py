@@ -1524,6 +1524,7 @@ class Task:
     rush = False  # Gemini may get its look at the page before the wait after a click is over
     early_until = 0.0  # when that wait would have been over, after a click that Gemini got an early look at
     texts_seen = frozenset()  # the texts in view when the window was last listed
+    page_still = False  # the page was found just as it was at the early look
     fill_until = 0.0  # until when an empty list is made again, after a step that was held
     early = None  # what an early look showed (early_list), until Gemini's next step is checked
     opens = None  # whether what was clicked last opens and closes: a menu, a list
@@ -1896,10 +1897,12 @@ class Task:
         self.stop_listening()
         self.early, self.early_until = None, 0.0
         if (name == "click" or name == "type_text" and args.get("enter")) and self.hwnd and is_browser(self.hwnd):
-            self.changes = page_events.Changes(self.hwnd)
+            self.changes = agent.TASK.page_news = page_events.Changes(self.hwnd)
 
     def stop_listening(self):
         changes, self.changes = self.changes, None
+        if getattr(agent.TASK, "page_news", None) is changes:
+            agent.TASK.page_news = None
         if changes:
             changes.close()
 
@@ -1934,7 +1937,7 @@ class Task:
         so it has to look again. Never sooner than the usual wait would have been over, so a filter's late results count
         as before. A page that only got more things keeps a click: the thing is found by its name and place again anyway. An answer
         read off the page needs a page that hasn't changed at all."""
-        early, self.early = self.early, None
+        early, self.early, self.page_still = self.early, None, False
         if not early:
             return False
         title, had = early["title"], early["things"]
@@ -1952,6 +1955,7 @@ class Task:
         quiet = self.changes and sum(t > early["at"] for t in self.changes.news) <= (page_events.RESTLESS if early["opened"] else 0)
         self.stop_listening()
         if quiet and self.title() == title:
+            self.page_still = True  # nothing came since the look: a click that had changed nothing then still hasn't
             return False
         # Words that came matter before an answer, typing or a final button. An ordinary click goes ahead (on GitHub and YouTube
         # words change after nearly every click), and Gemini gets those words with its result: they're new since the look.
@@ -1966,6 +1970,7 @@ class Task:
             self.marks = marks  # the numbers Gemini answers with are the ones it was given
         still = {t for t, (x, y) in had.items() if t in now and abs(now[t][0] - x) <= SAME_SPOT and abs(now[t][1] - y) <= SAME_SPOT}
         if len(still) == len(had) == len(now) and self.texts_seen == early["texts"]:
+            self.page_still = True
             return False
         if len(still) >= SAME_PAGE * len(had) and not any(c.get("name") == "done" for c in calls) and (
                 len(now) <= len(had) / SAME_PAGE + 1 or [c.get("name") for c in calls] == ["click"]):
@@ -3831,7 +3836,7 @@ def run(prompt, emit, voice=False, part=""):
                 continue
             responses, closeup, in_message, waits = [], None, set(), False
             dead = (task.early or {}).get("dead")
-            why = held_back(calls) if task.early and task.page_moved_on(calls) else NOTHING_CHANGED if dead and any(
+            why = held_back(calls) if task.early and task.page_moved_on(calls) else NOTHING_CHANGED if dead and task.page_still and any(
                 c.get("name") == "click" and (c.get("args") or {}).get("name") == dead for c in calls) else ""
             if why:
                 task.fill_until = time.time() + PAGE_DRAW

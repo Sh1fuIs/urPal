@@ -2067,13 +2067,16 @@ def spot_changed(before, after):
     return moved * 3 > places
 
 
-def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
+def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
     """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
-    change, so a press that works costs one look. `spot` is the thing's own spot_look() before: a cinema seat turned
+    change, so a press that works costs one look. In a browser that's being listened to (page_events), its own word that
+    the page changed after the press (`since`) is enough: it comes within about 0.01 s, the picture only once it shows. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
     end = time.time() + PRESS_CHECK
     waited = False
     while True:
+        if page_answered(hwnd, since):
+            return False
         after = window_sample(hwnd)
         if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
             return False
@@ -2084,6 +2087,15 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
                 return True
             end, waited = time.time() + SCROLL_SETTLE, True  # once: an app that stays busy mustn't hold urPal
         time.sleep(PRESS_LOOK)
+
+
+def page_answered(hwnd, since):
+    """Whether the browser being listened to said its page changed after the press at `since` (and was quiet before)."""
+    news = getattr(TASK, "page_news", None)
+    try:
+        return bool(since and news and int(news.hwnd) == int(hwnd) and news.answered(since))
+    except (TypeError, ValueError):
+        return False
 
 
 # Programs whose buttons ignore a press made through Windows and only act on the mouse (WhatsApp's side buttons do),
@@ -2862,6 +2874,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     elif not double and exe in mouse_apps():
         ui_tree.LAST.miss, pressed = "this app ignores presses", None
     else:
+        pressed_at = time.time()
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
     how = ui_tree.LAST.press if pressed else ""
     if pressed and moving:
@@ -2871,7 +2884,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
                 TASK.dead_press, doubt = (hwnd, str(target)), MOVING
                 break
             time.sleep(PRESS_LOOK)
-    elif pressed and before and (how == "press" or exe in BROWSERS) and press_did_nothing(hwnd, before, small, x, y):
+    elif pressed and before and (how == "press" or exe in BROWSERS) and press_did_nothing(hwnd, before, small, x, y, pressed_at):
         # Not a row that's selected already or a box that has the cursor: a second click on a file's name renames it.
         if risky:
             log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | a final button: not pressed again")

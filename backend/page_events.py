@@ -36,6 +36,7 @@ class Changes:
 
     def __init__(self, hwnd):
         self.hwnd, self.news, self.loaded, self.thread = hwnd, [], 0.0, 0
+        self.began = time.time()
         self.over = False
         self.reload = None  # what the Reload button says: while a page loads it says "Stop" instead
         threading.Thread(target=self._listen, daemon=True, name="urPal page changes").start()
@@ -49,6 +50,12 @@ class Changes:
         """True once something on the page changed after `since` and it has been calm for CALM."""
         news = [t for t in self.news if t >= since]
         return bool(news) and time.time() - news[0] >= CALM and sum(t > time.time() - CALM for t in news) <= RESTLESS
+
+    def answered(self, since):
+        """True when the page changed after `since` and was quiet from when listening began until then: what changed came
+        from what was done at `since`, not from a page that changes by itself (a clock, a rotating banner)."""
+        news = list(self.news)
+        return any(t >= since for t in news) and not any(t < since for t in news)
 
     def _heard(self, _hook, event, hwnd, *_):
         if hwnd and user32.GetAncestor(hwnd, 2) == self.hwnd:

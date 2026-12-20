@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import _isolate  # noqa: F401,E402  (first: tests never touch the real urPal data)
 import agent  # noqa: E402
 import desktop_apps  # noqa: E402
+import page_events  # noqa: E402
 import live_mode  # noqa: E402
 
 
@@ -1804,6 +1805,7 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         task = live_mode.Task("p", lambda *a, **k: None)
         marks = lambda things: {n: {"kind": "link", "name": name, "x": x, "y": 5} for n, (name, x) in enumerate(things.items(), 1)}  # noqa: E731
         task.marks = [marks(had)]
+        self.task = task
         task.changes = types.SimpleNamespace(news=[time.time() + 1] * news, close=lambda: None)
         task.hwnd = 5
         task.early = {"until": time.time() + wait, "title": "Page", "at": time.time(), "things": task.things(), "texts": frozenset(),
@@ -1817,7 +1819,7 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
              patch.object(task, "read_page", return_value=(types.SimpleNamespace(join=lambda t: None), {"text": "\n".join(("Mouse",) + tuple(says))}, None)):
             result = task.page_moved_on(list(calls))
         if title == "Page" and not front:
-            self.assertEqual(task.marks, [marks(had)])                                             # its numbers still mean the same
+            self.assertEqual(task.marks[0], marks(had))                                             # its numbers still mean the same
         self.assertIsNone(task.early)
         return result, look.call_count
 
@@ -1826,6 +1828,9 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         more, other = dict(page, **{f"More {n}": 500 + n for n in range(20)}), {f"Result {n}": n * 20 for n in range(20)}
         shifted = {name: x + 100 for name, x in page.items()}
         self.assertEqual(self._moved(page, page, news=0), (False, 0))                          # nothing heard: not even looked
+        self.assertTrue(self.task.page_still)
+        self.assertEqual(self._moved(page, dict(page, Ad=3)), (False, 1))
+        self.assertFalse(self.task.page_still)                                                 # it changed: a click may be made again
         self.assertEqual(self._moved(page, page), (False, 1))                                  # an ad
         self.assertEqual(self._moved(page, dict(page, Ad=3)), (False, 1))
         self.assertEqual(self._moved(page, dict(page, Ad=3), calls=[{"name": "done"}]), (True, 1))
@@ -1872,7 +1877,7 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         source = open(live_mode.__file__, encoding="utf-8").read()
         ending = source[source.index("    finally:\n        over.set()"):]
         self.assertIn("task.stop_listening()", ending[:200])
-        self.assertIn("NOTHING_CHANGED if dead and any(", source)
+        self.assertIn("NOTHING_CHANGED if dead and task.page_still and any(", source)   # only while the page is still as it was
 
     def test_a_sites_own_tabs_are_clicked_and_the_browsers_are_not(self):
         task = live_mode.Task("click Videos", lambda *a, **k: None)
@@ -1900,6 +1905,27 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
                 screen = task.early_list(task.listing())
             self.assertEqual((bool(task.early), len(task.marks)), (early, 1))
             self.assertEqual(screen, f"list {len(looks)}")
+
+
+class ThePageSaysAPressWorked(unittest.TestCase):
+    """After a press in a browser, Chrome's own word that the page changed ends the check: no picture is waited for."""
+
+    def _check(self, news, since, hwnd=5):
+        changes = page_events.Changes.__new__(page_events.Changes)
+        changes.hwnd, changes.news = hwnd, news
+        looks = []
+        with patch.object(agent, "TASK", types.SimpleNamespace(page_news=changes)), patch.object(agent, "PRESS_CHECK", 0.15), \
+             patch.object(agent, "window_sample", side_effect=lambda *a, **k: looks.append(1) or b"same" * 100), \
+             patch.object(agent, "busy_for", return_value=0):
+            return agent.press_did_nothing(5, b"same" * 100, since=since), len(looks)
+
+    def test_the_page_saying_it_changed_is_enough(self):
+        now = time.time()
+        self.assertEqual(self._check([now + 0.01], now), (False, 0))                          # heard: no picture at all
+        self.assertTrue(self._check([], now)[0])                                              # nothing: still a dead press
+        self.assertTrue(self._check([now - 0.05, now + 0.01], now)[0])                        # a page that changes by itself: pictures decide
+        self.assertTrue(self._check([now + 0.01], now, hwnd=9)[0])                            # another window's news
+        self.assertTrue(self._check([now + 0.01], None)[0])                                   # a mouse click: pictures, as before
 
 
 class WrittenOnceAndInTheRightPlace(unittest.TestCase):
