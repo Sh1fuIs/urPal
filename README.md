@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.6 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.7 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -135,6 +135,25 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.1.7
+
+**Agent mode**
+- **Two agents, side by side.** When a request has two separate parts on websites, urPal splits the screen and gives each part to its own agent, with its own window and cursor. They can share what they find, and you get one answer. It's automatic.
+- **The windows stay open** side by side when the work is done, so you can look at what they found.
+
+**A new look**
+- **Updates you can't miss.** What urPal is doing is typed into a bubble in your theme's colours, with Pal's face. It never holds the work up, goes away by itself, and clicks go through it.
+- **Cursors match your theme.** With two agents, each has its own colour.
+- **A clear approval card** under the island when urPal needs your OK.
+- Pal's eyes stay in the island after a task.
+
+**Faster and smarter**
+- **Thinks first when a task needs it,** then works quickly.
+- **Typing in web pages takes about 0.2 s instead of 1.4 s.**
+- **A shorter wait after Enter:** about 0.4 s instead of 1.7 s when no page loads.
+- **Keyboard shortcuts come first** when a button has one, and saving into a new folder is one step.
+- **Forms aren't sent twice,** and Enter no longer asks for approval in apps that can't send anything.
 
 ## What's new in 0.1.6
 
