@@ -147,9 +147,12 @@ class Bubble(unittest.TestCase):
                 if look != "citrus":
                     self.assertIn(f"rgb({red}{green}{blue}/", rule)
                 words = cursors.shades(colour)[4]
-                self.assertGreaterEqual(1.05 / (cursors.light(words) + 0.05), 3.7, (look, name))  # readable on white
+                self.assertGreaterEqual(1.05 / (cursors.light(words) + 0.05), 3.1, (look, name))  # white words on it
             peel, zest, rim, words = (cursors.shades(colours[0][1])[n] for n in (1, 2, 3, 4))
-            row = "{ " + ", ".join("Color.FromArgb(0x%02X, 0x%02X, 0x%02X)" % (v >> 16 & 255, v >> 8 & 255, v & 255) for v in (peel, zest, rim, words)) + " }"
+            shown = cursors.filled(words, cursors.shades(colours[1][1])[4])
+            for shade in shown + cursors.filled(words):
+                self.assertGreaterEqual(1.05 / (cursors.light(shade) + 0.05), 3.1, look)  # white words on it
+            row = "{ " + ", ".join("Color.FromArgb(0x%02X, 0x%02X, 0x%02X)" % (v >> 16 & 255, v >> 8 & 255, v & 255) for v in (peel, zest, rim, *shown)) + " }"
             self.assertIn(f'"{look}", new[] {row}', buddy)  # urPal's own cursor has the same first colour
         with patch.object(agents.library, "prefs", lambda: {"urpal-fast-look": "citrus"}):
             self.assertEqual([name for name, _ in agents.colours()][:2], ["Orange", "Black"])

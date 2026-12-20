@@ -10,8 +10,8 @@ using Microsoft.Web.WebView2.WinForms;
 
 // The buddy: while urPal works, a purple cursor with a label ("Clicking Send") shows where it's about to click, type
 // or scroll, on any app. With Fast urPal on, it's an orange cursor with Pal's eyes and spinning sparks, which only moves when
-// urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small white
-// bubble a little below the middle of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
+// urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small
+// bubble in the island's colours, with Pal's face, a little below the middle of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
 // window that lets every click through, never takes focus and is left out of screenshots, so they never get in the way.
 static class Buddy {
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
@@ -31,19 +31,19 @@ static class Buddy {
     static readonly Color Petal = Color.FromArgb(0x7F, 0x77, 0xDD), Deep = Color.FromArgb(0x53, 0x4A, 0xB7);
     // Fast urPal's look: an orange pill with Pal's eyes and two sparks chasing round its edge.
     // Fast urPal's cursor has the first colour of the island's look ("buddy style fast LOOK"): the arrow and the pill's lower
-    // shade, the pill's upper shade, its rim, and the words in the bubble, deep enough to read on white (cursors.py, shades).
+    // shade, the pill's upper shade, its rim, and the bubble's left and right shade, deep enough for white words (cursors.py, filled).
     static readonly Dictionary<string, Color[]> Themes = new Dictionary<string, Color[]> {
-        { "sunset", new[] { Color.FromArgb(0xFF, 0x7A, 0x30), Color.FromArgb(0xFF, 0x8F, 0x51), Color.FromArgb(0xFF, 0xCA, 0xAC), Color.FromArgb(0xE1, 0x59, 0x1A) } },
-        { "citrus", new[] { Color.FromArgb(0xFF, 0x8C, 0x00), Color.FromArgb(0xFF, 0x9E, 0x29), Color.FromArgb(0xFF, 0xD1, 0x99), Color.FromArgb(0xD0, 0x65, 0x00) } },
-        { "tangerine", new[] { Color.FromArgb(0xFF, 0x8C, 0x00), Color.FromArgb(0xFF, 0x9E, 0x29), Color.FromArgb(0xFF, 0xD1, 0x99), Color.FromArgb(0xD0, 0x65, 0x00) } },
-        { "peach", new[] { Color.FromArgb(0xFF, 0x96, 0x28), Color.FromArgb(0xFF, 0xA7, 0x4A), Color.FromArgb(0xFF, 0xD5, 0xA9), Color.FromArgb(0xCC, 0x6A, 0x18) } },
+        { "sunset", new[] { Color.FromArgb(0xFF, 0x7A, 0x30), Color.FromArgb(0xFF, 0x8F, 0x51), Color.FromArgb(0xFF, 0xCA, 0xAC), Color.FromArgb(0xF0, 0x67, 0x22), Color.FromArgb(0xFF, 0x47, 0x6B) } },
+        { "citrus", new[] { Color.FromArgb(0xFF, 0x8C, 0x00), Color.FromArgb(0xFF, 0x9E, 0x29), Color.FromArgb(0xFF, 0xD1, 0x99), Color.FromArgb(0xE1, 0x72, 0x00), Color.FromArgb(0xD4, 0x6B, 0x00) } },
+        { "tangerine", new[] { Color.FromArgb(0xFF, 0x8C, 0x00), Color.FromArgb(0xFF, 0x9E, 0x29), Color.FromArgb(0xFF, 0xD1, 0x99), Color.FromArgb(0xE1, 0x72, 0x00), Color.FromArgb(0xFF, 0x51, 0x55) } },
+        { "peach", new[] { Color.FromArgb(0xFF, 0x96, 0x28), Color.FromArgb(0xFF, 0xA7, 0x4A), Color.FromArgb(0xFF, 0xD5, 0xA9), Color.FromArgb(0xDC, 0x78, 0x18), Color.FromArgb(0xF0, 0x5D, 0x78) } },
     };
     static readonly Color Ink = Color.FromArgb(0x2A, 0x12, 0x00);
-    static Color Peel = Themes["sunset"][0], Zest = Themes["sunset"][1], Rim = Themes["sunset"][2], Words = Themes["sunset"][3];
+    static Color Peel = Themes["sunset"][0], Zest = Themes["sunset"][1], Rim = Themes["sunset"][2], Words = Themes["sunset"][3], WordsEnd = Themes["sunset"][4];
     static void Theme(string look) {
         Color[] mine;
         if (!Themes.TryGetValue(look, out mine)) return;
-        Peel = mine[0]; Zest = mine[1]; Rim = mine[2]; Words = mine[3];
+        Peel = mine[0]; Zest = mine[1]; Rim = mine[2]; Words = mine[3]; WordsEnd = mine[4];
     }
     const double SparkTurn = 1400;  // ms for the sparks to go once round
 
@@ -131,8 +131,10 @@ static class Buddy {
     static bool cut;                            // there's more than fits
     static int letters, drawnLetters = -1;
     static float lineWidth;
-    static Bitmap paper;                        // the bubble without its words, for paperLines lines
-    static int paperLines;
+    static Bitmap paper;                        // the bubble without its words and eyes
+    static DateTime popped = DateTime.MinValue;  // when it last bounced, and how far (px)
+    static float hop;
+    static bool blink;
     static DateTime sayAt = DateTime.MinValue, sayUntil = DateTime.MinValue, told = DateTime.MinValue, bubbleTick = DateTime.Now;
     static double typing = 1, pace = 1.8;       // seconds to type this one; seconds between updates lately
     static float bubbleSeen;                    // 0 gone .. 1 fully there
@@ -180,6 +182,14 @@ static class Buddy {
         sayUntil = sayAt.AddSeconds(typing + (isAnswer ? Math.Min(10, 3.5 + letters * 0.04) : StepStays));
         if (paper != null) { paper.Dispose(); paper = null; }
         drawnLetters = -1;
+        popped = DateTime.Now;
+        hop = bubbleSeen > 0 ? 7 : 18;
+    }
+
+    // From 0 to 1, a little past it and back.
+    static float Bounce(double part) {
+        double back = Math.Min(1, Math.Max(0, part)) - 1;
+        return (float)(1 + 2.7 * back * back * back + 1.7 * back * back);
     }
 
     static void Hush() { sayUntil = DateTime.MinValue; answer = false; }
@@ -196,13 +206,17 @@ static class Buddy {
         if (!on) typed = Math.Max(0, drawnLetters);
         bool appearing = !bubble.Visible;
         if (appearing) bubble.Show();
-        if (appearing || bubbleSeen != was || typed != drawnLetters) {
+        double sincePop = (now - popped).TotalSeconds;
+        bool shut = now.TimeOfDay.TotalMilliseconds % 4000 > 3860;
+        if (appearing || bubbleSeen != was || typed != drawnLetters || shut != blink || on && sincePop < Pop + 0.05) {
+            blink = shut;
             Rectangle area = Screen.PrimaryScreen.WorkingArea;
             float ease = bubbleSeen * bubbleSeen * (3 - 2 * bubbleSeen);
-            // Its bottom edge, once typed, is always at the same height; a second line is typed below the first.
+            float lower = on ? (1 - Bounce(sincePop / Pop)) * hop : (1 - ease) * 6;
+            // Its bottom edge is always at the same height.
             float whole = (PadY * 2 + Letter * LineStep * lines.Length + (cut && answer ? 12 * HintStep : 0) + Around * 0.6f) * scale;
             using (Bitmap image = Typed(typed, scale))
-                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(area.Top + area.Height * Low - whole + (1 - ease) * 6 * scale), (byte)(255 * ease));
+                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(area.Top + area.Height * Low - whole + lower * scale), (byte)(255 * ease));
             drawnLetters = typed;
         }
         if (ticks % 30 == 0) bubble.KeepOnTop();
@@ -256,39 +270,39 @@ static class Buddy {
         return made;
     }
 
-    const float PadX = 18, PadY = 12, Around = 16;  // Around: room for the glow
+    const float PadX = 16, PadY = 12, Around = 16, Face = 30, Gap = 11;  // Around: room for the glow; Face: Pal's, beside the words
+    const double Pop = 0.35;  // seconds of its little bounce
 
-    // The bubble with its first `typed` letters: one line high at first, growing down as the lines fill.
+    // The bubble with Pal's face and its first `typed` letters.
     internal static Bitmap Typed(int typed, float k) {
-        int line = 0, left = typed;
-        while (line < lines.Length - 1 && left > lines[line].Length) { left -= lines[line].Length; line++; }
-        bool hint = cut && answer && typed >= letters;
+        bool hint = cut && answer;
         using (Font font = WordFont(k)) using (Font small = HintFont(k)) {
-            float step = font.Size * LineStep, hintHigh = hint ? small.Size * HintStep : 0;
-            int wanted = line + 1 + (hint ? AnswerLines : 0);
-            if (paper == null || paperLines != wanted) {
-                if (paper != null) paper.Dispose();
-                paper = Paper(lineWidth + 2 * k, step * (line + 1) + hintHigh, k);
-                paperLines = wanted;
-            }
+            float step = font.Size * LineStep, high = step * lines.Length + (hint ? small.Size * HintStep : 0);
+            if (paper == null) paper = Paper(lineWidth + 2 * k, high, k);
             Bitmap image = (Bitmap)paper.Clone();
-            using (Graphics g = Graphics.FromImage(image)) using (SolidBrush ink = new SolidBrush(Words)) {
+            using (Graphics g = Graphics.FromImage(image)) using (SolidBrush eye = new SolidBrush(Words)) {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                float x = (Around + PadX) * k, y = (Around * 0.6f + PadY) * k;
-                for (int i = 0; i <= line && i < lines.Length; i++)
-                    g.DrawString(i < line ? lines[i] : lines[i].Substring(0, Math.Min(left, lines[i].Length)), font, ink, x, y + step * i, StringFormat.GenericTypographic);
-                if (hint)
-                    using (SolidBrush grey = new SolidBrush(Color.FromArgb(0x6B, 0x6B, 0x72)))
-                        g.DrawString(ReadAll, small, grey, x, y + step * (line + 1) + 2 * k, StringFormat.GenericTypographic);
+                float x = (Around + PadX) * k, y = (Around * 0.6f + PadY) * k, tall = (blink ? 1.4f : 8f) * k, wide = 3.4f * k;
+                for (int i = 0; i < 2; i++) {
+                    RectangleF one = new RectangleF(x + (Face / 2 - 4.9f + i * 6.4f) * k, y + (high - tall) / 2, wide, tall);
+                    using (GraphicsPath path = Rounded(one, Math.Min(wide, tall) / 2)) g.FillPath(eye, path);
+                }
+                x += (Face + Gap) * k;
+                int left = typed;
+                for (int i = 0; i < lines.Length && left > 0; left -= lines[i].Length, i++)
+                    g.DrawString(lines[i].Substring(0, Math.Min(left, lines[i].Length)), font, Brushes.White, x, y + step * i, StringFormat.GenericTypographic);
+                if (hint && typed >= letters) g.DrawString(ReadAll, small, Brushes.White, x, y + step * lines.Length + 2 * k, StringFormat.GenericTypographic);
             }
             return image;
         }
     }
 
-    // White and rounded, with a rim and a glow in the cursor's colour, so it reads the same over a dark and a white screen.
+    // Filled with the island's colours, with a glow, a thin light rim (so it stands out on a screen of the same colour) and
+    // Pal's white face.
     static Bitmap Paper(float wide, float high, float k) {
-        float edge = Around * k, round = 20 * k;
-        RectangleF body = new RectangleF(edge, edge * 0.6f, wide + PadX * k * 2, high + PadY * k * 2);
+        float edge = Around * k, round = 22 * k;
+        RectangleF body = new RectangleF(edge, edge * 0.6f, wide + (PadX * 2 + Face + Gap) * k, high + PadY * k * 2);
         Bitmap image = new Bitmap((int)Math.Ceiling(body.Right + edge), (int)Math.Ceiling(body.Bottom + edge * 1.4f), PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(image)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -298,13 +312,16 @@ static class Buddy {
                 RectangleF shade = RectangleF.Inflate(body, far, far);
                 shade.Height = Math.Min(shade.Height, image.Height - shade.Top);
                 if (shade.Top < 0) { shade.Height += shade.Top; shade.Y = 0; }
-                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(16, Peel)))
+                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(20, Peel)))
                     g.FillPath(paint, path);
             }
-            using (GraphicsPath path = Rounded(body, Math.Min(round, body.Height / 2))) {
-                g.FillPath(Brushes.White, path);
-                using (Pen rim = new Pen(Peel, 2.2f * k)) g.DrawPath(rim, path);
+            using (GraphicsPath path = Rounded(body, Math.Min(round, body.Height / 2)))
+            using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(body.Left - 1, 0), new PointF(body.Right + 1, 0), Words, WordsEnd))
+            using (Pen rim = new Pen(Color.FromArgb(0x73, 255, 255, 255), 1.5f * k)) {
+                g.FillPath(paint, path);
+                g.DrawPath(rim, path);
             }
+            g.FillEllipse(Brushes.White, body.Left + PadX * k, body.Top + (body.Height - Face * k) / 2, Face * k, Face * k);
         }
         return image;
     }
