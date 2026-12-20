@@ -45,6 +45,9 @@ class FastApp(unittest.TestCase):
         self.assertNotIn("setSteps", fast)  # no list of steps on the island
         self.assertNotIn("|| view === 'reply'", fast)  # an answer doesn't open it by itself
         self.assertIn("high ? under - lower * scale : ", buddy)  # with agents at work: right under the island
+        self.assertIn("highNext = false; Hush()", buddy)  # a new task: in the middle again
+        self.assertIn("high = highNext;", buddy)  # moves with the next thing it says, never while it's being read
+        self.assertIn("black = isAnswer && BrightBehind();", buddy)  # white on a dark screen, black on a bright one
         self.assertIn("area.Height * Low", buddy)  # a little below the middle, as high as the agents' (cursors.py, LOW)
 
     def test_the_closed_island_always_shows_pals_eyes(self):

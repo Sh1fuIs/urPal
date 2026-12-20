@@ -1422,6 +1422,7 @@ class VoiceMode(FastSetup):
         import agents
         parts = [{"open": "a.example", "task": "look at a", "only_waits": False}, {"open": "b.example", "task": "look at b", "only_waits": False}]
         split = call("split", parts=parts, after_in="", after="", notes=False)
+        told = []
         crews, kept, lives = [], [], [FakeLive([said("compare a and b"), split]),
                                       FakeLive([said("now open settings"), call("done", reply="Settings is open."), self.CLOSED])]
 
@@ -1438,7 +1439,10 @@ class VoiceMode(FastSetup):
              patch.object(live_mode, "agents_wanted", return_value=True), \
              patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
              patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
-            live_mode.run(live_mode.VOICE_PROMPT, lambda *a, **k: None, voice=True)
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: told.append(k.get("agents", k.get("text")) if kind in ("status", "said") else None), voice=True)
+        told = [t for t in told if t is not None]
+        self.assertLess(told.index("A is cheaper."), told.index(0))  # then the bubble is in the middle again: it stayed up by the island
+        self.assertLess(told.index(0), told.index("Settings is open."))
         self.assertEqual(crews, ["compare a and b"])  # the words that were said, not "(spoken)"
         self.assertEqual(kept, [("compare a and b", "A is cheaper."), ("now open settings", "Settings is open.")])
         self.assertTrue(all(live.closed for live in lives))

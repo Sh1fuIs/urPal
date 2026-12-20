@@ -3107,6 +3107,7 @@ def run(prompt, emit, voice=False, part=""):
                 agent.log_line(f"FAST voice task {turn}: {task.prompt[:120]} -> {reply[:120]}")
                 if waiting_pieces:
                     task.idle = True
+                    emit("status", label="Listening", agents=0)  # what comes next is said in the middle again, not up by the island
                     try:
                         listen_again()
                     except (OSError, ConnectionError, ValueError) as error:
@@ -3277,6 +3278,7 @@ def run(prompt, emit, voice=False, part=""):
                         agent.log_line(f"FAST the agents are done; what's left: {left[:160]}")
                         reply, plan = None, AFTER_AGENTS.format(reports=reports, answer=reply, left=left)
                         task.done.append("looked everything up on the web, every page of it (the results are in the plan)")
+                        emit("status", label="Doing the rest", agents=0)
                     else:
                         agent.log_line("FAST not split after all: one agent does it")
                     over = threading.Event()
