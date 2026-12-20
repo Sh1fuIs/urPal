@@ -657,6 +657,27 @@ def focus_info():
         _release(element)
 
 
+def focused_value():
+    """What the box with the keyboard focus holds now, about 3 ms; None when Windows can't say. Only for boxes one types
+    in: a web page's own "value" is its address."""
+    from ui_focus import _kind
+    element, value = ctypes.c_void_p(), VARIANT()
+    try:
+        ui_focus._focused(_automation(), element)
+        if not element or _kind(element) not in (50003, 50004):  # combo box, edit box
+            return None
+        _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, VALUE, ctypes.byref(value))
+        if value.vt != 8:  # not a text
+            return None
+        return ctypes.wstring_at(ctypes.c_void_p(value.val)) if value.val else ""
+    except OSError:
+        return None
+    finally:
+        if value.vt == 8 and value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+        _release(element)
+
+
 def focus_box_at(x, y):
     """True if the keyboard focus is in a text box that covers screen pixel (x, y): typing there needs no click
     first, and a click would undo what's highlighted in it (the name File Explorer selects for a rename)."""

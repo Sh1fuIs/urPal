@@ -13,6 +13,7 @@ import time
 import zlib
 
 import desktop_keys as keys
+import ui_tree
 
 user32, gdi32 = keys.user32, ctypes.WinDLL("gdi32")
 try:  # real pixel coordinates on scaled displays
@@ -186,18 +187,31 @@ PASSWORD_FIELD = ("That box is a password field, so urPal did not type into it. 
 PASTE_WAIT, PASTE_LOOK = 0.6, 0.02  # seconds: the longest a paste gets to land, and between looks
 
 
-def wait_for_paste(hwnd, text, before):
+def holds(box, text):
+    """The box has the text, also when it writes it its own way: a phone box made "98765 43210" of 9876543210, and that was
+    taken for text that hadn't landed."""
+    plain = [" ".join((s or "").split()) for s in (box, text)]
+    bare = [re.sub(r"[\W_]", "", s).casefold() for s in plain]
+    return plain[1] in plain[0] or bool(bare[1]) and bare[1] in bare[0]
+
+
+def wait_for_paste(hwnd, text, before, held=None):
     """Waits until the pasted text is in the box, at most PASTE_WAIT. Windows usually has it there in well under 0.1 s,
-    and every typed text waited the whole 0.6. A box whose text can't be read that way (a web page), or that held the
-    text already, gets the whole wait: the clipboard mustn't be put back before the app has read it."""
-    end, want = time.time() + PASTE_WAIT, " ".join(text.split())
-    if before is None or not want or want in " ".join(before.split()):
+    and every typed text waited the whole 0.6. A box whose text can't be read (held: what it had, as ui_tree reads it),
+    or that held the text already, gets the whole wait: the clipboard mustn't be put back before the app has read it.
+    What's in the box once the text is there, else None."""
+    read = control_text
+    if before is None:  # a web page's box: Windows reads it out as well
+        read = lambda _: ui_tree.focused_value()  # noqa: E731
+        before = held
+    end = time.time() + PASTE_WAIT
+    if before is None or not text.strip() or holds(before, text):
         time.sleep(PASTE_WAIT)
         return
     while time.time() < end:
-        now = control_text(hwnd)
-        if now != before and want in " ".join((now or "").split()):
-            return
+        now = read(hwnd)
+        if now != before and holds(now, text):
+            return now
         time.sleep(PASTE_LOOK)
 
 
@@ -222,25 +236,28 @@ def type_into(hwnd, text, new_document=False, replace=False):
                     "box's x and y so it's clicked first. An app with no text box (Calculator) takes typing as key "
                     "presses: use press_keys with the characters."}
     saved = keys.get_clipboard()
+    # A web page's box, read through Windows: no fixed waits, and no select-all and copy to see what it holds (1.4 s).
+    held = ui_tree.focused_value() if in_box and not new_document and control_text(hwnd) is None else None
+    settle = 0.1 if held is None else 0.02
     try:
         keys.set_clipboard(text)
-        time.sleep(0.1)
+        time.sleep(settle)
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
         if replace and not new_document:
             keys.tap("ctrl", "a")  # only ever inside the box: the check above made sure the cursor is in one
-            time.sleep(0.1)
+            time.sleep(settle)
         before = control_text(hwnd)
         keys.tap("ctrl", "v")
-        wait_for_paste(hwnd, text, before)
+        landed = wait_for_paste(hwnd, text, before, held)
     finally:
         keys.set_clipboard(saved)
     # Read the text back: the focused control's own text if it's a classic text box, otherwise select all + copy,
     # but only when Windows says the cursor is in a text box: anywhere else (a web page Windows can't see into)
     # Ctrl+A would select the whole page. Those get a screenshot for Gemini to check.
-    tidy = lambda s: " ".join((s or "").split())
     seen = control_text(hwnd)
-    if in_box and (seen is None or tidy(text) not in tidy(seen)):
+    seen = landed if seen is None else seen
+    if in_box and (seen is None or not holds(seen, text)):
         copied = keys.focused_text()
         keys.tap("ctrl", "end")
         seen = copied if copied is not None else seen
@@ -251,7 +268,7 @@ def type_into(hwnd, text, new_document=False, replace=False):
             "Pasted, but this app doesn't let urPal read its text back. Check the attached screenshot "
             "before telling the user it worked." if not blank else
             "Pasted, but this app hides its content, so it couldn't be checked. Tell the user to check it."))
-    elif tidy(text) in tidy(seen):
+    elif holds(seen, text):
         result.update(ok=True, verified=True)
     else:
         result.update(ok=False, verified=False, error=(

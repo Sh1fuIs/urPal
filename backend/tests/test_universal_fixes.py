@@ -907,6 +907,31 @@ class UniversalFixes(unittest.TestCase):
                 apps.wait_for_paste(5, "hello  there", before)
             self.assertTrue(least - 0.001 <= sum(slept) <= most, (shows, sum(slept)))
 
+    def test_a_web_pages_box_is_read_through_windows_instead_of_waiting(self):
+        # Every text in a web page took 1.4 s: 0.6 s fixed, then select-all and copy to see it.
+        apps = live_mode.desktop_apps
+        for text, had, then, quick in (("Lagoon Stay", "", "Lagoon Stay", True), ("9876543210", "", "98765 43210", True),
+                                       ("24/12/2026", "", "24-12-2026", True), ("Lagoon", "", "", False), ("Lagoon", None, None, False)):
+            slept, pressed, values = [], [], [had, had, then]
+            with patch.object(apps, "bring_to_front", return_value=True), patch.object(apps.keys, "title", return_value="Form - Google Chrome"), \
+                 patch("ui_focus.focus_is_password", return_value=False), patch("ui_focus.focus_in_text_box", return_value=True), \
+                 patch.object(apps.keys, "get_clipboard", return_value=""), patch.object(apps.keys, "set_clipboard"), \
+                 patch.object(apps.user32, "GetForegroundWindow", return_value=5), patch.object(apps, "control_text", return_value=None), \
+                 patch.object(apps.keys, "tap", side_effect=lambda *k: pressed.append(k)), \
+                 patch.object(apps.keys, "focused_text", side_effect=lambda: pressed.append("copied") or "other"), \
+                 patch.object(apps.ui_tree, "focused_value", side_effect=lambda: values.pop(0) if len(values) > 1 else values[0]), \
+                 patch.object(apps, "PASTE_WAIT", 0.1), patch.object(apps.time, "sleep", side_effect=slept.append):
+                result = apps.type_into(5, text, replace=True)
+            self.assertEqual((result["ok"], "copied" in pressed, sum(slept) < 0.1), (quick, not quick, quick), text)
+
+    def test_enter_waits_for_the_results_where_it_opens_the_first_one(self):
+        search, where_to, name = {"kind": "textbox", "name": "Search"}, {"kind": "combobox", "name": "Where to?"}, {"kind": "textbox", "name": "Name"}
+        for box, title, program, waits in ((search, "WhatsApp", "whatsapp.root.exe", True), (search, "(2) WhatsApp - Google Chrome", "chrome.exe", True),
+                                           (search, "YouTube - Google Chrome", "chrome.exe", False), (where_to, "Trips - Google Chrome", "chrome.exe", True),
+                                           ({"kind": "combobox", "name": "Search"}, "Google - Google Chrome", "chrome.exe", False),
+                                           (name, "Form - Google Chrome", "chrome.exe", False), (None, "x", "chrome.exe", False)):
+            self.assertEqual(live_mode.results_first(box, title, program), waits, (title, box))
+
     def test_text_is_never_typed_when_nothing_opened_or_a_step_failed(self):
         result, did = self._steps([{"keys": "ctrl+shift+n"}, {"text": "inbox", "enter": True}], {})
         self.assertIn("nothing opened", result["error"])

@@ -745,6 +745,20 @@ def is_search_box(box):
     return box.get("kind") == "combobox" or "search" in name or "find" in name
 
 
+CHATS = re.compile(r"(?i)whatsapp|messenger|telegram|slack|discord|instagram|teams|signal|\bmessages?\b|\bchats?\b")
+RESULTS_WAIT = 1.4  # seconds from typing to Enter in a search box whose Enter opens the first result
+
+
+def results_first(box, title, program):
+    """Enter in this box opens the first result, so the results must be there: in an app's or a chat's search box the old list
+    is still showing right after typing, and the first chat in it is another person. A web page's own search box searches for
+    what was typed, whatever is listed."""
+    if not is_search_box(box):
+        return False
+    return program not in agent.BROWSERS or bool(CHATS.search(title)) or not re.search(
+        r"search|find|address", agent._plain(box.get("name")))
+
+
 def answers_dialog(combos):
     """Keys that press a dialog's button: Enter or Space (the default one), a button's letter (y, alt+y)."""
     for combo in combos:
@@ -1873,6 +1887,7 @@ class Task:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
             else:
                 point_at_focus(self.emit, "Typing " + text[:40])
+            began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             with timed("typing", inner=True):
                 result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at)
             if not result.get("ok") and str(result.get("error", "")).startswith("No text box has the cursor"):
@@ -1895,6 +1910,9 @@ class Task:
                             + ", ".join(f"'{m[:40]}'" for m in more[:4]) + ". Type in the others the task needs now, while "
                             "it's open, then click OK. If no other needs changing, click OK.")
             if result.get("ok") and args.get("enter"):
+                if not plain and results_first(self.box, where, program_of(self.hwnd)):
+                    with timed("results", inner=True):
+                        time.sleep(max(0.0, RESULTS_WAIT - (time.time() - began)))
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box)
             return result
