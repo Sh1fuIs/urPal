@@ -295,7 +295,7 @@ static class Buddy {
             float step = font.Size * LineStep, high = step * lines.Length + (hint ? small.Size * HintStep : 0);
             if (paper == null) paper = Paper(lineWidth + 2 * k, high, k);
             Bitmap image = (Bitmap)paper.Clone();
-            using (Graphics g = Graphics.FromImage(image)) using (SolidBrush eye = new SolidBrush(Words)) {
+            using (Graphics g = Graphics.FromImage(image)) using (SolidBrush eye = new SolidBrush(answer ? Dark : Words)) using (SolidBrush ink = new SolidBrush(answer ? Dark : Color.White)) {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 float x = (Around + PadX) * k, y = (Around * 0.6f + PadY) * k, tall = (blink ? 1.4f : 8f) * k, wide = 3.4f * k;
@@ -306,14 +306,16 @@ static class Buddy {
                 x += (Face + Gap) * k;
                 int left = typed;
                 for (int i = 0; i < lines.Length && left > 0; left -= lines[i].Length, i++)
-                    g.DrawString(lines[i].Substring(0, Math.Min(left, lines[i].Length)), font, Brushes.White, x, y + step * i, StringFormat.GenericTypographic);
-                if (hint && typed >= letters) g.DrawString(ReadAll, small, Brushes.White, x, y + step * lines.Length + 2 * k, StringFormat.GenericTypographic);
+                    g.DrawString(lines[i].Substring(0, Math.Min(left, lines[i].Length)), font, ink, x, y + step * i, StringFormat.GenericTypographic);
+                if (hint && typed >= letters) g.DrawString(ReadAll, small, ink, x, y + step * lines.Length + 2 * k, StringFormat.GenericTypographic);
             }
             return image;
         }
     }
 
-    // Filled with the island's colours, with a glow, a thin light rim (so it stands out on a screen of the same colour) and
+    static readonly Color Dark = Color.FromArgb(0x1C, 0x1C, 0x1E);
+
+    // The final answer is plain white, with dark words and a soft shadow. An update is filled with the island's colours, with a glow, a thin light rim (so it stands out on a screen of the same colour) and
     // Pal's white face.
     static Bitmap Paper(float wide, float high, float k) {
         float edge = Around * k, round = 22 * k;
@@ -327,12 +329,12 @@ static class Buddy {
                 RectangleF shade = RectangleF.Inflate(body, far, far);
                 shade.Height = Math.Min(shade.Height, image.Height - shade.Top);
                 if (shade.Top < 0) { shade.Height += shade.Top; shade.Y = 0; }
-                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(20, Peel)))
+                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(answer ? Color.FromArgb(5, 0, 0, 0) : Color.FromArgb(20, Peel)))
                     g.FillPath(paint, path);
             }
             using (GraphicsPath path = Rounded(body, Math.Min(round, body.Height / 2)))
-            using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(body.Left - 1, 0), new PointF(body.Right + 1, 0), Words, WordsEnd))
-            using (Pen rim = new Pen(Color.FromArgb(0x73, 255, 255, 255), 1.5f * k)) {
+            using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(body.Left - 1, 0), new PointF(body.Right + 1, 0), answer ? Color.White : Words, answer ? Color.White : WordsEnd))
+            using (Pen rim = new Pen(answer ? Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x73, 255, 255, 255), (answer ? 1 : 1.5f) * k)) {
                 g.FillPath(paint, path);
                 g.DrawPath(rim, path);
             }
