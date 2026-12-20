@@ -2101,3 +2101,39 @@ class WrittenOnceAndInTheRightPlace(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenamingOnlyTheOneMeant(unittest.TestCase):
+    """A rename renames whatever is selected: never several things, never one this task didn't click in this folder."""
+
+    def _task(self, selected, picked_here=True):
+        task = live_mode.Task("rename b.txt", lambda *a, **k: None)
+        task.hwnd = 5
+        task.picked = (5, "inbox - File Explorer") if picked_here else (5, "agent-test-04 - File Explorer")
+        task.picked_at = (100, 200)
+        self.addCleanup(patch.stopall)
+        patch.object(live_mode.desktop_apps, "screen_point", return_value=(10, 20)).start()
+        return task, patch.object(live_mode.ui_tree, "selected_now", return_value=selected)
+
+    def _wrong(self, selected, picked_here=True):
+        task, reader = self._task(selected, picked_here)
+        with reader, patch.object(task, "title", return_value="inbox - File Explorer"), patch.object(agent, "log_line"):
+            return task.wrong_rename()
+
+    def test_several_selected_is_refused(self):
+        self.assertIn("2 things are selected", self._wrong(["a.txt", "b.txt"]))
+        self.assertEqual(self._wrong(["b.txt"]), "")                         # the one clicked: renamed
+        self.assertEqual(self._wrong([]), "")                                # nothing selected: nothing to guard
+        self.assertEqual(self._wrong(None), "")                              # Windows can't say: as before
+
+    def test_a_thing_the_window_selected_by_itself_is_refused(self):
+        self.assertIn("didn't click it in this folder", self._wrong(["inbox"], picked_here=False))
+
+    def test_f2_goes_through_the_same_rule(self):
+        task, reader = self._task(["a.txt", "b.txt"])
+        with reader, patch.object(task, "title", return_value="inbox - File Explorer"), patch.object(agent, "log_line"), \
+             patch.object(live_mode.desktop_apps, "press") as press:
+            result = task.keys("inbox - File Explorer", "f2", None)
+        self.assertFalse(result["ok"])
+        self.assertIn("rename every one", result["error"])
+        press.assert_not_called()

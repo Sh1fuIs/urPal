@@ -2387,6 +2387,10 @@ class Task:
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
+        if any(tuple(combo) == ("f2",) for combo in combos):
+            wrong = self.wrong_rename()
+            if wrong:
+                return {"ok": False, "error": wrong}
         lost = self.words_to_nowhere(text)
         if lost:
             agent.log_line(f"FAST keys refused: words with no cursor in a box | {text[:40]} in {where[:60]}")
@@ -2777,6 +2781,31 @@ class Task:
         right, bottom = desktop_apps.screen_point(self.hwnd, area[2], area[3])
         return left <= (rect[0] + rect[2]) // 2 <= right and top <= (rect[1] + rect[3]) // 2 <= bottom
 
+    def wrong_rename(self):
+        """Why a rename (f2 or a Rename button) mustn't happen now; "" when it may. It renames whatever is selected: with
+        a.txt and b.txt both selected, Explorer renamed both, to b-kept (1).txt and b-kept (2).txt; and after Back,
+        Explorer had selected the folder it came from, so the next rename renamed the inbox folder. Only one thing, and
+        one this task clicked in this very folder, gets renamed. A few ms; nothing is said when Windows can't tell."""
+        try:
+            at = getattr(self, "picked_at", None)
+            names = ui_tree.selected_now(*desktop_apps.screen_point(self.hwnd, *at)) if at and getattr(self, "picked", None) == (self.hwnd, self.title()) \
+                else ui_tree.selected_now()
+        except Exception:  # noqa: BLE001 - can't tell: let it be
+            return ""
+        if not names:
+            return ""
+        if len(names) > 1:
+            listed = ", ".join(f"'{n[:40]}'" for n in names[:5] if n)
+            agent.log_line(f"FAST rename refused: {len(names)} selected | {listed[:120]}")
+            return (f"Not renamed: {len(names)} things are selected ({listed}), and a rename would rename every one of "
+                    "them. Click the one you mean on its own (without also), then rename it.")
+        if getattr(self, "picked", None) != (self.hwnd, self.title()):
+            agent.log_line(f"FAST rename refused: '{names[0][:60]}' selected but not clicked here")
+            return (f"Not renamed: '{names[0][:60]}' is selected, but you didn't click it in this folder (the window "
+                    "selects things by itself, the folder you came back from). Click the file you mean first, then "
+                    "rename it.")
+        return ""
+
     def by_shortcut(self, where, item):
         """The shortcuts-first rule, kept by urPal itself: a click on a button that has one is done on the keyboard, and
         Gemini is told to do the rest there. As an instruction alone it was followed in short tasks and forgotten in
@@ -2999,9 +3028,15 @@ class Task:
                 point_at(self.emit, self.hwnd, "Also selecting " + item["name"][:50], item["x"], item["y"])
                 first = getattr(self, "picked", None) != (self.hwnd, self.title())
                 self.picked = (self.hwnd, self.title())
+                self.picked_at = (item["x"], item["y"])
                 return {"ok": True, "clicked": f"number {number}: '{item['name'][:60]}' selected too"
                         + (". You hadn't clicked another file in this folder, so it's probably the only one selected: click "
                            "the others with also true before cutting or copying" if first else "")}
+            if not double and item.get("kind") in ("button", "splitbutton", "menuitem") and re.sub(
+                    r"\s*\([^()]*\)$", "", agent._plain(item.get("name"))).lstrip("&") == "rename":
+                wrong = self.wrong_rename()
+                if wrong:
+                    return {"ok": False, "error": wrong}
             pressed = None if double or args.get("also") else self.by_shortcut(where, item)
             if pressed:
                 return dict(pressed, clicked=f"number {number}: '{item['name'][:80]}'")
@@ -3010,6 +3045,7 @@ class Task:
             # copy that followed took one file instead of two.
             dropped = row and self.picked_last and self.picked == (self.hwnd, self.title())
             self.picked = (self.hwnd, self.title()) if row else None
+            self.picked_at = (item["x"], item["y"]) if row else None
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
                                            double, self.emit, self.prompt, kind=item.get("kind", ""))
             if dropped and result.get("ok"):

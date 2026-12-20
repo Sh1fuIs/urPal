@@ -638,6 +638,66 @@ def scroll_at(x, y, up):
     return None if helper.is_alive() else box.get("moved")
 
 
+LIST_PATTERN = 10001  # Selection: the list that holds the rows, and which of them are selected
+IID_LIST_PATTERN = "{5ED5202E-B2AC-47A6-B638-4B0BF140D78E}"
+
+
+def selected_now(x=None, y=None):
+    """The names of the files, folders or rows selected in the list that has the keyboard focus, or else the list at
+    screen pixel (x, y) (the file clicked last), as Windows reports them (a few ms); None when there's no such list or
+    Windows can't say. A rename, a delete or a cut acts on
+    all of them, not just the one meant."""
+    from ui_focus import _kind, _parent
+    element, pattern, found = ctypes.c_void_p(), None, ctypes.c_void_p()
+    try:
+        ui_focus._focused(_automation(), element)
+        if (not element or _kind(element) not in SELECTABLE) and x is not None:
+            _release(element)
+            element = ctypes.c_void_p()
+            auto = _automation()
+            _method(auto, 7, ui_focus.POINT, ctypes.POINTER(ctypes.c_void_p))(auto, ui_focus.POINT(int(x), int(y)),
+                                                                               ctypes.byref(element))  # ElementFromPoint
+            for _ in range(3):  # the name's text inside the row: up to the row
+                if not element or _kind(element) in SELECTABLE:
+                    break
+                parent = _parent(element)
+                _release(element)
+                element = parent
+        if not element or _kind(element) not in SELECTABLE:
+            return None
+        for _ in range(4):
+            parent = _parent(element)
+            _release(element)
+            element = parent
+            if not element:
+                return None
+            pattern = _pattern(element, LIST_PATTERN, IID_LIST_PATTERN)
+            if pattern:
+                break
+        if not pattern:
+            return None
+        _method(pattern, 3, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(found))  # GetCurrentSelection
+        if not found:
+            return []
+        count = ctypes.c_int()
+        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))  # get_Length
+        names = []
+        for i in range(min(count.value, 50)):
+            row = ctypes.c_void_p()
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, i, ctypes.byref(row))
+            try:
+                names.append(_name(row) if row else "")
+            finally:
+                _release(row)
+        return names + [""] * max(0, count.value - 50)
+    except OSError:
+        return None
+    finally:
+        _release(found)
+        _release(pattern)
+        _release(element)
+
+
 def focus_info():
     """The thing with the keyboard focus: {"kind": its control type, "name", "rect": screen pixels, "text": True if
     typing goes into it}; None if Windows can't say."""
