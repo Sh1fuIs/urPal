@@ -35,6 +35,24 @@ class FastApp(unittest.TestCase):
         self.assertIn("setExpanded(!expanded)", fast)
         self.assertIn("{expanded ? 'Less' : 'More'}", fast)
 
+    def test_everything_urpal_says_comes_up_in_the_bubble_not_on_the_island(self):
+        page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
+        for told in ("say('step', event.label)", "say('answer', event.text)", "say('answer', words)", "say('answer', event.message)"):
+            self.assertIn(told, page)
+        for part in ('part[1] == "say"', 'part[1] == "hush"', 'part[1] == "under"', "Say(part[4], false)"):
+            self.assertIn(part, buddy)
+        fast = text("frontend/project/components/jarvis/fast-mode.tsx")
+        self.assertNotIn("setSteps", fast)  # no list of steps on the island
+        self.assertNotIn("|| view === 'reply'", fast)  # an answer doesn't open it by itself
+        self.assertIn("buddy under", fast)
+
+    def test_a_question_is_a_bubble_the_window_lets_clicks_into(self):
+        panel = text("frontend/project/components/jarvis/island-panel.tsx")
+        self.assertIn("<ApprovalBubble", text("frontend/project/components/jarvis/fast-mode.tsx"))
+        self.assertIn('<dialog open aria-label="urPal needs your answer"', panel)
+        self.assertIn("querySelectorAll('dialog[open]')", text("backend/Launcher.cs"))
+        self.assertEqual(panel.count("useApproval(message, onDecide)"), 2)  # both looks keep the same safety pause and shortcuts
+
     def test_installer_key_screen_has_three_buttons_and_keeps_shared_data(self):
         for ui in (text("installer/SetupUi.cs"), text("installer/FastSetupUi.cs")):
             for button in ('"How?"', '"Continue"', "https://aistudio.google.com/apikey"):

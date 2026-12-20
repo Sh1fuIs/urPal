@@ -8,7 +8,7 @@ import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 import type { Quota } from '@/lib/jarvis/library'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
-import { ApprovalCard } from './island-panel'
+import { ApprovalBubble } from './island-panel'
 import { quotaLeft, quotaTitle } from './glance'
 import { useVoiceKey } from '@/lib/jarvis/approval-keys'
 import { openReport, ReportPanel } from './report-problem'
@@ -46,8 +46,10 @@ export const FAST_LOOKS: { id: FastLook; name: string; swatch: string }[] = [
 ]
 const LOOK_IDS = new Set<string>(FAST_LOOKS.map(look => look.id))
 
-/** How long a finished task's reply stays on the small island before it goes back to the prompt box. */
-const REPLY_HOLD_MS = 9000
+/** How long a finished task's reply can still be read by pointing at the orb (its bubble goes away much sooner). */
+const REPLY_HOLD_MS = 5 * 60_000
+/** How long Pal's eyes show how the task went. */
+const REPLY_FRESH_MS = 9000
 
 /** The chosen look (Settings > Fast urPal look); Sunset until another is picked. */
 export function useFastLook(): [FastLook, (look: FastLook) => void] {
@@ -184,14 +186,15 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 12  // px: the box's padding above and below
 const ORB = 48
+const ORB_TOP = 8  // px from the top of the screen (globals.css)
 const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode|Mic is muted)/i
-const STEPS_SHOWN = 2  // finished steps shown under the current one while a task runs
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
 
 /** The small orange orb of Fast urPal: Pal's eyes inside a ring of two spinning sparks. Hovering opens it into the
- *  prompt box; it shrinks back slowly. It opens by itself for a card that needs you and for the answer. While a task
- *  runs, the steps show next to the spot urPal works on (the orange buddy, Buddy.cs), and the orb's ring spins fast. */
+ *  prompt box; it shrinks back slowly. What urPal says comes up in a small white bubble under it (Buddy.cs draws it) and
+ *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
+ *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
 export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
@@ -228,25 +231,16 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   }, [longDraft])
   const pending = messages.find(message => message.approval && !message.approval.decision)
   const voiceKey = useVoiceKey()
-  // While a task runs the orb grows a little downward: the last two steps under the current one, and the seconds.
-  const [steps, setSteps] = useState<string[]>([])
+  // While a task runs, pointing at the orb shows the seconds and Stop.
   const [began, setBegan] = useState(0)
   const [, tick] = useState(0)
-  const lastActivity = useRef('')
+  const [fresh, setFresh] = useState(false)
   useEffect(() => {
     if (status !== 'working') return
-    setSteps([])
     setBegan(Date.now())
-    lastActivity.current = ''
     const clock = window.setInterval(() => tick(n => n + 1), 1000)
     return () => window.clearInterval(clock)
   }, [status])
-  useEffect(() => {
-    if (status !== 'working' || !activity || activity === lastActivity.current) return
-    const was = lastActivity.current
-    lastActivity.current = activity
-    if (was) setSteps(list => [...list, was].slice(-STEPS_SHOWN))
-  }, [activity, status])
 
   // The orange buddy by the spot urPal works on, only while Fast urPal is on.
   useEffect(() => {
@@ -254,7 +248,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     return () => postToLauncher('buddy style normal')
   }, [])
 
-  // When a task ends its reply shows, above the prompt box so the next task can be typed at once.
+  // When a task ends its reply comes up in the bubble (use-jarvis.ts), and here above the prompt box once pointed at.
   useEffect(() => {
     const was = lastStatus.current
     lastStatus.current = status
@@ -263,6 +257,13 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     const last = [...messages].reverse().find(message => message.role !== 'user' && !VOICE_STATUS.test(message.text ?? ''))
     if (last) setReply(last)
   }, [status, messages])
+  useEffect(() => {
+    setFresh(!!reply)
+    const timer = window.setTimeout(() => setFresh(false), REPLY_FRESH_MS)
+    return () => window.clearTimeout(timer)
+  }, [reply])
+  // A question takes the bubble's place.
+  useEffect(() => { if (pending) postToLauncher('buddy hush') }, [pending])
 
   // The reply goes after a while, then the orb shrinks back. Its own effect: the messages changing later (the answer
   // being saved) must not cancel the timer. It waits while the pointer is on the orb or a new task is being typed.
@@ -297,25 +298,28 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   }
 
   const working = status === 'working'
-  const mood: Mood = pending ? 'wide' : working ? 'look-l' : reply ? (reply.role === 'error' ? 'sad' : 'happy') : 'rest'
-  const view = loading ? 'loading' : pending ? 'card' : reportTask !== undefined ? 'report' : voice ? 'voice' : working ? 'working' : reply ? 'reply' : 'idle'
-  const wide = view === 'card' || view === 'report'
+  const mood: Mood = pending ? 'wide' : working ? 'look-l' : reply && fresh ? (reply.role === 'error' ? 'sad' : 'happy') : 'rest'
+  const view = loading ? 'loading' : reportTask !== undefined ? 'report' : voice ? 'voice' : working ? 'working' : reply ? 'reply' : 'idle'
+  const wide = view === 'report'
   // A long request gets a wider orb (it grows sideways first, then down), so the words aren't squeezed into a
   // narrow column; it eases back when the box is empty again.
   const roomy = !wide && longDraft
   const orbWidth = wide ? 380 : roomy ? ROOMY_WIDTH : 330
-  const open = view === 'loading' || wide || view === 'reply' || view === 'voice' || hover || draft.length > 0
+  const open = view === 'loading' || wide || view === 'voice' || hover || draft.length > 0
   // Voice mode: listening between tasks, or acting on one (the step shows instead of "Listening").
   const listening = !activity || /^(Listening|Starting voice mode)/.test(activity)
   const wasOpen = useRef(open)
   if (open && !wasOpen.current) openedAt.current = Date.now()
   wasOpen.current = open
-  const ring = view === 'card' ? 'still' : view === 'voice' ? (listening ? 'voice' : 'fast') : working ? 'fast' : 'slow'
+  const ring = pending ? 'still' : view === 'voice' ? (listening ? 'voice' : 'fast') : working ? 'fast' : 'slow'
+  // The bubble's place is fixed, just under the orb; it only makes room when the orb is open over it.
+  const reach = open ? height : ORB
+  useEffect(() => postToLauncher(`buddy under ${Math.round((ORB_TOP + reach) * window.devicePixelRatio)}`), [reach])
   // The orb never scrolls: a box getting the cursor while the orb is still growing (the report's text box) would
   // otherwise scroll its content up, out of sight.
   const unscroll = (event: UIEvent<HTMLDivElement>) => { event.currentTarget.scrollTop = 0; event.currentTarget.scrollLeft = 0 }
 
-  return (
+  return (<>
     <div className="fast-orb" data-open={open} data-ring={ring}
       style={{ width: open ? orbWidth : ORB, height: open ? height : ORB, transition: open ? OPEN : CLOSE }}
       onPointerEnter={() => { window.clearTimeout(leaving.current); setHover(true) }}
@@ -330,13 +334,6 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                 <div className="relative grid h-[43px] place-items-center overflow-hidden" role="status">
                   <Bolts look={look} />
                   <span className="relative text-[13px] font-semibold">Starting Fast urPal…</span>
-                </div>
-              ) : view === 'card' ? (
-                <div className="p-2">
-                  <p className="flex items-center gap-2 px-2 pt-1 pb-2 text-[13px] font-semibold">
-                    <PalEyes mood="wide" color="currentColor" />Needs you
-                  </p>
-                  <div className="rounded-[20px] bg-black/85 text-white"><ApprovalCard message={pending!} onDecide={onDecide} /></div>
                 </div>
               ) : view === 'report' ? (
                 <div className="p-2">
@@ -357,15 +354,16 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                     <AnimatePresence initial={false} mode="popLayout">
                     {voice!.heard ? <motion.p key="heard" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="line-clamp-2 text-[14.5px] leading-snug font-semibold">“{voice!.heard}”</motion.p>
                       : listening && <motion.p key="say" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="text-[14.5px] leading-snug font-semibold"><span className="opacity-70">Say a task. {voiceKey ? `${voiceKey} to stop.` : 'The button turns it off.'}</span></motion.p>}
-                    {voice!.said && <motion.p key="said" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="mt-1 line-clamp-3 text-[13px] leading-snug font-medium opacity-80">{voice!.said}</motion.p>}
                     </AnimatePresence>
+                    {voice!.said && <span className="sr-only">{voice!.said}</span>}
                   </div>
                 </div>
               ) : view === 'working' ? (
                 <div>
                   <div className="flex h-[48px] items-center gap-2.5 pr-2 pl-[5.5px]">
                     <span className="grid size-9 shrink-0 place-items-center"><span className="grid scale-[1.25] place-items-center"><PalEyes mood={mood} color="currentColor" /></span></span>
-                    <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold" aria-live="polite">{activity || 'Working'}</span>
+                    <span className="fast-reveal min-w-0 flex-1 truncate text-[13.5px] font-semibold">{pending ? 'Waiting for your answer' : 'Working'}</span>
+                    <span className="sr-only" aria-live="polite">{activity}</span>
                     {began > 0 && <span className="fast-reveal shrink-0 text-[11px] font-bold tabular-nums text-[var(--fast-soft)]">
                       {Math.max(0, Math.round((Date.now() - began) / 1000))}s</span>}
                     <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop"
@@ -373,16 +371,6 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                       <Square aria-hidden="true" className="size-4 fill-current" />
                     </button>
                   </div>
-                  {open && steps.length > 0 && (
-                    <div className="fast-reveal pr-4 pb-3.5 pl-[47.5px]">
-                      {steps.map((step, index) => (
-                        <p key={`${index}-${step}`} className="flex items-center gap-1.5 truncate text-[13px] leading-6 font-medium opacity-65">
-                          <Check aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={3} />
-                          <span className="truncate">{step}</span>
-                        </p>
-                      ))}
-                    </div>
-                  )}
                 </div>
               ) : (<>
                 {view === 'reply' && (
@@ -453,7 +441,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
         </div>
       </div>
     </div>
-  )
+    {pending && !loading && <ApprovalBubble key={pending.approval!.id} message={pending} onDecide={onDecide} />}
+  </>)
 }
 
 /** Settings: which look Fast urPal has. */

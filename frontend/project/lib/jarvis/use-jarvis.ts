@@ -16,6 +16,15 @@ const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking 
 
 let nextMessageId = 0
 
+/** Not worth a bubble: the question's own bubble says the first, the voice bars on the island the others. */
+const QUIET_STATUS = /^(Waiting for your approval|Listening|Starting voice mode)/
+const SAID_MAX = 600  // letters sent to the bubble: more than it ever shows
+
+/** Into Fast urPal's small white bubble (Buddy.cs): an update, or an answer, which stays longer. */
+function say(kind: 'step' | 'answer', text: string) {
+  postToLauncher(`buddy say ${kind} ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
+}
+
 export function useJarvis() {
   const [status, setStatus] = useState<JarvisStatus>('idle')
   const [activity, setActivity] = useState('')
@@ -105,6 +114,7 @@ export function useJarvis() {
           if (event.type === 'said') {
             const words = event.text
             appendMessage('jarvis', words)
+            say('answer', words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words }))
             continue
           }
@@ -158,6 +168,7 @@ export function useJarvis() {
             setSteps(current => [...current, step])
             appendMessage('jarvis', stepLabel(step), undefined, { progress: 'step', ...step })
           } else if (event.type === 'status') {
+            if (!QUIET_STATUS.test(event.label)) say('step', event.label)
             // Jarvis's self-check text is for Jarvis, not the user.
             setActivity(/^Checking its work/.test(event.label) ? 'Double-checking the answer' : event.label)
             if (event.help) {
@@ -182,6 +193,7 @@ export function useJarvis() {
             }
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
+            say('answer', event.text)
           } else if (event.type === 'done') {
             setActivity(event.label ?? 'Done')
             hasSettled = true
@@ -190,6 +202,7 @@ export function useJarvis() {
           } else {
             hasSettled = true
             appendMessage('error', event.message)
+            say('answer', event.message)
             settleStatus('error', ERROR_VISIBLE_MS)
           }
         }
@@ -199,6 +212,7 @@ export function useJarvis() {
       } catch {
         if (controller.signal.aborted) return
         appendMessage('error', CONNECTION_ERROR_TEXT)
+        say('answer', CONNECTION_ERROR_TEXT)
         settleStatus('error', ERROR_VISIBLE_MS)
       } finally {
         if (requestRef.current === controller) {

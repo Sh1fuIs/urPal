@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent
 import agents
+import cursors
 import live_mode
 from test_fast_mode import FakeLive, FastSetup, call, control, quiet
 
@@ -33,6 +34,73 @@ class FakeCursors:
 
     def close(self):
         self.closed = True
+
+
+class FakeLayer:
+    """A picture on the screen, only noted down."""
+    def __init__(self, film):
+        self.visible, self.shown = False, []
+
+    def show(self, picture, x, y, seen=1.0):
+        self.visible = True
+        self.shown.append((picture, x, y, seen))
+
+    def hide(self):
+        self.visible = False
+
+    def keep_on_top(self, also=0):
+        pass
+
+
+class Bubble(unittest.TestCase):
+    """What an agent is doing: a small white bubble at the top of its half that comes and goes."""
+    def setUp(self):
+        cursors.drawing()
+        fake = patch.object(cursors, "Layer", FakeLayer)
+        fake.start()
+        self.addCleanup(fake.stop)
+        self.now = 1000.0
+        clock = patch.object(cursors.time, "time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.pal = cursors.Pal("Blue", (800, 0, 800, 900), 1.0, False)
+
+    def run_for(self, seconds):
+        for _ in range(round(seconds / 0.02)):
+            self.now += 0.02
+            self.pal.tick()
+
+    def test_an_update_comes_up_in_its_half_and_goes_away(self):
+        self.pal.say("Opening a.example")
+        self.run_for(0.5)
+        picture, x, y, seen = self.pal.card.shown[-1]
+        self.assertEqual(seen, 1)
+        self.assertEqual(y, 64)
+        self.assertAlmostEqual(x + picture.size[0] / 2, 1200, delta=1)  # the middle of its half
+        self.run_for(cursors.STEP_STAYS + 0.5)
+        self.assertFalse(self.pal.card.visible)
+
+    def test_its_place_stays_the_same_and_still_words_are_not_drawn_again(self):
+        self.pal.say("Opening a.example")
+        self.run_for(0.5)
+        drawn = len(self.pal.card.shown)
+        self.run_for(1)
+        self.assertEqual(len(self.pal.card.shown), drawn)
+        self.pal.say("Typing Logitech M185 wireless mouse in Search for products")
+        self.run_for(0.5)
+        self.assertEqual(self.pal.card.shown[-1][2], 64)
+
+    def test_a_report_stays_longer_than_an_update(self):
+        self.pal.say("Done: the mouse is 780 rupees on Amazon.")
+        self.run_for(cursors.STEP_STAYS + 1)
+        self.assertTrue(self.pal.card.visible)
+        self.run_for(cursors.REPORT_STAYS[1])
+        self.assertFalse(self.pal.card.visible)
+
+    def test_long_words_are_cut_to_two_lines(self):
+        one, many = (cursors.bubble(words, cursors.STEP_LINES, 0xFF2E9BFF, 300, 1.0).size for words in ("Opening", "Opening a page " * 30))
+        self.assertLess(many[1], one[1] * 1.6)
+        self.assertLess(many[0], 380)
 
 
 class Split(FastSetup):

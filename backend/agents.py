@@ -348,7 +348,7 @@ class Member:
             if kind == "pointer":
                 if fields.get("x") is not None and self.crew.cursors:
                     self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
-            elif kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is on the agent's card
+            elif kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
             self.reply = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."

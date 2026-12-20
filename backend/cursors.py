@@ -1,6 +1,6 @@
-"""What the user sees of every agent: urPal's own cursor (Buddy.cs: the same arrow, pill, eyes, sparks, sizes and glide) in the
-agent's colour, saying what it's doing, and a card in its part of the screen with its latest updates. The real mouse isn't
-touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
+"""What the user sees of every agent: urPal's own cursor (Buddy.cs: the same arrow, eyes, sparks, sizes and glide) in the agent's
+colour, and what it's doing in the same small white bubble as urPal's own updates, with a dot in its colour, at a fixed place at
+the top of its part of the screen. A bubble goes away by itself once it can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
 
 It's drawn by a process of its own (this file, run), so it can't hold an agent up: an agent looks at the open windows many times
 a step, and each window drawn by the agents' own process had to answer every look."""
@@ -55,13 +55,16 @@ LOOKS = {  # ink (eyes, text, the arrow's edge), peel, zest (the pill's two shad
     "Orange": (0xFF2A1200, 0xFFFF8C00, 0xFFFFA228, 0x6EFFD6A0),
     "Blue": (0xFF00142E, 0xFF2E9BFF, 0xFF5CB4FF, 0x6EB0DBFF),
     "Green": (0xFF002612, 0xFF2BC96A, 0xFF5ADE8E, 0x6EB8F7D0)}
-GLIDE, SPARK_TURN, ARROW_SWAY, STEPS, KEEP = 0.06, 1400, 1600, 18, 4
+GLIDE, SPARK_TURN, ARROW_SWAY, STEPS = 0.06, 1400, 1600, 18
 STARTING = "Starting"
+# The bubble, as in Buddy.cs: seconds to come and go, how long an update and an agent's report stay, and lines at most.
+FADE_IN, FADE_OUT, STEP_STAYS, REPORT_STAYS, STEP_LINES, REPORT_LINES = 0.14, 0.28, 2.6, (5, 14), 2, 4
+WHITE, INK = 0xFFFFFFFF, 0xFF0E0E10
 
 
 def drawing():
     """Everything below needs Windows' drawing library, which the agents' own process never loads."""
-    global user, gdi, kernel, plus, PROC, TYPO
+    global user, gdi, kernel, plus, PROC, TYPO, WRAP
     user, gdi, kernel, plus = (ctypes.WinDLL(n) for n in ("user32", "gdi32", "kernel32", "gdiplus"))
     PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
     for call, takes, gives in (
@@ -73,9 +76,12 @@ def drawing():
             (gdi.CreateDIBSection, [w.HDC, V, w.UINT, V, w.HANDLE, w.DWORD], w.HGDIOBJ), (gdi.SelectObject, [w.HDC, w.HGDIOBJ], w.HGDIOBJ),
             (gdi.DeleteObject, [w.HGDIOBJ], w.BOOL), (user.MsgWaitForMultipleObjectsEx, [w.DWORD, V, w.DWORD, w.DWORD, w.DWORD], w.DWORD)):
         call.argtypes, call.restype = takes, gives
-    token, TYPO = ctypes.c_size_t(), V()
+    token, TYPO, WRAP = ctypes.c_size_t(), V(), V()
     plus.GdiplusStartup(ctypes.byref(token), (U * 6)(1, 0, 0, 0, 0, 0), None)
     plus.GdipStringFormatGetGenericTypographic(ctypes.byref(TYPO))
+    plus.GdipCloneStringFormat(TYPO, ctypes.byref(WRAP))
+    plus.GdipSetStringFormatFlags(WRAP, I(0x2000))  # whole lines only
+    plus.GdipSetStringFormatTrimming(WRAP, I(4))  # "…" after the last word that fits
 
 
 class Picture:
@@ -111,13 +117,18 @@ class Layer:
             user.SetWindowDisplayAffinity(self.hwnd, 0x11)  # not in any screenshot, so not in Gemini's pictures
         self.visible = False
 
-    def show(self, picture, x, y):
+    def show(self, picture, x, y, seen=1.0):
         plus.GdipFlush(picture.canvas, I(1))
         user.UpdateLayeredWindow(self.hwnd, None, ctypes.byref(w.POINT(x, y)), ctypes.byref(w.SIZE(*picture.size)), picture.dc,
-                                 ctypes.byref(w.POINT(0, 0)), 0, (ctypes.c_ubyte * 4)(0, 0, 255, 1), 2)
+                                 ctypes.byref(w.POINT(0, 0)), 0, (ctypes.c_ubyte * 4)(0, 0, int(255 * seen), 1), 2)
         if not self.visible:
             self.visible = True
             self.keep_on_top(0x0040)
+
+    def hide(self):
+        if self.visible:
+            self.visible = False
+            user.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0080)
 
     def keep_on_top(self, also=0):
         user.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | also)
@@ -136,6 +147,47 @@ def measure(canvas, text, face):
     took = (F * 4)()
     plus.GdipMeasureString(canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(), TYPO, took, None, None)
     return took[2], took[3]
+
+
+def wrapped(canvas, text, face, width, lines):
+    """(width, height, letters that fit, lines) of text in at most that width and that many lines."""
+    took, letters, filled, line = (F * 4)(), I(), I(), F()
+    plus.GdipGetFontHeight(face, canvas, ctypes.byref(line))
+    plus.GdipMeasureString(canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(0, 0, width, line.value * lines + 2), WRAP, took,
+                           ctypes.byref(letters), ctypes.byref(filled))
+    return took[2], took[3], letters.value, filled.value
+
+
+def bubble(text, lines, colour, room, s):
+    """The white bubble of Buddy.cs, with a dot in the agent's colour before the words."""
+    ruler, face = Picture(1, 1), font(15 * s)
+    wide, high, letters, count = wrapped(ruler.canvas, text, face, room, lines)
+    narrower = room - 12 * s  # as narrow as the same number of lines allows, so the last line isn't one lonely word
+    while count > 1 and narrower > 120 * s:
+        tried = wrapped(ruler.canvas, text, face, narrower, lines)
+        if tried[3] != count or tried[2] < letters:
+            break
+        wide, high, narrower = tried[0], tried[1], narrower - 12 * s
+    ruler.close()
+    edge, pad, down, dot = 10 * s, 16 * s, 11 * s, 18 * s
+    left, top, width, height = edge, edge * 0.6, wide + 2 * s + pad * 2 + dot, high + down * 2
+    picture = Picture(left + width + edge, top + height + edge * 1.4)
+    for ring in range(10, 0, -1):
+        out = edge * 0.95 * ring * ring / 100
+        shade_ = rounded(left - out, top - out + 2 * s, width + out * 2, height + out * 2, 18 * s + out)
+        fill(picture.canvas, shade_, 0x06000000)
+        plus.GdipDeletePath(shade_)
+    body = rounded(left, top, width, height, min(18 * s, height / 2))
+    fill(picture.canvas, body, WHITE)
+    outline(picture.canvas, body, 0x1A000000, 1)
+    plus.GdipDeletePath(body)
+    spot = rounded(left + pad, top + down + (high / count - 10 * s) / 2, 10 * s, 10 * s, 5 * s)
+    fill(picture.canvas, spot, colour)
+    plus.GdipDeletePath(spot)
+    ink = solid(INK)
+    plus.GdipDrawString(picture.canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(left + pad + dot, top + down, wide + 2 * s, high + 2), WRAP, ink)
+    plus.GdipDeleteBrush(ink)
+    return picture
 
 
 def solid(colour):
@@ -199,16 +251,14 @@ def eyes(canvas, left, middle, scale, colour, blink=False):
 
 
 class Pal:
-    """One agent on the screen. Buddy.cs' Orange, Edge, Sparks, BlobArrow and Glide, for this agent's colour."""
+    """One agent on the screen. Buddy.cs' Orange, Edge, Sparks, BlobArrow, Glide and Bubble, for this agent's colour."""
 
     def __init__(self, name, area, scale, film):
         self.name, self.area, self.scale = name, area, scale
         self.ink, self.peel, self.zest, self.rim = LOOKS.get(name) or LOOKS["Orange"]
         self.at = self.to = (area[0] + area[2] / 2, area[1] + area[3] / 2)
-        self.speed, self.drawn_at, self.says = [0.0, 0.0], None, []
-        self.began, self.ended, self.last = time.time(), 0, time.time()
-        self.label = self.pill = self.frame = self.plain = None
-        self.second, self.count, self.ticks = -1, -1, 0
+        self.speed, self.drawn_at, self.last, self.ticks = [0.0, 0.0], None, time.time(), 0
+        self.said, self.words, self.until, self.seen = "", None, 0, 0.0
         self.card, self.pointer = Layer(film), Layer(film)
         f = 1.05 * scale
         self.arrow = V()
@@ -229,28 +279,28 @@ class Pal:
             plus.GdipSetPenLineCap197819(pen, I(2), I(2), I(0))
             self.pens.append(pen)
 
-    def fitted(self):
-        """The label, cut so the pill stays in the agent's own part of the screen."""
-        text, face = self.says[-1] if self.says else STARTING, font(12.5 * self.scale)
-        text = text[:60] + "…" if len(text) > 60 else text
-        room = max(170 * self.scale, self.area[0] + self.area[2] - self.to[0] - 70 * self.scale)
-        while len(text) > 8 and measure(self.ruler.canvas, text, face)[0] > room:
-            text = text[:-2].rstrip() + "…"
-        return text
+        self.draw_pill()
+        self.say(STARTING)
 
-    def draw_pill(self, text):
+    def say(self, text):
+        report = text.startswith("Done")
+        self.until = time.time() + (max(REPORT_STAYS[0], min(REPORT_STAYS[1], 3.5 + len(text) * 0.045)) if report else STEP_STAYS)
+        if text != self.said:
+            self.said = text
+            if self.words:
+                self.words.close()
+            room = min(300 * self.scale, self.area[2] - 90 * self.scale)
+            self.words = bubble(text, REPORT_LINES if report else STEP_LINES, self.peel, room, self.scale)
+            self.seen = min(self.seen, 0.99)  # shows the new words
+
+    def draw_pill(self):
         s, k = self.scale, self.scale * 1.35
-        face = font(12.5 * s)
-        wide, high = measure(self.ruler.canvas, text, face)
-        left, top, width, height = 16 * k, 15 * k, wide + 40 * s, high + 14 * s
-        if self.frame:
-            self.frame.close()
+        left, top, width, height = 16 * k, 15 * k, 32 * s, 30 * s
         self.frame, self.pill = Picture(left + width + 5 * s, top + height + 5 * s), (left, top, width, height)
         canvas, body = self.frame.canvas, stadium(left, top, width, height)
         shade(canvas, body, top, top + height, self.zest, self.peel)
         outline(canvas, body, self.rim, 2.2 * s)
         plus.GdipDeletePath(body)
-        write(canvas, text, left + 28 * s, top + 7 * s, face, self.ink)
         plus.GdipFlush(canvas, I(1))
         self.plain = ctypes.string_at(self.frame.bits, self.frame.size[0] * self.frame.size[1] * 4)
 
@@ -289,33 +339,14 @@ class Pal:
         outline(canvas, self.arrow, self.ink, 2 * s)
         plus.GdipResetWorldTransform(canvas)
 
-    def draw_card(self):
-        s, (left, top, width, height) = self.scale, self.area
-        wide, high = int(min(440 * s, width - 40 * s)), int((62 + KEEP * 23) * s)
-        picture, face = Picture(wide, high), font(12.5 * s)
-        canvas, body = picture.canvas, rounded(1, 1, wide - 2, high - 2, 20 * s)
-        fill(canvas, body, 0xFF161618)
-        outline(canvas, body, 0x78000000 | self.peel & 0xFFFFFF, 1.4 * s)
-        plus.GdipDeletePath(body)
-        name = measure(canvas, self.name, face)[0]
-        pill = stadium(14 * s, 13 * s, name + 42 * s, 28 * s)  # its name on the same pill as its cursor, with Pal's eyes
-        shade(canvas, pill, 13 * s, 41 * s, self.zest, self.peel)
-        plus.GdipDeletePath(pill)
-        eyes(canvas, 14 * s, 27 * s, s, self.ink)
-        write(canvas, self.name, 42 * s, 18.5 * s, face, self.ink)
-        took = f"{max(0, (self.ended or time.time()) - self.began):.0f} s"
-        write(canvas, took, wide - measure(canvas, took, face)[0] - 18 * s, 18.5 * s, face, 0x96FFFFFF)
-        shown = self.says[-KEEP:]
-        for n, text in enumerate(shown):
-            last, y = n == len(shown) - 1, (52 + n * 23) * s
-            dot, this = rounded(20 * s, y + 6 * s, 6 * s, 6 * s, 3 * s), face if last else font(12.5 * s, "Segoe UI")
-            fill(canvas, dot, self.peel if last else 0x5AFFFFFF)
-            plus.GdipDeletePath(dot)
-            while len(text) > 8 and measure(canvas, text, this)[0] > wide - 56 * s:
-                text = text[:-2].rstrip() + "…"
-            write(canvas, text, 36 * s, y, this, 0xFFFFFFFF if last else 0x96FFFFFF)
-        self.card.show(picture, int(left + (width - wide) / 2), int(top + height - high - 18 * s))
-        picture.close()
+    def show_words(self, now, dt):
+        on, was = now < self.until, self.seen
+        if not on and not was:
+            return self.card.hide()
+        self.seen = max(0.0, min(1.0, was + (dt / FADE_IN if on else -dt / FADE_OUT)))
+        if self.seen != was or not self.card.visible:
+            ease, (left, top, width, _) = self.seen * self.seen * (3 - 2 * self.seen), self.area
+            self.card.show(self.words, int(left + (width - self.words.size[0]) / 2), int(top + (64 - (1 - ease) * 6) * self.scale), ease)
 
     def tick(self):
         self.ticks, now = self.ticks + 1, time.time()
@@ -331,22 +362,15 @@ class Pal:
         self.at = tuple(at)
         if max(abs(self.to[n] - self.at[n]) for n in (0, 1)) < 0.5 and sum(map(abs, self.speed)) < 20:
             self.at, self.speed = self.to, [0.0, 0.0]
-        wanted = (self.says[-1] if self.says else STARTING, self.to)
-        new = wanted != self.label
-        if new:
-            self.label = wanted
-            self.draw_pill(self.fitted())
-        if new or self.ticks % 2 == 0 or self.at != self.drawn_at:
+        if self.ticks % 2 == 0 or self.at != self.drawn_at:
             self.sparks()
             tip = int(3 * self.scale)
             self.pointer.show(self.frame, round(self.at[0]) - tip, round(self.at[1]) - tip)
             self.drawn_at = self.at
-        second = int((self.ended or now) - self.began)
-        if second != self.second or len(self.says) != self.count:
-            self.second, self.count = second, len(self.says)
-            self.draw_card()
+        self.show_words(now, dt)
         if self.ticks % 3 == 0:  # an agent's own window, opened or typed in, comes up over them
-            self.card.keep_on_top()
+            if self.card.visible:
+                self.card.keep_on_top()
             self.pointer.keep_on_top()
 
 
@@ -361,7 +385,6 @@ def show(film):
         _fields_ = [("style", w.UINT), ("proc", PROC), ("a", I), ("b", I), ("instance", w.HINSTANCE), ("icon", w.HANDLE),
                     ("cursor", w.HANDLE), ("brush", w.HANDLE), ("menu", w.LPCWSTR), ("name", w.LPCWSTR)]
     user.RegisterClassW(ctypes.byref(Kind(0, proc, 0, 0, kernel.GetModuleHandleW(None), None, None, None, None, "urPalAgent")))
-    Pal.ruler = Picture(1, 1)
     told, pals, message = queue.Queue(), {}, w.MSG()
 
     def read():
@@ -382,9 +405,8 @@ def show(film):
                 pal = pals[rest[0]]
                 if job == "move" and len(rest) == 3:
                     pal.to = (float(rest[1]), float(rest[2]))
-                elif job == "say" and rest[1] and rest[1] != (pal.says or [""])[-1]:
-                    pal.says.append(rest[1])
-                    pal.ended = time.time() if rest[1].startswith("Done") else 0
+                elif job == "say" and rest[1]:
+                    pal.say(rest[1])
         for pal in pals.values():
             pal.tick()
         user.MsgWaitForMultipleObjectsEx(0, None, 12, 0x04FF, 4)
