@@ -53,7 +53,7 @@ class FakeLayer:
 
 
 class Bubble(unittest.TestCase):
-    """What an agent is doing: typed into a small white bubble at the bottom of its half, which comes and goes."""
+    """What an agent is doing: typed into a small white bubble a little below the middle of its half, which comes and goes."""
     def setUp(self):
         cursors.drawing()
         fake = patch.object(cursors, "Layer", FakeLayer)
@@ -76,7 +76,7 @@ class Bubble(unittest.TestCase):
         picture, _, y, _ = self.pal.card.shown[-1]
         return y + picture.size[1]
 
-    def test_an_update_is_typed_in_at_the_bottom_of_its_half_and_goes_away(self):
+    def test_an_update_is_typed_in_below_the_middle_of_its_half_and_goes_away(self):
         self.pal.say("Opening a.example")
         self.run_for(0.3)
         self.assertTrue(0 < self.words.drawn < self.words.letters)  # part of it
@@ -85,7 +85,7 @@ class Bubble(unittest.TestCase):
         picture, x, y, seen = self.pal.card.shown[-1]
         self.assertEqual(seen, 1)
         self.assertAlmostEqual(x + picture.size[0] / 2, 1200, delta=1)  # the middle of its half
-        self.assertTrue(840 < y + picture.size[1] < 900)
+        self.assertAlmostEqual(y + picture.size[1] - cursors.AROUND * 1.4, 900 * cursors.LOW, delta=3)  # below the middle, well off the taskbar
         self.run_for(cursors.STEP_STAYS + 0.5)
         self.assertFalse(self.pal.card.visible)
 

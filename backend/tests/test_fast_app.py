@@ -44,7 +44,7 @@ class FastApp(unittest.TestCase):
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
         self.assertNotIn("setSteps", fast)  # no list of steps on the island
         self.assertNotIn("|| view === 'reply'", fast)  # an answer doesn't open it by itself
-        self.assertIn("area.Bottom - Below", buddy)  # at the bottom, away from a browser's tabs
+        self.assertIn("area.Height * Low", buddy)  # a little below the middle, as high as the agents' (cursors.py, LOW)
 
     def test_the_closed_island_always_shows_pals_eyes(self):
         # With the answer still in it, the closed orb showed the answer's empty corner: an orange dot without eyes.

@@ -11,7 +11,7 @@ using Microsoft.Web.WebView2.WinForms;
 // The buddy: while urPal works, a purple cursor with a label ("Clicking Send") shows where it's about to click, type
 // or scroll, on any app. With Fast urPal on, it's an orange cursor with Pal's eyes and spinning sparks, which only moves when
 // urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small white
-// bubble at the bottom of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
+// bubble a little below the middle of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
 // window that lets every click through, never takes focus and is left out of screenshots, so they never get in the way.
 static class Buddy {
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
@@ -123,7 +123,7 @@ static class Buddy {
         owner.FormClosed += delegate { clock.Stop(); ghost.Close(); bubble.Close(); };
     }
 
-    // ---- Fast urPal's bubble: what urPal says, typed in at the bottom of the screen, for as long as it takes to read ----
+    // ---- Fast urPal's bubble: what urPal says, typed in a little below the middle of the screen, for as long as it takes to read ----
     static Layer bubble;
     static string said = "";
     static bool answer;                         // the bubble holds an answer, not an update: it outlives the task
@@ -138,10 +138,10 @@ static class Buddy {
     static float bubbleSeen;                    // 0 gone .. 1 fully there
     const double FadeIn = 0.14, FadeOut = 0.28, StepStays = 2.6;  // seconds
     const int StepLines = 2, AnswerLines = 4;
-    const float Below = 22, LineStep = 1.33f, HintStep = 1.5f;  // Below: from the bubble to the taskbar
+    const float Low = 0.74f, Letter = 17, LineStep = 1.33f, HintStep = 1.5f;  // Low: how far down the screen its bottom edge is
     const string ReadAll = "Point at urPal to read it all";
 
-    static Font WordFont(float k) { return new Font("Segoe UI Semibold", 15 * k, FontStyle.Regular, GraphicsUnit.Pixel); }
+    static Font WordFont(float k) { return new Font("Segoe UI", Letter * k, FontStyle.Bold, GraphicsUnit.Pixel); }
     static Font HintFont(float k) { return new Font("Segoe UI", 12 * k, FontStyle.Regular, GraphicsUnit.Pixel); }
 
     static void Say(string text, bool isAnswer) {
@@ -200,20 +200,20 @@ static class Buddy {
             Rectangle area = Screen.PrimaryScreen.WorkingArea;
             float ease = bubbleSeen * bubbleSeen * (3 - 2 * bubbleSeen);
             // Its bottom edge, once typed, is always at the same height; a second line is typed below the first.
-            float whole = (PadY * 2 + 15 * LineStep * lines.Length + (cut && answer ? 12 * HintStep : 0) + Around * 0.6f) * scale;
+            float whole = (PadY * 2 + Letter * LineStep * lines.Length + (cut && answer ? 12 * HintStep : 0) + Around * 0.6f) * scale;
             using (Bitmap image = Typed(typed, scale))
-                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(area.Bottom - Below * scale - whole + (1 - ease) * 6 * scale), (byte)(255 * ease));
+                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(area.Top + area.Height * Low - whole + (1 - ease) * 6 * scale), (byte)(255 * ease));
             drawnLetters = typed;
         }
         if (ticks % 30 == 0) bubble.KeepOnTop();
     }
 
-    // The words in lines of at most 300 px (as narrow as the same number of lines allows, so the last isn't one lonely
+    // The words in lines of at most 340 px (as narrow as the same number of lines allows, so the last isn't one lonely
     // word). Worked out for the whole text, so no word jumps to the next line while it's being typed.
     internal static string[] Wrap(string text, int most, float k, out bool tooLong, out float width) {
         using (Font font = WordFont(k)) using (Bitmap probe = new Bitmap(1, 1)) using (Graphics g = Graphics.FromImage(probe)) {
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            float room = 300 * k;
+            float room = 340 * k;
             List<string> best = Lines(g, font, text, room);
             tooLong = best.Count > most;
             if (tooLong) {
@@ -256,7 +256,7 @@ static class Buddy {
         return made;
     }
 
-    const float PadX = 16, PadY = 11, Around = 10;  // Around: room for the shadow
+    const float PadX = 18, PadY = 12, Around = 16;  // Around: room for the glow
 
     // The bubble with its first `typed` letters: one line high at first, growing down as the lines fill.
     internal static Bitmap Typed(int typed, float k) {
@@ -285,9 +285,9 @@ static class Buddy {
         }
     }
 
-    // White and rounded, with a soft shadow and a thin rim, so it reads the same over a dark and a white screen.
+    // White and rounded, with a rim and a glow in the cursor's colour, so it reads the same over a dark and a white screen.
     static Bitmap Paper(float wide, float high, float k) {
-        float edge = Around * k, round = 18 * k;
+        float edge = Around * k, round = 20 * k;
         RectangleF body = new RectangleF(edge, edge * 0.6f, wide + PadX * k * 2, high + PadY * k * 2);
         Bitmap image = new Bitmap((int)Math.Ceiling(body.Right + edge), (int)Math.Ceiling(body.Bottom + edge * 1.4f), PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(image)) {
@@ -296,14 +296,14 @@ static class Buddy {
             for (int ring = 10; ring > 0; ring--) {
                 float far = edge * 0.95f * ring * ring / 100;
                 RectangleF shade = RectangleF.Inflate(body, far, far);
-                shade.Offset(0, 2 * k);
                 shade.Height = Math.Min(shade.Height, image.Height - shade.Top);
-                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(6, 0, 0, 0)))
+                if (shade.Top < 0) { shade.Height += shade.Top; shade.Y = 0; }
+                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(16, Peel)))
                     g.FillPath(paint, path);
             }
             using (GraphicsPath path = Rounded(body, Math.Min(round, body.Height / 2))) {
                 g.FillPath(Brushes.White, path);
-                using (Pen rim = new Pen(Color.FromArgb(26, 0, 0, 0), 1f)) g.DrawPath(rim, path);
+                using (Pen rim = new Pen(Peel, 2.2f * k)) g.DrawPath(rim, path);
             }
         }
         return image;
