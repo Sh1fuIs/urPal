@@ -2133,16 +2133,16 @@ def press_in(hwnd, x, y, double=False, name=""):
         on_top = desktop_apps.user32.GetAncestor(desktop_apps.user32.WindowFromPoint(desktop_apps.POINT(sx, sy)), 2)
     except (ValueError, OSError, ctypes.ArgumentError):
         return None
-    ui_tree.LAST_MISS = ""
+    ui_tree.LAST.miss = ""
     pressed = None
     if not on_top or (int(on_top) != int(hwnd) and not desktop_apps.own_popup(on_top, hwnd)):
-        ui_tree.LAST_MISS = "another window is on top of the spot"
+        ui_tree.LAST.miss = "another window is on top of the spot"
     else:
         pressed = ui_tree.press_at(sx, sy, double) if double else ui_tree.press_at(sx, sy)
-    if not pressed and name and not double and ui_tree.LAST_MISS not in (ui_tree.ON_OFF, ui_tree.ALREADY):
+    if not pressed and name and not double and ui_tree.LAST.miss not in (ui_tree.ON_OFF, ui_tree.ALREADY):
         pressed = ui_tree.press_named(hwnd, str(name), sx, sy)  # about 40 ms, only when the spot didn't work
         if pressed:
-            log_line(f"PRESSED by name (the spot had {ui_tree.LAST_MISS or 'nothing'}) | {str(name)[:60]}")
+            log_line(f"PRESSED by name (the spot had {ui_tree.LAST.miss or 'nothing'}) | {str(name)[:60]}")
     return pressed
 
 
@@ -2809,15 +2809,15 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     moving = bool(before) and screen_moved(before, window_sample(hwnd))
     doubt = ""
     dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
-    TASK.dead_press, ui_tree.LAST_PRESS = None, ""
+    TASK.dead_press, ui_tree.LAST.press = None, ""
     retry = dead == (hwnd, str(target)) and not double and not risky
     if retry:
-        ui_tree.LAST_MISS, pressed = "its press changed nothing before", None
+        ui_tree.LAST.miss, pressed = "its press changed nothing before", None
     elif not double and exe in mouse_apps():
-        ui_tree.LAST_MISS, pressed = "this app ignores presses", None
+        ui_tree.LAST.miss, pressed = "this app ignores presses", None
     else:
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
-    how = ui_tree.LAST_PRESS if pressed else ""
+    how = ui_tree.LAST.press if pressed else ""
     if pressed and moving:
         end = time.time() + SCROLL_SETTLE
         while not spot_changed(small, spot_look(hwnd, x, y)):
@@ -2839,7 +2839,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         log_line(f"PRESSED through Windows | {pressed[:80]}")
         result = {"ok": True, "pressed": pressed[:80]}
     else:
-        log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST_MISS or 'not this window at the spot'}")
+        log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
         result = desktop_apps.click(hwnd, x, y, double)
         if result.get("ok") and before and not moving:
             if press_did_nothing(hwnd, before, small, x, y):

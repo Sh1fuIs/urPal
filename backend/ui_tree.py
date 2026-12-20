@@ -2,6 +2,7 @@
 names and positions, from Windows UI Automation (the same thing screen readers use, built into Windows, called with
 plain ctypes). One cached request fetches everything at once, so even a big window takes a fraction of a second.
 Apps that draw everything themselves (games, video) have nothing to list; then the caller uses a screenshot."""
+import contextlib
 import re
 import ctypes
 import threading
@@ -287,7 +288,24 @@ OPENABLE = {50007, 50029}           # list item, data item
 FOCUSABLE = {50004}                  # text box (edit): a click there only puts the cursor in it
 SELECTION_PATTERN = 10010
 IID_SELECTION = "{A8EFA66A-0FDA-421A-9194-38021F3578EA}"
-LAST_MISS = ""  # why the last press couldn't be done without the mouse, for the log
+
+
+class Last(threading.local):
+    """How this task's last press went. Each agent has its own: with one for all, an agent could read the other's."""
+    miss = ""   # why it couldn't be done without the mouse, for the log
+    press = ""  # what it was: "press" (a button, link), "select" (a list's row) or "focus" (a text box)
+
+
+LAST = Last()
+# With agents side by side, the lock for the keyboard. Any press in a browser brings its window to the front, so it waits
+# while the other agent types: without it, text landed in the wrong agent's box 6 of 12 times, and wasn't typed the other 6.
+KEYBOARD = None
+
+
+def _turn():
+    return KEYBOARD or contextlib.nullcontext()
+
+
 PRESS_WAIT = 2.0
 # How far up from the spot to look for what a click there would press. A real click goes to the nearest link or
 # button around the spot, however deep: YouTube's thumbnail sits 5-7 boxes inside its link, so 4 used the mouse.
@@ -394,12 +412,8 @@ def _framework(element):
             oleaut32.SysFreeString(text)
 
 
-LAST_PRESS = ""  # what the last press was: "press" (a button, link), "select" (a list's row) or "focus" (a text box)
-
-
 def _press(x, y, double=False):
-    global LAST_MISS, LAST_PRESS
-    LAST_PRESS = "press"
+    LAST.press = "press"
     from ui_focus import POINT, _kind, _parent
     auto = _automation()
     element = ctypes.c_void_p()
@@ -420,28 +434,28 @@ def _press(x, y, double=False):
             if double and kind in OPENABLE:
                 if _run(element, LEGACY_PATTERN, IID_LEGACY, 4):  # DoDefaultAction: Open
                     return _name(element) or "the item"
-                LAST_MISS = f"{kind} can't be opened without the mouse"
+                LAST.miss = f"{kind} can't be opened without the mouse"
                 return None
             if double and kind in DEFAULT_ACTION:
-                LAST_MISS = f"double-click on {kind}"
+                LAST.miss = f"double-click on {kind}"
                 return None
             if not double and kind in SELECTABLE:
-                LAST_PRESS = "select"
+                LAST.press = "select"
                 # Selecting what's selected already does nothing, and Windows still says it worked: "Documents" in File
                 # Explorer's left pane stays selected in a folder inside it, so going back there was a dead click. A real
                 # click works. Not in lists of files, where a second click on a name renames it.
                 if _selected(element) and (kind == 50024 or _framework(element) not in FILE_LISTS):
-                    LAST_MISS = ALREADY
+                    LAST.miss = ALREADY
                     return None
                 if _run(element, SELECTION_PATTERN, IID_SELECTION, 3):  # Select
                     return _name(element) or "the item"
                 if _select_old_way(element):  # File Explorer's Home page has only this
                     return _name(element) or "the item"
-                LAST_MISS = f"{kind} can't be selected without the mouse"
+                LAST.miss = f"{kind} can't be selected without the mouse"
                 return None
             if kind in DEFAULT_ACTION:
                 if not _enabled(element):
-                    LAST_MISS = f"disabled {kind}"
+                    LAST.miss = f"disabled {kind}"
                     return None
                 name = _name(element) or "the button"
                 if kind in INVOKABLE:
@@ -453,7 +467,7 @@ def _press(x, y, double=False):
                         finally:
                             _release(pattern)
                     if kind == 50000 and _framework(element) == "XAML":
-                        LAST_MISS = ON_OFF
+                        LAST.miss = ON_OFF
                         return None
                     if kind == 50000 and _run(element, TOGGLE_PATTERN, IID_TOGGLE, 3):  # Toggle
                         return name
@@ -464,16 +478,16 @@ def _press(x, y, double=False):
                         return name
                     finally:
                         _release(pattern)
-                LAST_MISS = f"{kind} '{name[:40]}' has no press"
+                LAST.miss = f"{kind} '{name[:40]}' has no press"
                 return None
             parent = _parent(element)
             _release(element)
             element = parent
         if box is not None:
-            LAST_PRESS = "focus"
+            LAST.press = "focus"
             _method(box, 3)(box)  # SetFocus
             return _name(box) or "the box"
-        LAST_MISS = "nothing pressable at the spot (" + "<".join(seen) + ")"
+        LAST.miss = "nothing pressable at the spot (" + "<".join(seen) + ")"
         return None
     finally:
         _release(element)
@@ -829,8 +843,9 @@ def press_named(hwnd, name, x, y, rows=False):
         except (OSError, ctypes.ArgumentError):
             box["name"] = None
     helper = threading.Thread(target=go, daemon=True, name="urPal press by name")
-    helper.start()
-    helper.join(PRESS_WAIT)
+    with _turn():
+        helper.start()
+        helper.join(PRESS_WAIT)
     if helper.is_alive():
         return name
     return box.get("name")
@@ -848,9 +863,13 @@ def press_at(x, y, double=False):
             box["name"] = _press(x, y, double)
         except OSError:
             box["name"] = None
+        box["last"] = LAST.miss, LAST.press  # this thread's own: handed to the one that asked
     helper = threading.Thread(target=go, daemon=True, name="urPal press")
-    helper.start()
-    helper.join(PRESS_WAIT)
+    with _turn():
+        helper.start()
+        helper.join(PRESS_WAIT)
     if helper.is_alive():
+        LAST.press = "press"
         return "the button"
+    LAST.miss, LAST.press = box.get("last", ("", "press"))
     return box.get("name")

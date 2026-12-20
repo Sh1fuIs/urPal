@@ -1081,7 +1081,7 @@ class UniversalFixes(unittest.TestCase):
     def test_an_on_off_button_isnt_pressed_by_name_either(self):
         def at(miss):
             def press(*_):
-                agent.ui_tree.LAST_MISS = miss
+                agent.ui_tree.LAST.miss = miss
             with patch.object(desktop_apps, "screen_point", return_value=(1, 1)), patch.object(desktop_apps, "user32") as user32, \
                  patch.object(agent.ui_tree, "press_at", side_effect=press), \
                  patch.object(agent.ui_tree, "press_named", return_value="Fill") as named:
@@ -1246,7 +1246,7 @@ class UniversalFixes(unittest.TestCase):
 
         def press(*a, **k):
             made.append("press")
-            agent.ui_tree.LAST_PRESS = how
+            agent.ui_tree.LAST.press = how
             return target
         with patch.object(agent, "target_window", return_value=(5, None)), patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5), \
              patch.object(agent.desktop_keys, "title", return_value="Some app"), patch.object(agent.desktop_keys, "program", return_value="some.exe"), \
@@ -1290,9 +1290,9 @@ class UniversalFixes(unittest.TestCase):
                  patch.object(ui, "_selected", return_value=selected), patch.object(ui, "_run", return_value=True), \
                  patch.object(ui, "_name", return_value="Documents"), patch.object(ui, "_release"), \
                  patch.object(ui.ctypes, "c_void_p", return_value=True), patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), \
-                 patch.object(ui, "LAST_MISS", ""):
+                 patch.object(ui.LAST, "miss", ""):
                 self.assertEqual(ui._press(5, 5), pressed, (kind, framework, selected))
-                self.assertEqual(ui.LAST_MISS == ui.ALREADY, pressed is None)
+                self.assertEqual(ui.LAST.miss == ui.ALREADY, pressed is None)
 
     def test_an_on_off_button_gets_the_press_for_its_kind(self):
         # WhatsApp's Calls and Chats: the default action did nothing and said it worked. Toggle is what they offer.
@@ -1311,7 +1311,7 @@ class UniversalFixes(unittest.TestCase):
                  patch("ui_focus._kind", return_value=50000), patch.object(ui, "_framework", return_value=framework), \
                  patch.object(ui, "_enabled", return_value=True), patch.object(ui, "_name", return_value="Calls"), \
                  patch.object(ui, "_release"), patch.object(ui.ctypes, "c_void_p", return_value=True), \
-                 patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), patch.object(ui, "LAST_MISS", ""):
+                 patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), patch.object(ui.LAST, "miss", ""):
                 self.assertEqual(ui._press(5, 5), "Calls" if used else None)
             self.assertEqual(did, [used] if used else [])
 

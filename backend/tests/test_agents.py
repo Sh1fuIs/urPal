@@ -190,6 +190,50 @@ class Together(FastSetup):
         self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
         self.assertTrue(self.made.cursors.closed)
 
+    def test_a_click_waits_while_the_other_agent_types(self):
+        # Real: one agent typed while the other clicked its own text box; the text landed in the wrong window 6 of 12 times.
+        # And every click in a browser brings its window to the front: with links, none of the 12 was typed.
+        ui, pressed = agents.ui_tree, []
+        with patch.object(ui, "_press", lambda x, y, double=False: pressed.append("spot") or "Go"), \
+             patch.object(ui, "_press_named", lambda *a: pressed.append("name") or "Go"), patch.object(ui, "web_part", return_value=5), \
+             patch.object(ui, "KEYBOARD", agents.HANDS):
+            with agents.HANDS:  # the other agent is typing
+                threads = [threading.Thread(target=ui.press_at, args=(1, 5)), threading.Thread(target=ui.press_named, args=(5, "Go", 1, 5))]
+                for t in threads:
+                    t.start()
+                time.sleep(0.15)
+                self.assertEqual(pressed, [])
+            for t in threads:
+                t.join(2)
+            self.assertEqual(sorted(pressed), ["name", "spot"])
+            with agents.HANDS:  # its own turn already: no waiting for itself
+                self.assertEqual(ui.press_at(1, 5), "Go")
+
+    def test_only_agents_wait_for_the_keyboard(self):
+        seen = []
+        blue = FakeLive([call("done", reply="A: 900")])
+        with patch.object(agents.Crew, "side_by_side", lambda crew, members, stop: seen.append(agents.ui_tree.KEYBOARD) or [
+                setattr(m, "reply", "ok") for m in members]):
+            self.crew([blue], [FakeLive([])])
+        self.assertEqual((seen, agents.ui_tree.KEYBOARD), ([agents.HANDS], None))
+
+    def test_each_agent_reads_how_its_own_press_went(self):
+        ui, gate, got = agents.ui_tree, threading.Barrier(2), {}
+
+        def press(x, y, double=False):
+            ui.LAST.miss, ui.LAST.press = f"miss {x}", f"press {x}"
+            return "Go"
+
+        def one(x):
+            ui.press_at(x, 5)
+            gate.wait(2)  # both have pressed before either looks
+            got[x] = ui.LAST.miss, ui.LAST.press
+        with patch.object(ui, "_press", press):
+            threads = [threading.Thread(target=one, args=(x,)) for x in (1, 2)]
+            [t.start() for t in threads]
+            [t.join(3) for t in threads]
+        self.assertEqual(got, {1: ("miss 1", "press 1"), 2: ("miss 2", "press 2")})
+
     def test_two_agents_never_wait_for_each_other(self):
         began = time.time()
         self.crew([FakeLive([call("wait_for_note", what="B"), call("done", reply="A: 900")])],

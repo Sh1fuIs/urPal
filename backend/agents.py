@@ -19,6 +19,7 @@ import cursors
 import desktop_apps
 import library
 import live_mode
+import ui_tree
 
 FEWEST = 2  # steps a part takes: for one that's only opened, a second agent takes longer than it saves
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
@@ -542,7 +543,11 @@ class Crew:
 
     def together(self, began):
         stop, working = agent.stopping() or threading.Event(), time.time()
-        self.side_by_side(self.members, stop)
+        ui_tree.KEYBOARD = HANDS  # a click brings its window to the front, so it waits while the other one types
+        try:
+            self.side_by_side(self.members, stop)
+        finally:
+            ui_tree.KEYBOARD = None
         for member in [m for m in self.members if m.failed]:
             # Gemini refused its session (a key allows only so many at once): its part is done now the other one is free.
             agent.log_line(f"AGENT {member.name} starts again on its own")
