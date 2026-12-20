@@ -63,7 +63,8 @@ RULES = (
     "window that isn't yours. Your own pages and tabs stay open too: the user looks at them later and closes them.\n"
     "- Every choice is held against all the limits in the request, with every charge and condition the page gives (a date that's full "
     "rules it out). Your done reply is your report to the main agent: what YOUR part found, with exact names and numbers, not only that "
-    "it's finished. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
+    "it's finished. To choose one, open every option's own page: the cheapest in a list often isn't with its charges. Leave one unopened only "
+    "when its price in the list alone is already no better than your best total. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
     "All the rules below are the same for every agent, and they all hold for you.\n\n")
 
 
@@ -116,6 +117,17 @@ NOTES = (" The others' notes come with your results: use them. The moment you fi
 AFTER = " This comes after, and the main agent does it with everyone's results, so never you: {after}"
 
 
+def number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def words_of(text):
+    return set(re.findall(r"\w+", str(text).casefold()))
+
+
 class Board:
     """The notes the agents share. Reading one costs no Gemini call: it goes along with an action's result."""
 
@@ -132,6 +144,21 @@ class Board:
             return [f"{who}: {text}" for _, who, text in self.notes[seen:] if who != me], len(self.notes)
 
 
+CHOOSING = {"type": "BOOLEAN", "description": "true only when your part leaves it to you which thing to take, among different ones (the cheapest "
+            "hotel, the best phone). false when it names the thing itself (the price of one model, the weather)."}
+OPTIONS = {"type": "ARRAY", "description": "Only when choosing is true: every option your site "
+           "lists for it, also those you left out (of a long list the eight that come closest). Empty for anything else.", "items": {"type": "OBJECT", "properties": {
+               "name": {"type": "STRING", "description": "As the site writes it."},
+               "opened": {"type": "BOOLEAN", "description": "You opened its own page and read it."},
+               "cannot_win": {"type": "STRING", "description": "Not opened: the fact in the list itself that rules it out, with its number (its "
+                              "price there, before any charges, is already no better than your best total; it's marked full). Empty when "
+                              "there's none."},
+               "list_total": {"type": "NUMBER", "description": "Its price in the list times the nights or pieces asked for, a bare number; 0 "
+                              "when the list gives none, or when it doesn't fit (full, too small)."}},
+               "required": ["name", "opened", "cannot_win", "list_total"]}}
+BEST = {"type": "NUMBER", "description": "When the lowest price is asked for: the total of the one you report, with all charges, a bare number. "
+        "Otherwise 0."}
+HOLDS = 2  # times a report goes back for options that weren't looked at
 CLOSING_KEYS = re.compile(r"\bctrl\+(shift\+)?w\b|\bctrl\+f4\b")
 STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks at them later. For another page use open_url; to go back "
               "press alt+left.")
@@ -239,6 +266,7 @@ class Member:
         self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
         self.pulled, self.beaten, self.borrowed = set(), set(), {}
         self.working_in, self.failed, self.waiting = None, "", False
+        self.held = 0  # reports that went back for options it hadn't looked at
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
@@ -337,12 +365,43 @@ class Member:
         if not change:
             return ""
         words, part = change
-        self.part = dict(self.part, task=part, open="")
+        self.part, self.held = dict(self.part, task=part, open=""), 0
         if self.task is not None:
             self.task.part = part
         agent.log_line(f"AGENT {self.name} is told: {part[:200]}")
         return (f"The user just said, while you work: \"{words}\". Your part is now: {part} Drop what no longer belongs to it, go to another "
                 "site with open_url if it names one, and report on this part only.")
+
+    @staticmethod
+    def with_options(tools):
+        """The tools of a single agent, where done also asks for every option there was."""
+        done = next(t for t in tools if t["name"] == "done")
+        asked = dict(done["parameters"], properties={"choosing": CHOOSING, "options": OPTIONS, "best_total": BEST, **done["parameters"]["properties"]},
+                     required=["choosing", "options", "best_total", *done["parameters"].get("required", [])])
+        return [dict(done, parameters=asked) if t is done else t for t in tools]
+
+    def skipped(self, args, titles):
+        """The options in its report that could still win and that it never opened; "" when there are none. titles: of the pages
+        it read. Real: one looked cheaper in the list, had a charge on its page, and the next one was never opened."""
+        options = [o for o in args.get("options") or [] if isinstance(o, dict) and str(o.get("name") or "").strip()]
+        if args.get("choosing") is not True or len(options) < 2 or self.held >= HOLDS:
+            return ""
+        read = [words_of(title) for title in titles]
+        left, best = [], number(args.get("best_total"))
+        for option in options:
+            name = words_of(option["name"])
+            opened = option.get("opened") is True and (not name or any(len(name & title) * 2 >= len(name) for title in read))
+            # Real: "The Dunes is cheapest at 11,600", with one for 9,800 in the list that it had ruled out.
+            cheaper = 0 < number(option.get("list_total")) < best
+            if not opened and (cheaper or not re.search(r"\w", str(option.get("cannot_win") or ""))):
+                left.append(" ".join(str(option["name"]).split())[:80])
+        if not left:
+            return ""
+        self.held += 1
+        agent.log_line(f"AGENT {self.name}: report held, not looked at: {'; '.join(left)[:300]}")
+        return ("Not finished yet: you never opened " + "; ".join(left[:6]) + ". Open each one's own page now, one after another, unless the list "
+                "itself rules it out (its price there alone is no better than your best total with all charges). Then compare the "
+                "totals and call done.")
 
     def told(self, answer, result):
         """The others' notes go along with what an action gives back: reading them costs no call. Only when a part needs one:

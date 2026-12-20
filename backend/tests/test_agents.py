@@ -382,6 +382,32 @@ class Together(FastSetup):
         done = [FakeLive([None] * 20 + [call("done", reply="A: 900")])], [FakeLive([None] * 20 + [call("done", reply="B: 950")])]
         self.assertEqual(self.talk(*done, [])[0], "A is cheaper.")  # pop from an empty list: as when Gemini is away
 
+    def test_a_report_goes_back_for_an_option_that_could_win_and_was_never_opened(self):
+        crew = agents.Crew("p", quiet, PARTS)
+        member, titles = crew.members[0], ["All hotels", "The Dunes on BeachRooms"]
+
+        def option(name, opened=False, why="", total=0):
+            return {"name": name, "opened": opened, "cannot_win": why, "list_total": total}
+        dunes = option("The Dunes", True, total=8600)
+        fine = [[], [dunes], [dunes, option("Surf Shack", why="full on 25 December")], [dunes, option("Palace", why="20,000", total=20000)],
+                "not a list", [dunes, "odd"]]
+        for options in fine:  # nothing to choose, or the list rules it out: no step more
+            self.assertEqual(member.skipped({"choosing": True, "options": options, "best_total": 11600}, titles), "", options)
+        # the price of one model, with others beside it in the list: no page is opened for those
+        self.assertEqual(member.skipped({"choosing": False, "options": [option("M185", total=780), option("M186", total=899)], "best_total": 780}, titles), "")
+        self.assertIn("Lagoon Stay", member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay")]}, titles))
+        # ruled out, but cheaper by its own numbers; and one it says it opened, with no such page read
+        self.assertIn("Lagoon Stay", member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay", why="dearer", total=9800)], "best_total": 11600}, titles))
+        self.assertEqual(member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay")]}, titles), "")  # twice at most: never round in circles
+        self.assertIn("Lagoon Stay", crew.members[1].skipped({"choosing": True, "options": [dunes, option("Lagoon Stay", True)], "best_total": "x"}, titles))
+
+    def test_the_report_is_held_before_it_counts(self):
+        skipped = [{"name": "One", "opened": False, "cannot_win": "", "list_total": 5}, {"name": "Two", "opened": False, "cannot_win": "", "list_total": 6}]
+        orange = FakeLive([call("done", reply="too early", choosing=True, options=skipped, best_total=9), call("done", reply="A: 900", options=[], best_total=0)])
+        self.crew([orange], [FakeLive([call("done", reply="B: 950")])])
+        self.assertIn("never opened One; Two", str(orange.answers[0]))
+        self.assertNotIn("too early", self.asked[0])
+
     def test_not_split_after_all_brings_urpals_bubble_back_down(self):
         with patch.object(agents.Crew, "open_windows", return_value=False):
             self.assertIsNone(self.crew([], []))

@@ -642,7 +642,7 @@ class Live:
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
                  "systemInstruction": {"parts": [{"text": first + SYSTEM + notes + (CRAFT + HELPER if thinking else "") + context}]},
                  "tools": ([{"functionDeclarations": [SPLIT] + TOOLS[0]["functionDeclarations"]}] + TOOLS[1:] if first else TOOLS) if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
-                          THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + TOOLS[0]["functionDeclarations"]
+                          THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + (member.with_options(TOOLS[0]["functionDeclarations"]) if member else TOOLS[0]["functionDeclarations"])
                           + (member.tools if member else [THINK])}],
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
         if thinking:
@@ -3498,6 +3498,10 @@ def run(prompt, emit, voice=False, part=""):
                 changed = mine().changed() if part and name == "done" else ""
                 if changed:  # said while it was writing its report
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": "Not finished yet. " + changed}})
+                    continue
+                skipped = mine().skipped(args, pages) if part and name == "done" else ""
+                if skipped:
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": skipped}})
                     continue
                 unsaved = task.unsaved() if name == "done" and not task.unsaved_told else ""
                 if unsaved:
