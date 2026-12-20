@@ -1800,19 +1800,24 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
             self.assertEqual(bool(task.early_until), early)
             self.assertEqual(task.unchecked is not None, early)                               # a download is still looked for
 
-    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=()):
+    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=(), opened=True, says=(), front=0, calls_=None):
         task = live_mode.Task("p", lambda *a, **k: None)
         marks = lambda things: {n: {"kind": "link", "name": name, "x": x, "y": 5} for n, (name, x) in enumerate(things.items(), 1)}  # noqa: E731
         task.marks = [marks(had)]
         task.changes = types.SimpleNamespace(news=[time.time() + 1] * news, close=lambda: None)
-        task.early = time.time() + wait, "Page", time.time(), task.things(), frozenset()
+        task.hwnd = 5
+        task.early = {"until": time.time() + wait, "title": "Page", "at": time.time(), "things": task.things(), "texts": frozenset(),
+                      "front": 5, "opened": opened, "lines": {"Mouse"}}
 
         def listing():
             task.marks, task.texts_seen = task.marks + [marks(now)], frozenset(words)
         with patch.object(task, "listing", side_effect=listing) as look, patch.object(task, "title", return_value=title), \
-             patch.object(agent, "log_line"):
+             patch.object(agent, "log_line"), patch.object(live_mode, "front_window", return_value=front or 5), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "New"}), patch.object(task, "back_from_closed", return_value=False), \
+             patch.object(task, "read_page", return_value=(types.SimpleNamespace(join=lambda t: None), {"text": "\n".join(("Mouse",) + tuple(says))}, None)):
             result = task.page_moved_on(list(calls))
-        self.assertEqual(task.marks, [marks(had)])                                             # its numbers still mean the same
+        if title == "Page" and not front:
+            self.assertEqual(task.marks, [marks(had)])                                             # its numbers still mean the same
         self.assertIsNone(task.early)
         return result, look.call_count
 
@@ -1833,6 +1838,41 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         self.assertEqual(self._moved(page, more, calls=[{"name": "done"}]), (True, 1))         # an answer read off half a page
         self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
         self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
+
+    def test_what_comes_late_is_seen_before_the_next_step(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        size = ["Please choose a size"]
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "done"}]), (True, 0))  # the answer
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "click", "args": {"name": "Pay now"}}]), (True, 0))
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "click", "args": {"name": "View bag"}}]), (False, 1))  # a click goes on
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=["12:04"], calls=[{"name": "done"}]), (False, 1))  # a clock isn't
+        self.assertEqual(self._moved(page, page, news=1, opened=True, says=size), (False, 0))   # a new page is always busy
+        self.assertEqual(self._moved(page, page, news=0, front=9), (True, 0))                   # a sign-in window came up
+
+    def test_looking_again_waits_for_a_list_with_something_in_it(self):
+        for fills, wait, expected in ((3, 0.5, 3), (10 ** 6, 0.2, None), (10 ** 6, 0.0, 1)):
+            task, looks = live_mode.Task("p", lambda *a, **k: None), []
+
+            def listing():
+                looks.append(1)
+                task.marks = task.marks + [{1: {"kind": "link", "name": "a", "x": 1, "y": 1}} if len(looks) >= fills else {}]
+                return f"list {len(looks)}"
+            task.fill_until = time.time() + wait
+            with patch.object(task, "listing", side_effect=listing):
+                self.assertEqual(task.early_list(task.listing()), f"list {len(looks)}")
+            self.assertEqual(len(looks), expected or len(looks))
+            self.assertIsNone(task.early)                                                      # never held twice for one step
+
+    def test_a_held_step_is_named_so_it_isnt_skipped(self):
+        self.assertIn("Clicking 'View bag' has NOT been done", live_mode.held_back([{"name": "click", "args": {"name": "View bag"}}]))
+        self.assertIn("This step (press_keys)", live_mode.held_back([{"name": "press_keys", "args": {}}]))
+        self.assertIn("call done again", live_mode.held_back([{"name": "done", "args": {"reply": "x"}}]))
+
+    def test_a_click_that_did_nothing_isnt_made_again_and_stop_ends_the_listening(self):
+        source = open(live_mode.__file__, encoding="utf-8").read()
+        ending = source[source.index("    finally:\n        over.set()"):]
+        self.assertIn("task.stop_listening()", ending[:200])
+        self.assertIn("NOTHING_CHANGED if dead and any(", source)
 
     def test_a_sites_own_tabs_are_clicked_and_the_browsers_are_not(self):
         task = live_mode.Task("click Videos", lambda *a, **k: None)
