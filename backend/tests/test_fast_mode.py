@@ -1490,6 +1490,31 @@ class VoiceMode(FastSetup):
             self.assertIn("very top" if there else "Not at the top yet", result["note"])
             self.assertGreater(wheel.call_count, 2)
 
+    def test_any_open_app_can_be_switched_to_by_its_own_name(self):
+        shown = {1: {"title": "claude notes - Google Chrome", "app": "chrome"}, 2: {"title": "urPal github — Claude", "app": "claude"}}
+        task = object.__new__(live_mode.Task)
+        with patch.object(live_mode.desktop_apps, "all_windows", return_value=[1, 2]), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=shown.get):
+            self.assertEqual([h for _, h in task.open_app_window("claude")], [2])  # not the page that only mentions it
+            self.assertEqual([h for _, h in task.open_app_window("notes")], [])
+
+    def test_a_request_is_over_only_after_a_real_silence(self):
+        Pieces = live_mode.mic.Pieces
+        with patch.object(Pieces, "OVER", 0.1):
+            pieces = Pieces(lambda sound: None, lambda what: None)
+            pieces.ended = time.time()
+            self.assertTrue(pieces.finished())
+            self.assertGreaterEqual(time.time() - pieces.ended, 0.1)
+            pieces.ended, pieces.speaking = time.time(), True  # "... on Amazon and Flipkart"
+            self.assertFalse(pieces.finished())
+
+    def test_a_thing_aimed_at_by_eye_in_vain_is_not_aimed_at_again(self):
+        task = object.__new__(live_mode.Task)
+        task.marks = [{7: {"name": "Logitech M185 Compact Ambidextrous Wireless Mouse"}, 8: {"name": "USB cable"}}]
+        self.assertIn("7: 'Logitech M185 Compact", task.alike("Logitech M185 Wireless USB Mouse"))
+        self.assertNotIn("8:", task.alike("Logitech M185 Wireless USB Mouse"))
+        self.assertEqual(task.alike("Buy now"), "")
+
     def test_the_card_shows_the_words_and_where_they_go(self):
         with patch.object(agent.TASK, "typed", ["See you at 5"], create=True):
             words = live_mode.send_words(control("textbox", "Type a message to Asha", 400, 400))

@@ -136,6 +136,7 @@ class Pieces:
     BEFORE = 4              # pieces kept from before that, so the first word is whole
     LONGEST = 100           # 10 s without a pause: a video or a fan, not a person; it's ended so Gemini can answer
     HOLD = 1.8              # seconds the next piece waits for Gemini's answer to the last, at most
+    OVER = 1.6              # seconds of quiet that end a request: a breath in the middle of one is shorter
     UNHEARD = 4.0           # seconds a piece without words holds back what Gemini does
     QUIETEST = 60          # average loudness that's never speech
 
@@ -215,6 +216,15 @@ class Pieces:
     def talking(self):
         """The user is speaking now, or has said something Gemini hasn't been given yet."""
         return self.speaking or sum(loud for _, loud in list(self.waiting)) >= self.STARTS
+
+    def finished(self):
+        """True once the user has been quiet for OVER seconds since their last piece; False as soon as they say more.
+        Only for what can't be taken back once it starts: it waits for what's left of that time."""
+        while not (self.talking() or self.unheard()):
+            if time.time() - self.ended >= self.OVER:
+                return True
+            time.sleep(0.03)
+        return False
 
     def awaited(self):
         """The last piece is with Gemini and it hasn't answered yet (for HOLD at most)."""

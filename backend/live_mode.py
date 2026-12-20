@@ -381,10 +381,24 @@ def own_text(name, args, prompt):
     return ""
 
 
+def home_note():
+    """The user's country, as Windows has it: a price asked for in India was looked up on amazon.com, in dollars."""
+    try:
+        code = agent.ctypes.create_unicode_buffer(10)
+        agent.ctypes.windll.kernel32.GetUserDefaultGeoName(code, 10)
+        home = code.value if re.fullmatch(r"[A-Z]{2}", code.value) else ""
+    except (OSError, AttributeError):
+        home = ""
+    return (f"\n\nThe user's country is {home}: use a shop's or service's own site for it (Amazon in IN is amazon.in, never "
+            "amazon.com) and its currency, unless they say another." if home else "") + (
+            " When a site or the browser asks for the user's location, notifications, camera or microphone, don't allow it unless the "
+            "user asked for that: close the question or choose Block, and go on without.")
+
+
 def folders_note():
     """Where the user's own folders really are, for typing whole paths in Save and Open windows."""
     folders = agent.known_folders()
-    return ("\n\nThe user's folders: " + "; ".join(f"{name} = {path}" for name, path in folders.items())) if folders else ""
+    return home_note() + ("\n\nThe user's folders: " + "; ".join(f"{name} = {path}" for name, path in folders.items())) if folders else ""
 
 TOOLS = [{"functionDeclarations": [
     {"name": "click", "description": "Click something in the window: by its number in on_screen if it's listed.",
@@ -458,8 +472,8 @@ TOOLS = [{"functionDeclarations": [
                     "required": ["url"]}},
     {"name": "open_app", "description": "Open an installed app by name, e.g. File Explorer, Settings, Notepad.",
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
-    {"name": "switch_window", "description": "Go back to a window used earlier in this task, by its title or app "
-     "name (the browser after Calculator, say). Use this, not alt+tab or alt+left, to change windows.",
+    {"name": "switch_window", "description": "Go to a window used earlier in this task, by its title or app "
+     "name (the browser after Calculator, say), or to any other open app, by the app's name. Use this, not alt+tab or alt+left, to change windows.",
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "done", "description": "The task is finished, or it can't be done: what to tell the user.",
      "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING"}}, "required": ["reply"]}},
@@ -564,16 +578,22 @@ def open_names():
     names = []
     try:
         for window in desktop_apps.list_open_windows():
-            name = re.sub(r"^\(\d+\+?\)\s*", "", app_name(window["title"]))[:30].strip()
-            same = re.sub(r"\W", "", window["app"].casefold().split(".")[0])
-            # A title without its app's name ("inbox") is something of the user's: the program's own name then.
-            if not name or not (re.sub(r"\W", "", name.casefold()) in same or same in re.sub(r"\W", "", name.casefold())):
-                name = window["app"].split(".")[0].capitalize()
+            name = window_app(window)
             if name and name.casefold() not in {n.casefold() for n in names}:
                 names.append(name)
     except (OSError, ValueError, KeyError):
         pass
     return names[:20]
+
+
+def window_app(window):
+    """The name of a window's app, from {"title", "app"}: "Claude" for "my chat — Claude"."""
+    name = re.sub(r"^\(\d+\+?\)\s*", "", app_name(window["title"]))[:30].strip()
+    same = re.sub(r"\W", "", window["app"].casefold().split(".")[0])
+    # A title without its app's name ("inbox") is something of the user's: the program's own name then.
+    if not name or not (re.sub(r"\W", "", name.casefold()) in same or same in re.sub(r"\W", "", name.casefold())):
+        name = window["app"].split(".")[0].capitalize()
+    return name
 
 
 def app_name(title):
@@ -1187,6 +1207,7 @@ class Task:
         self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
+        self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
         self.marks = []  # the numbers on the last few frames, newest last: [{number: control}]
         self.entered = None  # how the browser looked just before Enter (before_enter); False: Enter was held, not pressed
@@ -1497,7 +1518,7 @@ class Task:
                 by_app.append((title, hwnd))
         # A title match wins: "Documents - File Explorer" once went to the Confirm Folder Replace dialog, because
         # both belong to explorer. The program alone counts only when no title fits ("the browser", "Calculator").
-        found = by_title or by_app
+        found = by_title or by_app or self.open_app_window(want)
         if not found:
             used = sorted({t for t, h in windows.items() if usable(h)})[:8]
             return {"ok": False, "error": f"No window from this task matches '{name}'.", "windows_used": used}
@@ -1508,6 +1529,19 @@ class Task:
         self.hwnd = hwnd
         agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms")
         return {"ok": True, "window_now": desktop_apps.describe(hwnd)["title"]}
+
+    def open_app_window(self, want):
+        """The front-most open window of the app with this name, also one this task never used: "open Claude" was heard
+        right, and refused five times because only the task's own windows counted. By the app's own name only, so a page or
+        a chat that happens to hold the word isn't taken."""
+        for hwnd in desktop_apps.all_windows() if len(want) > 2 else []:
+            if usable(hwnd) and want == window_app(desktop_apps.describe(hwnd)).casefold():
+                return [(self.title_of(hwnd), hwnd)]
+        return []
+
+    @staticmethod
+    def title_of(hwnd):
+        return desktop_apps.describe(hwnd)["title"].casefold()
 
     def follow(self, before):
         """After an action: a window that came to the front during it (a dialog, a folder, an app) is now the one
@@ -2513,6 +2547,8 @@ class Task:
             if blocked:
                 return {"ok": False, "error": blocked}
             result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt)
+            if result.get("check") == agent.NO_CHANGE:
+                self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
         items = agent.visible_controls(self.hwnd) or []
         item, why = agent.find_named(items, label) if label else (None, "missing")
@@ -2530,7 +2566,12 @@ class Task:
             return dict(result, clicked="by name")
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
-                    "and y on the 0-1000 grid for where you see it."}
+                    "and y on the 0-1000 grid for where you see it." + self.alike(label)}
+        if not self.closeup and (self.title(), label.casefold()) in self.missed:
+            # Four close-ups of one product that wasn't there took 15 s: the same aim by eye doesn't get better.
+            return {"ok": False, "error": f"Not clicked: aiming at '{label}' by eye has already hit nothing here. Don't aim at it again. "
+                    "It isn't where you think: take something from the newest on_screen list by its number, scroll to it, or go on with "
+                    "what the page already shows." + self.alike(label)}
         if self.closeup:
             # Gemini had its close-up and answered with a spot on the frame again: no second close-up (it would go
             # round in circles); the spot is clicked, and Gemini is told it was a guess.
@@ -2541,6 +2582,16 @@ class Task:
             result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt)
             return dict(result, clicked=f"unconfirmed: clicked where you guessed '{label[:60]}'")
         return self.close_up(seen_x, seen_y, label)
+
+    def alike(self, label):
+        """What the newest list has that shares most of the words: Gemini's short name for a product is rarely the page's."""
+        words = {w for w in re.findall(r"\w+", label.casefold()) if len(w) > 1}
+        close = []
+        for number, item in (self.marks[-1] if self.marks else {}).items():
+            shared = len(words & set(re.findall(r"\w+", item["name"].casefold())))
+            if shared >= 2 and shared * 2 >= len(words):
+                close.append((-shared, number, " ".join(item["name"].split())[:80]))
+        return " In the list now, and maybe what you mean: " + "; ".join(f"{n}: '{name}'" for _, n, name in sorted(close)[:3]) + "." if close else ""
 
     def close_up(self, x, y, label):
         """Instead of a blind click: a sharp crop of the real screen around Gemini's guess, a red cross on it. Gemini
@@ -3315,7 +3366,10 @@ def run(prompt, emit, voice=False, part=""):
                         reply = "Okay."  # Gemini read its own list of the window out loud: not an answer
                 continue
             divided = next((c for c in calls if c.get("name") == "split"), None)
-            if divided is not None and not (pieces and (pieces.talking() or pieces.unheard())):  # on half a sentence: held, below
+            # On half a sentence it's held, below: "compare the M185 price", a breath, "on Amazon and Flipkart" was split before
+            # the shops were said, and they were lost while the microphone rested for the agents.
+            cut = bool(divided is not None and pieces and not pieces.finished())
+            if divided is not None and not cut:
                 import agents  # here, not at the top: agents imports live_mode
                 began_it = [d for d in task.done if not d.startswith("wait ")]  # waiting for a page to show isn't a start
                 parts = agents.parts_of(divided.get("args") or {}, task.hwnd) if may_split and not began_it and not thoughts else []
@@ -3398,7 +3452,7 @@ def run(prompt, emit, voice=False, part=""):
                         "ok": False, "error": "Not done. " + ELSEWHERE.format(title=task.title()[:60], start=elsewhere)}})
                     continue
                 elsewhere = ""
-                early = bool(pieces and (pieces.talking() or pieces.unheard()))
+                early = cut or bool(pieces and (pieces.talking() or pieces.unheard()))
                 if early and not (name in EARLY and said_by_name(name, args, heard)):
                     # Nothing is clicked, typed or finished on half a sentence: "click the first one ... no, the other".
                     agent.log_line(f"FAST voice: held, the user is still talking | {name} {json.dumps(args, ensure_ascii=False)[:100]}")
