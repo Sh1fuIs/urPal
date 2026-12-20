@@ -172,7 +172,8 @@ class Split(FastSetup):
         case = self
 
         class Crew:
-            def __init__(self, prompt, emit, parts, front, after, notes):
+            def __init__(self, prompt, emit, parts, front, after, notes, pieces=None):
+                self.stopped, self.said, self.later = threading.Event(), [], []
                 case.crews.append((prompt, [p["task"] for p in parts], front, lives[0].closed))
                 case.told = (after, notes)
 
@@ -250,6 +251,7 @@ class Split(FastSetup):
                 return None
             closed = ""
         crew = object.__new__(agents.Crew)
+        crew.said = []
         crew.prompt, crew.board, crew.cursors, crew.notes, crew.after = "compare a and b", agents.Board(), None, True, "fill in the form"
         crew.members = [agents.Member(crew, n, p, a) for n, (p, a) in enumerate(zip(PARTS, AREAS))]
         with patch.object(live_mode, "Socket", Socket):
@@ -315,6 +317,70 @@ class Together(FastSetup):
         self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
+
+    def talk(self, orange, pink, meanings, when=0.1):
+        """The crew works while the user says something: each meaning is what Gemini makes of one sentence."""
+        pieces = agents.mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.rest()
+
+        def speak():
+            while not pieces.meanwhile:
+                time.sleep(0.01)
+            time.sleep(when)
+            for sound in [bytes(3200)] + [b"\x00\x20" * 1600] * 4 + [bytes(3200)] * 9:
+                if pieces.meanwhile:
+                    pieces(sound)
+        threading.Thread(target=speak, daemon=True).start()
+        with patch.object(agents, "understand", side_effect=lambda sound, words: self.situations.append(words) or meanings.pop(0)):
+            return self.crew(orange, pink, pieces=pieces)
+
+    def setUp_talk(self):
+        self.situations = []
+
+    def test_a_change_reaches_only_the_agent_it_is_for(self):
+        # Real: "not Flipkart, use Croma", heard by both sessions, made the Amazon agent give up too.
+        self.setUp_talk()
+        orange = FakeLive([None] * 30 + [call("wait", seconds=0), call("done", reply="A: 900")])
+        pink = FakeLive([None] * 30 + [call("done", reply="B: 950"), call("done", reply="C: 800")])
+        answer = self.talk([orange], [pink], [{"heard": "not b, use c", "kind": "change", "agent_1": "", "agent_2": "look at c"}])
+        self.assertEqual(answer[0], "A is cheaper.")
+        self.assertNotIn("your_part_changed", str(orange.answers))
+        self.assertIn("look at c", str(pink.answers[0]))  # its report was held: it was about the old part
+        self.assertIn("C: 800", self.asked[0])
+        self.assertIn("not b, use c", self.asked[0])  # the answer is held against the request as it is now
+        self.assertIn("look at b", self.situations[0])
+
+    def test_an_agent_that_had_finished_does_its_changed_part_again(self):
+        self.setUp_talk()
+        orange = FakeLive([None] * 60 + [call("done", reply="A: 900")])
+        self.talk([orange], [FakeLive([call("done", reply="B: 950")]), FakeLive([call("done", reply="C: 800")])],
+                  [{"heard": "not b, use c", "kind": "change", "agent_2": "look at c"}])
+        self.assertIn("C: 800", self.asked[0])
+        self.assertNotIn("B: 950", self.asked[0])
+
+    def test_stop_said_out_loud_ends_the_agents_and_not_voice_mode(self):
+        self.setUp_talk()
+        agent.TASK.stop = switch = threading.Event()
+        try:
+            reply, _ = self.talk([FakeLive([])], [FakeLive([])], [{"heard": "stop", "kind": "stop"}])
+        finally:
+            agent.TASK.stop = None
+        self.assertEqual((reply, self.asked, switch.is_set()), ("Stopped.", [], False))
+
+    def test_something_else_is_kept_for_after_and_other_talk_is_left_alone(self):
+        self.setUp_talk()
+        crew = agents.Crew("p", quiet, PARTS)
+        crew.heard({"heard": "then open claude", "kind": "later", "later": "Open Claude"})
+        crew.heard({"heard": "mom, dinner is at eight", "kind": "not_for_us"})
+        self.assertEqual((crew.later, crew.said, [m.change for m in crew.members]), (["Open Claude"], [], [None, None]))
+        crew.reported = True  # the answer is being written already
+        crew.heard({"heard": "only the black one", "kind": "change", "agent_1": "x"})
+        self.assertEqual(crew.later, ["Open Claude", "only the black one"])
+
+    def test_not_understood_changes_nothing(self):
+        self.setUp_talk()
+        done = [FakeLive([None] * 20 + [call("done", reply="A: 900")])], [FakeLive([None] * 20 + [call("done", reply="B: 950")])]
+        self.assertEqual(self.talk(*done, [])[0], "A is cheaper.")  # pop from an empty list: as when Gemini is away
 
     def test_not_split_after_all_brings_urpals_bubble_back_down(self):
         with patch.object(agents.Crew, "open_windows", return_value=False):

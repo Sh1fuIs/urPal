@@ -3383,8 +3383,11 @@ def run(prompt, emit, voice=False, part=""):
                         live.ws.close()
                     agent.log_line(f"FAST split between {len(parts)} agents after {time.time() - (turn_began if voice else started):.1f}s")
                     after = agents.after_of(divided["args"])
-                    reply, reports = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True).run() or (None, "")
-                    left = after if reply else ""
+                    crew = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True, waiting_pieces)
+                    reply, reports = crew.run() or (None, "")
+                    left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) if reply else ""
+                    if crew.later:  # said while they worked: part of what the user asked for
+                        task.prompt += " Then: " + " Then: ".join(crew.later)
                     if reply and not left:
                         if voice:
                             continue
@@ -3396,10 +3399,20 @@ def run(prompt, emit, voice=False, part=""):
                         emit("status", label="Doing the rest", agents=0)
                     else:
                         agent.log_line("FAST not split after all: one agent does it")
-                    over = threading.Event()
+                        plan = "The user also said: " + "; ".join(crew.said) if crew.said else plan
                     task.hwnd = front_window() or task.hwnd
-                    live = restart(live, "closed for the agents")
-                    threading.Thread(target=stream, args=(over,), daemon=True).start()
+                    if voice:  # a session that hears, so the user can go on talking while the rest is done
+                        try:
+                            listen_again()
+                            brief(live)
+                        except (OSError, ConnectionError, ValueError) as error:
+                            agent.log_line(f"FAST voice didn't come back after the agents ({error})")
+                            ended = "Voice mode couldn't reconnect. Turn voice on again to keep talking."
+                            break
+                    else:
+                        over = threading.Event()
+                        live = restart(live, "closed for the agents")
+                        threading.Thread(target=stream, args=(over,), daemon=True).start()
                     acted = True
                 else:
                     live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": NOT_SPLIT}} for c in calls])
@@ -3481,6 +3494,10 @@ def run(prompt, emit, voice=False, part=""):
                         "ok": False, "error": f"Not clicked: '{args.get('name')}' was just clicked {streak} times in a "
                         "row and that didn't get you further. Don't click it again. Look at the newest frame and try "
                         "another way: pick a suggestion from the list, press Enter in the box, or use another button."}})
+                    continue
+                changed = mine().changed() if part and name == "done" else ""
+                if changed:  # said while it was writing its report
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": "Not finished yet. " + changed}})
                     continue
                 unsaved = task.unsaved() if name == "done" and not task.unsaved_told else ""
                 if unsaved:

@@ -147,6 +147,8 @@ class Pieces:
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
         self.ended = 0     # when the last one ended
         self.resting = False
+        self.meanwhile = None  # who gets the sound while no session listens (agents.Ears)
+        self.missed = collections.deque(maxlen=30)  # 3 s: what's said while the next session opens
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
 
     def loud(self, sound):
@@ -158,7 +160,8 @@ class Pieces:
         return is_loud
 
     def rest(self):
-        """The agents work and no session listens: what is said meanwhile goes nowhere."""
+        """The agents work and no session listens: the sound goes to `meanwhile`."""
+        self.missed.clear()
         self.resting = True
 
     def resume(self, send, mark):
@@ -167,11 +170,13 @@ class Pieces:
         self.recent.clear()
         self.waiting.clear()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
+        self.waiting.extend((sound, self.loud(sound)) for sound in list(self.missed))  # begun before it was ready
         self.known, self.deciding, self.resting = self.count, 0, False
 
     def __call__(self, sound):
         if self.resting:
-            return
+            listener = self.meanwhile
+            return listener(sound) if listener else self.missed.append(sound)
         try:
             self._hear(sound)
         except OSError:

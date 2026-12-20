@@ -5,12 +5,18 @@ isn't split costs nothing extra.
 
 Windows has one mouse and sends typing to one window at a time, so those actions take turns (HANDS). Reading, deciding and
 clicks pressed through Windows happen at the same time."""
+import base64
 import contextlib
+import io
+import json
 import os
+import queue
 import re
 import subprocess
 import threading
 import time
+import urllib.request
+import wave
 import webbrowser
 
 import agent
@@ -19,6 +25,7 @@ import cursors
 import desktop_apps
 import library
 import live_mode
+import mic
 import ui_tree
 
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
@@ -130,6 +137,99 @@ STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks 
               "press alt+left.")
 
 
+HEARERS = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest")  # 2 s, and right on all the test recordings; bigger ones took 14
+HEAR_WAIT = 6
+MEANING = {"type": "OBJECT", "properties": {
+    "heard": {"type": "STRING", "description": "The exact words in this sound only, in their own language; nothing that was said before."},
+    "kind": {"type": "STRING", "enum": ["change", "stop", "later", "not_for_us"], "description":
+             "change: it corrects, narrows or adds to the work going on. stop: all of the work should end now. later: something else, to do "
+             "after it. not_for_us: talk to someone else, a video, noise, or nothing to act on. When unsure, not_for_us."},
+    "agent_1": {"type": "STRING", "description": "Only for change: agent 1's whole part as it is now, complete in itself, with the site it "
+                "is on. Empty when its part stays as it was."},
+    "agent_2": {"type": "STRING", "description": "The same for agent 2."},
+    "later": {"type": "STRING", "description": "For later, or for a stop that asks for something else instead: that request, complete."}},
+    "required": ["heard", "kind"]}
+OVERHEARD = ("Two agents of the user's computer assistant are working right now. The sound is what the microphone picked up meanwhile. Decide "
+             "what it means for their work.\nThe request: {request}\nAgent 1's part: {one}\nAgent 2's part: {two}\n{before}{names}")
+
+
+def understand(sound, words):
+    """What was said while the agents work: MEANING's fields. An ordinary request, not a Live session: a key allows two of those
+    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(mic.RATE)
+        file.writeframes(sound)
+    body = json.dumps({"contents": [{"parts": [{"text": words}, {"inlineData": {
+        "mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}}]}], "generationConfig": {
+            "responseMimeType": "application/json", "responseSchema": MEANING, "thinkingConfig": {"thinkingLevel": "low"}}}).encode()
+    key, failed = agent.read_key("api_key.txt"), None
+    for model in HEARERS:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", body,
+                    {"Content-Type": "application/json", "x-goog-api-key": key}), timeout=HEAR_WAIT) as response:
+                data = json.load(response)
+            library.count_request(key)
+            got = json.loads(data["candidates"][0]["content"]["parts"][-1]["text"])
+            if isinstance(got, dict):
+                return got
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            failed = error
+    raise ConnectionError(f"{type(failed).__name__}: {str(failed)[:100]}")
+
+
+class Ears:
+    """Hears the user while the agents work. What they say is cut where they pause, understood by itself, and told to the crew;
+    the agents go on meanwhile."""
+    PAUSE = 8  # pieces of 100 ms: the quiet that ends what they say
+
+    def __init__(self, crew, pieces):
+        self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
+        self.cut = mic.Pieces(self.sound.append, self.mark)
+        self.cut.room, self.cut.FIRST, self.cut.REST = pieces.room, self.PAUSE, self.PAUSE
+        self.pieces = pieces
+        threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
+        pieces.meanwhile = self.cut
+
+    def mark(self, what):
+        if what == "activityStart":
+            self.sound.clear()
+        else:
+            self.said.put(b"".join(self.sound))
+            self.cut.answered()  # nobody has to answer before the next words can come
+
+    def listen(self):
+        while True:
+            sound = self.said.get()
+            if sound is None:
+                return
+            self.busy = True
+            try:
+                began = time.time()
+                got = understand(sound, self.crew.situation())
+                agent.log_line(f"AGENT ears: {len(sound) / 2 / mic.RATE:.1f}s of sound understood in {time.time() - began:.1f}s")
+                self.crew.heard(got)
+            except Exception as error:  # noqa: BLE001 - not understood: the work goes on as it was
+                agent.log_line(f"AGENT ears: not understood ({type(error).__name__}: {error})")
+                self.crew.all_say("I didn't catch that, please say it again")
+            finally:
+                self.busy = False
+
+    def settle(self, most=4.0):
+        """Waits for the end of what the user is saying, and for what it means. Nothing said: no wait."""
+        end = time.time() + most
+        while (self.cut.talking() or self.busy or not self.said.empty()) and time.time() < end and not self.crew.stopped.is_set():
+            agent.check_stop()
+            time.sleep(0.03)
+
+    def close(self):
+        self.pieces.meanwhile = None
+        self.said.put(None)
+
+
 class Member:
     """One agent: its name, its part, its area (left, top, width, height) and the windows that are its own."""
 
@@ -139,6 +239,7 @@ class Member:
         self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
         self.pulled, self.beaten, self.borrowed = set(), set(), {}
         self.working_in, self.failed, self.waiting = None, "", False
+        self.change, self.task = None, None  # what the user said that changes its part, until it's told
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
     def say(self, text):
@@ -227,12 +328,28 @@ class Member:
 
     def rules(self):
         parts = "; ".join(f"{m.name}: {m.part['task']}" for m in self.crew.members)
-        return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.prompt, parts=parts,
+        return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.request(), parts=parts,
                             notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "")
+
+    def changed(self):
+        """What the user said that changes this agent's part, told once; "" when nothing did."""
+        change, self.change = self.change, None
+        if not change:
+            return ""
+        words, part = change
+        self.part = dict(self.part, task=part, open="")
+        if self.task is not None:
+            self.task.part = part
+        agent.log_line(f"AGENT {self.name} is told: {part[:200]}")
+        return (f"The user just said, while you work: \"{words}\". Your part is now: {part} Drop what no longer belongs to it, go to another "
+                "site with open_url if it names one, and report on this part only.")
 
     def told(self, answer, result):
         """The others' notes go along with what an action gives back: reading them costs no call. Only when a part needs one:
         told of each other's half-looked-up results, both agents reported those as their own."""
+        change = self.changed()
+        if change:
+            answer["your_part_changed"] = change
         if not self.crew.notes:
             return answer
         notes = list((result or {}).get("notes_from_others") or []) if isinstance(result, dict) else []
@@ -246,7 +363,7 @@ class Member:
     def act(self, task, name, args):
         """One action of this agent: its own tools here, the rest by the task, taking turns only when it must."""
         self.say(in_words(name, args))
-        self.working_in = task.hwnd
+        self.working_in, self.task = task.hwnd, task
         if name not in ("share", "wait_for_note", "wait"):
             self.clear(task.hwnd)
         result = self.do(task, name, args)
@@ -295,7 +412,7 @@ class Member:
             if self.crew.after and live_mode.site_page(url).casefold() in self.crew.after.casefold():
                 return {"ok": False, "error": "Not opened: that's for after both parts, and the main agent does it. If your part is finished, call "
                         "done with what you found."}
-            if not task.done and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
+            if not task.done and self.part.get("open") and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
                 return {"ok": True, "note": "That's the page your window shows already. Go on in it."}
             if live_mode.is_browser(task.hwnd) and task.hwnd in self.windows:
                 with HANDS:  # a new tab in its own window: opened by the browser it could land in the other agent's
@@ -347,6 +464,7 @@ class Member:
 
     def work(self, stop):
         agent.TASK.crew, agent.TASK.stop, began = self, stop, time.time()
+        self.changed()  # it starts over with it: nothing to be told again
         self.failed = ""
 
         def emit(kind, **fields):
@@ -509,8 +627,10 @@ class Crew:
     """The agents of one request. front: the window the user was in, for a part that starts in "this window". after: what is done
     with the results later, by one agent. notes: whether one part needs something the other one finds."""
 
-    def __init__(self, prompt, emit, parts, front=None, after="", notes=False):
+    def __init__(self, prompt, emit, parts, front=None, after="", notes=False, pieces=None):
         self.prompt, self.front, self.sending = prompt, front, threading.Lock()
+        self.pieces, self.ears = pieces, None  # voice mode: the microphone
+        self.said, self.later, self.stopped, self.reported = [], [], threading.Event(), False
         self.after, self.notes = after, notes
         self.board, self.members, self.times, self.cursors, self.in_pictures = Board(), [], {}, None, False
         self.tell = emit
@@ -521,6 +641,45 @@ class Crew:
     def emit(self, kind, **fields):
         with self.sending:  # two agents' cards go down one line to the island
             self.tell(kind, **fields)
+
+    def all_say(self, text):
+        for member in self.members:
+            member.say(text)
+
+    def request(self):
+        """The request, with what the user said to it while the agents worked."""
+        return self.prompt + ("\nWhile you worked the user also said (the latest words win): " + "; ".join(self.said) if self.said else "")
+
+    def situation(self):
+        names = live_mode.open_names()
+        return OVERHEARD.format(request=self.prompt, one=self.members[0].part["task"], two=self.members[1].part["task"],
+                                before="Said before, meanwhile: " + "; ".join(self.said) + "\n" if self.said else "",
+                                names="Names that may come up: " + ", ".join(names) if names else "")
+
+    def heard(self, got):
+        """What the user said while the agents work reaches only those it's for; the others don't notice."""
+        words, kind = " ".join(str(got.get("heard") or "").split())[:400], got.get("kind")
+        if not words or kind not in ("change", "stop", "later"):
+            agent.log_line("AGENT ears: not for urPal")
+            return
+        agent.log_line(f"AGENT ears: {kind} | {words[:200]}")
+        next_one = " ".join(str(got.get("later") or "").split())
+        if kind == "stop":
+            self.later = [next_one] if next_one else []
+            self.all_say("Stopping")
+            self.stopped.set()
+            agent.let_go_of_cards()
+        elif kind == "later" or self.reported:  # the answer is being written: a change is a request of its own now
+            self.later.append(next_one or words)
+            self.all_say(f"After this: {next_one or words}")
+        else:
+            changed = [(m, " ".join(str(got.get(f"agent_{n + 1}") or "").split())) for n, m in enumerate(self.members)]
+            changed = [(m, part) for m, part in changed if part and part.casefold() != m.part["task"].casefold()]
+            if changed:
+                self.said.append(words)
+            for member, part in changed:
+                member.change = (words, part)
+                member.say(f"Heard you: {words}")
 
     def open_windows(self):
         """Every part's window, side by side; False when one can't have its own."""
@@ -541,11 +700,14 @@ class Crew:
         self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
         self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
         opened = False
+        self.ears = Ears(self, self.pieces) if self.pieces else None
         try:
             opened = self.open_windows()
             self.times["windows"] = time.time() - began
             return self.together(began) if opened else None
         finally:
+            if self.ears:
+                self.ears.close()
             self.cursors.close()
             self.tidy(split=opened)
             if not opened:
@@ -574,17 +736,30 @@ class Crew:
             thread.start()
         for thread in threads:
             while thread.is_alive():
+                switch = agent.stopping()
+                if switch is not None and switch.is_set():
+                    stop.set()
                 agent.check_stop()
                 thread.join(0.1)
         agent.check_stop()  # they notice Stop themselves, and may be quicker than this
 
     def together(self, began):
-        stop, working = agent.stopping() or threading.Event(), time.time()
+        stop, working = self.stopped, time.time()  # the agents' own: "stop" said out loud ends them, not voice mode
         ui_tree.KEYBOARD = HANDS  # a click brings its window to the front, so it waits while the other one types
         try:
             self.side_by_side(self.members, stop)
+            while self.ears:  # said when an agent had finished already: it does its part again, changed
+                self.ears.settle()
+                again = [m for m in self.members if m.change]
+                if not again or stop.is_set():
+                    break
+                self.side_by_side(again, stop)
         finally:
             ui_tree.KEYBOARD = None
+        self.reported = True
+        if stop.is_set():
+            agent.log_line("AGENT stopped by what the user said")
+            return "Stopped.", "Nothing: the user stopped them before they were done."
         for member in [m for m in self.members if m.failed]:
             # Gemini refused its session (a key allows only so many at once): its part is done now the other one is free.
             agent.log_line(f"AGENT {member.name} starts again on its own")
@@ -594,10 +769,12 @@ class Crew:
         reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
         try:
             later = f"\n\nOnly give the answer that was found. One step of the request hasn't been done yet and comes next, so don't mention it, neither as done nor as missing: {self.after}" if self.after else ""
-            reply = str(ask(FINISHER, FINISH, f"The request: {self.prompt}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
+            reply = str(ask(FINISHER, FINISH, f"The request: {self.request()}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
         except (OSError, ConnectionError, ValueError) as error:
             agent.log_line(f"AGENT reports not joined ({error}): given as they are")
             reply = ""
+        if self.ears:
+            self.ears.settle()
         self.times["answer"], self.times["all"] = time.time() - ending, time.time() - began
         agent.log_line("AGENT times: " + ", ".join(f"{k} {v:.1f}s" for k, v in self.times.items()) + " | "
                        + ", ".join(f"{m.name} {m.took:.1f}s (waited {m.waited:.1f}s)" for m in self.members))

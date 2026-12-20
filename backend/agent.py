@@ -1245,6 +1245,13 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
     return decision == "run"
 
 
+def let_go_of_cards():
+    """The work was stopped by voice: a card that waits goes away, as a no."""
+    with LOCK:
+        for entry in PENDING.values():
+            entry["event"].set()
+
+
 def decide(ident, decision):
     """Called by the /approve endpoint when the user clicks Run, Cancel, or Trust this folder (on a command card
     that offers it: run it, and from now on run commands that only work in that folder without asking)."""

@@ -1429,6 +1429,7 @@ class VoiceMode(FastSetup):
         class Crew:
             def __init__(self, prompt, *more):
                 crews.append(prompt)
+                self.stopped, self.said, self.later = threading.Event(), [], []
 
             def run(self):
                 return "A is cheaper.", "reports"
@@ -1447,6 +1448,30 @@ class VoiceMode(FastSetup):
         self.assertEqual(kept, [("compare a and b", "A is cheaper."), ("now open settings", "Settings is open.")])
         self.assertTrue(all(live.closed for live in lives))
 
+    def test_what_was_said_for_later_is_done_after_the_agents_by_a_session_that_hears(self):
+        import agents
+        parts = [{"open": "a.example", "task": "look at a"}, {"open": "b.example", "task": "look at b"}]
+        made, kept, hears = [FakeLive([said("compare a and b"), call("split", parts=parts)]),
+                             FakeLive([call("done", reply="A is cheaper, and Claude is open."), self.CLOSED])], [], []
+        lives = list(made)
+
+        class Crew:
+            def __init__(self, prompt, *more):
+                self.stopped, self.said, self.later = threading.Event(), [], ["Open Claude"]
+
+            def run(self):
+                return "A is cheaper.", "reports"
+        FakeMic.opened = []
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: hears.append(k.get("voice")) or made.pop(0)), \
+             patch.object(agents, "Crew", Crew), patch.object(live_mode, "agents_wanted", return_value=True), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: None, voice=True)
+        self.assertEqual(hears, [True, True])
+        self.assertIn("Open Claude", lives[1].texts[0])
+        self.assertIn("A is cheaper.", lives[1].texts[0])
+        self.assertEqual(kept, [("compare a and b Then: Open Claude", "A is cheaper, and Claude is open.")])
+
     def test_the_microphone_rests_while_the_agents_work(self):
         loud, quiet, heard = b"\x00\x20" * 1600, bytes(3200), []
         pieces = live_mode.mic.Pieces(lambda sound: heard.append("old"), lambda what: None)
@@ -1458,6 +1483,16 @@ class VoiceMode(FastSetup):
         for sound in (quiet, loud, loud, loud):
             pieces(sound)
         self.assertEqual(set(heard), {"new"})
+
+    def test_what_is_said_while_the_next_session_opens_is_kept(self):
+        loud, sent = b"\x00\x20" * 1600, []
+        pieces = live_mode.mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.rest()
+        for sound in (bytes(3200), loud, loud, loud):
+            pieces(sound)
+        pieces.resume(sent.append, lambda what: None)
+        pieces(loud)
+        self.assertEqual(sent.count(loud), 4)
 
     def test_the_pcs_own_sound_is_taken_out_only_while_it_plays(self):
         heard, it = [], object.__new__(live_mode.mic.WithoutThePC)
