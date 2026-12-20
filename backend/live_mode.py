@@ -231,8 +231,9 @@ SYSTEM = (
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
     "make it first. Only Save and Open windows: in File Explorer itself, never type a path, double-click the folder. "
     "To open a file whose exact name you weren't told, never make a name up: type the folder's path "
-    "with enter, then pick the file from the ones listed. Never close apps or windows (no alt+f4, no clicking a window's "
-    "Close): leave them open. To close a document tab you made, press ctrl+w. Each new file starts in a new tab (ctrl+n), never by "
+    "with enter, then pick the file from the ones listed. Never close apps or windows on your own, also not when you are done: "
+    "leave them open. Only when the user asks to close something, do it with close_windows (never alt+f4 or a window's Close "
+    "button). To close one tab, the user's when they ask or a document you made, press ctrl+w. Each new file starts in a new tab (ctrl+n), never by "
     "adding to a document that's already saved as another file and saving it under a new name. To go back to a window, use "
     "switch_window, never alt+tab.")
 
@@ -286,6 +287,15 @@ HOW_MANY = {"name": "set_agents", "description": "Change urPal's own setting for
             "request in one window, or two agents share it. Only when the user asks for that as a rule from now on (\"always use one "
             "agent\", \"use two agents again\"); it's then the first call, before any other. Never for how to do only this one request.",
             "parameters": {"type": "OBJECT", "properties": {"count": {"type": "INTEGER", "description": "1 or 2"}}, "required": ["count"]}}
+# Closing, only when asked for. It was never allowed (Alt+F4 scared people), and "close Chrome" was refused every time.
+CLOSE_TOOL = {"name": "close_windows", "description": "Close apps or windows, only when the user asks for that in this request: never to tidy "
+         "up, and never as a step the user didn't ask for. It asks each window to close, as its X does, so unsaved work is never lost.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "what": {"type": "STRING", "enum": ["front", "app", "everything"], "description": "front: only the window in front (\"close this\", "
+                      "\"close it\"). app: every window of the app in name (\"close Chrome\", \"close all the Chrome windows\"). everything: every "
+                      "open window, only when the user says all windows or all apps."},
+             "name": {"type": "STRING", "description": "With app: the app's name, e.g. Google Chrome. One call for each app."}},
+             "required": ["what"]}}
 SPLIT_FIRST = (
     "YOUR FIRST PRIORITY IS GIVING THE WORK TO YOUR AGENTS. You have two. They work at the same time, each in its own browser "
     "window on its half of the screen, with the same skills as you, on websites only. Read the whole request, work out what it really asks "
@@ -648,9 +658,9 @@ class Live:
         notes = (THINK_WHEN if quick else CRAFT if member else "") + folders_note() + (VOICE_NOTE + PIECES_NOTE if voice else "")
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
                  "systemInstruction": {"parts": [{"text": first + SYSTEM + notes + (CRAFT + HELPER if thinking else "") + context}]},
-                 "tools": [{"functionDeclarations": ([SPLIT] if first else []) + TOOLS[0]["functionDeclarations"] + [HOW_MANY]}] + TOOLS[1:] if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
+                 "tools": [{"functionDeclarations": ([SPLIT] if first else []) + TOOLS[0]["functionDeclarations"] + [HOW_MANY, CLOSE_TOOL]}] + TOOLS[1:] if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
                           THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + (member.with_options(TOOLS[0]["functionDeclarations"]) if member else TOOLS[0]["functionDeclarations"])
-                          + (member.tools if member else [THINK, HOW_MANY])}],
+                          + (member.tools if member else [THINK, HOW_MANY, CLOSE_TOOL])}],
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
         if thinking:
             setup["generationConfig"]["thinkingConfig"] = {"thinkingLevel": THINK_LEVEL}
@@ -700,8 +710,9 @@ class Live:
 # Keys Fast urPal never presses. Alt+F4 closed a whole Notepad window, the user's own tabs too, and closing apps
 # scares people; Alt+Tab went to whatever window was next and a click landed in the user's Claude window.
 NEVER_KEYS = {
-    ("alt", "f4"): "Not pressed: urPal never closes apps or windows with alt+f4. Leave apps open. To close a document "
-                   "you made in a tabbed app (Notepad), press ctrl+w: it closes only that tab. Otherwise just go on.",
+    ("alt", "f4"): "Not pressed: urPal never closes apps or windows with alt+f4. If the user asked to close one, use "
+                   "close_windows. To close a document you made in a tabbed app (Notepad), press ctrl+w: it closes only that "
+                   "tab. Otherwise leave it open and just go on.",
     ("alt", "tab"): "Not pressed: alt+tab goes to whatever window happens to be next. Use switch_window with the "
                     "window's title or app name.",
     ("alt", "shift", "tab"): "Not pressed: alt+shift+tab goes to whatever window happens to be next. Use switch_window.",
@@ -1095,8 +1106,52 @@ def follow_keys(emit, hwnd, spots, label):
 
 
 
-CLOSE_REFUSED = ("Not clicked: urPal never closes apps or windows. Leave it open and go on; to close a document tab you "
-                 "made, press ctrl+w.")
+CLOSE_REFUSED = ("Not clicked: urPal never closes a window this way. If the user asked to close it, use close_windows. "
+                 "Otherwise leave it open and go on; to close a document tab you made, press ctrl+w.")
+
+
+WM_CLOSE = 0x0010
+CLOSING = 2.0  # seconds a window gets to close; most take a tenth of that, and the wait ends as soon as all are gone
+
+
+def closable():
+    """Every app window, minimised ones too, front-most first. Never urPal's own, the desktop or the taskbar."""
+    found = []
+    for hwnd in desktop_apps.keys.windows(lambda title, program: not desktop_apps.is_urpal(program)
+                                          and title.strip().casefold() not in desktop_apps.SKIP_TITLES):
+        if not desktop_apps.user32.IsIconic(hwnd) and hwnd not in desktop_apps.all_windows():
+            continue
+        if not desktop_apps.cloaked(hwnd):
+            found.append(hwnd)
+    return found
+
+
+def of_app(windows, name):
+    """The windows of the app with this name: "Chrome", "Google Chrome" and "chrome.exe" are the same one."""
+    plain = lambda text: re.sub(r"\W", "", str(text or "").casefold().removesuffix(".exe"))
+    want, exact, near = plain(name), [], []
+    for hwnd in windows if want else []:
+        about = desktop_apps.describe(hwnd)
+        names = {plain(window_app(about)), plain(about["app"])} - {""}
+        if want in names:
+            exact.append(hwnd)
+        elif len(want) > 2 and any(want in n or len(n) > 2 and n in want for n in names):
+            near.append(hwnd)
+    return exact or near
+
+
+def ask_to_close(windows):
+    """Asks each window to close, as its X does: an app with unsaved work shows its own question. Returns (closed, still
+    open) as names."""
+    user32, names = desktop_apps.user32, {h: window_app(desktop_apps.describe(h)) for h in windows}
+    for hwnd in windows:
+        user32.PostMessageW(agent.ctypes.wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
+    gone = lambda h: not user32.IsWindow(h) or not user32.IsWindowVisible(h) or desktop_apps.cloaked(h)
+    until = time.time() + CLOSING
+    while time.time() < until and not all(gone(h) for h in windows):
+        time.sleep(0.03)
+    left = [h for h in windows if not gone(h)]
+    return [names[h] for h in windows if h not in left], left
 
 
 def closes_window(name, x, y):
@@ -1536,6 +1591,35 @@ class Task:
         self.hwnd = hwnd
         agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms")
         return {"ok": True, "window_now": desktop_apps.describe(hwnd)["title"]}
+
+    def close_windows(self, what, name):
+        """Closes what the user asked to have closed."""
+        every = closable()
+        if what == "front":
+            front = self.hwnd if usable(self.hwnd) and self.hwnd in every else front_window()
+            chosen = [front] if front else []
+        elif what == "app":
+            chosen = of_app(every, name)
+        elif what == "everything":
+            chosen = every
+        else:
+            return {"ok": False, "error": "what is front, app or everything."}
+        if not chosen:
+            apps = sorted({window_app(desktop_apps.describe(h)) for h in every})[:15]
+            return {"ok": False, "error": (f"No window of '{name}' is open" if what == "app" else "No window is open") + ". If it's a page in a "
+                    "browser tab, go to that tab and press ctrl+w. Else tell the user it isn't open.", "open_apps": apps}
+        closed, left = ask_to_close(chosen)
+        agent.log_line(f"FAST closed {len(closed)} of {len(chosen)} window(s) the user asked to close ({what})")
+        if self.hwnd in chosen and self.hwnd not in left:
+            self.hwnd = None
+        result = {"ok": not left, "closed": closed}
+        if left:
+            agent.bring_up(left[0])
+            self.hwnd = left[0]
+            result["still_open"] = [window_app(desktop_apps.describe(h)) for h in left]
+            result["error"] = ("These are still open, most likely asking about unsaved work. Leave that question to the user: never choose Save or "
+                               "Don't save for them. Tell them which app is waiting for their answer.")
+        return result
 
     def open_app_window(self, want):
         """The front-most open window of the app with this name, also one this task never used: "open Claude" was heard
@@ -2071,6 +2155,8 @@ class Task:
             return self.switch(str(args.get("name") or ""))
         if name == "set_agents":
             return how_many(args.get("count"))
+        if name == "close_windows":
+            return self.close_windows(str(args.get("what") or ""), str(args.get("name") or ""))
         if name == "wait":
             return self.wait(args.get("seconds"), str(args.get("for") or ""))
         if not self.hwnd:

@@ -298,6 +298,8 @@ class WithoutThePC:
     """The microphone without the PC's own sound: urPal took a YouTube video's words for the user's. While the PC plays
     something, what Windows' echo filter (clean_mic.py) gives goes on in place of the plain microphone; else the plain one, as
     always, because the filter gives nothing while the speakers are quiet. Without the filter: the plain one."""
+    GAP = 0.6  # seconds the filter may give nothing while the PC plays, before the plain microphone takes over: never deaf
+    TRIES = 5  # starts that fail in a row before it's taken as a PC without the filter
 
     def __init__(self, on_sound):
         self.on_sound, self.over, self.playing, self.heard = on_sound, threading.Event(), False, 0
@@ -305,34 +307,48 @@ class WithoutThePC:
         self.thread.start()
 
     def plain(self, sound):
-        if not (self.playing and time.time() - self.heard < 0.3):
+        if not (self.playing and time.time() - self.heard < self.GAP):
             self.on_sound(sound)
 
     def _read(self):
-        clean = meter = None
-        try:
-            import clean_mic
-            clean = clean_mic.CleanMic(WAVEFORMATEX(WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0))
-            clean.open()
-            meter, kept = Playing(), b""
-            while not self.over.wait(0.02):
-                kept += clean.read()
-                self.playing = meter.now()
-                while len(kept) >= PIECE:
-                    self.heard = time.time()
-                    if self.playing:
-                        self.on_sound(kept[:PIECE])
-                    kept = kept[PIECE:]
-        except Exception as error:  # noqa: BLE001 - no filter on this PC, or the sound device changed: the plain microphone
-            self.failed = error
-        finally:
-            self.playing = False
-            for thing in (meter, clean):
-                try:
-                    if thing:
-                        thing.close()
-                except OSError:
-                    pass
+        """Windows' filter gives up with an error after some seconds without any PC sound, and when the speakers change
+        (headphones). It was never started again, so every video played after a quiet moment was heard as the user."""
+        failed = 0  # times in a row it didn't even start
+        while not self.over.is_set():
+            clean = meter = None
+            worked = False
+            try:
+                import clean_mic
+                clean = clean_mic.CleanMic(WAVEFORMATEX(WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0))
+                clean.open()
+                meter, kept = Playing(), b""
+                while not self.over.wait(0.02):
+                    sound = clean.read()
+                    worked, kept = True, kept + sound
+                    playing = meter.now()
+                    if playing and not self.playing:
+                        self.heard = time.time()  # its first sound is on its way: not the plain one meanwhile
+                    self.playing = playing
+                    while len(kept) >= PIECE:
+                        self.heard = time.time()
+                        if self.playing:
+                            self.on_sound(kept[:PIECE])
+                        kept = kept[PIECE:]
+            except Exception as error:  # noqa: BLE001 - no filter on this PC: the plain microphone
+                self.failed = error
+            finally:
+                for thing in (meter, clean):
+                    try:
+                        if thing:
+                            thing.close()
+                    except OSError:
+                        pass
+            failed = 0 if worked else failed + 1
+            if failed >= self.TRIES:
+                break
+            if failed:
+                self.over.wait(0.5)
+        self.playing = False
 
     def stop(self):
         self.over.set()

@@ -4,6 +4,7 @@ import re
 import struct
 import itertools
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -489,6 +490,31 @@ class UniversalFixes(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertIn("Not pressed", result["error"])
         pressed.assert_not_called()
+
+    def test_windows_are_closed_only_the_ones_asked_for_and_unsaved_work_is_the_users(self):
+        shown = {1: ("News - Google Chrome", "chrome"), 2: ("Mail - Google Chrome", "chrome"), 3: ("notes.txt - Notepad", "notepad"),
+                 4: ("YouTube - Google Chrome", "chrome")}
+        for what, name, asked in (("app", "Chrome", [1, 2, 4]), ("app", "notepad.exe", [3]), ("front", "", [3]),
+                                  ("everything", "", [1, 2, 3, 4]), ("app", "YouTube", []), ("app", "", [])):
+            for waiting in ([], [3]):  # Notepad asks about unsaved work and stays
+                task, gone = live_mode.Task("p", lambda *a, **k: None), []
+                task.hwnd = 3
+                user32 = types.SimpleNamespace(PostMessageW=lambda h, m, a, b: gone.append(h.value), IsWindowVisible=lambda h: True,
+                                               IsWindow=lambda h: h not in gone or h in waiting)
+                with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(live_mode, "usable", return_value=True), \
+                     patch.object(live_mode.desktop_apps, "user32", user32), patch.object(live_mode.desktop_apps, "cloaked", return_value=False), \
+                     patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))), \
+                     patch.object(live_mode, "CLOSING", 0.05), patch.object(agent, "bring_up", return_value=True), patch.object(agent, "log_line"):
+                    result = task.act("close_windows", {"what": what, "name": name})
+                self.assertEqual(gone, asked)
+                stays = [h for h in asked if h in waiting]
+                self.assertEqual(result["ok"], bool(asked) and not stays)
+                if stays:
+                    self.assertIn("unsaved", result["error"])
+                    self.assertEqual(result["still_open"], ["Notepad"])
+
+    def test_agents_never_get_the_closing_tool(self):
+        self.assertNotIn("close_windows", [t["name"] for t in live_mode.TOOLS[0]["functionDeclarations"]])
 
     def test_switch_window_finds_a_window_by_the_title_it_has_now(self):
         task = live_mode.Task("p", lambda *a, **k: None)

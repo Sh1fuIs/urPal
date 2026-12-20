@@ -1517,6 +1517,54 @@ class VoiceMode(FastSetup):
         it.plain(b"filter gave nothing")       # never deaf
         self.assertEqual(heard, [b"user", b"filter gave nothing"])
 
+    def test_the_echo_filter_starts_again_after_it_gave_up(self):
+        import clean_mic
+        mic, opened, heard = live_mode.mic, [], []
+
+        class Filter:
+            def __init__(self, sound_format):
+                self.reads = 0
+
+            def open(self):
+                opened.append(1)
+
+            def read(self):
+                self.reads += 1
+                if len(opened) == 1 and self.reads == 2:
+                    raise OSError("voice filter error 0x87cc000a")  # what Windows gives after a quiet moment
+                return b"c" * mic.PIECE
+
+            def close(self):
+                pass
+
+        class Sound:
+            def now(self):
+                return len(opened) > 1  # the video starts after the filter gave up
+
+            def close(self):
+                pass
+
+        with patch.object(clean_mic, "CleanMic", Filter), patch.object(mic, "Playing", Sound):
+            it = mic.WithoutThePC(heard.append)
+            until = time.time() + 3
+            while not heard and time.time() < until:
+                time.sleep(0.01)
+            it.plain(b"video")
+            it.stop()
+        self.assertEqual(len(opened), 2)
+        self.assertNotIn(b"video", heard)
+        self.assertEqual(set(heard), {b"c" * mic.PIECE})
+
+    def test_a_pc_without_the_echo_filter_uses_the_plain_microphone(self):
+        import clean_mic
+        mic, heard = live_mode.mic, []
+        with patch.object(clean_mic, "CleanMic", side_effect=OSError("not registered")) as made, \
+             patch.object(mic.WithoutThePC, "TRIES", 1):
+            it = mic.WithoutThePC(heard.append)
+            it.thread.join(2)
+        it.plain(b"user")
+        self.assertEqual((heard, made.call_count), ([b"user"], 1))
+
     def test_names_of_open_apps_help_hearing_and_never_a_chats_or_a_files(self):
         shown = [{"title": "urPal github — Claude", "app": "claude"}, {"title": "(152) WhatsApp", "app": "whatsapp.root"},
                  {"title": "Bank - Google Chrome", "app": "chrome"}, {"title": "Asha Rao", "app": "discord"}]
