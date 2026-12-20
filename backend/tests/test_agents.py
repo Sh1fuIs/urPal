@@ -377,6 +377,51 @@ class Together(FastSetup):
         crew.heard({"heard": "only the black one", "kind": "change", "agent_1": "x"})
         self.assertEqual(crew.later, ["Open Claude", "only the black one"])
 
+    def ears(self, sounds, understand):
+        """What the crew is told when these pieces of 100 ms come in; loud ones are 1, quiet ones 0."""
+        crew, told = agents.Crew("p", quiet, PARTS), []
+        crew.heard = told.append
+        pieces = agents.mic.Pieces(lambda sound: None, lambda what: None)
+        with patch.object(agents, "understand", side_effect=understand), patch.object(agents.Crew, "situation", return_value=""):
+            ears = agents.Ears(crew, pieces)
+            for loud in sounds:
+                pieces.meanwhile(b"\x00\x20" * 1600 if loud else bytes(3200))
+                time.sleep(0.005)
+            ears.settle()
+            ears.close()
+        return told
+
+    def test_understanding_begins_before_the_pause_is_over_and_is_asked_for_once(self):
+        asked = []
+        told = self.ears([0] + [1] * 5 + [0] * 8, lambda sound, words: asked.append(len(sound)) or {"heard": "x"})
+        self.assertEqual((len(asked), told), (1, [{"heard": "x"}]))
+
+    def test_half_a_sentence_understood_early_never_counts(self):
+        # "Not Flipkart ... use Croma": the first half alone would end that agent's work.
+        told = self.ears([0] + [1] * 5 + [0] * 5 + [1] * 5 + [0] * 8, lambda sound, words: {"heard": len(sound) // 3200})
+        self.assertEqual(len(told), 1)
+        self.assertGreater(told[0]["heard"], 14)
+
+    def test_pausing_a_lot_costs_two_early_tries_at_most(self):
+        asked = []
+        self.ears([0] + ([1] * 4 + [0] * 5) * 5 + [1] * 4 + [0] * 8, lambda sound, words: asked.append(1) or {"heard": "x"})
+        self.assertEqual(len(asked), 3)  # and the whole sentence
+
+    def test_an_early_try_that_fails_is_asked_again(self):
+        answers = [ConnectionError("away"), {"heard": "x"}]
+        self.assertEqual(self.ears([0] + [1] * 5 + [0] * 8, answers), [{"heard": "x"}])
+
+    def test_a_change_that_changes_nothing_is_not_lost(self):
+        crew = agents.Crew("p", quiet, PARTS)
+        crew.heard({"heard": "and then open claude", "kind": "change", "agent_1": PARTS[0]["task"], "agent_2": ""})
+        self.assertEqual((crew.later, crew.said), (["and then open claude"], []))
+
+    def test_the_browser_is_not_among_the_names_to_listen_for(self):
+        shown = [{"title": "Shop - Google Chrome", "app": "chrome"}, {"title": "Claude", "app": "claude"}]
+        with patch.object(live_mode.desktop_apps, "list_open_windows", return_value=shown):
+            self.assertEqual(live_mode.open_names(browsers=False), ["Claude"])
+            self.assertEqual(live_mode.open_names(), ["Google Chrome", "Claude"])
+
     def test_not_understood_changes_nothing(self):
         self.setUp_talk()
         done = [FakeLive([None] * 20 + [call("done", reply="A: 900")])], [FakeLive([None] * 20 + [call("done", reply="B: 950")])]

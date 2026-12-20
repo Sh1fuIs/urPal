@@ -177,7 +177,9 @@ MEANING = {"type": "OBJECT", "properties": {
     "later": {"type": "STRING", "description": "For later, or for a stop that asks for something else instead: that request, complete."}},
     "required": ["heard", "kind"]}
 OVERHEARD = ("Two agents of the user's computer assistant are working right now. The sound is what the microphone picked up meanwhile. Decide "
-             "what it means for their work.\nThe request: {request}\nAgent 1's part: {one}\nAgent 2's part: {two}\n{before}{names}")
+             "what it means for their work.\nThe request: {request}\nAgent 1's part: {one}\nAgent 2's part: {two}\n"
+             "{home}. When they name another place to look, it's a shop, site or search engine people there use. The agents never open apps: "
+             "opening or doing something in an app is later.\n{before}{names}")
 
 
 def understand(sound, words):
@@ -208,36 +210,71 @@ def understand(sound, words):
     raise ConnectionError(f"{type(failed).__name__}: {str(failed)[:100]}")
 
 
+class Early:
+    """Understanding begun before it's sure that the user has finished; nobody looks at it when they go on."""
+
+    def __init__(self, sound, crew):
+        self.got, self.done = None, threading.Event()
+        threading.Thread(target=self.work, args=(sound, crew), name="urPal early ear", daemon=True).start()
+
+    def work(self, sound, crew):
+        try:
+            self.got = understand(sound, crew.situation())
+        except Exception as error:  # noqa: BLE001 - asked again with the whole sentence
+            agent.log_line(f"AGENT ears: the early try failed ({type(error).__name__}: {error})")
+        finally:
+            self.done.set()
+
+    def result(self):
+        self.done.wait(2 * HEAR_WAIT + 1)
+        return self.got
+
+
 class Ears:
     """Hears the user while the agents work. What they say is cut where they pause, understood by itself, and told to the crew;
     the agents go on meanwhile."""
     PAUSE = 8  # pieces of 100 ms: the quiet that ends what they say
+    SOON = 4   # the quiet after which understanding begins already; it only counts when they say no more
+    TRIES = 2  # early ones for one sentence: somebody who pauses a lot doesn't use up the key
 
     def __init__(self, crew, pieces):
         self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
         self.cut = mic.Pieces(self.sound.append, self.mark)
         self.cut.room, self.cut.FIRST, self.cut.REST = pieces.room, self.PAUSE, self.PAUSE
-        self.pieces = pieces
+        self.pieces, self.early, self.tries = pieces, None, 0
         threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
-        pieces.meanwhile = self.cut
+        pieces.meanwhile = self.hear
+
+    def hear(self, sound):
+        self.cut(sound)
+        if not self.cut.speaking:
+            return
+        if not self.cut.gap:
+            self.early = None  # they went on: half a sentence means nothing
+        elif self.cut.gap == self.SOON and self.tries < self.TRIES and not self.busy and self.said.empty():
+            # not while the sentence before is being understood: it may change what this one means
+            self.tries += 1
+            self.early = Early(b"".join(self.sound), self.crew)
 
     def mark(self, what):
         if what == "activityStart":
             self.sound.clear()
+            self.early, self.tries = None, 0
         else:
-            self.said.put(b"".join(self.sound))
+            self.said.put((b"".join(self.sound), self.early))
             self.cut.answered()  # nobody has to answer before the next words can come
 
     def listen(self):
         while True:
-            sound = self.said.get()
-            if sound is None:
+            said = self.said.get()
+            if said is None:
                 return
             self.busy = True
             try:
-                began = time.time()
-                got = understand(sound, self.crew.situation())
-                agent.log_line(f"AGENT ears: {len(sound) / 2 / mic.RATE:.1f}s of sound understood in {time.time() - began:.1f}s")
+                (sound, early), began = said, time.time()
+                got = (early.result() if early else None) or understand(sound, self.crew.situation())
+                agent.log_line(f"AGENT ears: {len(sound) / 2 / mic.RATE:.1f}s of sound understood {time.time() - began:.1f}s after its end"
+                               + (" (begun early)" if early else ""))
                 self.crew.heard(got)
             except Exception as error:  # noqa: BLE001 - not understood: the work goes on as it was
                 agent.log_line(f"AGENT ears: not understood ({type(error).__name__}: {error})")
@@ -710,10 +747,11 @@ class Crew:
         return self.prompt + ("\nWhile you worked the user also said (the latest words win): " + "; ".join(self.said) if self.said else "")
 
     def situation(self):
-        names = live_mode.open_names()
+        names = live_mode.open_names(browsers=False)
         return OVERHEARD.format(request=self.prompt, one=self.members[0].part["task"], two=self.members[1].part["task"],
                                 before="Said before, meanwhile: " + "; ".join(self.said) + "\n" if self.said else "",
-                                names="Names that may come up: " + ", ".join(names) if names else "")
+                                home=live_mode.home_note().split(":")[0].replace("\n", " ").strip() or "The user's country isn't known",
+                                names="Apps open on the PC, for when they ask to open or go to one: " + ", ".join(names) + "." if names else "")
 
     def heard(self, got):
         """What the user said while the agents work reaches only those it's for; the others don't notice."""
@@ -736,6 +774,9 @@ class Crew:
             changed = [(m, part) for m, part in changed if part and part.casefold() != m.part["task"].casefold()]
             if changed:
                 self.said.append(words)
+            else:  # Real: "and then open Claude", called a change that changed nothing: it would have been lost
+                self.later.append(words)
+                self.all_say(f"After this: {words}")
             for member, part in changed:
                 member.change = (words, part)
                 member.say(f"Heard you: {words}")
