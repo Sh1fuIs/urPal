@@ -1,0 +1,363 @@
+"""Agent mode (agents.py): one request split over two agents side by side, each in its own window."""
+import ctypes
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent
+import agents
+import live_mode
+from test_fast_mode import FakeLive, FastSetup, call, control, quiet
+
+FRONT = live_mode.front_window  # the real one, before any test replaces it
+AREAS = [(0, 0, 800, 900), (800, 0, 800, 900)]
+PARTS = [{"open": "a.example", "task": "look at a", "only_waits": False, "steps": 4}, {"open": "b.example", "task": "look at b", "only_waits": False, "steps": 3}]
+
+
+class FakeCursors:
+    def __init__(self, *a):
+        self.said, self.closed = [], False
+
+    def say(self, name, text):
+        self.said.append((name, text))
+
+    def move(self, *a):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+class Split(FastSetup):
+    """The quick session decides on the split, as its first step."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "agents_wanted", return_value=True))
+
+    def task(self, *lives, answer=("Both done.", "reports")):
+        made, waiting, self.crews = [], list(lives), []
+        case = self
+
+        class Crew:
+            def __init__(self, prompt, emit, parts, front, after, notes):
+                case.crews.append((prompt, [p["task"] for p in parts], front, lives[0].closed))
+                case.told = (after, notes)
+
+            def run(self):
+                return answer
+
+        def connect(key, voice=False, context="", thinking=False, split=False):
+            made.append(split)
+            return waiting.pop(0)
+        with patch.object(live_mode, "Live", side_effect=connect), patch.object(agents, "Crew", Crew):
+            live_mode.run("compare a and b", quiet)
+        return made
+
+    def test_a_request_with_two_parts_goes_to_the_agents(self):
+        live = FakeLive([call("split", parts=PARTS)])
+        self.assertEqual(self.task(live), [True])
+        # its own session is closed before theirs begin: a key allows only a few at once
+        self.assertEqual(self.crews, [("compare a and b", ["look at a", "look at b"], 111, True)])
+        self.assertEqual((self.finished, self.normal, self.clicks), (["Both done."], [], []))
+
+    def test_no_windows_for_the_agents_and_one_agent_does_it(self):
+        first, second = FakeLive([call("split", parts=PARTS)]), FakeLive([call("split", parts=PARTS), call("done", reply="Done alone.")])
+        self.assertEqual(self.task(first, second, answer=None), [True, False])
+        self.assertEqual((len(self.crews), self.finished), (1, ["Done alone."]))
+        self.assertEqual(second.answers[0][0]["response"]["next"], live_mode.NOT_SPLIT)  # asked again: never a second time
+
+    def test_what_comes_after_the_agents_parts_is_done_by_one_agent_with_what_they_found(self):
+        self.controls = [control("button", "Go", 100, 100)]
+        first = FakeLive([call("split", parts=PARTS, after_in="Notepad", after="write it in Notepad", notes=False)])
+        second = FakeLive([call("click", name="Go", x=100, y=100), call("done", reply="A is cheaper. It's in Notepad.")])
+        self.task(first, second, answer=("A is cheaper.", "Blue: A 900. Orange: B 950"))
+        self.assertEqual(self.told, ("write it in Notepad", False))
+        self.assertEqual((self.finished, len(self.clicks)), (["A is cheaper. It's in Notepad."], 1))
+        self.assertIn("Blue: A 900. Orange: B 950", second.texts[0])
+        self.assertIn("Do only this, with that answer: write it in Notepad", second.texts[0])
+        self.assertIn("the answer is: A is cheaper.", second.texts[0])
+
+    def test_nothing_after_is_nothing(self):
+        for where, after in (("", "compare them and tell the user"), ("None", "tell the user"), ("", ""), (None, None), ("Notepad", ""), ('""', "x")):
+            self.finished.clear()
+            self.task(FakeLive([call("split", parts=PARTS, after_in=where, after=after, notes=True)]))
+            self.assertEqual((self.told, self.finished), (("", True), ["Both done."]))
+        self.assertEqual(agents.after_of({"after_in": "c.example/form", "after": "type its name"}), "type its name (in c.example/form)")
+
+    def test_a_part_that_only_waits_is_no_split(self):
+        self.controls = [control("button", "Go", 100, 100)]
+        waits = [PARTS[0], dict(PARTS[1], only_waits=True)]
+        live = FakeLive([call("split", parts=waits), call("click", name="Go", x=100, y=100), call("done", reply="Done.")])
+        self.task(live)
+        self.assertEqual((self.crews, self.finished, len(self.clicks)), ([], ["Done."], 1))
+        self.assertEqual(live.answers[0][0]["response"]["next"], live_mode.NOT_SPLIT)
+
+    def test_only_two_real_parts_count(self):
+        here = [dict(PARTS[0], open="this window"), dict(PARTS[1], open="this window")]
+        app = [PARTS[0], dict(PARTS[1], open="Paint")]
+        self.start(patch.object(live_mode, "is_browser", side_effect=lambda hwnd: hwnd == 7))
+        self.assertFalse(agents.parts_of({"parts": [here[0], PARTS[1]]}, 8))  # "this window" is an app
+        same = [dict(p, task="find the cheapest hotel") for p in PARTS]  # the same words, two sites
+        opened = [PARTS[0], dict(PARTS[1], steps=0)]
+        for parts, two in ((same, True), (opened, False), (app, False), (PARTS, True), (PARTS[:1], False), ([], False), (None, False), ("both", False), ([PARTS[0], PARTS[0]], False),
+                           ([PARTS[0], {"open": "b"}], False), (here, False), ([here[0], PARTS[1]], True), (PARTS + PARTS[:1], False)):
+            self.assertEqual(bool(agents.parts_of({"parts": parts}, 7)), two, parts)
+
+    def test_it_is_offered_first_and_never_to_an_agent_a_thinking_session_or_voice(self):
+        sent = []
+
+        class Socket:
+            def __init__(self, key):
+                pass
+
+            def send(self, message):
+                sent.append(message["setup"])
+
+            def recv(self):
+                return None
+            closed = ""
+        crew = object.__new__(agents.Crew)
+        crew.prompt, crew.board, crew.cursors, crew.notes, crew.after = "compare a and b", agents.Board(), None, True, "fill in the form"
+        crew.members = [agents.Member(crew, n, p, a) for n, (p, a) in enumerate(zip(PARTS, AREAS))]
+        with patch.object(live_mode, "Socket", Socket):
+            live_mode.Live("k", split=True), live_mode.Live("k"), live_mode.Live("k", thinking=True, split=True), live_mode.Live("k", voice=True)
+            agent.TASK.crew = crew.members[1]
+            try:
+                live_mode.Live("k")
+            finally:
+                agent.TASK.crew = None
+        names = [[t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in sent]
+        words = [s["systemInstruction"]["parts"][0]["text"] for s in sent]
+        self.assertEqual([n[0] == "split" for n in names], [True, False, False, False, False])
+        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS SPLITTING") for w in words], [True, False, False, False, False])
+        self.assertTrue(words[4].startswith("FIRST PRIORITY: THE WORK IS SPLIT") and "You are agent Orange" in words[4])
+        self.assertTrue({"share", "wait_for_note", "click", "keyboard"} <= set(names[4]) and not {"think", "split"} & set(names[4]))
+        self.assertIn("never you: fill in the form", words[4])
+        self.assertIn(live_mode.SYSTEM, words[4])  # every rule of one agent holds for each of them
+
+    def test_off_in_the_settings_or_on_a_narrow_screen_it_is_not_offered(self):
+        for setting, wide, want in (("auto", 1280, True), ("off", 1280, False), ("auto", 500, False)):
+            with patch.object(agents.answer_memory, "setting", return_value=setting), \
+                 patch.object(agents, "areas", return_value=[(0, 0, wide, 900)] * 2), \
+                 patch.object(agents.desktop_apps.user32, "GetDpiForSystem", return_value=96, create=True):
+                self.assertEqual(agents.wanted(), want)
+
+
+class Together(FastSetup):
+    """Two agents at work, with their windows, cursors and Gemini faked."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "front_window", FRONT))
+        self.start(patch.object(agents, "take_turns"))
+        self.start(patch.object(agents.Crew, "tidy"))
+        self.start(patch.object(agents, "areas", return_value=AREAS))
+        self.start(patch.object(agents, "covering", return_value=None))
+        self.start(patch.object(agents.cursors, "Cursors", FakeCursors))
+        self.asked = []
+        self.start(patch.object(agents, "ask", side_effect=lambda system, tool, words, thinking: self.asked.append(words) or {"reply": "A is cheaper."}))
+        self.start(patch.object(agents.Member, "front", lambda member: 501 + member.number))
+        self.start(patch.object(agents.Crew, "open_windows", return_value=True))
+        self.sent = []
+
+    def crew(self, blue, orange, **more):
+        waiting = {"Blue": list(blue), "Orange": list(orange)}
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: waiting[live_mode.mine().name].pop(0)):
+            self.made = agents.Crew("compare a and b", lambda kind, **f: self.sent.append((kind, f)), PARTS, **more)
+            return self.made.run()
+
+    def test_each_does_its_part_in_its_own_window_and_one_answer_comes_out(self):
+        self.page = "Room 900"
+        blue = FakeLive([call("share", note="A costs 900"), call("done", reply="A: 900")])
+        orange = FakeLive([None, None, None, None, call("wait_for_note", what="A's price"), call("done", reply="B: 950")])
+        self.assertEqual(self.crew([blue], [orange], notes=True)[0], "A is cheaper.")
+        self.assertIn("look at a", blue.texts[0])
+        self.assertIn("Room 900", blue.texts[0])  # it reads its page whole: no scrolling in half a screen
+        self.assertIn("look at b", orange.texts[0])
+        self.assertEqual(orange.answers[0][0]["response"]["notes_from_others"][0], "Blue: A costs 900")
+        self.assertTrue({501, 502} <= set(self.captured))
+        self.assertIn("A: 900", self.asked[0])
+        self.assertIn("B: 950", self.asked[0])
+        self.assertEqual(self.finished, [])  # one answer, given by the main agent: no agent ends the task by itself
+        self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
+        self.assertTrue(self.made.cursors.closed)
+
+    def test_two_agents_never_wait_for_each_other(self):
+        began = time.time()
+        self.crew([FakeLive([call("wait_for_note", what="B"), call("done", reply="A: 900")])],
+                  [FakeLive([call("wait_for_note", what="A"), call("done", reply="B: 950")])], notes=True)
+        self.assertLess(time.time() - began, 5)
+        self.assertTrue("A: 900" in self.asked[0] and "B: 950" in self.asked[0])
+
+    def test_without_a_need_for_it_no_agent_hears_of_the_others_results(self):
+        self.controls = [control("button", "Go", 100, 100)]
+        orange = FakeLive([None] * 20 + [call("click", name="Go", x=100, y=100), call("done", reply="B: 950")])
+        self.crew([FakeLive([call("done", reply="A: 900")])], [orange])
+        self.assertNotIn("notes_from_others", orange.answers[0][0]["response"])
+        self.assertEqual(self.made.members[0].tools, [])
+        self.assertNotIn("share", self.made.members[0].rules())
+
+    def test_what_comes_after_is_never_done_by_an_agent(self):
+        blue = FakeLive([call("open_url", url="https://c.example/form"), call("done", reply="A: 900")])
+        with patch.object(agents, "open_in_window") as opened:
+            self.crew([blue], [FakeLive([call("done", reply="B: 950")])], after="type the best one in the form at https://c.example/form")
+        self.assertFalse(opened.called)
+        self.assertIn("the main agent does it", blue.answers[0][0]["response"]["error"])
+        self.assertIn("comes next, so don't mention it", self.asked[0])
+
+    def test_every_check_of_what_the_user_asked_for_uses_the_users_own_words(self):
+        seen = []
+        with patch.object(agent, "click_in_window", side_effect=lambda where, x, y, label, double, emit, prompt, **k: seen.append(prompt) or {"ok": True}):
+            self.controls = [control("button", "Go", 100, 100)]
+            self.crew([FakeLive([call("click", name="Go", x=100, y=100), call("done", reply="a")])], [FakeLive([call("done", reply="b")])])
+        self.assertEqual(seen, ["compare a and b"])  # never the part Gemini wrote
+
+    def test_an_agent_gemini_refuses_starts_again_when_the_other_one_is_done(self):
+        refused = FakeLive([])
+        refused.script = [{"_closed": "1011 You exceeded your current quota"}]
+        self.crew([FakeLive([None, None, call("done", reply="A: 900")])], [refused, FakeLive([call("done", reply="B: 950")])])
+        self.assertIn("B: 950", self.asked[0])
+        self.assertNotIn("quota", self.asked[0])
+
+    def test_no_session_for_the_one_answer_gives_the_reports(self):
+        with patch.object(agents, "ask", side_effect=ConnectionError("refused")):
+            self.assertEqual(self.crew([FakeLive([call("done", reply="A: 900.")])], [FakeLive([call("done", reply="B: 950.")])])[0], "A: 900. B: 950.")
+
+    def test_stop_ends_both(self):
+        agent.TASK.stop = switch = threading.Event()
+        threading.Timer(0.15, switch.set).start()
+        try:
+            with self.assertRaises(agent.Stopped):
+                self.crew([FakeLive([])], [FakeLive([])])
+        finally:
+            agent.TASK.stop = None
+        self.assertTrue(self.made.cursors.closed)
+
+    def test_a_card_is_shown_alone_and_the_other_agent_works_on_meanwhile(self):
+        crew = agents.Crew("p", quiet, PARTS)
+        shown, most, worked = [], [], []
+
+        def card(*a, **k):
+            shown.append(1)
+            most.append(len(shown))
+            worked.append(free())
+            time.sleep(0.05)
+            shown.pop()
+            return True
+
+        def free():  # could another agent use the mouse and keyboard now?
+            got = []
+            other = threading.Thread(target=lambda: got.append(agents.HANDS.acquire(timeout=1)) or (got[0] and agents.HANDS.release()))
+            other.start()
+            other.join()
+            return got[0]
+
+        def work(member):
+            agent.TASK.crew, agent.TASK.stop = member, None
+            with agents.HANDS, agents.HANDS:  # in the middle of an action
+                self.assertTrue(agent.ask_approval("click", "Post it", "", "", quiet))
+        with patch.object(agent, "ask_on_card", side_effect=card):
+            threads = [threading.Thread(target=work, args=(m,)) for m in crew.members]
+            [t.start() for t in threads], [t.join(5) for t in threads]
+        self.assertEqual((most, worked), ([1, 1], [True, True]))
+        self.assertTrue(agents.HANDS.acquire(timeout=1))  # and nothing is left held
+        agents.HANDS.release()
+
+
+class Windows(unittest.TestCase):
+    """Which windows become an agent's own, and how they go back."""
+
+    def crew(self, opens=("a.example", "b.example"), front=None):
+        with patch.object(agents, "areas", return_value=AREAS):
+            return agents.Crew("p", quiet, [{"open": o, "task": f"part {n}"} for n, o in enumerate(opens)], front)
+
+    def test_a_new_window_is_its_own_and_one_with_keys_in_it_never(self):
+        crew, windows = self.crew(), [10]
+        blue, orange = crew.members
+        with patch.object(agents, "place") as placed, patch.object(agents, "where_it_was", return_value="was here"), \
+             patch.object(live_mode, "usable", return_value=True), \
+             patch.object(agents.desktop_apps, "all_windows", side_effect=lambda: list(windows)), patch.object(agents, "open_in_window") as opening:
+            opening.side_effect = lambda url: windows.insert(0, 20) or True
+            self.assertEqual(blue.open("https://a.example"), 20)
+            self.assertFalse(orange.take(20))  # the other agent works in it
+            self.assertTrue(orange.take(10, had=True))  # the user's own: goes back after
+            opening.side_effect = lambda url: False
+            self.assertIsNone(blue.open("https://b.example"))
+            with patch.object(agents.desktop_apps.keys, "title", return_value="api_key.txt - Notepad"):
+                self.assertFalse(blue.take(30))  # a window with keys in it: never
+        self.assertEqual([c.args for c in placed.call_args_list], [(20, AREAS[0]), (10, AREAS[1])])
+        self.assertEqual((blue.borrowed, orange.borrowed), ({}, {10: "was here"}))
+
+    def test_after_the_work_new_windows_fill_the_screen_and_the_users_go_back(self):
+        crew = self.crew()
+        was = agents.Placement()
+        crew.members[0].windows, crew.members[0].pulled = [20], {20}
+        crew.members[1].windows, crew.members[1].borrowed = [10, 30], {10: was, 30: None}
+        with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps, "user32") as user32:
+            crew.tidy()
+        self.assertEqual([c.args for c in user32.ShowWindow.call_args_list], [(20, 3)])
+        self.assertEqual([c.args[0] for c in user32.SetWindowPlacement.call_args_list], [10])
+        self.assertEqual([c.args[:2] for c in user32.SetWindowPos.call_args_list], [(20, -2)])  # no longer kept on top
+
+    def test_a_part_about_the_window_in_front_takes_it(self):
+        crew = self.crew(("this window", "b.example"), front=10)
+        with patch.object(agents, "place"), patch.object(agents, "where_it_was", return_value="was"), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(agents.Member, "open", side_effect=[20, None]) as opened:
+            self.assertTrue(crew.open_windows())
+            self.assertEqual((crew.members[0].windows, opened.call_count), ([10], 1))
+            self.assertFalse(self.crew(("this window", "b.example")).open_windows())  # nothing in front
+
+    def test_sites_open_in_a_new_window_of_the_users_browser(self):
+        for browser, flag in ((r"C:\Chrome\chrome.exe", "--new-window"), (r"C:\Firefox\firefox.exe", "-new-window")):
+            with patch.object(agents.library, "browser_program", return_value=browser), patch.object(agents.subprocess, "Popen") as started:
+                self.assertTrue(agents.open_in_window("https://amazon.in"))
+                self.assertEqual(started.call_args.args[0], [browser, flag, "https://amazon.in"])
+        with patch.object(agents.library, "browser_program", return_value=""), patch.object(agents.webbrowser, "open_new", return_value=True) as other:
+            self.assertTrue(agents.open_in_window("https://amazon.in"))
+            self.assertTrue(other.called)
+        for what, want in (("dims.txt", ""), ("Paint", ""), ("this window", ""), ("http://127.0.0.1:5/x", "http://127.0.0.1:5/x"),
+                           ("www.a.com/b", "https://www.a.com/b"), ("file:///C:/x", "")):
+            self.assertEqual(agents.address(what), want, what)
+
+    def test_an_agent_only_goes_to_its_own_windows(self):
+        crew = self.crew()
+        blue, task = crew.members[0], live_mode.Task.__new__(live_mode.Task)
+        blue.windows = [20]
+        with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps.keys, "title", return_value="Shop - Chrome"), \
+             patch.object(agents.desktop_apps, "bring_to_front") as front:
+            self.assertFalse(blue.do(task, "switch_window", {"name": "Claude"})["ok"])
+            self.assertFalse(front.called)
+
+    def test_a_window_side_by_side_counts_as_seen(self):
+        crew = self.crew()
+        crew.members[0].windows = [20]
+        with patch.object(agent.desktop_apps, "user32") as user32:
+            user32.GetForegroundWindow.return_value = 10
+            self.assertEqual([agent.on_show(10), agent.on_show(20)], [True, False])
+            agent.TASK.crew = crew.members[0]
+            try:
+                self.assertTrue(agent.on_show(20))
+            finally:
+                agent.TASK.crew = None
+
+    def test_each_agent_times_its_own_steps(self):
+        live_mode.STEP.clear()
+        live_mode.STEP["typing"] = 1.0
+        seen = []
+        other = threading.Thread(target=lambda: seen.append("typing" in live_mode.STEP))
+        other.start()
+        other.join()
+        self.assertEqual((seen, "typing" in live_mode.STEP), ([False], True))
+        live_mode.STEP.clear()
+
+
+if __name__ == "__main__":
+    unittest.main()

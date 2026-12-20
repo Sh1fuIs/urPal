@@ -1,7 +1,13 @@
 """Imported first by every test file: urPal's data folder (%LOCALAPPDATA%\\Jarvis: the key, task history, settings
 and the task log) points at a fresh temporary folder, so running the tests never reads or changes the real ones."""
 import os
+import sys
 import tempfile
+
+# The app reads where its data is when it's loaded. Loaded before this file, it has the real folder: a script that did so
+# reset the user's own settings and wrote 579 test lines to the real log.
+if not os.environ.get("URPAL_TEST_DATA") and {"agent", "answer_memory", "folders", "library"} & set(sys.modules):
+    sys.exit("The app was loaded before tests/_isolate.py, so the tests would change urPal's real data. Import _isolate first.")
 
 if not os.environ.get("URPAL_TEST_DATA"):
     os.environ["URPAL_TEST_DATA"] = tempfile.mkdtemp(prefix="urpal-tests-")

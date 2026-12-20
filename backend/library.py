@@ -215,9 +215,8 @@ def registered(protocol):
         return False
 
 
-def default_browser():
-    """The browser Windows opens https links with (asked of Windows itself, not read from the registry)."""
-    names = {"chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
+def browser_program():
+    """The program Windows opens https links with (asked of Windows itself, not read from the registry), or ""."""
     query = ctypes.windll.shlwapi.AssocQueryStringW
     query.argtypes = [ctypes.c_uint, ctypes.c_uint, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR,
                       ctypes.POINTER(wintypes.DWORD)]
@@ -225,7 +224,15 @@ def default_browser():
     found = ctypes.create_unicode_buffer(520)
     if query(0, 2, "https", "open", found, ctypes.byref(size)) != 0:  # ASSOCSTR_EXECUTABLE
         return ""
-    program = found.value.casefold()
+    return found.value
+
+
+def default_browser():
+    """The name of the browser Windows opens https links with."""
+    names = {"chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "brave": "Brave", "opera": "Opera", "vivaldi": "Vivaldi"}
+    program = browser_program().casefold()
+    if not program:
+        return ""
     return next((label for name, label in names.items() if name in program), "your browser")
 
 

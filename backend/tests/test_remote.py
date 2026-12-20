@@ -180,6 +180,7 @@ class FromThePhone(Isolated):
         link = self.paired()
         agent.TASK.declined = set()
         agent.TASK.stop = threading.Event()
+        self.addCleanup(setattr, agent.TASK, "stop", None)  # left on, it stopped the tests after this one
         agent.RUNNING.add(agent.TASK.stop)
         outcome = {}
 

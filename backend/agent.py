@@ -6,6 +6,7 @@ clicks Run on the approval card in the island.
 """
 import ast
 import base64
+import contextlib
 import ctypes
 import datetime
 import shutil
@@ -1185,7 +1186,15 @@ def batch_covers(action, title, detail):
 
 
 def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
-    """Show a card in the island and wait for the user's click. True only if they approved.
+    """Show a card in the island and wait for the user's click. True only if they approved. In agent mode one card at a
+    time, and the other agent works on meanwhile."""
+    member = getattr(TASK, "crew", None)
+    with member.asking() if member else contextlib.nullcontext():
+        return ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+
+
+def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
+    """ask_approval's card.
     For an app the user put on Autopilot, it's approved straight away and noted in task history,
     unless `always_ask` (a recipient the user never gave): then the card shows anyway."""
     # Cancel means no: within the same task, don't come back with the same kind of request.
@@ -2165,13 +2174,21 @@ def show_buddy(emit, label, hwnd=None, x=None, y=None):
 BATCHABLE = {"click_in_window", "type_in_window", "press_keys", "scroll_window", "attach_file", "hands_on"}
 
 
+def on_show(hwnd):
+    """In front, or one of an agent's own windows: those lie side by side, so each is in full sight and every check that
+    looks at the screen (did the click do something?) works there as well."""
+    if hwnd in getattr(getattr(TASK, "crew", None), "windows", ()):
+        return True
+    return int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
+
+
 def settled(hwnd, longest):
     """Waits until the window has held still for STILL seconds, `longest` at most: a page that opens at once isn't
     waited for as long as a slow one. All of `longest` when the window isn't the one in front."""
     end, last, since = time.time() + longest, None, time.time()
     while time.time() < end:
         try:
-            now = window_sample(hwnd) if int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd) else b""
+            now = window_sample(hwnd) if on_show(hwnd) else b""
         except (TypeError, ValueError, OSError):
             now = b""
         if not now:
@@ -2785,7 +2802,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     # In a browser in front, a press that changes nothing on screen is followed by a real click at the spot. Never on
     # a final button (post, send, delete): those are pressed once only.
     # Any app can do that (its button only looks like one to Windows), so it's checked everywhere, not only in browsers.
-    check = not double and int(desktop_apps.user32.GetForegroundWindow() or 0) == int(hwnd)
+    check = not double and on_show(hwnd)
     before = look if check else b""
     small = spot_look(hwnd, x, y) if before else None
     # A video or an animation: the window changes by itself, so only the thing's own change says something.

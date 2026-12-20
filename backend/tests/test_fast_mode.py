@@ -75,6 +75,7 @@ class FastSetup(unittest.TestCase):
         for name, value in fast.items():
             self.start(patch.object(live_mode, name, value))
         self.start(patch.object(agent, "read_key", return_value="test-key"))
+        self.start(patch.object(live_mode, "agents_wanted", return_value=False))  # agent mode has its own tests (test_agents.py)
         self.start(patch.object(live_mode, "front_window", return_value=WINDOW))
         self.start(patch.object(live_mode, "usable", return_value=True))
         self.start(patch.object(live_mode, "shown", return_value=True))  # tests never ask the real screen

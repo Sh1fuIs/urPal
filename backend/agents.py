@@ -1,0 +1,562 @@
+"""Agent mode: one request split over two agents that work side by side, each in its own window and its own half of the
+screen, with its own cursor and a card saying what it does. They share a notes board; at the end one answer is made of their
+reports. Fast urPal's quick session decides on the split itself, with the screen in view (live_mode.SPLIT), so a request that
+isn't split costs nothing extra.
+
+Windows has one mouse and sends typing to one window at a time, so those actions take turns (HANDS). Reading, deciding and
+clicks pressed through Windows happen at the same time."""
+import contextlib
+import os
+import re
+import subprocess
+import threading
+import time
+import webbrowser
+
+import agent
+import answer_memory
+import cursors
+import desktop_apps
+import library
+import live_mode
+
+FEWEST = 2  # steps a part takes: for one that's only opened, a second agent takes longer than it saves
+COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
+HANDS = threading.RLock()  # the mouse, the keyboard and the window in front: one agent at a time
+CARDS = threading.Lock()  # an approval card: one at a time too
+NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window"}
+EDGE = 24  # windows side by side share a few pixels of border: not in each other's way
+NARROWEST = 560  # a part of the screen narrower than this (at 100% size) isn't worth working in: one agent does it all
+COLOURS = [("Blue", "#3B82F6"), ("Orange", "#F97316"), ("Green", "#22C55E")]
+OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
+THIS_WINDOW = live_mode.IN_FRONT
+FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
+SHARE = {"name": "share", "description": "Tell the other agents something they need, the moment you have it: a fact with its "
+         "exact numbers, or that your part they wait for is ready. Call it together with your next step, not alone.",
+         "parameters": {"type": "OBJECT", "properties": {"note": {"type": "STRING"}}, "required": ["note"]}}
+WAIT_NOTE = {"name": "wait_for_note", "description": "Wait for another agent's note, when you can't go on without it. First do "
+             "everything in your part that doesn't need it.", "parameters": {"type": "OBJECT", "properties": {
+                 "what": {"type": "STRING", "description": "What you're waiting for."}}, "required": ["what"]}}
+RULES = (
+    "FIRST PRIORITY: THE WORK IS SPLIT BETWEEN AGENTS. You are agent {name}, one of {count} working at the same time on one request, each in "
+    "its own window and its own part of the screen. Do your own part only; never do another agent's part or wait for it without need.\n"
+    "The whole request, so you know what your part is for: {request}\nThe parts: {parts}\n"
+    "- Your window is open already, on its page.{notes}\n"
+    "- Only look things up and fill in what your part says.{after}\n"
+    "- When another app's window gets over yours, yours is pulled back on top of it by itself: just go on. Never close, move or minimise a "
+    "window that isn't yours.\n"
+    "- Every choice is held against all the limits in the request, with every charge and condition the page gives (a date that's full "
+    "rules it out). Your done reply is your report to the main agent: what YOUR part found, with exact names and numbers, not only that "
+    "it's finished. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
+    "All the rules below are the same for every agent, and they all hold for you.\n\n")
+
+
+def wanted():
+    """Agent mode is on, and the screen is wide enough for windows side by side."""
+    try:
+        if answer_memory.setting("agent_mode", "auto") == "off":
+            return False
+        return areas(COUNT)[0][2] / (desktop_apps.user32.GetDpiForSystem() / 96) >= NARROWEST
+    except Exception:  # noqa: BLE001 - can't tell: one agent, as always
+        return False
+
+
+def parts_of(args, front=None):
+    """The parts the main agent made, when there are two to do side by side on the web; else []. Not in apps: Paint's menu
+    closed each time the other agent typed or clicked, so a line came out for a filled circle. front: the window in front."""
+    parts = args.get("parts")
+    parts = [p for p in parts if isinstance(p, dict) and str(p.get("task") or "").strip()] if isinstance(parts, list) else []
+    # The same words for two sites ("find the cheapest hotel") are two parts; for one site they're one.
+    if len(parts) != COUNT or len({(str(p.get("open")).strip().casefold(), p["task"].strip().casefold()) for p in parts}) != COUNT:
+        agent.log_line("AGENT not split: not two different parts")
+        return []
+    if any(p.get("only_waits") is True for p in parts):
+        agent.log_line("AGENT not split: one part would only wait for the other")
+        return []
+    if any(isinstance(p.get("steps"), (int, float)) and p["steps"] < FEWEST for p in parts):
+        agent.log_line("AGENT not split: too little to do in a part")
+        return []
+    here = [in_this_window(p.get("open")) for p in parts]
+    if sum(here) > 1 or any(here) and not live_mode.is_browser(front):
+        return []  # one window for two agents, or an app
+    if not all(h or address(p.get("open")) for h, p in zip(here, parts)):
+        agent.log_line("AGENT not split: a part isn't on a website")
+        return []
+    return parts
+
+
+def after_of(args):
+    """What the request wants done with the results, when it names a place for them; "" when it only wants the answer."""
+    where, what = (" ".join(str(args.get(k) or "").split()) for k in ("after_in", "after"))
+    if not what or not where.strip(' ."\'') or re.match(r"(?i)\W*(none|nothing|n/?a|no|empty|null|the answer|the user|chat|here)\b", where):
+        return ""
+    return what if where.casefold() in what.casefold() else f"{what} (in {where})"
+
+
+def in_this_window(what):
+    """A part that starts in the window the user is in."""
+    return bool(THIS_WINDOW.search(str(what or ""))) and not address(what)
+
+
+NOTES = (" The others' notes come with your results: use them. The moment you find something another agent needs, call share with the exact "
+         "fact, once you've seen it on its own page. Only wait for a note when nothing else in your part is left to do.")
+AFTER = " This comes after, and the main agent does it with everyone's results, so never you: {after}"
+
+
+class Board:
+    """The notes the agents share. Reading one costs no Gemini call: it goes along with an action's result."""
+
+    def __init__(self):
+        self.notes, self.changed = [], threading.Condition()
+
+    def add(self, who, text):
+        with self.changed:
+            self.notes.append((time.time(), who, " ".join(str(text).split())[:600]))
+            self.changed.notify_all()
+
+    def since(self, seen, me):
+        with self.changed:
+            return [f"{who}: {text}" for _, who, text in self.notes[seen:] if who != me], len(self.notes)
+
+
+class Member:
+    """One agent: its name, its part, its area (left, top, width, height) and the windows that are its own."""
+
+    def __init__(self, crew, number, part, area):
+        self.crew, self.number, self.part, self.area = crew, number, part, area
+        self.name, self.colour = COLOURS[number]
+        self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
+        self.pulled, self.beaten, self.borrowed = set(), set(), {}
+        self.working_in, self.failed, self.waiting = None, "", False
+        self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
+
+    def say(self, text):
+        """Its own update for the user: on its card and at its cursor."""
+        if self.crew.cursors:
+            self.crew.cursors.say(self.name, text)
+
+    def front(self):
+        """Its front-most window; a dialog one of its windows opened counts as its own."""
+        for hwnd in desktop_apps.all_windows():
+            if live_mode.usable(hwnd) and (hwnd in self.windows or desktop_apps.user32.GetAncestor(hwnd, 3) in self.windows):
+                return hwnd
+        return None
+
+    def clear(self, hwnd):
+        """The rule for a window that gets in the way: the agent pulls its own window on top of it, where it then stays until
+        the work is done, so it can't be disturbed by that one again. The other window isn't moved, closed or made smaller,
+        and the user keeps the focus. Looked at before every picture and every action (under a thousandth of a second)."""
+        if not hwnd:
+            return False
+        over = covering(hwnd, self)
+        if not over:
+            return False
+        name, began = desktop_apps.keys.title(over)[:60] or "a window", time.time()
+        desktop_apps.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        self.pulled.add(hwnd)
+        still = covering(hwnd, self)
+        if still:
+            self.beaten.add(still)  # Windows' own Start menu and the like stay above every app: not tried again and again
+            agent.log_line(f"AGENT {self.name}: '{name}' stays over its window")
+        else:
+            time.sleep(PAINT_WAIT)  # a page nobody could see stopped drawing: it needs a moment to be there again
+            agent.log_line(f"AGENT {self.name} pulled its window on top of '{name}' ({(time.time() - began) * 1000:.0f} ms)")
+        if not still:
+            self.say(f"Pulled my window on top of {name}")
+        return True
+
+    def take(self, hwnd, had=False):
+        """Makes a window its own and puts it in its area. had: it was the user's already, so it goes back after."""
+        if hwnd and agent.PRIVATE_TITLE.search(desktop_apps.keys.title(hwnd) or ""):
+            return False  # a file of the user's with keys or passwords: never worked in, as with one agent
+        if hwnd and not any(hwnd in m.windows for m in self.crew.members):
+            if had:
+                self.borrowed[hwnd] = where_it_was(hwnd)
+            self.windows.append(hwnd)
+            place(hwnd, self.area)
+            return True
+        return hwnd in self.windows
+
+    def open(self, url):
+        """Opens a page in a window of its own, in its area. Only one agent opens at a time, so a new window is always the
+        one that was just asked for."""
+        with HANDS:
+            before = set(desktop_apps.all_windows())
+            if not open_in_window(url):
+                return None
+            began = time.time()
+            while time.time() - began < OPEN_WAIT:
+                agent.check_stop()
+                new = next((h for h in desktop_apps.all_windows() if h not in before and live_mode.usable(h)), None)
+                if new:
+                    return new if self.take(new) else None
+                time.sleep(0.03)
+        return None
+
+    def news(self):
+        fresh, self.seen = self.crew.board.since(self.seen, self.name)
+        return fresh
+
+    def wait_for_news(self):
+        began = time.time()
+        while time.time() - began < NOTE_WAIT:
+            agent.check_stop()
+            fresh = self.news()
+            if fresh:
+                self.say(f"Got it from {fresh[-1]}")
+                self.waited += time.time() - began
+                return {"ok": True, "notes_from_others": fresh}
+            if all(m.reply or m.waiting for m in self.crew.members if m is not self):
+                break  # nobody is left to send one: both waited for each other for 25 s
+            with self.crew.board.changed:
+                self.crew.board.changed.wait(0.25)
+        self.waited += time.time() - began
+        return {"ok": False, "error": "No note is coming: the others are done or wait themselves. Share what you found if they need it, do what you "
+                "can without theirs, or call done with your own part's result."}
+
+    def rules(self):
+        parts = "; ".join(f"{m.name}: {m.part['task']}" for m in self.crew.members)
+        return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.prompt, parts=parts,
+                            notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "")
+
+    def told(self, answer, result):
+        """The others' notes go along with what an action gives back: reading them costs no call. Only when a part needs one:
+        told of each other's half-looked-up results, both agents reported those as their own."""
+        if not self.crew.notes:
+            return answer
+        notes = list((result or {}).get("notes_from_others") or []) if isinstance(result, dict) else []
+        fresh = self.news()
+        if fresh:
+            self.say(f"Got a note from {fresh[-1]}")
+        if notes + fresh:
+            answer["notes_from_others"] = notes + fresh
+        return answer
+
+    def act(self, task, name, args):
+        """One action of this agent: its own tools here, the rest by the task, taking turns only when it must."""
+        self.say(in_words(name, args))
+        self.working_in = task.hwnd
+        if name not in ("share", "wait_for_note", "wait"):
+            self.clear(task.hwnd)
+        result = self.do(task, name, args)
+        if isinstance(result, dict) and not result.get("ok") and not result.get("closeup") and name != "wait_for_note":
+            self.say("That didn't work, trying another way")
+        return result
+
+    def do(self, task, name, args):
+        if name == "share":
+            self.crew.board.add(self.name, args.get("note"))
+            agent.log_line(f"AGENT {self.name} shared: {str(args.get('note'))[:150]}")
+            return {"ok": True}
+        if name == "wait_for_note":
+            self.waiting = True
+            try:
+                return self.wait_for_news()
+            finally:
+                self.waiting = False
+        if name == "open_url":
+            url = address(args.get("url"))
+            if not url:
+                return {"ok": False, "error": f"'{str(args.get('url'))[:60]}' isn't a website's address. To click something in the "
+                        "window, use click with its name."}
+            if self.crew.after and live_mode.site_page(url).casefold() in self.crew.after.casefold():
+                return {"ok": False, "error": "Not opened: that's for after both parts, and the main agent does it. If your part is finished, call "
+                        "done with what you found."}
+            if not task.done and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
+                return {"ok": True, "note": "That's the page your window shows already. Go on in it."}
+            if live_mode.is_browser(task.hwnd) and task.hwnd in self.windows:
+                with HANDS:  # a new tab in its own window: opened by the browser it could land in the other agent's
+                    if task.act("keyboard", {"steps": [{"keys": "ctrl+t"}, {"text": url, "enter": True}]}).get("ok"):
+                        return {"ok": True}
+            hwnd = self.open(url)
+            if not hwnd:
+                return {"ok": False, "error": "No new window appeared."}
+            task.hwnd = hwnd
+            return {"ok": True}
+        if name == "open_app":
+            return {"ok": False, "error": "Agents work on websites only. Find what your part asks for on the web and call done with it: what "
+                    "is to be done in an app is done after, with your report."}
+        if name == "switch_window":
+            mine = [h for h in self.windows if live_mode.usable(h)]
+            want = " ".join(str(args.get("name") or "").casefold().split())
+            hwnd = next((h for h in mine if want and want in desktop_apps.keys.title(h).casefold()), None)
+            if not hwnd:
+                return {"ok": False, "error": "That window isn't yours. Yours: " + "; ".join(desktop_apps.keys.title(h)[:60] for h in mine)
+                        + ". Open a page your part needs with open_url."}
+            with HANDS:
+                desktop_apps.bring_to_front(hwnd)
+            task.hwnd = hwnd
+            return {"ok": True}
+        if name not in NEEDS_HANDS:
+            return task.act(name, args)
+        asked = time.time()
+        with HANDS:
+            self.waited += time.time() - asked
+            return task.act(name, args)
+
+    @contextlib.contextmanager
+    def asking(self):
+        """While the user decides on a card: the other agent gets the mouse and keyboard, and no second card comes up over it."""
+        held = HANDS._release_save() if HANDS._is_owned() else None
+        try:
+            while not CARDS.acquire(timeout=0.2):
+                agent.check_stop()
+            try:
+                self.say("Waiting for your OK")
+                yield
+            finally:
+                CARDS.release()
+        finally:
+            if held is not None:
+                HANDS._acquire_restore(held)
+                if self.working_in and live_mode.usable(self.working_in):
+                    desktop_apps.bring_to_front(self.working_in)  # the other agent may have typed in its own meanwhile
+
+    def work(self, stop):
+        agent.TASK.crew, agent.TASK.stop, began = self, stop, time.time()
+        self.failed = ""
+
+        def emit(kind, **fields):
+            if kind == "pointer":
+                if fields.get("x") is not None and self.crew.cursors:
+                    self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
+            elif kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is on the agent's card
+                self.crew.emit(kind, **fields)
+        try:
+            self.reply = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
+        except agent.Stopped:
+            self.reply = "Stopped."
+        except Exception as error:  # noqa: BLE001 - one agent failing is told to the main one, the others go on
+            self.reply = self.failed = f"Failed: {type(error).__name__}: {error}"
+            agent.log_line(f"AGENT {self.name} failed: {error}")
+        finally:
+            agent.TASK.crew = None
+        self.took += time.time() - began
+        agent.log_line(f"AGENT {self.name} reports after {self.took:.1f}s: {' '.join(self.reply.split())[:400]}")
+        self.say("Done: " + (self.reply or "no report"))
+        self.crew.board.add(self.name, ("couldn't start yet: " if self.failed else "finished: ") + (self.reply or "no report"))
+
+
+def in_words(name, args):
+    """What an action is, for the user."""
+    what = " ".join(str(args.get("name") or args.get("into") or "").split())
+    text = " ".join(str(args.get("text") or "").split())
+    return {"click": f"Clicking {what}", "click_several": "Clicking several things", "type_text": f"Typing {text[:50]}" + (f" in {what}" if what else ""),
+            "press_keys": f"Pressing {args.get('keys')}", "keyboard": "Working with the keyboard", "scroll": f"Scrolling {args.get('direction') or ''}".strip(),
+            "share": f"Telling the others: {args.get('note')}", "wait_for_note": f"Waiting for a note: {args.get('what')}", "wait": "Waiting for the page",
+            "open_url": f"Opening {args.get('url')}", "open_app": f"Opening {what}", "drag": f"Dragging {what}"}.get(name, name.replace("_", " ").capitalize())
+
+
+def covering(hwnd, member):
+    """Another app's window that lies over this one and is really seen there, or None. Not the agents' own windows, a menu or
+    dialog of this one, urPal's island and cursors, the taskbar, or an overlay that lets the mouse through."""
+    d, user32 = desktop_apps, desktop_apps.user32
+    mine, theirs, cover = d.RECT(), d.w.DWORD(), d.RECT()
+    user32.GetWindowRect(hwnd, d.ctypes.byref(mine))
+    agents = {h for m in member.crew.members for h in m.windows}
+    above = user32.GetWindow(hwnd, 3)  # the next window up, to the top-most one
+    while above:
+        if user32.IsWindowVisible(above) and not user32.IsIconic(above) and above not in member.beaten:
+            user32.GetWindowRect(above, d.ctypes.byref(cover))
+            left, right = max(mine.left, cover.left), min(mine.right, cover.right)
+            top, bottom = max(mine.top, cover.top), min(mine.bottom, cover.bottom)
+            if (right - left > EDGE and bottom - top > EDGE and not d.cloaked(above) and d.class_name(above) not in d.SHELL
+                    and user32.GetAncestor(above, 3) not in agents and not d.own_popup(above, hwnd)
+                    and not d.is_urpal(d.keys.program(above))):
+                for n in range(9):  # seen there: the mouse would hit it (one that's under yet another window doesn't count)
+                    spot = d.POINT(left + (right - left) * (1 + n % 3 * 2) // 6, top + (bottom - top) * (1 + n // 3 * 2) // 6)
+                    if user32.GetAncestor(user32.WindowFromPoint(spot), 2) == above:
+                        return above
+        above = user32.GetWindow(above, 3)
+    return None
+
+
+class Placement(desktop_apps.ctypes.Structure):
+    _fields_ = [("length", desktop_apps.w.UINT), ("flags", desktop_apps.w.UINT), ("show", desktop_apps.w.UINT),
+                ("least", desktop_apps.POINT), ("most", desktop_apps.POINT), ("normal", desktop_apps.RECT)]
+
+
+def where_it_was(hwnd):
+    """The size and place of a window of the user's, to put it back after."""
+    was = Placement(length=desktop_apps.ctypes.sizeof(Placement))
+    return was if desktop_apps.user32.GetWindowPlacement(hwnd, desktop_apps.ctypes.byref(was)) else None
+
+
+def place(hwnd, area):
+    """Puts a window in an area exactly, in front, without Windows' own snapping (a few ms)."""
+    user32 = desktop_apps.user32
+    if user32.IsZoomed(hwnd) or user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
+    user32.SetWindowPos(hwnd, 0, *area, 0x0040)
+    desktop_apps.bring_to_front(hwnd)
+
+
+def areas(count):
+    """The usable screen (without the taskbar) in `count` equal parts, side by side."""
+    rect = desktop_apps.RECT()
+    desktop_apps.user32.SystemParametersInfoW(0x30, 0, desktop_apps.ctypes.byref(rect), 0)
+    width = (rect.right - rect.left) // count
+    return [(rect.left + n * width, rect.top, width, rect.bottom - rect.top) for n in range(count)]
+
+
+def address(what):
+    """The web address in what a part opens, whole, or "" when it's an app."""
+    what = str(what or "").strip()[:2000]
+    if not what.startswith(("http://", "https://")) and (not live_mode.WEB_ADDRESS.match(what) or FILE_NAME.search(what)):
+        return ""
+    return what if "://" in what else "https://" + what
+
+
+def open_in_window(url):
+    """Opens a page in a new window of the user's own browser. True when Windows took it."""
+    browser = library.browser_program()
+    try:
+        if os.path.basename(browser).casefold() in agent.BROWSERS:
+            flag = "-new-window" if "firefox" in browser.casefold() else "--new-window"
+            subprocess.Popen([browser, flag, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        return bool(webbrowser.open_new(url))
+    except OSError as error:
+        agent.log_line(f"AGENT window not opened: {error}")
+        return False
+
+
+FINISH = {"name": "answer", "description": "The one answer for the user.", "parameters": {"type": "OBJECT", "properties": {
+    "each": {"type": "STRING", "description": "First, for every agent by name: the result of its part, with its numbers, or that it's missing."},
+    "reply": {"type": "STRING", "description": "Then the answer, decided from all of them."}}, "required": ["each", "reply"]}}
+FINISHER = ("You are the main agent. Your agents finished their parts of the user's request and report to you. Check the reports against "
+            "the request and each other (do the sums again, limits, contradictions, parts not done), then call answer once with the one answer for the "
+            "user: the result itself with the numbers that matter, in one to three short sentences. Say plainly what wasn't done.")
+
+
+def ask(system, tool, words, thinking):
+    """One question to a Live session of its own, answered with the one tool: its arguments."""
+    live = live_mode.Live.__new__(live_mode.Live)
+    live.ws, live.inbox = live_mode.Socket(agent.read_key("api_key.txt")), live_mode.queue.Queue()
+    config = {"responseModalities": ["AUDIO"], **({"thinkingConfig": {"thinkingLevel": thinking}} if thinking else {})}
+    live.ws.send({"setup": {"model": f"models/{live_mode.MODEL}", "generationConfig": config, "tools": [{"functionDeclarations": [tool]}],
+                            "systemInstruction": {"parts": [{"text": system}]}}})
+    threading.Thread(target=live._reader, daemon=True).start()
+    try:
+        first = live.next(live_mode.SETUP_WAIT) or {}
+        if "setupComplete" not in first:
+            raise ConnectionError(first.get("_closed", "no answer"))
+        live.text(words)
+        end = time.time() + 20
+        while time.time() < end:
+            agent.check_stop()
+            message = live.next(0.25) or {}
+            if "_closed" in message:
+                raise ConnectionError(message["_closed"])
+            for call in (message.get("toolCall") or {}).get("functionCalls") or []:
+                if call.get("name") == tool["name"]:
+                    return call.get("args") or {}
+        raise ConnectionError("no answer in time")
+    finally:
+        live.ws.close()
+
+
+_turns = False
+
+
+def take_turns():
+    """The mouse and keyboard are used by one at a time from now on (a lock nobody else wants costs nothing)."""
+    global _turns
+    if _turns:
+        return
+    _turns = True
+    for name in ("_mouse_at", "click_text_box", "type_into", "press", "drag"):
+        def guarded(*a, _do=getattr(desktop_apps, name), **k):
+            with HANDS:
+                return _do(*a, **k)
+        setattr(desktop_apps, name, guarded)
+
+
+class Crew:
+    """The agents of one request. front: the window the user was in, for a part that starts in "this window". after: what is done
+    with the results later, by one agent. notes: whether one part needs something the other one finds."""
+
+    def __init__(self, prompt, emit, parts, front=None, after="", notes=False):
+        self.prompt, self.front, self.sending = prompt, front, threading.Lock()
+        self.after, self.notes = after, notes
+        self.board, self.members, self.times, self.cursors, self.in_pictures = Board(), [], {}, None, False
+        self.tell = emit
+        for n, part in enumerate(parts):
+            agent.log_line(f"AGENT {COLOURS[n][0]}: opens {str(part.get('open'))[:80]} | {part['task'][:300]}")
+            self.members.append(Member(self, n, part, areas(len(parts))[n]))
+
+    def emit(self, kind, **fields):
+        with self.sending:  # two agents' cards go down one line to the island
+            self.tell(kind, **fields)
+
+    def open_windows(self):
+        """Every part's window, side by side; False when one can't have its own."""
+        for member in self.members:
+            what = str(member.part.get("open") or "")
+            if in_this_window(what):
+                if not (self.front and live_mode.usable(self.front) and member.take(self.front, had=True)):
+                    return False
+            elif not member.open(address(what)):
+                agent.log_line(f"AGENT {member.name}: no window of its own for '{what[:60]}'")
+                return False
+        return True
+
+    def run(self):
+        """(the answer for the user, the reports), or None when the windows couldn't be opened: one agent does it all then."""
+        take_turns()
+        began = time.time()
+        self.emit("status", label=f"Working as {len(self.members)} agents")
+        self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
+        try:
+            opened = self.open_windows()
+            self.times["windows"] = time.time() - began
+            return self.together(began) if opened else None
+        finally:
+            self.cursors.close()
+            self.tidy()
+
+    def tidy(self):
+        """Every agent's new window gets the whole screen again; a window the user had open goes back where it was."""
+        user32 = desktop_apps.user32
+        for member in reversed(self.members):
+            for hwnd in member.pulled:  # an ordinary window again
+                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            for hwnd in member.windows:
+                if not live_mode.usable(hwnd):
+                    continue
+                was = member.borrowed.get(hwnd)
+                if was:
+                    user32.SetWindowPlacement(hwnd, desktop_apps.ctypes.byref(was))
+                elif hwnd not in member.borrowed:
+                    user32.ShowWindow(hwnd, 3)
+
+    def side_by_side(self, members, stop):
+        threads = [threading.Thread(target=m.work, args=(stop,), name=f"urPal agent {m.name}", daemon=True) for m in members]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            while thread.is_alive():
+                agent.check_stop()
+                thread.join(0.1)
+        agent.check_stop()  # they notice Stop themselves, and may be quicker than this
+
+    def together(self, began):
+        stop, working = agent.stopping() or threading.Event(), time.time()
+        self.side_by_side(self.members, stop)
+        for member in [m for m in self.members if m.failed]:
+            # Gemini refused its session (a key allows only so many at once): its part is done now the other one is free.
+            agent.log_line(f"AGENT {member.name} starts again on its own")
+            self.side_by_side([member], stop)
+        self.times["work"], ending = time.time() - working, time.time()
+        self.emit("status", label="Putting it together")
+        reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
+        try:
+            later = f"\n\nOnly give the answer that was found. One step of the request hasn't been done yet and comes next, so don't mention it, neither as done nor as missing: {self.after}" if self.after else ""
+            reply = str(ask(FINISHER, FINISH, f"The request: {self.prompt}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
+        except (OSError, ConnectionError, ValueError) as error:
+            agent.log_line(f"AGENT reports not joined ({error}): given as they are")
+            reply = ""
+        self.times["answer"], self.times["all"] = time.time() - ending, time.time() - began
+        agent.log_line("AGENT times: " + ", ".join(f"{k} {v:.1f}s" for k, v in self.times.items()) + " | "
+                       + ", ".join(f"{m.name} {m.took:.1f}s (waited {m.waited:.1f}s)" for m in self.members))
+        return reply or " ".join(m.reply for m in self.members), reports

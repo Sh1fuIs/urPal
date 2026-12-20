@@ -26,6 +26,7 @@ class StopButton(unittest.TestCase):
         switch = agent.TASK.stop = threading.Event()
         agent.RUNNING.add(switch)
         self.addCleanup(lambda: agent.RUNNING.discard(switch))
+        self.addCleanup(setattr, agent.TASK, "stop", None)  # left on, it stopped the tests after this one
 
     def press_stop_in(self, seconds):
         threading.Timer(seconds, agent.stop).start()
