@@ -2258,6 +2258,36 @@ def scroll_window(query, direction, steps, x, y, emit):
     return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
 
 
+TO_END = 6  # seconds at most on the way to the very top or bottom (a long chat loads more as it goes)
+
+
+def scroll_to_end(hwnd, direction, x, y, emit):
+    """All the way up or down: scrolls until nothing moves any more, and says whether it got there. "Scroll to the very top"
+    was five turns of the wheel and Ctrl+Home, which only moved the cursor in a chat's message box; both said ok."""
+    x, y = (500 if x is None else x), (500 if y is None else y)
+    end = "top" if direction == "up" else "bottom"
+    emit("status", label=f"Scrolling to the very {end}")
+    show_buddy(emit, f"Scrolling to the very {end}", hwnd, x, y)
+    began, moved, still = time.time(), False, 0
+    while still < 2 and time.time() - began < TO_END:
+        check_stop()
+        before = window_sample(hwnd)
+        result = desktop_apps.scroll(hwnd, direction, 30, x, y, gap=0.005)
+        if not result.get("ok"):
+            return result
+        time.sleep(SCROLL_SETTLE)
+        if screen_moved(before, window_sample(hwnd)):
+            moved, still = True, 0
+        else:
+            still += 1
+    there = still >= 2
+    log_line(f"SCROLLED to the {end} | {'there' if there else 'not there yet'} | {time.time() - began:.1f}s | {desktop_keys.title(hwnd)[:60]}")
+    return {"ok": True, "at_the_end": there, "moved": moved, "note": (
+        f"This is the very {end}: scrolling on moves nothing." + ("" if moved else " It was there already. If that's not what the user "
+        "means, another part of the window may be the one that scrolls: give its x and y.")) if there else
+        f"Not at the {end} yet: it's long, or still loading. Scroll on with to_end, and don't say it's there before at_the_end is true."}
+
+
 CLICK_LIMIT = 6  # clicks and key presses in one window in a row, with nothing typed or opened in between
 DOWNLOAD_WORDS = re.compile(r"(?<![a-z])(download|install|save (it|this|that|the file)|get the (file|setup|installer))", re.I)
 PARTIAL = (".crdownload", ".part", ".partial", ".tmp", ".download")

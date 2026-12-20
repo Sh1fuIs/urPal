@@ -1469,6 +1469,27 @@ class VoiceMode(FastSetup):
         it.plain(b"filter gave nothing")       # never deaf
         self.assertEqual(heard, [b"user", b"filter gave nothing"])
 
+    def test_names_of_open_apps_help_hearing_and_never_a_chats_or_a_files(self):
+        shown = [{"title": "urPal github — Claude", "app": "claude"}, {"title": "(152) WhatsApp", "app": "whatsapp.root"},
+                 {"title": "Bank - Google Chrome", "app": "chrome"}, {"title": "Asha Rao", "app": "discord"}]
+        with patch.object(live_mode.desktop_apps, "list_open_windows", return_value=shown):
+            self.assertEqual(live_mode.open_names(), ["Claude", "WhatsApp", "Google Chrome", "Discord"])
+        with patch.object(live_mode, "languages", return_value=["en-IN"]):
+            self.assertEqual(live_mode.hearing(["Claude"]), {"customVocabulary": ["urPal", "Claude"], "languageCodes": ["en-IN"]})
+
+    def test_to_the_very_top_goes_on_until_nothing_moves_and_never_says_so_before(self):
+        for looks, there in (([b"a", b"b", b"b", b"c", b"c", b"c", b"c", b"c"], True), (None, False)):
+            ticks = iter(range(10 ** 6))
+            with patch.object(agent, "window_sample", side_effect=looks or (lambda hwnd: next(ticks))), \
+                 patch.object(agent, "screen_moved", side_effect=lambda a, b: a != b), patch.object(agent, "TO_END", 0.2 if not there else 6), \
+                 patch.object(agent, "SCROLL_SETTLE", 0.01), patch.object(agent, "show_buddy"), patch.object(agent, "check_stop"), \
+                 patch.object(agent.desktop_keys, "title", return_value="Chat"), \
+                 patch.object(agent.desktop_apps, "scroll", return_value={"ok": True}) as wheel:
+                result = agent.scroll_to_end(7, "up", None, None, lambda *a, **k: None)
+            self.assertEqual(result["at_the_end"], there)
+            self.assertIn("very top" if there else "Not at the top yet", result["note"])
+            self.assertGreater(wheel.call_count, 2)
+
     def test_the_card_shows_the_words_and_where_they_go(self):
         with patch.object(agent.TASK, "typed", ["See you at 5"], create=True):
             words = live_mode.send_words(control("textbox", "Type a message to Asha", 400, 400))
