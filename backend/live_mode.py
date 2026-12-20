@@ -93,6 +93,10 @@ ENTER_QUIET = ("Pressed, and no new page is loading. If Enter sends this form, i
 ANSWERED = ("Not done: the page has changed since your last Enter, so that Enter worked. Look at the newest frame and on_screen first. "
             "Never send the same form twice. Then do what's left, or call done with what it says now.")
 CLICK_WATCH, LINK_WATCH = 1.1, 1.9  # browser: seconds after a click to watch for a download or a new page; after a link
+A_PAGE = 5  # an early look needs at least this many things to click: fewer is a page that's still blank
+SAME_PAGE, SAME_SPOT = 0.9, 15  # the same page still: this share of its things, each within this far on the 0-1000 grid
+PAGE_CAME = ("Not done: the page was still changing when you decided this, and nothing was clicked. It's complete now. Look at the "
+             "newest frame and on_screen, then do the step that's right there.")
 PAGE_DRAW = 0.7  # then for it to show, before Gemini looks
 SAME_WINDOW_WAIT = 0.8  # the browser was already in front: at most this long for its new tab to show
 VOICE_PROMPT = "(spoken)"  # what the page sends to start voice mode; the words heard replace it, task by task
@@ -1176,6 +1180,11 @@ def opens_something(combo):
     return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
 
 
+def worked_ok(result):
+    """An action that worked and left nothing to look into."""
+    return isinstance(result, dict) and result.get("ok") and not result.get("check")
+
+
 def written(step):
     """The words a keyboard step puts in: what it types, or what ctrl+v pastes; "" for any other key."""
     if step.get("text"):
@@ -1350,6 +1359,11 @@ class Task:
             return ("That's an ad (sponsored): not clicked. Skip ads; pick the real result from the newest on_screen "
                     "list.")
         if is_browser(self.hwnd) and not TABS_ASKED.search(self.prompt):
+            # In a browser only the page's own things are listed, so a listed tab at this spot is the site's (YouTube's "Videos").
+            px, py = desktop_apps.screen_point(self.hwnd, x, y)
+            if any(i.get("kind") == "tabitem" and i.get("rect") and i["rect"][0] <= px < i["rect"][2] and i["rect"][1] <= py < i["rect"][3]
+                   for i in (self.marks[-1] if self.marks else {}).values()):
+                return ""
             for kind, name in things:
                 if kind == "tabitem" and tab_name(name) not in self.titles:
                     return (f"'{name[:60]}' is one of the user's own tabs, not the one you're working in: not "
@@ -1398,6 +1412,7 @@ class Task:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
             items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
             chosen = pick_marks(items, box) if box else []
+            self.texts_seen = frozenset(i["name"] for i in items if i["kind"] == "text")
             canvas = drawing_area(items, box) if box else None
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
@@ -1482,6 +1497,10 @@ class Task:
     unsaved_told = False
     changes = None  # listens to the browser's window from just before a click or Enter until its page is listed
     unchecked = None  # when a click was made whose wait ended early: a download it started is looked for before the next action
+    rush = False  # Gemini may get its look at the page before the wait after a click is over
+    early_until = 0.0  # when that wait would have been over, after a click that Gemini got an early look at
+    texts_seen = frozenset()  # the texts in view when the window was last listed
+    early = None  # (early_until, the title, when the page was listed, what it listed, its texts) until Gemini's next step is checked
     opens = None  # whether what was clicked last opens and closes: a menu, a list
     halfway = None  # (window, the words typed) by keyboard steps that stopped partway, until the next typing
     places_of, places, place_told = None, (), None  # where this task's files were saved, and the task told about one
@@ -1824,13 +1843,19 @@ class Task:
         page; anything else CLICK_WATCH. Counted from the click, and over as soon as the new page has shown. A menu or
         anything else that opens is over as soon as the browser says the page has changed and gone calm: 0.2 s instead of
         1.1 on real sites. Not links and other buttons: what they fetch comes later."""
-        wanted = agent.wants_download()
+        wanted, self.early_until = agent.wants_download(), 0.0
         until = clicked_at + (LINK_WATCH if self.clicked_kind in ("link", "") else CLICK_WATCH)
         while True:
             found = None if wanted else agent.unwanted_download(clicked_at)
             if found:
                 return found
-            if self.title() != title_before:
+            opened = self.title() != title_before
+            if self.rush and self.changes and (opened or self.clicked_kind not in ("link", "") and not (self.opens and self.opens.yes)):
+                # Gemini starts thinking now, while the page finishes: page_moved_on() checks before anything is done.
+                self.early_until = max(time.time() + PAGE_DRAW, clicked_at + CLICK_WATCH) if opened else until
+                self.unchecked = None if wanted else clicked_at
+                return None
+            if opened:
                 time.sleep(max(PAGE_DRAW, clicked_at + CLICK_WATCH - time.time()))
                 return None if wanted else agent.unwanted_download(clicked_at)
             if time.time() >= until:
@@ -1844,6 +1869,7 @@ class Task:
     def listen(self, name, args):
         """Starts listening to the browser before a click or Enter, in a thread: nothing here waits."""
         self.stop_listening()
+        self.early, self.early_until = None, 0.0
         if (name == "click" or name == "type_text" and args.get("enter")) and self.hwnd and is_browser(self.hwnd):
             self.changes = page_events.Changes(self.hwnd)
 
@@ -1851,6 +1877,52 @@ class Task:
         changes, self.changes = self.changes, None
         if changes:
             changes.close()
+
+    def things(self):
+        """What the newest list holds: {(kind, name): place}."""
+        return {(i["kind"], i["name"]): (i["x"], i["y"]) for i in (self.marks[-1] if self.marks else {}).values()}
+
+    def early_list(self, screen):
+        """The list for an early look: made again while the page is still blank, until the usual wait would be over."""
+        if not self.early_until:
+            return screen
+        while len(self.marks[-1] if self.marks else {}) < A_PAGE and time.time() < self.early_until:
+            agent.check_stop()
+            time.sleep(0.05)
+            self.marks = self.marks[:-1]
+            screen = self.listing()
+        if time.time() < self.early_until:
+            self.early = self.early_until, self.title(), time.time(), self.things(), self.texts_seen
+        self.early_until = 0.0
+        return screen
+
+    def page_moved_on(self, calls):
+        """Before the first step Gemini decided on an early look: True when the page has changed since in a way that matters,
+        so it has to look again. Never sooner than the usual wait would have been over, so a filter's late results count
+        as before. A page that only got more things keeps a click: the thing is found by its name and place again anyway. An answer
+        read off the page needs a page that hasn't changed at all."""
+        early, self.early = self.early, None
+        if not early:
+            return False
+        until, title, listed, had, words = early
+        while time.time() < until:
+            agent.check_stop()
+            time.sleep(0.02)
+        quiet = self.changes and sum(t > listed for t in self.changes.news) <= page_events.RESTLESS
+        self.stop_listening()
+        if quiet and self.title() == title:
+            return False
+        marks = self.marks
+        self.listing()
+        now, self.marks = self.things(), marks  # the numbers Gemini answers with are the ones it was given
+        still = {t for t, (x, y) in had.items() if t in now and abs(now[t][0] - x) <= SAME_SPOT and abs(now[t][1] - y) <= SAME_SPOT}
+        if len(still) == len(had) == len(now) and self.texts_seen == words:
+            return False
+        if len(still) >= SAME_PAGE * len(had) and not any(c.get("name") == "done" for c in calls) and (
+                len(now) <= len(had) / SAME_PAGE + 1 or [c.get("name") for c in calls] == ["click"]):
+            return False
+        agent.log_line(f"FAST the page changed while Gemini was thinking: it looks again ({len(still)} of {len(had)} things still there, {len(now)} now)")
+        return True
 
     def late_download(self):
         """The download a click started after its wait had ended early: the error to give, else None."""
@@ -3699,6 +3771,9 @@ def run(prompt, emit, voice=False, part=""):
                 STEP.clear()
                 continue
             responses, closeup, in_message, waits = [], None, set(), False
+            if task.early and task.page_moved_on(calls):
+                responses = [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": PAGE_CAME}} for c in calls]
+                calls = []
             for call in calls:
                 name, args = call.get("name"), call.get("args") or {}
                 # A step decided before their latest words were heard counts too: "the other one" was clicked while
@@ -3800,6 +3875,9 @@ def run(prompt, emit, voice=False, part=""):
                         closeup, moved = result["closeup"], None
                     else:
                         with timed(f"waiting after {name}"):
+                            # Not for agents and after a plan (they read the whole page's words), nor after a final button.
+                            task.rush = name == "click" and not (thoughts or part or thinking) and call is calls[-1] and bool(worked_ok(result)) \
+                                and not agent.RISKY_CLICK.search(str(args.get("name") or ""))
                             late = task.settle(name, args, title_before)
                             if name == "open_url" and isinstance(result, dict) and result.get("ok"):
                                 task.landed.setdefault(site_page(str(args.get("url") or "")), site_page(ui_tree.document_url(task.hwnd) or "none"))
@@ -3873,15 +3951,17 @@ def run(prompt, emit, voice=False, part=""):
             if responses and closeup is None:
                 with timed("listing the window"):
                     reading = None if thoughts or part else task.read_page()  # those get the whole page's words
-                    screen = task.listing()
-                    task.stop_listening()
+                    hurried = bool(task.early_until)
+                    screen = task.early_list(task.listing())
+                    if not task.early:
+                        task.stop_listening()
                     fresh = task.new_words(reading)
                 last = responses[-1]
                 last["response"]["on_screen"] = screen
                 if fresh:
                     last["response"]["new_on_page"] = NEW_ON_PAGE + fresh
                     agent.log_line(f"FAST new words on the page | {' '.join(fresh.split())[:80]}")
-                if last["name"] == "click" and last["response"].get("ok") and screen == last_screen and not fresh \
+                if last["name"] == "click" and last["response"].get("ok") and screen == last_screen and not fresh and not hurried \
                         and not last["response"].get("check"):
                     last["response"]["unchanged"] = NOTHING_CHANGED
                 last_screen = screen

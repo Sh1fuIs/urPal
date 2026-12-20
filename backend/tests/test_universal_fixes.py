@@ -1776,6 +1776,92 @@ class PageChangesAreHeard(unittest.TestCase):
             self.assertEqual(heard.settled(now - 1), calm, news)
 
 
+class GeminiThinksWhileThePageFinishes(unittest.TestCase):
+    """After a click on a website Gemini gets its look early, and its answer counts only if the page is still the same."""
+
+    def _click(self, kind, titles=("Page",), opens=False, rush=True):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.clicked_kind, task.hwnd, task.rush, task.opens = kind, 5, rush, types.SimpleNamespace(yes=opens)
+        task.changes = types.SimpleNamespace(settled=lambda since: False, close=lambda: None, news=[])
+        names, last = iter(titles), titles[-1]
+        with patch.multiple(live_mode, CLICK_WATCH=0.3, LINK_WATCH=0.3, PAGE_DRAW=0.2), patch.object(agent, "wants_download", return_value=False), \
+             patch.object(task, "title", side_effect=lambda: next(names, last)), patch.object(agent, "unwanted_download", return_value=None):
+            began = time.time()
+            task.after_click(began, "Page")
+            return task, time.time() - began
+
+    def test_the_look_is_early_and_remembers_when_the_wait_would_end(self):
+        for kind, titles, opens, rush, early in (("button", ("Page",), False, True, True), ("link", ("Page", "New"), False, True, True),
+                                                 ("link", ("Page",), False, True, False),      # still the old page: nothing to think about
+                                                 ("button", ("Page",), True, True, False),     # a menu: over when it's calm
+                                                 ("button", ("Page",), False, False, False)):
+            task, took = self._click(kind, titles, opens, rush)
+            self.assertEqual(took < 0.15, early, (kind, titles, opens, rush))
+            self.assertEqual(bool(task.early_until), early)
+            self.assertEqual(task.unchecked is not None, early)                               # a download is still looked for
+
+    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=()):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        marks = lambda things: {n: {"kind": "link", "name": name, "x": x, "y": 5} for n, (name, x) in enumerate(things.items(), 1)}  # noqa: E731
+        task.marks = [marks(had)]
+        task.changes = types.SimpleNamespace(news=[time.time() + 1] * news, close=lambda: None)
+        task.early = time.time() + wait, "Page", time.time(), task.things(), frozenset()
+
+        def listing():
+            task.marks, task.texts_seen = task.marks + [marks(now)], frozenset(words)
+        with patch.object(task, "listing", side_effect=listing) as look, patch.object(task, "title", return_value=title), \
+             patch.object(agent, "log_line"):
+            result = task.page_moved_on(list(calls))
+        self.assertEqual(task.marks, [marks(had)])                                             # its numbers still mean the same
+        self.assertIsNone(task.early)
+        return result, look.call_count
+
+    def test_an_answer_counts_only_for_the_page_it_was_about(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        more, other = dict(page, **{f"More {n}": 500 + n for n in range(20)}), {f"Result {n}": n * 20 for n in range(20)}
+        shifted = {name: x + 100 for name, x in page.items()}
+        self.assertEqual(self._moved(page, page, news=0), (False, 0))                          # nothing heard: not even looked
+        self.assertEqual(self._moved(page, page), (False, 1))                                  # an ad
+        self.assertEqual(self._moved(page, dict(page, Ad=3)), (False, 1))
+        self.assertEqual(self._moved(page, dict(page, Ad=3), calls=[{"name": "done"}]), (True, 1))
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}], news=0), (False, 0))
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}]), (False, 1))         # exactly the same page
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}], words=["₹499"]), (True, 1))  # a price came in
+        self.assertEqual(self._moved(page, other), (True, 1))                                  # the filter's results came
+        self.assertEqual(self._moved(page, shifted), (True, 1))
+        self.assertEqual(self._moved(page, more), (False, 1))                                  # it only grew: the click still fits
+        self.assertEqual(self._moved(page, more, calls=[{"name": "done"}]), (True, 1))         # an answer read off half a page
+        self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
+        self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
+
+    def test_a_sites_own_tabs_are_clicked_and_the_browsers_are_not(self):
+        task = live_mode.Task("click Videos", lambda *a, **k: None)
+        task.hwnd, task.marks = 5, [{1: {"kind": "tabitem", "name": "Videos", "x": 200, "y": 200, "rect": (180, 190, 240, 210)}}]
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("text", "Videos"), ("tabitem", "Videos")]):
+            self.assertEqual(task.off_limits(200, 200), "")
+            self.assertIn("own tabs", task.off_limits(200, 10))
+
+    def test_nothing_is_done_before_the_usual_wait_is_over(self):
+        began = time.time()
+        self._moved({"a": 1}, {"a": 1}, news=0, wait=0.2)
+        self.assertGreaterEqual(time.time() - began, 0.19)
+
+    def test_a_blank_page_is_listed_until_there_is_something(self):
+        for fills, early in ((3, True), (10 ** 6, False)):
+            task, looks = live_mode.Task("p", lambda *a, **k: None), []
+
+            def listing():
+                looks.append(1)
+                task.marks = task.marks + [{n: {"kind": "link", "name": str(n), "x": 1, "y": 1} for n in range(9 if len(looks) >= fills else 0)}]
+                return f"list {len(looks)}"
+            task.early_until = time.time() + 0.4
+            with patch.object(task, "listing", side_effect=listing), patch.object(task, "title", return_value="Page"):
+                screen = task.early_list(task.listing())
+            self.assertEqual((bool(task.early), len(task.marks)), (early, 1))
+            self.assertEqual(screen, f"list {len(looks)}")
+
+
 class WrittenOnceAndInTheRightPlace(unittest.TestCase):
     """Seen on 20 December: index.txt held "a.txt" three times, and calc.txt was "saved" in another task's folder."""
 
