@@ -200,6 +200,11 @@ SYSTEM = (
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
     "front (the window title says which), not on Google, unless the user names another site. "
+    "To get to a page in the browser whose address you know (a link seen on this site, or how the site builds its "
+    "addresses: a GitHub project's Issues, Pull requests or Actions, a Wikipedia article, a site's docs or settings page), "
+    "go_to it first, before anything else, also when there's a link on the way to it: one step instead of several clicks. "
+    "When the task names pages one after the other, go_to each. Click only what has no address you know. If go_to says "
+    "the page doesn't exist, get there by clicking. "
     "How to do a step, in every app: first ask whether it has a keyboard shortcut. If it does, use the keyboard, "
     "even when its button or menu is on screen, with several steps in one keyboard call: new "
     "folder ctrl+shift+n (in a Save window too), rename the selected file f2, copy, cut and paste ctrl+c, ctrl+x and ctrl+v, undo ctrl+z, "
@@ -365,7 +370,7 @@ READY = (
 ELSEWHERE = ("The window in front, '{title}', is the user's own and no part of this task: leave it alone, whatever it shows. Start now: "
              "open {start} yourself with open_app, or open_url for a website. Don't ask first.")
 IN_FRONT = re.compile(r"(?i)\b(this|current|front|same|already open)\b|^\W*(none|n/?a|no)?\W*$")
-IN_A_WINDOW = {"click", "click_several", "type_text", "press_keys", "keyboard", "scroll", "drag", "done"}
+IN_A_WINDOW = {"go_to", "click", "click_several", "type_text", "press_keys", "keyboard", "scroll", "drag", "done"}
 WRITTEN = "The text is written. ALREADY DONE, don't do any of it again:\n{steps}\n\n"
 GO_ON = ("Thinking it through isn't possible now, so do the task yourself, carefully, from the exact text here. What you write or "
          "answer is complete: what you chose, why, the total worked out and its catch, never a bare name. Don't call think again.")
@@ -489,6 +494,14 @@ TOOLS = [{"functionDeclarations": [
          "to_x": {"type": "INTEGER", "description": "End: across the frame, 0-1000."},
          "to_y": {"type": "INTEGER", "description": "End: down the frame, 0-1000."}},
          "required": ["name"]}},
+    {"name": "go_to", "description": "Go to a page by typing its address into the browser's address bar, in the tab "
+     "you're working in: one step instead of clicking through menus, so use it first whenever you know where the page is. "
+     "Give a link you've seen on this site by its name (its real address is used), or the address itself when you know "
+     "how the site builds them (a GitHub project's Actions: github.com/owner/project/actions; a Wikipedia article: "
+     "en.wikipedia.org/wiki/Title). Not for searching: search in the site's own box.",
+     "parameters": {"type": "OBJECT", "properties": {
+         "address": {"type": "STRING", "description": "The page's address, like github.com/python/cpython/actions."},
+         "link": {"type": "STRING", "description": "Or the name of a link seen on this site, exactly as listed."}}}},
     {"name": "open_url", "description": "Open a website that isn't open yet, in a new browser tab. Not for searching or moving around a site that's already open: do that by hand.",
      "parameters": {"type": "OBJECT", "properties": {"url": {"type": "STRING", "description": "The full https address."}},
                     "required": ["url"]}},
@@ -1204,6 +1217,46 @@ def held_back(calls):
     return PAGE_CAME + STILL_TO_DO.format(step=f"Clicking '{str(named)[:60]}'" if step.get("name") == "click" and named else f"This step ({step.get('name')})")
 
 
+SEARCH_ADDRESS = re.compile(r"(?i)[?&](q|query|search_query|search|k|keyword|keywords|text|term)=[^&]*[^\W_]")
+NOT_FOUND = re.compile(r"(?i)\b(404|not found|page not found|doesn'?t exist|does not exist|no such page)\b")
+GO_TO_DRAW = 1.2  # seconds at most, after the title changed, for the page to finish loading
+ADDRESSES_KEPT = 400
+TYPE_GAP = 0.012  # seconds between letters typed into the address bar: quick, and still seen going in
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+
+
+def type_letters(text, hwnd, gap=None):
+    """Types text letter by letter into the window in front (any letters: each is sent as itself, whatever the keyboard
+    layout). False when hwnd stops being in front, and nothing more is typed."""
+    user32 = desktop_apps.user32
+    gap = TYPE_GAP if gap is None else gap
+    for at, letter in enumerate(text):
+        if at % 8 == 0 and user32.GetForegroundWindow() != hwnd:
+            return False
+        for flags in (0x0004, 0x0004 | 0x0002):  # KEYEVENTF_UNICODE, then with KEYEVENTF_KEYUP
+            event = _INPUT(type=1)
+            event.ki = _KEYBDINPUT(0, ord(letter), flags, 0, 0)
+            user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT))
+        time.sleep(gap)
+    return True
+
+
 def worked_ok(result):
     """An action that worked and left nothing to look into."""
     return isinstance(result, dict) and result.get("ok") and not result.get("check")
@@ -1436,6 +1489,7 @@ class Task:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
             items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
             chosen = pick_marks(items, box) if box else []
+            self.remember_addresses(items)
             self.texts_seen = frozenset(i["name"] for i in items if i["kind"] == "text")
             canvas = drawing_area(items, box) if box else None
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
@@ -1906,6 +1960,17 @@ class Task:
         if changes:
             changes.close()
 
+    def remember_addresses(self, items):
+        """Each link's real address, by its name, from the lists of this task: go_to types it."""
+        known = self.__dict__.setdefault("addresses", {})
+        for item in items:
+            value = item.get("value") or ""
+            if item.get("kind") == "link" and item.get("name") and re.match(r"(?i)https?://", value) and not AD_LINK.search(value):
+                known.pop(agent._plain(item["name"]), None)
+                known[agent._plain(item["name"])] = value
+        while len(known) > ADDRESSES_KEPT:
+            known.pop(next(iter(known)))
+
     def things(self):
         """What the newest list holds: {(kind, name): place}."""
         return {(i["kind"], i["name"]): (i["x"], i["y"]) for i in (self.marks[-1] if self.marks else {}).values()}
@@ -2196,6 +2261,56 @@ class Task:
             time.sleep(STEP_LOOK)
         return said
 
+    def address_of(self, address, link):
+        """The full address go_to types: a link's real address seen on this site, else the one Gemini gave (a path on
+        this site, or a site without https://). "" when there's none."""
+        known = (getattr(self, "addresses", None) or {}).get(agent._plain(link)) if link else None
+        if known:
+            return known
+        address = " ".join((address or (link if "/" in link or "." in link else "")).split())
+        if not address:
+            return ""
+        if address.startswith("/"):
+            here = urlsplit(ui_tree.document_url(self.hwnd) or "")
+            return f"{here.scheme}://{here.netloc}{address}" if here.netloc else ""
+        return address if re.match(r"(?i)[a-z][a-z0-9+.-]*://", address) else "https://" + address
+
+    def go_to(self, address, link):
+        """Types the address into the browser's address bar, letter by letter so the user sees it go (about 0.4 s for a
+        GitHub page), and goes there: one step for what took three clicks (Issues, Pull requests, Actions: about 7 s)."""
+        if not (self.hwnd and is_browser(self.hwnd)):
+            return {"ok": False, "error": "go_to works in a browser window. Open the site with open_url first."}
+        url = self.address_of(address, link)
+        if not url:
+            return {"ok": False, "error": f"No address is known for '{link[:60]}'. Give the address itself, or click it."}
+        if SEARCH_ADDRESS.search(url):
+            return {"ok": False, "error": "Not for searching: type the words into the site's own search box instead."}
+        title_before = self.title()
+        pressed = desktop_apps.press(self.hwnd, [("ctrl", "l")])
+        if not pressed.get("ok"):
+            return pressed
+        if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
+            return {"ok": False, "error": "The address bar didn't take the cursor, so nothing was typed. Get there by clicking."}
+        point_at_focus(self.emit, "Typing the address")
+        shown = re.sub(r"(?i)^https://(www\.)?", "", url)  # what a person types; Chrome adds https
+        if not type_letters(shown, self.hwnd):
+            return {"ok": False, "error": "The browser lost the keyboard while the address was typed. Look and try again."}
+        desktop_apps.keys.tap("delete")  # what Chrome guessed after the typing (a longer address seen before): never gone to
+        time.sleep(0.03)
+        desktop_apps.keys.tap("enter")
+        agent.log_line(f"FAST went to {url[:120]}")
+        went = time.time()
+        while self.title() == title_before and time.time() - went < LINK_WATCH:
+            time.sleep(0.05)
+        drawn = time.time()
+        while time.time() - drawn < GO_TO_DRAW and page_events.loading(self.hwnd):
+            time.sleep(0.05)
+        title = self.title()
+        if NOT_FOUND.search(title):
+            return {"ok": False, "error": f"That address doesn't exist (the page says '{title[:60]}'). Go back with "
+                    "alt+left and get there by clicking."}
+        return {"ok": True, "went": url[:200]}
+
     def address_bar(self, name):
         """Clicking File Explorer's or a browser's address bar, done with ctrl+l: the same thing, with the address
         selected. A click there lands on a folder's name in it: refused three times, or nothing to copy. None when
@@ -2372,6 +2487,8 @@ class Task:
                     "be in twice. To replace it, press ctrl+a first and then type the new text; if it's already right, "
                     "go on."}
         args = without_number_0(args)
+        if name == "go_to":
+            return self.go_to(str(args.get("address") or ""), str(args.get("link") or ""))
         if name == "open_url":
             url = str(args.get("url") or "").strip()[:2000]
             if url and "://" not in url:

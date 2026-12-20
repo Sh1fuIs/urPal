@@ -1928,6 +1928,53 @@ class ThePageSaysAPressWorked(unittest.TestCase):
         self.assertTrue(self._check([now + 0.01], None)[0])                                   # a mouse click: pictures, as before
 
 
+class GoingStraightToAPage(unittest.TestCase):
+    """go_to types a page's address into the address bar: one step for what took several clicks."""
+
+    def _go(self, address="", link="", titles=("Repo", "Actions · python/cpython"), browser=True, seen=(), focus=True):
+        task = live_mode.Task("open the actions", lambda *a, **k: None)
+        task.hwnd, typed, keys = 5, [], []
+        task.remember_addresses([{"kind": "link", "name": n, "value": v} for n, v in seen])
+        names, last = iter(titles), titles[-1]
+        with patch.object(live_mode, "is_browser", return_value=browser), patch.object(task, "title", side_effect=lambda: next(names, last)), \
+             patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press, \
+             patch.object(live_mode, "type_letters", side_effect=lambda text, hwnd: typed.append(text) or True), \
+             patch.object(live_mode.desktop_apps.keys, "tap", side_effect=lambda *k: keys.append(k)), \
+             patch.object(live_mode.page_events, "loading", return_value=False), patch.object(live_mode, "point_at_focus"), \
+             patch.object(live_mode.ui_tree, "document_url", return_value="https://github.com/python/cpython"), patch.object(agent, "log_line"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focus):
+            result = task.act("go_to", {"address": address, "link": link})
+        return result, typed, keys, press.call_count
+
+    def test_the_address_is_typed_and_gone_to(self):
+        result, typed, keys, presses = self._go("github.com/python/cpython/actions")
+        self.assertTrue(result["ok"])
+        self.assertEqual(typed, ["github.com/python/cpython/actions"])                         # as a person types it
+        self.assertEqual(keys, [("delete",), ("enter",)])                                      # Chrome's guess is dropped first
+        self.assertEqual(presses, 1)                                                           # ctrl+l
+
+    def test_a_link_seen_on_the_site_goes_to_its_real_address(self):
+        result, typed, _, _ = self._go(link="Actions", seen=[("Actions", "https://github.com/python/cpython/actions"),
+                                                             ("Sponsored", "https://ad.doubleclick.net/x")])
+        self.assertEqual(typed, ["github.com/python/cpython/actions"])
+        result, typed, _, _ = self._go("/python/cpython/pulls")                                # a path on this site
+        self.assertEqual(typed, ["github.com/python/cpython/pulls"])
+
+    def test_what_it_wont_do(self):
+        self.assertIn("browser", self._go("github.com/x", browser=False)[0]["error"])
+        self.assertIn("search box", self._go("www.youtube.com/results?search_query=python")[0]["error"])  # searching stays by hand
+        self.assertIn("No address", self._go(link="Settings")[0]["error"])                      # never made up
+        result, typed, _, _ = self._go("github.com/x", focus=False)                            # the cursor isn't in the address bar
+        self.assertEqual((result["ok"], typed), (False, []))
+        result = self._go("github.com/python/cpython/actionz", titles=("Repo", "Page not found · GitHub"))[0]
+        self.assertFalse(result["ok"])
+        self.assertIn("by clicking", result["error"])
+
+    def test_it_comes_first_in_the_order_of_ways(self):
+        self.assertLess(live_mode.SYSTEM.index("go_to it first"), live_mode.SYSTEM.index("How to do a step, in every app"))
+        self.assertIn("go_to", [tool["name"] for tool in live_mode.TOOLS[0]["functionDeclarations"]])
+
+
 class WrittenOnceAndInTheRightPlace(unittest.TestCase):
     """Seen on 20 December: index.txt held "a.txt" three times, and calc.txt was "saved" in another task's folder."""
 
