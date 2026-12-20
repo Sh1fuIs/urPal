@@ -826,6 +826,15 @@ class FastTask(FastSetup):
         # Fast urPal posts and messages itself: Enter in a title, message or comment box may send it, so it asks.
         for name in ("Title", "Message", "Type a message", "Add a comment", "Body text"):
             self.assertIn("send", live_mode.card_for([("enter",)], control("textbox", name, 400, 400), "chrome.exe"), name)
+        # Real: WhatsApp's own box. The "to" in it made it a search box, and two messages were sent without a card.
+        for kind in ("textbox", "combobox"):
+            for name in ("Type a message to +91 98765 43210", "Type a message to Asha", "Message to Research team", "Reply to Find My",
+                         "Write a comment", "Ask anything", "Work with Codex" if kind == "textbox" else "Message #general"):
+                self.assertIn("send", live_mode.card_for([("enter",)], control(kind, name, 400, 400), "whatsapp.root.exe"), name)
+                self.assertFalse(kind == "textbox" and live_mode.is_search_box(control(kind, name, 400, 400)), name)
+        self.assertIn("send", live_mode.card_for([("enter",)], None, "whatsapp.root.exe", typed=True))  # Windows can't name the box
+        for name in ("Search or start a new chat", "Find or start a conversation", "Search messages", "To", "To:", "Where to?", "Recipients"):
+            self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 50), "whatsapp.root.exe", typed=True), "", name)
         for name in ("Search Google Maps", "Find code, projects, and people on GitHub:", "Address and search bar"):
             self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 50), "chrome.exe"), "", name)
         self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Text editor", 400, 400), "notepad.exe"), "")
@@ -1408,6 +1417,39 @@ class VoiceMode(FastSetup):
         self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
         self.assertIn("Turn voice on again", dict(events[-2:])["said"]["text"])
         self.assertEqual(self.finished, [])  # no single-task reply: voice mode ends quietly
+
+    def test_the_card_shows_the_words_and_where_they_go(self):
+        with patch.object(agent.TASK, "typed", ["See you at 5"], create=True):
+            words = live_mode.send_words(control("textbox", "Type a message to Asha", 400, 400))
+        self.assertIn("See you at 5", words)
+        self.assertIn("to Asha", words)
+
+    def test_cancel_on_the_card_ends_the_task_and_the_next_one_may_ask_again(self):
+        def refuse(task, name, args):
+            agent.TASK.declined.add("keys")
+            return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
+
+        agent.TASK.declined = set()
+        self.addCleanup(setattr, agent.TASK, "declined", set())
+        with patch.object(live_mode.Task, "act", refuse):
+            live, events, kept = self.voice([said("send hi"), call("press_keys", keys="enter"), self.CLOSED])
+        self.assertEqual(kept, [("send hi", live_mode.SAID_NO)])
+        self.assertEqual(agent.TASK.declined, set())
+        self.assertIn("This task is over", live.answers[0][0]["response"]["next"])
+
+    def test_it_cant_say_sent_when_nothing_was(self):
+        live, events, kept = self.voice([said("cancel"), call("done", reply="The draft message has been sent to ChatGPT."),
+                                         call("done", reply="Nothing was sent. The text is still there."), self.CLOSED])
+        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_SENT)
+        self.assertEqual(kept, [("cancel", "Nothing was sent. The text is still there.")])
+
+    def test_a_stall_doesnt_turn_voice_off(self):
+        with patch.object(live_mode, "NUDGE_TURN", -1), patch.object(live_mode, "NUDGE_AFTER", -1), patch.object(live_mode, "NUDGE_SILENT", -1), \
+                 patch.object(live_mode.mic.Pieces, "awaited", return_value=False), patch.object(live_mode.mic.Pieces, "unheard", return_value=False), \
+                 patch.object(live_mode, "screen_moved", return_value=False):
+            live, events, kept = self.voice([said("press 1"), call("press", keys="1")] + [None] * (live_mode.QUIET_LIMIT + 1)
+                                            + [said("press 2"), call("done", reply="Pressed 2."), self.CLOSED])
+        self.assertEqual([reply for _, reply in kept], ["I lost track there. Please say that again.", "Pressed 2."])
 
     def test_talking_mid_task_steers_it(self):
         live, events, kept = self.voice([said("open settings"), call("press", keys="win+i"), None,

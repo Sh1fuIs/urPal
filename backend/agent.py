@@ -1190,7 +1190,10 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
     time, and the other agent works on meanwhile."""
     member = getattr(TASK, "crew", None)
     with member.asking() if member else contextlib.nullcontext():
-        return ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+        allowed = ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+    if allowed:
+        TASK.allowed = getattr(TASK, "allowed", 0) + 1  # Fast urPal: nothing was sent in a task where this didn't grow
+    return allowed
 
 
 def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
