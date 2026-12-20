@@ -295,7 +295,8 @@ SPLIT_FIRST = (
     "Two parts never change the same document, form or message. To split, call split once, as "
     "your first call; the agents then do it all. When you don't split, never mention it: do the task yourself, by these rules.\n\n")
 AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{reports}\n\nChecked against each other, the answer is: {answer}\n\n"
-                "That part is finished: don't look anything up or check it again. Do only this, with that answer: {left}\nThen call done with the "
+                "That part is finished: don't look anything up or check it again. Leave their windows and tabs open: the user looks at them "
+                "later. Do only this, with that answer: {left}\nThen call done with the "
                 "answer and what you did with it.")
 NOT_SPLIT = ("Not split: do the whole task yourself, every part of it, by your other rules, as if split didn't exist. Is it one to work out, "
              "compare, choose or write? Then call think now, before any other action.")
@@ -887,14 +888,17 @@ def usable(hwnd):
     return bool(hwnd) and bool(desktop_apps.user32.IsWindow(hwnd)) and not desktop_apps.user32.IsIconic(hwnd)
 
 
+NO_ACTIVATE = 0x08000000  # WS_EX_NOACTIVATE
+
+
 def front_window():
     """The window the user is working in: the front-most app window that isn't urPal, minimised or private. For an agent in
     agent mode: the front-most one of its own."""
     if mine():
         return mine().front()
     for hwnd in desktop_apps.all_windows():
-        if not usable(hwnd):
-            continue
+        if not usable(hwnd) or desktop_apps.user32.GetWindowLongW(hwnd, -20) & NO_ACTIVATE:
+            continue  # a strip or badge another app keeps on top, which can't take the keyboard: nobody works in it
         if agent.PRIVATE_TITLE.search(desktop_apps.describe(hwnd)["title"]):
             continue
         return hwnd

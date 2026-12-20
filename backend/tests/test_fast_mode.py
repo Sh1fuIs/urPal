@@ -1289,6 +1289,15 @@ class FastTask(FastSetup):
         self.assertEqual(self.normal, [])
 
 
+class WorkedIn(unittest.TestCase):
+    def test_a_strip_that_cant_take_the_keyboard_isnt_the_window_the_user_is_in(self):
+        # Real: another app's bar, always on top, was taken for the user's window: Gemini saw only that bar.
+        with patch.object(live_mode.desktop_apps, "all_windows", return_value=[1, 2]), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "x", "app": "x"}), \
+             patch.object(live_mode.desktop_apps.user32, "GetWindowLongW", side_effect=lambda h, n: 0x08000108 if h == 1 else 0x100, create=True):
+            self.assertEqual(live_mode.front_window(), 2)
+
+
 class FrontWait(unittest.TestCase):
     def test_a_window_already_in_front_is_clicked_without_waiting(self):
         apps = live_mode.desktop_apps

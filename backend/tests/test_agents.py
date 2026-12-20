@@ -340,16 +340,34 @@ class Windows(unittest.TestCase):
         self.assertEqual([c.args for c in placed.call_args_list], [(20, AREAS[0]), (10, AREAS[1])])
         self.assertEqual((blue.borrowed, orange.borrowed), ({}, {10: "was here"}))
 
-    def test_after_the_work_new_windows_fill_the_screen_and_the_users_go_back(self):
-        crew = self.crew()
-        was = agents.Placement()
-        crew.members[0].windows, crew.members[0].pulled = [20], {20}
-        crew.members[1].windows, crew.members[1].borrowed = [10, 30], {10: was, 30: None}
-        with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps, "user32") as user32:
-            crew.tidy()
-        self.assertEqual([c.args for c in user32.ShowWindow.call_args_list], [(20, 3)])
-        self.assertEqual([c.args[0] for c in user32.SetWindowPlacement.call_args_list], [10])
-        self.assertEqual([c.args[:2] for c in user32.SetWindowPos.call_args_list], [(20, -2)])  # no longer kept on top
+    def test_after_the_work_the_windows_stay_open_side_by_side(self):
+        # They were made full size, one over the other: the user took them for closed, and wants them left split.
+        for split, full, back in ((True, [], []), (False, [(20, 3)], [10])):  # False: a window didn't open, one agent does it all
+            crew = self.crew()
+            was = agents.Placement()
+            crew.members[0].windows, crew.members[0].pulled = [20], {20}
+            crew.members[1].windows, crew.members[1].borrowed = [10, 30], {10: was, 30: None}
+            with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps, "user32") as user32:
+                crew.tidy(split)
+            self.assertEqual([c.args for c in user32.ShowWindow.call_args_list], full)
+            self.assertEqual([c.args[0] for c in user32.SetWindowPlacement.call_args_list], back)
+            self.assertEqual([c.args[:2] for c in user32.SetWindowPos.call_args_list], [(20, -2)])  # no longer kept on top
+            user32.DestroyWindow.assert_not_called()
+            user32.PostMessageW.assert_not_called()
+
+    def test_agents_never_close_their_pages(self):
+        blue = self.crew().members[0]
+        task = live_mode.Task("p", quiet)
+        tab, popup = {"kind": "button", "name": "Close", "rect": (400, 24, 430, 66)}, {"kind": "button", "name": "Close", "rect": (900, 300, 930, 330)}
+        task.hwnd, task.marks = 20, [{1: tab, 2: popup}]
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "browser_buttons", return_value=(35, 84, 217, 51)), \
+             patch.object(task, "act", return_value={"ok": True}) as act:
+            for name, args, fine in (("press_keys", {"keys": "ctrl+w"}, False), ("press_keys", {"keys": "Ctrl + Shift + W"}, False),
+                                     ("keyboard", {"steps": [{"text": "a"}, {"keys": "ctrl+f4"}]}, False), ("click", {"mark": 1, "name": "Close"}, False),
+                                     ("click_several", {"clicks": [{"mark": 2}, {"mark": 1}]}, False), ("click", {"mark": 2, "name": "Close"}, True),
+                                     ("press_keys", {"keys": "ctrl+a"}, True), ("type_text", {"text": "ctrl+w"}, True)):
+                self.assertEqual(blue.do(task, name, args)["ok"], fine, (name, args))
+        self.assertEqual(act.call_count, 3)
 
     def test_a_part_about_the_window_in_front_takes_it(self):
         crew = self.crew(("this window", "b.example"), front=10)

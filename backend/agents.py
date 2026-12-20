@@ -45,7 +45,7 @@ RULES = (
     "- Your window is open already, on its page.{notes}\n"
     "- Only look things up and fill in what your part says.{after}\n"
     "- When another app's window gets over yours, yours is pulled back on top of it by itself: just go on. Never close, move or minimise a "
-    "window that isn't yours.\n"
+    "window that isn't yours. Your own pages and tabs stay open too: the user looks at them later and closes them.\n"
     "- Every choice is held against all the limits in the request, with every charge and condition the page gives (a date that's full "
     "rules it out). Your done reply is your report to the main agent: what YOUR part found, with exact names and numbers, not only that "
     "it's finished. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
@@ -118,6 +118,11 @@ class Board:
     def since(self, seen, me):
         with self.changed:
             return [f"{who}: {text}" for _, who, text in self.notes[seen:] if who != me], len(self.notes)
+
+
+CLOSING_KEYS = re.compile(r"\bctrl\+(shift\+)?w\b|\bctrl\+f4\b")
+STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks at them later. For another page use open_url; to go back "
+              "press alt+left.")
 
 
 class Member:
@@ -244,7 +249,29 @@ class Member:
             self.say("That didn't work, trying another way")
         return result
 
+    def closes(self, task, name, args):
+        """Would this close one of its tabs or windows? They stay open for the user. By keys, or a button up beside the tabs; a
+        Close on the page itself (a pop-up) is fine."""
+        if name in ("press_keys", "keyboard"):
+            steps = args.get("steps") if name == "keyboard" else [args]
+            pressed = " ".join(str(step.get("keys") or "") for step in steps or [] if isinstance(step, dict))
+            return bool(CLOSING_KEYS.search(pressed.casefold().replace(" + ", "+")))
+        if name not in ("click", "click_several") or not live_mode.is_browser(task.hwnd):
+            return False
+        listed, clicks = task.marks[-1] if task.marks else {}, args.get("clicks") if name == "click_several" else [args]
+        buttons = None
+        for click in clicks or []:
+            item = listed.get(live_mode.grid(click.get("mark"))) if isinstance(click, dict) else None
+            if item and item.get("kind") == "button" and item.get("rect"):
+                buttons = buttons or task.browser_buttons()
+                if buttons and item["rect"][3] <= buttons[1] + 4:
+                    return True
+        return False
+
     def do(self, task, name, args):
+        if self.closes(task, name, args):
+            agent.log_line(f"AGENT {self.name}: its pages stay open | {name} {str(args)[:80]}")
+            return {"ok": False, "error": STAYS_OPEN}
         if name == "share":
             self.crew.board.add(self.name, args.get("note"))
             agent.log_line(f"AGENT {self.name} shared: {str(args.get('note'))[:150]}")
@@ -508,22 +535,25 @@ class Crew:
         began = time.time()
         self.emit("status", label=f"Working as {len(self.members)} agents")
         self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
+        opened = False
         try:
             opened = self.open_windows()
             self.times["windows"] = time.time() - began
             return self.together(began) if opened else None
         finally:
             self.cursors.close()
-            self.tidy()
+            self.tidy(split=opened)
 
-    def tidy(self):
-        """Every agent's new window gets the whole screen again; a window the user had open goes back where it was."""
+    def tidy(self, split=True):
+        """The work is over: the windows stay open, side by side, for the user to look at and close. Only one kept on top is an
+        ordinary window again. Not split after all (a window didn't open): a new one gets the whole screen, the user's own
+        goes back where it was."""
         user32 = desktop_apps.user32
         for member in reversed(self.members):
             for hwnd in member.pulled:  # an ordinary window again
                 user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
             for hwnd in member.windows:
-                if not live_mode.usable(hwnd):
+                if split or not live_mode.usable(hwnd):
                     continue
                 was = member.borrowed.get(hwnd)
                 if was:
