@@ -685,6 +685,122 @@ class FastTask(FastSetup):
         self.assertGreaterEqual(searched, 0.3)
         self.assertLess(clicked, 0.2)
 
+    def test_after_enter_in_an_ordinary_box_the_wait_ends_when_nothing_is_happening(self):
+        # Real: 1.7 s after every Enter in a form. A page that loads turns the browser's Reload button into an X at once.
+        buttons, page = (8, 40, 120, 34), b"\x10" * 3000
+        for now, page_now, title, quick in ((b"look", page, "Form", True), (b"an X", page, "Form", False), (b"look", b"\xf0" * 3000, "Form", False),
+                                            (b"look", page, "Thanks", False)):
+            task = live_mode.Task("fill in the form", quiet)
+            task.entered = (buttons, b"look", (0, 0, 1000, 800), page)
+            with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value=title), \
+                 patch.object(live_mode.agent, "window_sample", side_effect=lambda h, width=0, rect=None: now if rect == buttons else page_now), \
+                 patch.object(live_mode, "SETTLE", 0), patch.object(live_mode, "QUIET_ENTER", 0.01), \
+                 patch.object(live_mode, "SEARCH_START", 0.3), patch.object(live_mode, "PAGE_DRAW", 0.3):
+                began = time.time()
+                task.settle("type_text", {"text": "Asha", "enter": True}, "Form")
+            self.assertEqual((time.time() - began < 0.2, task.unanswered, task.entered), (quick, quick, None), (now, title))
+
+    def test_gemini_hears_what_became_of_enter(self):
+        # "NOT pressed yet, City is still empty" was written down and never passed on: Gemini pressed Enter again.
+        self.assertEqual(live_mode.tell({"ok": True, "enter": "NOT pressed yet"}, None)["enter"], "NOT pressed yet")
+
+    def test_words_that_appear_on_the_page_are_passed_on_once(self):
+        # Real: "Your booking code is KT-4821" came up under the form; Gemini missed it and sent the form up to 4 times.
+        task, form = live_mode.Task("send the form", quiet), "Guest form\nFull name \ufffc\n0:41"
+        task.hwnd, said = 5, []
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", side_effect=lambda: title), \
+             patch.object(live_mode.ui_tree, "document_text", side_effect=lambda h, n: text):
+            for title, text in (("Form", form), ("Form", form.replace("41", "42")), ("Form", form + "\nThank you. Your code is KT-4821."),
+                                ("Form", form + "\nThank you. Your code is KT-4821."), ("Next page", "All new words")):
+                said.append(task.new_words(task.read_page()))
+        self.assertEqual(said, ["", "", "Thank you. Your code is KT-4821.", "", ""])
+        with patch.object(live_mode, "is_browser", return_value=False):
+            self.assertEqual(task.new_words(task.read_page()), "")
+
+    def test_a_form_still_being_sent_isnt_sent_twice_or_called_done(self):
+        # Real: Enter sent a form that answered 1 s later. Gemini, no longer kept waiting, pressed Enter again.
+        city, send = {"kind": "textbox", "name": "City", "x": 1, "y": 1}, {"kind": "button", "name": "Submit", "x": 1, "y": 9}
+        for name, args, answers, held in (("press_keys", {"keys": "enter"}, True, True), ("press_keys", {"keys": "enter"}, False, False),
+                                          ("done", {"reply": "Sent."}, True, True), ("done", {"reply": "Sent."}, False, False),
+                                          ("click", {"mark": 2, "name": "Submit"}, True, True), ("click", {"mark": 1, "name": "City"}, True, None),
+                                          ("type_text", {"into": "City", "text": "x"}, True, None), ("press_keys", {"keys": "tab"}, True, None)):
+            task = live_mode.Task("fill in the form", quiet)
+            task.marks, began = [{1: city, 2: send}], time.time()
+            task.sent = ("entered", "Form", began, task.hwnd)
+            with patch.object(live_mode, "SETTLE", 0), patch.object(live_mode, "SEARCH_START", 0.4), patch.object(live_mode, "PAGE_DRAW", 0.01), \
+                 patch.object(task, "nothing_happens", side_effect=lambda e, t: not answers or time.time() - began < 0.15):
+                self.assertEqual(bool(task.answering(name, args)), bool(held), (name, args))
+                took = time.time() - began
+                self.assertEqual(task.answering(name, args), "", "asked again, it goes ahead")
+            self.assertTrue(took < 0.1 if held is None else 0.14 < took < 0.35 if held else took >= 0.4, (name, args, took))
+
+    def test_enter_that_asks_first_is_looked_at_after_the_yes(self):
+        # Most boxes ask before Enter: the shorter wait never came there. Looked at once the user has said yes.
+        order, task = [], live_mode.Task("fill in the form", quiet)
+        task.hwnd, box = 5, {"kind": "textbox", "name": "Full name"}
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value="Form"), \
+             patch.object(live_mode, "program_of", return_value="chrome.exe"), patch.object(task, "before_enter", side_effect=lambda b, asked=False: order.append(("look", asked)) or "seen"), \
+             patch.object(agent, "target_window", return_value=(5, None)), patch.object(agent, "ask_approval", side_effect=lambda *a, **k: order.append("yes") or True), \
+             patch.object(agent, "final_hold", return_value=(None, "")), patch.object(agent, "with_screenshot", side_effect=lambda h, r: r), \
+             patch.object(agent.desktop_keys, "title", return_value="Form"), patch.object(agent.desktop_keys, "program", return_value="chrome.exe"), \
+             patch.object(live_mode, "point_at_focus", return_value=True), patch.object(agent.desktop_apps, "press", side_effect=lambda h, c: order.append("press") or {"ok": True}):
+            self.assertTrue(task.keys("Form", "enter", box)["ok"])
+        self.assertEqual((order, task.entered), (["yes", ("look", True), "press"], "seen"))
+
+    def test_a_form_isnt_sent_while_a_box_the_request_names_is_empty(self):
+        # Real: Full name, Enter, and the form went off without the city, 4 of 7 times.
+        box = lambda name, value="": {"kind": "textbox", "name": name, "value": value, "rect": (90, 300, 400, 330)}  # noqa: E731
+        name, city, mail = box("Full name", "Asha Rao"), box("City *"), box("Email")
+        send, menu = ({"kind": "button", "name": n, "rect": (90, y, 200, y + 30)} for n, y in (("Submit", 500), ("Menu", 90)))
+        for prompt, listed, now, held in (("Full name Asha Rao, City Jaipur", [name, city, mail], [name, city, mail, send], ["City *"]),
+                                          ("Put Jaipur in City, Asha Rao in Full name", [name, city], [name, city, send], ["City *"]),
+                                          ("Full name Asha Rao, City Jaipur", [], [name, city, send], ["City *"]),  # not listed yet
+                                          ("Full name Asha Rao, City Jaipur", [name, city], [name, box("City *", "Jaipur"), send], []),  # typed since
+                                          ("Full name Asha Rao", [name, city], [name, city, send], []),
+                                          ("put the capacity in, full name Asha", [name, city], [name, city, send], []),
+                                          ("Full name Asha Rao, City Jaipur, Enter after each", [name, city], [name, city, menu], [])):
+            task = live_mode.Task(prompt, quiet)
+            task.hwnd, task.marks, task.marks_for = 5, [dict(enumerate(listed))], 5
+            with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value="Guest form"), \
+                 patch.object(live_mode.ui_tree, "controls", return_value=now):
+                self.assertEqual(task.still_empty(name), held, prompt)
+                if held:  # not pressed: nothing to wait for
+                    began = time.time()
+                    task.settle("type_text", {"text": "Asha Rao", "enter": True}, "Guest form")
+                    self.assertLess(time.time() - began, live_mode.SETTLE + 0.1)
+                self.assertEqual(task.still_empty(name), [], "asked again, it's pressed")
+
+    def test_a_page_with_only_text_isnt_called_still_loading(self):
+        # Real: "Your booking code is KT-4821" was on screen and Gemini was told to wait, six times, then gave up.
+        task = live_mode.Task("tell me the code", quiet)
+        task.hwnd = 5
+        for text, says in (("Booked\nYour booking code is KT-4821.", "KT-4821"), ("", "still loading")):
+            with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode, "usable", return_value=True), \
+                 patch.object(live_mode, "program_of", return_value="chrome.exe"), patch.object(task, "title", return_value="Booked"), \
+                 patch.object(live_mode.desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)), \
+                 patch.object(live_mode.agent, "visible_controls", return_value=[]), patch.object(live_mode, "drawing_area", return_value=None), \
+                 patch.object(live_mode.ui_tree, "document_text", return_value=text), patch.object(task, "cursor", return_value=("", None)):
+                listed = task.listing()
+            self.assertIn(says, listed)
+            self.assertEqual("still loading" in listed, not text)
+
+    def test_a_search_box_and_a_browser_it_cant_read_keep_the_usual_wait(self):
+        task = live_mode.Task("search", quiet)
+        task.hwnd = 5
+        name, rect = {"kind": "textbox", "name": "Full name"}, (0, 0, 1000, 800)
+        bar = {"kind": "textbox", "name": "", "rect": (130, 44, 900, 72)}
+        back, reload_ = ({"kind": "button", "name": "", "rect": (x, 42, x + 34, 74)} for x in (8, 44))
+        extra, doc = {"kind": "button", "name": "", "rect": (910, 42, 944, 74)}, {"kind": "document", "name": "", "rect": (0, 80, 1000, 800)}
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.desktop_apps, "visible_rect", return_value=rect), \
+             patch.object(live_mode.agent, "window_sample", return_value=b"look") as sample:
+            for items, box, found in (([back, reload_, bar, extra, doc], name, (8, 42, 70, 32)), ([back, reload_, bar, extra, doc], {"kind": "textbox", "name": "Search"}, None),
+                                      ([back, reload_, bar, extra, doc], None, None), ([doc], name, None)):
+                task.button_spots = {}
+                with patch.object(live_mode.ui_tree, "controls", return_value=items):
+                    entered = task.before_enter(box)
+                self.assertEqual(entered and entered[0], found)
+            self.assertTrue(sample.called)
+
     def test_gemini_is_told_to_do_every_part_and_say_what_it_couldnt(self):
         self.assertIn("do every one, in the order asked", live_mode.SYSTEM)
         self.assertIn("if one couldn't be done, say which", live_mode.SYSTEM)

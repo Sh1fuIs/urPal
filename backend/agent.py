@@ -1927,7 +1927,8 @@ def note_saved(result, since):
     return result
 
 
-def press_keys(query, keys_text, explanation, emit, prompt):
+def press_keys(query, keys_text, explanation, emit, prompt, just_before=None):
+    """just_before: called once the user has said yes, right before the keys go."""
     try:
         combos = desktop_apps.parse_keys(keys_text)
     except ValueError as error:
@@ -1959,6 +1960,8 @@ def press_keys(query, keys_text, explanation, emit, prompt):
                                        confirm="Press", app=autopilot.from_window(window, exe),
                                        always_ask=unsure or bool(warning)):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
+    if just_before:
+        just_before()
     pressed_at = time.time()
     result = desktop_apps.press(hwnd, combos)
     answer_memory.record_action(prompt, "Pressed " + shown[:60], {"window": window, "program": exe, "ok": result["ok"]})
