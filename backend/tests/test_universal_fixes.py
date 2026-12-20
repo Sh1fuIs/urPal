@@ -1734,6 +1734,48 @@ class UniversalFixes(unittest.TestCase):
             self.assertEqual(out.value, want)
 
 
+class PageChangesAreHeard(unittest.TestCase):
+    """The browser tells Windows the moment a page changes: a menu no longer costs a fixed 1.1 s."""
+
+    def _after(self, opens, settled, loading, titles=("Page",), downloads=None):
+        task = live_mode.Task("open the menu", lambda *a, **k: None)
+        task.clicked_kind, task.hwnd, task.opens = "button", 5, types.SimpleNamespace(yes=opens)
+        task.changes = types.SimpleNamespace(settled=lambda since: settled, close=lambda: None, loaded=1.0)
+        names = iter(titles)
+        last = titles[-1]
+        with patch.object(live_mode, "CLICK_WATCH", 0.3), patch.object(live_mode, "LINK_WATCH", 0.3), patch.object(live_mode, "PAGE_DRAW", 0), \
+             patch.object(agent, "wants_download", return_value=False), patch.object(task, "title", side_effect=lambda: next(names, last)), \
+             patch.object(agent, "unwanted_download", return_value=downloads), patch.object(live_mode.page_events, "loading", return_value=loading):
+            began = time.time()
+            result = task.after_click(began, "Page")
+            return task, result, time.time() - began
+
+    def test_a_menu_goes_on_as_soon_as_the_page_has_changed(self):
+        for kind, settled, loading, early in ((True, True, False, True), (True, False, False, False),
+                                              (False, True, False, False),                           # a filter: its results come later
+                                              (True, True, True, False), (True, True, None, False)):     # a new page is coming; can't tell
+            task, result, took = self._after(kind, settled, loading)
+            self.assertIsNone(result)
+            self.assertEqual(took < 0.2, early, (kind, settled, loading))
+            self.assertEqual(task.unchecked is not None, early)
+
+    def test_a_download_that_starts_after_an_early_end_is_still_caught(self):
+        task, _, _ = self._after(True, True, False)
+        bad = {"ok": False, "error": "downloaded"}
+        with patch.object(agent, "unwanted_download", return_value=bad) as look:
+            self.assertEqual(task.late_download(), bad)
+            self.assertIsNone(task.late_download())
+        self.assertEqual(look.call_count, 1)
+
+    def test_calm_means_something_changed_and_then_nothing_more(self):
+        heard = live_mode.page_events.Changes.__new__(live_mode.page_events.Changes)
+        now = time.time()
+        for news, calm in (([], False), ([now - 5], False), ([now - 0.5, now - 0.4], True), ([now - 0.5, now - 0.05], True),
+                           ([now - 0.5, now - 0.05, now - 0.02], False), ([now - 0.05], False)):
+            heard.news = news
+            self.assertEqual(heard.settled(now - 1), calm, news)
+
+
 class WrittenOnceAndInTheRightPlace(unittest.TestCase):
     """Seen on 20 December: index.txt held "a.txt" three times, and calc.txt was "saved" in another task's folder."""
 

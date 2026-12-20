@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 import agent
 import file_dialog
+import page_events
 import picked_file
 import ui_tree
 import ui_focus
@@ -1479,6 +1480,9 @@ class Task:
         return found[0] if len(found) == 1 else None
 
     unsaved_told = False
+    changes = None  # listens to the browser's window from just before a click or Enter until its page is listed
+    unchecked = None  # when a click was made whose wait ended early: a download it started is looked for before the next action
+    opens = None  # whether what was clicked last opens and closes: a menu, a list
     halfway = None  # (window, the words typed) by keyboard steps that stopped partway, until the next typing
     places_of, places, place_told = None, (), None  # where this task's files were saved, and the task told about one
     story_of, story, reviewed = None, (), None  # this task's actions in short, and the task already looked over
@@ -1817,7 +1821,9 @@ class Task:
     def after_click(self, clicked_at, title_before):
         """A click in a browser: one wait that watches for a new page and for a download nobody asked for (the error to
         give then, else None). One after the other took 1.9 s after every click. A link gets that long to start its
-        page; anything else CLICK_WATCH. Counted from the click, and over as soon as the new page has shown."""
+        page; anything else CLICK_WATCH. Counted from the click, and over as soon as the new page has shown. A menu or
+        anything else that opens is over as soon as the browser says the page has changed and gone calm: 0.2 s instead of
+        1.1 on real sites. Not links and other buttons: what they fetch comes later."""
         wanted = agent.wants_download()
         until = clicked_at + (LINK_WATCH if self.clicked_kind in ("link", "") else CLICK_WATCH)
         while True:
@@ -1829,7 +1835,27 @@ class Task:
                 return None if wanted else agent.unwanted_download(clicked_at)
             if time.time() >= until:
                 return None
-            time.sleep(0.05)
+            if self.changes and self.opens and self.opens.yes and self.changes.settled(clicked_at) \
+                    and page_events.loading(self.hwnd) is False and self.title() == title_before:
+                self.unchecked = None if wanted else clicked_at
+                return None
+            time.sleep(0.02 if self.changes else 0.05)
+
+    def listen(self, name, args):
+        """Starts listening to the browser before a click or Enter, in a thread: nothing here waits."""
+        self.stop_listening()
+        if (name == "click" or name == "type_text" and args.get("enter")) and self.hwnd and is_browser(self.hwnd):
+            self.changes = page_events.Changes(self.hwnd)
+
+    def stop_listening(self):
+        changes, self.changes = self.changes, None
+        if changes:
+            changes.close()
+
+    def late_download(self):
+        """The download a click started after its wait had ended early: the error to give, else None."""
+        clicked_at, self.unchecked = self.unchecked, None
+        return agent.unwanted_download(clicked_at) if clicked_at else None
 
     def foreign_text(self):
         """True when the text box with the cursor holds text this task didn't type (the user's own document): select
@@ -2671,7 +2697,7 @@ class Task:
             number = int(args["mark"]) if args.get("mark") not in (None, "") else None
         except (TypeError, ValueError):
             number = None
-        self.clicked_kind = ""
+        self.clicked_kind, self.opens = "", None
         went = None if double else self.address_bar(label)
         if went:
             return went
@@ -2691,6 +2717,7 @@ class Task:
                 return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
                         "clicked. Find the thing you mean in the newest on_screen list and use its number."}
             self.closeup, self.clicked_kind = None, item.get("kind", "")
+            self.opens = page_events.Opens(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"])) if self.changes else None
             if closes_window(item["name"], item["x"], item["y"]):
                 agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
                 return {"ok": False, "error": CLOSE_REFUSED}
@@ -3753,6 +3780,8 @@ def run(prompt, emit, voice=False, part=""):
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NOT_SENT}})
                     continue
                 if name == "done":
+                    task.late_download()  # noted, so the end of the task moves it to the Recycle Bin
+                    task.stop_listening()
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
                     break
@@ -3763,7 +3792,10 @@ def run(prompt, emit, voice=False, part=""):
                     STEP["gemini deciding"] = began - asked
                 try:
                     with timed(name):
-                        result = mine().act(task, name, args) if part else task.act(name, args)
+                        result = task.late_download()
+                        if not result:
+                            task.listen(name, args)
+                            result = mine().act(task, name, args) if part else task.act(name, args)
                     if isinstance(result, dict) and result.get("closeup"):
                         closeup, moved = result["closeup"], None
                     else:
@@ -3842,6 +3874,7 @@ def run(prompt, emit, voice=False, part=""):
                 with timed("listing the window"):
                     reading = None if thoughts or part else task.read_page()  # those get the whole page's words
                     screen = task.listing()
+                    task.stop_listening()
                     fresh = task.new_words(reading)
                 last = responses[-1]
                 last["response"]["on_screen"] = screen
