@@ -139,7 +139,7 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 ## What's new in 0.1.7
 
 **Agent mode**
-- **Two agents, side by side.** When a request has two separate parts on websites, urPal splits the screen and gives each part to its own agent, with its own window and cursor. They can share what they find, and you get one answer. It's automatic.
+- **Two agents, side by side.** When a request has two separate parts on websites, urPal splits the screen and gives each part to its own agent, with its own window and cursor. They can share what they find, and you get one answer. It's automatic. Prefer one window? Say or type "always use one agent", or click **Always use one** while they work; "use two agents" turns it back on.
 - **The windows stay open** side by side when the work is done, so you can look at what they found.
 
 **A new look**

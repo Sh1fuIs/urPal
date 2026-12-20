@@ -592,6 +592,13 @@ def handle(payload):
                          "models": agent.models(), "wait": CHECKUP_WAIT}
         if action == "checkup":
             return 200, checkup()
+        if action == "set_agents":
+            count = payload.get("count")
+            if count not in (1, 2):
+                return 400, {"message": "Choose one or two agents."}
+            import agents
+            agents.set_count(count)
+            return 200, {"count": count}
         if action == "set_work_style":
             style = payload.get("style")
             if style not in agent.WORK_STYLES:

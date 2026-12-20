@@ -32,6 +32,8 @@ export function useJarvis() {
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
   const [voice, setVoice] = useState<{ heard: string; said: string } | null>(null)
   const voiceTurn = useRef(0)
+  // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
+  const [agents, setAgents] = useState(0)
   // The subtitles go away after a moment; any new word starts the wait again.
   useEffect(() => {
     if (!voice || (!voice.heard && !voice.said)) return
@@ -80,6 +82,7 @@ export function useJarvis() {
       setActivity('Listening')
       setStatus('working')
       setStopping(false)
+      setAgents(0)
       setSteps([])
       setStartedAt(Date.now())
       setFinishedAt(0)
@@ -113,6 +116,7 @@ export function useJarvis() {
           }
           if (event.type === 'said') {
             const words = event.text
+            setAgents(0)
             appendMessage('jarvis', words)
             say(words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words }))
@@ -170,6 +174,7 @@ export function useJarvis() {
           } else if (event.type === 'status') {
             // With agents at work below, urPal's own bubble is up by the island.
             if (event.agents !== undefined) postToLauncher(`buddy place ${event.agents > 0 ? 'top' : 'middle'}`)
+            if (event.agents !== undefined || event.joined) setAgents(event.joined ? 0 : event.agents ?? 0)  // gone before the answer comes up there
             if (NEEDS_THE_USER.test(event.label)) say(event.label)
             // Jarvis's self-check text is for Jarvis, not the user.
             setActivity(/^Checking its work/.test(event.label) ? 'Double-checking the answer' : event.label)
@@ -219,6 +224,7 @@ export function useJarvis() {
       } finally {
         if (requestRef.current === controller) {
           postToLauncher('buddy idle')  // back to your cursor
+          setAgents(0)
           setVoice(null)
         }
       }
@@ -284,7 +290,7 @@ export function useJarvis() {
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
 
-  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice }
+  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents }
 }
 
 

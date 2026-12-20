@@ -1394,6 +1394,19 @@ class VoiceMode(FastSetup):
             self.assertTrue(FakeMic.opened[0].stopped)
         return live, events, kept
 
+    def test_always_use_one_agent_counts_from_the_very_next_spoken_request(self):
+        import agents
+        lives, offered, on, spoken = [FakeLive([said("always use one agent"), None, None, call("set_agents", count=1), call("done", reply="One from now on."), self.CLOSED]),
+                                      FakeLive([None, self.CLOSED])], [], [True], []
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: offered.append(k.get("split", False)) or lives[len(offered) - 1]), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), patch.object(agent, "remember"), \
+             patch.object(live_mode, "agents_wanted", side_effect=lambda: on[0]), patch.object(agents, "wide_enough", return_value=True), \
+             patch.object(agents, "set_count", side_effect=lambda count: on.__setitem__(0, count == 2)):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: spoken.append(k["text"]) if kind == "said" else None, voice=True)
+        self.assertEqual(offered, [True, False])  # a fresh session, without agents
+        self.assertEqual(spoken[0], "One from now on.")
+        self.assertTrue(lives[0].closed)
+
     def test_what_is_said_is_the_task_and_is_shown_as_it_is_heard(self):
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it

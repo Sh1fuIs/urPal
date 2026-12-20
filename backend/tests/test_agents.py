@@ -3,6 +3,7 @@ import ctypes
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -276,6 +277,48 @@ class Split(FastSetup):
                  patch.object(agents, "areas", return_value=[(0, 0, wide, 900)] * 2), \
                  patch.object(agents.desktop_apps.user32, "GetDpiForSystem", return_value=96, create=True):
                 self.assertEqual(agents.wanted(), want)
+
+
+class HowMany(FastSetup):
+    """"Always use one agent", said, typed or with the pill."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = {}
+        self.start(patch.object(agents.answer_memory, "setting", side_effect=lambda name, default="": self.saved.get(name, default)))
+        self.start(patch.object(agents.answer_memory, "set_setting", side_effect=self.saved.__setitem__))
+        self.wide = self.start(patch.object(agents, "wide_enough", return_value=True))
+
+    def test_one_and_back_to_two(self):
+        self.assertTrue(agents.wanted())
+        one = live_mode.how_many(1)
+        self.assertFalse(agents.wanted())
+        self.assertIn("use two agents", one["next"])  # how to go back is always told
+        self.assertTrue(live_mode.how_many(2)["ok"] and agents.wanted())
+        self.assertFalse(live_mode.how_many(3)["ok"])
+        self.assertTrue(agents.wanted())
+
+    def test_two_on_a_narrow_screen_says_that_it_cannot(self):
+        self.wide.return_value = False
+        self.assertIn("too narrow", live_mode.how_many(2)["next"])
+
+    def test_the_pill_saves_the_same_setting(self):
+        self.assertEqual(agents.library.handle({"action": "set_agents", "count": 1}), (200, {"count": 1}))
+        self.assertFalse(agents.wanted())
+        for count in (0, 3, "1", None):
+            self.assertEqual(agents.library.handle({"action": "set_agents", "count": count})[0], 400)
+        agents.library.handle({"action": "set_agents", "count": 2})  # Undo
+        self.assertTrue(agents.wanted())
+
+    def test_it_is_a_tool_of_the_main_session_only(self):
+        sent = []
+        self.start(patch.object(live_mode, "Socket", side_effect=lambda key: types.SimpleNamespace(
+            send=lambda m: sent.append(m["setup"]), recv=lambda: None, close=lambda: None)))
+        for more in ({}, {"split": True}, {"voice": True}, {"voice": True, "split": True}, {"thinking": True}):
+            live_mode.Live("k", **more)
+        names = [[f["name"] for tool in s["tools"] for f in tool.get("functionDeclarations", [])] for s in sent]
+        self.assertEqual(["set_agents" in n for n in names], [True, True, True, True, False])
+        self.assertEqual(["split" in n for n in names], [False, True, False, True, False])
 
 
 class Together(FastSetup):

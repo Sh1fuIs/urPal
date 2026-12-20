@@ -98,7 +98,7 @@ const nothing = () => {}
 const notAsked = async () => {}
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents } = useJarvis()
   const [page, setPage] = useState<Page>('home')
   // Fast urPal (fast-mode.tsx, backend live_mode.py): the small orange island; its tasks go over Gemini Live.
   const [fastOn, setFastOn] = usePref(FAST_ON, false)
@@ -658,7 +658,7 @@ export function JarvisIsland() {
           ) : fastUi ? (
             <FastIsland look={fastLook} loading={fastLoading} status={status} activity={activity} stopping={stopping} messages={messages}
               quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)}
-              onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
+              onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} agents={agents} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
           ) : (<>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />

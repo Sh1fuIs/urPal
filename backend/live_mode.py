@@ -281,6 +281,11 @@ SPLIT = {"name": "split", "description": "Give the parts of the request to your 
              "notes": {"type": "BOOLEAN", "description": "true only when one part can't be finished without a fact the other one finds (a code "
                        "from one site that goes in the other site's form). false for finding or comparing the same thing in two places, and "
                        "for what is in after."}}, "required": ["parts", "after_in", "after", "notes"]}}
+# A setting of urPal's own, asked for in words. A tool, not a list of phrases: it works in any language and wording.
+HOW_MANY = {"name": "set_agents", "description": "Change urPal's own setting for every later request: one agent always does the whole "
+            "request in one window, or two agents share it. Only when the user asks for that as a rule from now on (\"always use one "
+            "agent\", \"use two agents again\"); it's then the first call, before any other. Never for how to do only this one request.",
+            "parameters": {"type": "OBJECT", "properties": {"count": {"type": "INTEGER", "description": "1 or 2"}}, "required": ["count"]}}
 SPLIT_FIRST = (
     "YOUR FIRST PRIORITY IS GIVING THE WORK TO YOUR AGENTS. You have two. They work at the same time, each in its own browser "
     "window on its half of the screen, with the same skills as you, on websites only. Read the whole request, work out what it really asks "
@@ -296,7 +301,7 @@ SPLIT_FIRST = (
     "else first.\n"
     "5. Web work and then something in an app, a document, a form or a message: the web work is split, and the rest goes in after, done once "
     "both have reported.\n"
-    "Do it yourself only when there are no two such parts: playing or opening one thing; something to do in one named site or in the "
+    "Do it yourself when the user asks for one agent or one window for this request. Otherwise only when there are no two such parts: playing or opening one thing; something to do in one named site or in the "
     "window in front; work only in apps or files (Paint, Notepad, File Explorer, Settings), which only one can use at a time; a "
     "chain where one agent would only wait for the other; chat you can answer in words. Sending, posting, buying, booking and changing "
     "something are never shared: one of you does it, once.\n"
@@ -643,9 +648,9 @@ class Live:
         notes = (THINK_WHEN if quick else CRAFT if member else "") + folders_note() + (VOICE_NOTE + PIECES_NOTE if voice else "")
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
                  "systemInstruction": {"parts": [{"text": first + SYSTEM + notes + (CRAFT + HELPER if thinking else "") + context}]},
-                 "tools": ([{"functionDeclarations": [SPLIT] + TOOLS[0]["functionDeclarations"]}] + TOOLS[1:] if first else TOOLS) if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
+                 "tools": [{"functionDeclarations": ([SPLIT] if first else []) + TOOLS[0]["functionDeclarations"] + [HOW_MANY]}] + TOOLS[1:] if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
                           THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + (member.with_options(TOOLS[0]["functionDeclarations"]) if member else TOOLS[0]["functionDeclarations"])
-                          + (member.tools if member else [THINK])}],
+                          + (member.tools if member else [THINK, HOW_MANY])}],
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
         if thinking:
             setup["generationConfig"]["thinkingConfig"] = {"thinkingLevel": THINK_LEVEL}
@@ -2064,6 +2069,8 @@ class Task:
             return result
         if name == "switch_window":
             return self.switch(str(args.get("name") or ""))
+        if name == "set_agents":
+            return how_many(args.get("count"))
         if name == "wait":
             return self.wait(args.get("seconds"), str(args.get("for") or ""))
         if not self.hwnd:
@@ -2641,7 +2648,8 @@ def shown(hwnd, x, y):
     try:
         user32 = desktop_apps.user32
         top = user32.GetAncestor(user32.WindowFromPoint(desktop_apps.POINT(x, y)), 2)  # GA_ROOT
-        return top == hwnd or desktop_apps.own_popup(top, hwnd)
+        # Under urPal's own island or pill counts as seen: it goes aside for every click.
+        return top == hwnd or desktop_apps.own_popup(top, hwnd) or desktop_apps.is_urpal(desktop_apps.keys.program(top))
     except Exception:  # noqa: BLE001 - can't tell: kept
         return True
 
@@ -2937,6 +2945,19 @@ def to_normal(prompt, emit, why, done, failure=True):
     return agent._run(prompt, emit, note=note)
 
 
+def how_many(count):
+    """The user asked for one agent always, or for two again."""
+    import agents  # here, not at the top: agents imports live_mode
+    if count not in (1, 2):
+        return {"ok": False, "error": "count is 1 or 2."}
+    agents.set_count(count)
+    told = ("From now on you do every request yourself, in one window: never call split. Tell the user so, and that they can say "
+            "\"use two agents\" to go back." if count == 1 else
+            "From the next request on, two agents share the work when that helps. Tell the user so." if agents.wide_enough() else
+            "Saved, but this screen is too narrow for two windows side by side, so one agent goes on doing the work. Tell the user so.")
+    return {"ok": True, "next": told + " If they asked for anything else too, do that now; else call done."}
+
+
 def agents_wanted():
     """Whether agent mode may be offered for this task."""
     import agents  # here, not at the top: agents imports live_mode
@@ -3062,9 +3083,10 @@ def run(prompt, emit, voice=False, part=""):
 
     def listen_again():
         """Voice mode after the agents: a fresh session that hears, and the microphone goes to it."""
-        nonlocal live, pieces, waiting_pieces, piece_heard, over
+        nonlocal live, pieces, waiting_pieces, piece_heard, over, wants_agents
         over.set()
         live.ws.close()
+        wants_agents = agents_wanted()  # it may have been changed meanwhile, with the pill or in words
         live = Live(api_key, voice=True, context=recent_context(), split=wants_agents)
         first = live.next(SETUP_WAIT)
         if not first or "setupComplete" not in first:
@@ -3219,6 +3241,9 @@ def run(prompt, emit, voice=False, part=""):
                 emit("said", text=reply)
                 agent.remember(task.prompt, reply)
                 agent.log_line(f"FAST voice task {turn}: {task.prompt[:120]} -> {reply[:120]}")
+                if not waiting_pieces and agents_wanted() != wants_agents:  # a session knows about agents from its start
+                    pieces.rest()
+                    pieces, waiting_pieces = None, pieces
                 if waiting_pieces:
                     task.idle = True
                     emit("status", label="Listening", agents=0)  # what comes next is said in the middle again, not up by the island

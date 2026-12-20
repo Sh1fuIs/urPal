@@ -68,14 +68,26 @@ RULES = (
     "All the rules below are the same for every agent, and they all hold for you.\n\n")
 
 
-def wanted():
-    """Agent mode is on, and the screen is wide enough for windows side by side."""
+def wide_enough():
     try:
-        if answer_memory.setting("agent_mode", "auto") == "off":
-            return False
         return areas(COUNT)[0][2] / (desktop_apps.user32.GetDpiForSystem() / 96) >= NARROWEST
     except Exception:  # noqa: BLE001 - can't tell: one agent, as always
         return False
+
+
+def wanted():
+    """Agent mode is on, and the screen is wide enough for windows side by side."""
+    try:
+        return answer_memory.setting("agent_mode", "auto") != "off" and wide_enough()
+    except Exception:  # noqa: BLE001 - can't tell: one agent, as always
+        return False
+
+
+def set_count(count):
+    """From the next request on: one agent does each, or two share it. Asked for in words (live_mode.HOW_MANY) or with
+    the pill under the island while two of them work."""
+    answer_memory.set_setting("agent_mode", "off" if count == 1 else "auto")
+    agent.log_line(f"AGENT setting: {'always one agent' if count == 1 else 'two agents when it helps'}")
 
 
 def parts_of(args, front=None):
@@ -179,7 +191,8 @@ MEANING = {"type": "OBJECT", "properties": {
 OVERHEARD = ("Two agents of the user's computer assistant are working right now. The sound is what the microphone picked up meanwhile. Decide "
              "what it means for their work.\nThe request: {request}\nAgent 1's part: {one}\nAgent 2's part: {two}\n"
              "{home}. When they name another place to look, it's a shop, site or search engine people there use. The agents never open apps: "
-             "opening or doing something in an app is later.\n{before}{names}")
+             "opening or doing something in an app is later. How many agents to use from now on or next time is a setting, not a change of "
+             "this work: kind later, and in later the whole rule ('From now on always use one agent').\n{before}{names}")
 
 
 def understand(sound, words):
@@ -865,7 +878,7 @@ class Crew:
             agent.log_line(f"AGENT {member.name} starts again on its own")
             self.side_by_side([member], stop)
         self.times["work"], ending = time.time() - working, time.time()
-        self.emit("status", label="Putting it together")
+        self.emit("status", label="Putting it together", joined=True)  # the pill under the island makes room for the answer
         reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
         try:
             later = f"\n\nOnly give the answer that was found. One step of the request hasn't been done yet and comes next, so don't mention it, neither as done nor as missing: {self.after}" if self.after else ""
