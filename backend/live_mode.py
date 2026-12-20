@@ -10,6 +10,7 @@ which is told what was already done.
 import ctypes
 from ctypes import wintypes
 import base64
+import glob
 import json
 import os
 import queue
@@ -1174,6 +1175,13 @@ def opens_something(combo):
     return parts[-1] in ("enter", "return") or bool(re.fullmatch(r"f\d+", parts[-1])) or bool({"ctrl", "alt"} & set(parts))
 
 
+def written(step):
+    """The words a keyboard step puts in: what it types, or what ctrl+v pastes; "" for any other key."""
+    if step.get("text"):
+        return str(step["text"])
+    return str(desktop_keys.get_clipboard() or "") if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+v" else ""
+
+
 def answers_notice(keys):
     """Keys that answer a message themselves: enter, space or esc."""
     return str(keys or "").strip().casefold() in ("enter", "return", "space", "esc", "escape")
@@ -1471,6 +1479,8 @@ class Task:
         return found[0] if len(found) == 1 else None
 
     unsaved_told = False
+    halfway = None  # (window, the words typed) by keyboard steps that stopped partway, until the next typing
+    places_of, places, place_told = None, (), None  # where this task's files were saved, and the task told about one
     story_of, story, reviewed = None, (), None  # this task's actions in short, and the task already looked over
 
     def tell_story(self, name, args, worked, error=""):
@@ -1491,6 +1501,47 @@ class Task:
         self.reviewed = self.done
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
         return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did)
+
+    def note_place(self, typed):
+        """Keeps where a file is being saved: the path typed, or the folder the Save window shows with that name."""
+        try:
+            folder = "" if WHOLE_PATH.match(typed) else file_dialog.folder(self.hwnd)
+        except Exception:  # noqa: BLE001 - a Save window Windows can't read: the place isn't checked
+            return
+        places = agent.known_folders()
+        folder = places.get(folder) or next((p for p in places.values() if os.path.basename(p) == folder), folder)
+        path = os.path.normpath(os.path.join(folder, typed))
+        if WHOLE_PATH.match(path):
+            if self.places_of is not self.done:
+                self.places_of, self.places = self.done, []
+            self.places.append(path)
+
+    def wrong_place(self):
+        """What to tell Gemini, once, when a file it saved isn't in the folder the request gives by its path; else "".
+        "Saved to Documents\\agent-test-03", it said, and the file was in agent-test-02. Costs nothing when no file was
+        saved or no path was asked for. A file moved or renamed since isn't there any more, so it isn't looked at."""
+        if self.places_of is not self.done or self.place_told is self.done:
+            return ""
+        asked = " ".join((self.prompt + " " + self.job()).split())
+        for path in self.places:
+            names = {os.path.basename(path).casefold(), os.path.splitext(os.path.basename(path))[0].casefold()}
+            for known, root in agent.known_folders().items():
+                wanted = {w.rstrip(".,;:!?)'\"") for w in re.findall(r"(?<!\w)(?:%s|%s)[\\/]+([^\\/\s\"<>|:*?]+)" % (
+                    re.escape(known), re.escape(os.path.basename(root))), asked, re.I)}
+                wanted = {w for w in wanted if w and w.casefold() not in names}
+                if not wanted or not path.casefold().startswith(root.casefold() + os.sep):
+                    continue
+                inside = path[len(root) + 1:].split(os.sep)[:-1]
+                if inside and inside[0].casefold() in asked.casefold() or not (
+                        os.path.isfile(path) or glob.glob(glob.escape(path) + ".*")):
+                    continue
+                self.place_told = self.done
+                agent.log_line(f"FAST done held: saved in the wrong folder | {path[:120]}")
+                return (f"Not finished yet: '{os.path.basename(path)}' was saved in {os.path.dirname(path)}, and the task says "
+                        + " or ".join(f"{known}\\{w}" for w in sorted(wanted)[:3]) + ". Save it in the right folder too (in its window "
+                        "ctrl+shift+s, then the whole path; make that folder first if it isn't there), and don't delete anything. "
+                        "Only if this place is right after all, call done again and say where it is.")
+        return ""
 
     def unsaved(self):
         """The title of a window this task worked in that shows unsaved changes (Notepad, Word, VS Code and most
@@ -1841,6 +1892,12 @@ class Task:
         steps = [s for s in steps if s.get("keys") or s.get("text")]
         if not steps or len(steps) > MAX_STEPS:
             return {"ok": False, "error": f"Give 1 to {MAX_STEPS} steps, each with keys or text."}
+        # A folder's path typed in a Save window and left without Enter goes nowhere: the new folder after it was made in
+        # whatever folder the window showed, and calc.txt landed in another task's folder.
+        steps = [dict(s, enter=True) if n + 1 < len(steps) and s.get("text") and not s.get("keys") and not s.get("enter")
+                 and not steps[n + 1].get("text") and steps[n + 1].get("keys") and WHOLE_PATH.match(str(s["text"]).strip().strip('"'))
+                 and str(steps[n + 1]["keys"]).replace(" ", "").casefold() == "ctrl+shift+n"
+                 and os.path.isdir(str(s["text"]).strip().strip('"')) else s for n, s in enumerate(steps)]
         for step, following in zip(steps, steps[1:]):
             if str(step.get("keys") or "").replace(" ", "").casefold() in ADDRESS_KEYS and WEB_ADDRESS.match(
                     str(following.get("text") or "").strip()) and not is_browser(self.hwnd):
@@ -1862,14 +1919,43 @@ class Task:
                     error = self.ready(before, step, steps[number + 1], seen, naming)
             if error:
                 agent.log_line(f"FAST keyboard stopped at step {number + 1} of {len(steps)} ({what}): {error[:80]}")
+                self.halfway = (self.hwnd, [written(s) for s in steps[:len(did)]])
                 return {"ok": False, "error": f"Stopped at step {number + 1} ({what}): {error} Steps already done, "
-                        f"don't repeat them: {', '.join(did) or 'none'}."}
+                        f"don't repeat them: {', '.join(did) or 'none'}.{self.ends_with() if any(self.halfway[1]) else ''}"}
         return {"ok": True}
+
+    def ends_with(self):
+        """What the document being written in ends with now, for Gemini to see that its text is in; "" when Windows can't say."""
+        have = (desktop_apps.control_text(self.hwnd) or "") if desktop_apps.focus_is_document(self.hwnd) else ""
+        return f" The document now ends with: {json.dumps(have[-120:], ensure_ascii=False)}." if have.strip() else ""
+
+    def typed_already(self, name, args):
+        """How many of these steps only put in words that are in the document already: the keyboard steps just before had
+        typed them and then stopped. Told not to repeat them, Gemini still did in half the tries, and "a.txt" went into
+        index.txt three times; so they're skipped. Only the last words typed, still at the document's end, and only
+        right after a stop: at any other time nothing is read."""
+        half, self.halfway = self.halfway, None
+        steps = args.get("steps") if name == "keyboard" else [args]
+        if not half or half[0] != self.hwnd or not isinstance(steps, list):
+            return 0
+        words = [written(s) if isinstance(s, dict) else "" for s in steps[:len(half[1])]]
+        count = next((n for n in range(len(words), 0, -1) if all(words[:n]) and words[:n] == half[1][-n:]), 0)
+        have = desktop_apps.control_text(self.hwnd) if count else None
+        if not have or not "".join(have.split()).endswith("".join("".join(words[:count]).split())):
+            return 0
+        agent.log_line(f"FAST not typed twice: it's in the document already | {first_line(words[0])[:60]}")
+        return count
 
     def state(self):
         """What a keyboard step can change: the window in front, its title and the box or thing with the focus."""
         info = ui_tree.focus_info() or {}
         return front_window(), self.title(), info.get("name"), info.get("rect"), info.get("kind")
+
+    def in_document(self):
+        """The cursor is in a document, where Enter only starts a new line: Notepad's page, or one Windows calls a
+        document (Word). Not in a browser: there it's the page, and Enter may open another."""
+        return desktop_apps.focus_is_document(self.hwnd) or (
+            (ui_tree.focus_info() or {}).get("kind") == DOCUMENT_KIND and not is_browser(self.hwnd))
 
     def ready(self, before, step, following, seen, naming=False):
         """Waits until what a step opened is there for the next one, checking every STEP_LOOK seconds: "" when it is,
@@ -1878,9 +1964,11 @@ class Task:
         if not opens:
             return ""
         to_type, began = not following.get("keys"), time.time()
-        if to_type and str(step.get("keys") or "").strip().casefold() in ("enter", "return") and self.state() == before \
-                and desktop_apps.focus_is_document(self.hwnd):
-            return ""  # a new line in a document: nothing is meant to open
+        if to_type and front_window() == self.hwnd and (step.get("text") or str(step.get("keys") or "").strip().casefold() in (
+                "enter", "return") and self.state() == before) and self.in_document():
+            # A new line in a document: nothing is meant to open. A typed line with its Enter was waited on for 1.5 s and
+            # called "nothing opened", so Gemini typed it again.
+            return ""
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
         # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
         opened_folder = str(step.get("keys") or "").strip().casefold() in ("enter", "return") and before[4] not in TYPED_IN
@@ -1894,7 +1982,9 @@ class Task:
             now = self.state()
             changed = now != before
             # ctrl+n that leaves the same file showing made nothing new, whatever else moved: "alpha" went into index.txt.
-            same = new and now[:2] == before[:2] and bool(os.path.splitext(shown_document(now[1]))[1])
+            # Or that shows another file with text in it (the tab in front had just closed): a path was pasted into bravo.txt.
+            same = new and bool(os.path.splitext(shown_document(now[1]))[1]) and (
+                now[:2] == before[:2] or desktop_apps.focus_is_document(self.hwnd) and bool((desktop_apps.control_text(self.hwnd) or "").strip()))
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
@@ -1903,6 +1993,8 @@ class Task:
                     if naming and agent.is_save_dialog(now[1]):
                         return "the folder is made and selected, but not open yet. Press enter to open it, then type the file's name."
                     return "nothing opened to type in."  # (an empty new document looks like the empty one before it)
+                if same and written(following):
+                    return f"no new document opened: '{shown_document(now[1])[:60]}' is showing, and it has its own text. Press ctrl+n again."
                 break
             time.sleep(STEP_LOOK)
         title = self.title()
@@ -2168,6 +2260,12 @@ class Task:
             # ctrl+w closed Notepad's last tab and the window with it: the next click looked for it for 9 s.
             return {"ok": False, "error": "The window you were working in has closed. Go to another one with "
                     "switch_window, or open the app again with open_app."}
+        if name in ("keyboard", "type_text", "press_keys"):
+            there = self.typed_already(name, args)
+            if there and (name != "keyboard" or there == len(args["steps"])):
+                return {"ok": True, "note": "Already in the document from before, so not typed again. Go on with the next step."}
+            if there:
+                args = dict(args, steps=args["steps"][there:])
         if name == "keyboard":
             return self.keyboard(args.get("steps"))
         self.into_dialog()
@@ -2214,6 +2312,11 @@ class Task:
             if into:
                 items = agent.visible_controls(self.hwnd) or []
                 item, _ = agent.find_box(items, into)
+                if item and item["kind"] in ("menuitem", "tabitem"):
+                    # "Save as..." typed into "File": the menu closed and the words went into the document.
+                    agent.log_line(f"FAST typing refused: '{into[:40]}' is a {item['kind']} in {where[:60]}")
+                    return {"ok": False, "error": f"Not typed: '{into}' is a menu or a tab, not a text box. Click it, or use the "
+                            "shortcut for what you want (ctrl+shift+s is Save as)."}
                 at = (item["x"], item["y"]) if item else None
                 focus = None if at else ui_tree.focused_box()
                 if not at and focus and not fits(into, focus.get("name") or focus.get("kind") or ""):
@@ -2255,6 +2358,7 @@ class Task:
                 name = os.path.basename(first_line(text).strip().strip('"'))
                 if name and not os.path.isdir(first_line(text).strip().strip('"')):
                     self.saved_files.add(name)
+                    self.note_place(first_line(text).strip().strip('"'))
             more = self.more_settings(self.box) if result.get("ok") and args.get("enter") else []
             if more:
                 self.entered = False
@@ -2814,6 +2918,7 @@ REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over on
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}. Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
+WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 12  # keyboard steps in one call
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
 CHOICES = {"cancel", "no", "yes", "save", "don't save", "don\u2019t save", "retry", "ignore", "abort", "discard", "delete", "replace"}
@@ -3626,6 +3731,10 @@ def run(prompt, emit, voice=False, part=""):
                         f"Not finished yet: '{unsaved}' still has unsaved changes (the * in its title). If the task "
                         "asks to save, save it and check the save went through; otherwise call done again and say "
                         "it isn't saved.")}})
+                    continue
+                elsewhere_saved = task.wrong_place() if name == "done" and not part else ""
+                if elsewhere_saved:
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": elsewhere_saved}})
                     continue
                 moving = task.answering(name, args)
                 if moving:

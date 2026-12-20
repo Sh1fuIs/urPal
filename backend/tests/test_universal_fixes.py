@@ -1,4 +1,6 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
+import os
+import tempfile
 import sys
 import re
 import struct
@@ -1730,6 +1732,130 @@ class UniversalFixes(unittest.TestCase):
                  patch.object(live_mode.ui_tree, "web_part", return_value=page):
                 focus._focused(live_mode.ctypes.c_void_p(99), out)
             self.assertEqual(out.value, want)
+
+
+class WrittenOnceAndInTheRightPlace(unittest.TestCase):
+    """Seen on 20 December: index.txt held "a.txt" three times, and calc.txt was "saved" in another task's folder."""
+
+    def _document(self, document, kind=None, browser=False, text="old", title="*index.txt - Notepad"):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        for target, name, value in ((live_mode, "front_window", lambda: 5), (task, "title", lambda: title),
+                                    (live_mode.ui_tree, "focus_info", lambda: {"name": "Text editor", "rect": (1, 1, 2, 2), "kind": kind}),
+                                    (live_mode.ui_focus, "focus_in_text_box", lambda: True),
+                                    (live_mode.desktop_apps, "focus_is_document", lambda hwnd: document),
+                                    (live_mode.desktop_apps, "control_text", lambda hwnd: text),
+                                    (live_mode, "is_browser", lambda hwnd: browser),
+                                    (live_mode, "STEP_OPENS", 0.02), (live_mode, "STEP_CHANGES", 0.01), (live_mode, "STEP_LOOK", 0.001)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return task
+
+    def test_lines_typed_with_their_enter_go_on_in_a_document(self):
+        steps = [{"text": "a.txt", "enter": True}, {"text": "c.txt", "enter": True}, {"text": "end"}]
+        for document, kind in ((True, None), (False, live_mode.DOCUMENT_KIND)):      # Notepad; Word
+            task = self._document(document, kind)
+            with patch.object(task, "act", return_value={"ok": True}) as act:
+                self.assertTrue(task.keyboard(steps)["ok"])
+            self.assertEqual(act.call_count, 3)
+        for document, kind, browser in ((False, 50004, False), (False, live_mode.DOCUMENT_KIND, True)):  # a one-line box; a web page
+            task = self._document(document, kind, browser)
+            with patch.object(task, "act", return_value={"ok": True}) as act:
+                self.assertIn("nothing opened", task.keyboard(steps)["error"])
+            self.assertEqual(act.call_count, 1)
+
+    def test_words_already_in_the_document_arent_typed_again_after_a_stop(self):
+        path, line, after = {"keys": "ctrl+v"}, {"text": "a.txt", "enter": True}, {"text": "c.txt"}
+        for done, steps, skipped in ((["", "C:\\x", "a.txt"], [path, line, after], 2), (["", "C:\\x", "a.txt"], [line, after], 1),
+                                     (["a.txt"], [line], 1), (["a.txt"], [after], 0), (["a.txt", ""], [line], 0),
+                                     (["", "C:\\x", "a.txt"], [{"keys": "ctrl+n"}, path, line], 0), (["a.txt", "b.txt"], [line], 0)):
+            task = self._document(True, text="C:\\x\ra.txt\r")
+            with patch.object(live_mode.desktop_keys, "get_clipboard", return_value="C:\\x"):
+                task.halfway = (5, done)
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), skipped, (done, steps))
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), 0)          # only right after the stop
+                task.halfway = (6, done)                                                       # another window
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), 0)
+        task = self._document(True, text="something else")
+        task.halfway = (5, ["a.txt"])
+        self.assertEqual(task.typed_already("type_text", {"text": "a.txt"}), 0)                # it never landed: typed again
+
+    def test_the_steps_after_the_words_already_there_are_done(self):
+        task = self._document(True, text="a.txt\r")
+        with patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "keyboard", return_value={"ok": True}) as keyboard:
+            task.halfway = (5, ["a.txt"])
+            task.act("keyboard", {"steps": [{"text": "a.txt", "enter": True}, {"text": "c.txt"}]})
+            keyboard.assert_called_once_with([{"text": "c.txt"}])
+            task.halfway = (5, ["a.txt"])
+            self.assertIn("not typed again", task.act("type_text", {"text": "a.txt"})["note"])
+
+    def test_a_stop_says_what_the_document_holds(self):
+        task = self._document(True, text="alpha")
+        with patch.object(task, "act", return_value={"ok": True}), patch.object(task, "ready", side_effect=["", "no."]):
+            error = task.keyboard([{"text": "alpha"}, {"keys": "ctrl+s"}, {"text": "a.txt"}])["error"]
+        self.assertIn('ends with: "alpha"', error)
+        self.assertEqual(task.halfway, (5, ["alpha", ""]))
+
+    def test_nothing_is_pasted_into_another_file_when_no_new_document_opened(self):
+        steps = [{"keys": "ctrl+n"}, {"keys": "ctrl+v"}]
+        for text, works in (("bravo", False), ("", True)):
+            task = self._document(True, text=text, title="bravo.txt - Notepad")
+            states = iter([(5, "c.txt - Notepad", "", None, None)])
+            with patch.object(task, "act", return_value={"ok": True}) as act, \
+                 patch.object(live_mode.desktop_keys, "get_clipboard", return_value="C:\\x"), \
+                 patch.object(task, "state", side_effect=lambda: next(states, (5, "bravo.txt - Notepad", "", None, None))):
+                self.assertEqual(task.keyboard(steps)["ok"], works, text)
+            self.assertEqual(act.call_count, 2 if works else 1)
+
+    def test_words_for_a_menu_never_go_into_the_document(self):
+        task = self._document(True)
+        with patch.object(live_mode.agent, "visible_controls", return_value=[{"kind": "menuitem", "name": "File", "x": 30, "y": 40, "enabled": True}]), \
+             patch.object(task, "into_dialog"), patch.object(task, "keys_go_to"), patch.object(task, "clear_notice", return_value=""), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "where", return_value="*index.txt - Notepad"), \
+             patch.object(live_mode.agent, "type_in_window", side_effect=AssertionError("typed")):
+            self.assertIn("not a text box", task.act("type_text", {"text": "Save as...", "into": "File"})["error"])
+
+    def test_a_folders_path_is_entered_before_a_new_folder_is_made_there(self):
+        for path, entered in ((os.path.dirname(os.path.abspath(__file__)), True), ("C:\\no such folder here", False), ("notes", False)):
+            task = self._document(False)
+            with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+                task.keyboard([{"text": path}, {"keys": "ctrl+shift+n"}])
+            self.assertEqual(bool(act.call_args_list[0].args[1]["enter"]), entered, path)
+
+    def test_a_file_saved_outside_the_folder_asked_for_holds_done_once(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_mode.agent, "known_folders", return_value={"Documents": root}):
+            def saved(request, typed, shows, make=True):
+                task = live_mode.Task(request, lambda *a, **k: None)
+                with patch.object(live_mode.file_dialog, "folder", return_value=shows):
+                    task.note_place(typed)
+                path = task.places[0]
+                if make:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    Path(path if os.path.splitext(path)[1] else path + ".txt").write_text("x")
+                return task
+            request = "Make a folder Documents\\test-03 and write the results in Notepad as calc.txt."
+            inner = os.path.join(root, "test-02", "test-03")
+            task = saved(request, "calc.txt", inner)
+            error = task.wrong_place()
+            self.assertIn("test-02", error)
+            self.assertIn("Documents\\test-03", error)
+            self.assertEqual(task.wrong_place(), "")                                  # told once
+            for typed, shows in (("calc.txt", "Documents"), ("calc", "Documents"), ("calc", inner)):
+                self.assertIn("was saved in", saved(request, typed, shows).wrong_place(), (typed, shows))
+            right = os.path.join(root, "test-03")
+            for ask, typed, shows, make in (
+                    (request, "calc.txt", right, True), (request, os.path.join(right, "calc.txt"), "", True),
+                    (request, "deep.txt", os.path.join(right, "sub"), True),
+                    (request, "gone.txt", os.path.join(root, "elsewhere"), False),                     # moved or renamed since
+                    ("Make Documents\\test-02b... actually call it test-04, with a.txt", "a.txt", os.path.join(root, "test-04"), True),
+                    ("Save it as Documents\\notes.txt", "notes.txt", "Documents", True),
+                    ("Write a note about tea and save it as tea.txt", "tea.txt", os.path.join(root, "anywhere"), True)):
+                self.assertEqual(saved(ask, typed, shows, make).wrong_place(), "", (ask, typed))
+            task = live_mode.Task(request, lambda *a, **k: None)
+            self.assertEqual(task.wrong_place(), "")                                  # nothing saved: nothing to look at
 
 
 if __name__ == "__main__":
