@@ -17,6 +17,17 @@ def text(path):
 
 
 class FastApp(unittest.TestCase):
+    def test_the_fast_app_never_shows_classic(self):
+        # The first-start card hung in classic's window, and Cancel left classic open.
+        page = text("frontend/project/components/jarvis/jarvis-island.tsx")
+        self.assertIn("const fastUi = fastOn || fastApp", page)
+        drawn = page[page.index("{fastCard ?"):]
+        self.assertLess(drawn.index("<FastConsent"), drawn.index("jarvis-shell"))  # the card by itself, before anything of classic
+        self.assertLess(drawn.index(") : fastUi ? ("), drawn.index("jarvis-shell"))
+        self.assertIn("if (isOpen || fastUi || event.button !== 0", page)  # dragging took the first click on Cancel
+        start = page[page.index("if (!FAST_APP || introPhase"):]
+        self.assertNotIn("openIsland", start[:start.index("}, [introPhase])")])
+
     def test_launcher_opens_fast_mode_by_its_name_and_quits_from_the_tray(self):
         launcher = text("backend/Launcher.cs")
         self.assertIn('StartsWith("Fast"', launcher)
