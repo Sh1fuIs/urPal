@@ -37,9 +37,11 @@ class FastApp(unittest.TestCase):
 
     def test_everything_urpal_says_comes_up_in_the_bubble_not_on_the_island(self):
         page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
-        for told in ("say('step', event.label)", "say('answer', event.text)", "say('answer', words)", "say('answer', event.message)"):
+        for told in ("say(event.text)", "say(words)", "say(event.message)"):
             self.assertIn(told, page)
-        for part in ('part[1] == "say"', 'part[1] == "hush"', "Say(part[4], false)"):
+        self.assertNotIn("say step", page)  # urPal's own steps aren't shown, only its agents' and the answer
+        self.assertNotIn("Say(part[4], false)", buddy)
+        for part in ('part[1] == "say"', 'part[1] == "hush"'):
             self.assertIn(part, buddy)
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
         self.assertNotIn("setSteps", fast)  # no list of steps on the island

@@ -16,13 +16,13 @@ const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking 
 
 let nextMessageId = 0
 
-/** Not worth a bubble: the question's own bubble says the first, the voice bars on the island the others. */
-const QUIET_STATUS = /^(Waiting for your approval|Listening|Starting voice mode)/
+/** The one status that comes up in the bubble: nothing works until the user changes it. */
+const NEEDS_THE_USER = /^Mic is muted/
 const SAID_MAX = 600  // letters sent to the bubble: more than it ever shows
 
-/** Into Fast urPal's bubble (Buddy.cs): an update, or an answer, which stays longer. */
-function say(kind: 'step' | 'answer', text: string) {
-  postToLauncher(`buddy say ${kind} ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
+/** Into Fast urPal's bubble (Buddy.cs): its answers. What it's doing isn't said there; only agents show their own updates. */
+function say(text: string) {
+  postToLauncher(`buddy say answer ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
 }
 
 export function useJarvis() {
@@ -114,7 +114,7 @@ export function useJarvis() {
           if (event.type === 'said') {
             const words = event.text
             appendMessage('jarvis', words)
-            say('answer', words)
+            say(words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words }))
             continue
           }
@@ -170,7 +170,7 @@ export function useJarvis() {
           } else if (event.type === 'status') {
             // With agents at work below, urPal's own bubble is up by the island.
             if (event.agents !== undefined) postToLauncher(`buddy place ${event.agents > 0 ? 'top' : 'middle'}`)
-            if (!QUIET_STATUS.test(event.label)) say('step', event.label)
+            if (NEEDS_THE_USER.test(event.label)) say(event.label)
             // Jarvis's self-check text is for Jarvis, not the user.
             setActivity(/^Checking its work/.test(event.label) ? 'Double-checking the answer' : event.label)
             if (event.help) {
@@ -195,7 +195,7 @@ export function useJarvis() {
             }
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
-            say('answer', event.text)
+            say(event.text)
           } else if (event.type === 'done') {
             setActivity(event.label ?? 'Done')
             hasSettled = true
@@ -204,7 +204,7 @@ export function useJarvis() {
           } else {
             hasSettled = true
             appendMessage('error', event.message)
-            say('answer', event.message)
+            say(event.message)
             settleStatus('error', ERROR_VISIBLE_MS)
           }
         }
@@ -214,7 +214,7 @@ export function useJarvis() {
       } catch {
         if (controller.signal.aborted) return
         appendMessage('error', CONNECTION_ERROR_TEXT)
-        say('answer', CONNECTION_ERROR_TEXT)
+        say(CONNECTION_ERROR_TEXT)
         settleStatus('error', ERROR_VISIBLE_MS)
       } finally {
         if (requestRef.current === controller) {

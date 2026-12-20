@@ -525,7 +525,6 @@ static class Buddy {
         else if (part[1] == "point" && part.Length == 5) {
             working = true;
             label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
-            if (fast) Say(part[4], false);
             int x, y;
             if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
                 if (!shown) { ghostAt = new PointF(x, y); speedX = speedY = 0; }  // appears right where urPal acts
