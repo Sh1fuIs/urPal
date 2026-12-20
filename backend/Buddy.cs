@@ -116,6 +116,7 @@ static class Buddy {
         using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
         ghost = new Layer();
         bubble = new Layer();
+        island = owner;
         clock = new Timer();
         clock.Interval = 15;
         clock.Tick += delegate { Tick(); };
@@ -135,6 +136,10 @@ static class Buddy {
     static DateTime popped = DateTime.MinValue;  // when it last bounced, and how far (px)
     static float hop;
     static bool blink;
+    static bool high;                           // "buddy place top": agents work side by side below, so it's right under the island
+    static int drawnTop;
+    static Form island;
+    static readonly Graphics ruler = Graphics.FromImage(new Bitmap(1, 1));
     static DateTime sayAt = DateTime.MinValue, sayUntil = DateTime.MinValue, told = DateTime.MinValue, bubbleTick = DateTime.Now;
     static double typing = 1, pace = 1.8;       // seconds to type this one; seconds between updates lately
     static float bubbleSeen;                    // 0 gone .. 1 fully there
@@ -194,6 +199,14 @@ static class Buddy {
 
     static void Hush() { sayUntil = DateTime.MinValue; answer = false; }
 
+    // Right under the island, whatever its size is now (the window is cut to the island's shape: Launcher.cs).
+    static int UnderIsland(Rectangle area) {
+        RectangleF shape = island.Region == null ? RectangleF.Empty : island.Region.GetBounds(ruler);
+        // While it comes up, an approval card that's just closing can still be part of the shape.
+        bool known = shape.Height > 0 && shape.Bottom < (bubbleSeen < 1 ? 180 * scale : area.Height / 2);
+        return (int)((known ? island.Top + shape.Bottom : area.Top + 64 * scale) + (10 - Around * 0.6f) * scale);
+    }
+
     static void BubbleTick() {
         DateTime now = DateTime.Now;
         double dt = Math.Min(0.05, (now - bubbleTick).TotalSeconds);
@@ -208,15 +221,17 @@ static class Buddy {
         if (appearing) bubble.Show();
         double sincePop = (now - popped).TotalSeconds;
         bool shut = now.TimeOfDay.TotalMilliseconds % 4000 > 3860;
-        if (appearing || bubbleSeen != was || typed != drawnLetters || shut != blink || on && sincePop < Pop + 0.05) {
+        Rectangle area = Screen.PrimaryScreen.WorkingArea;
+        int under = !high ? 0 : on || drawnTop == 0 ? UnderIsland(area) : drawnTop;  // going away: it stays where it is
+        if (appearing || under != drawnTop || bubbleSeen != was || typed != drawnLetters || shut != blink || on && sincePop < Pop + 0.05) {
             blink = shut;
-            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            drawnTop = under;
             float ease = bubbleSeen * bubbleSeen * (3 - 2 * bubbleSeen);
             float lower = on ? (1 - Bounce(sincePop / Pop)) * hop : (1 - ease) * 6;
             // Its bottom edge is always at the same height.
             float whole = (PadY * 2 + Letter * LineStep * lines.Length + (cut && answer ? 12 * HintStep : 0) + Around * 0.6f) * scale;
             using (Bitmap image = Typed(typed, scale))
-                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(area.Top + area.Height * Low - whole + lower * scale), (byte)(255 * ease));
+                bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(high ? under - lower * scale : area.Top + area.Height * Low - whole + lower * scale), (byte)(255 * ease));
             drawnLetters = typed;
         }
         if (ticks % 30 == 0) bubble.KeepOnTop();
@@ -339,12 +354,13 @@ static class Buddy {
 
     // Messages from the page: "buddy work", "buddy idle", "buddy point X Y label" (X Y are screen pixels, or "- -"
     // when only the label changes), and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS",
-    // and "buddy hush" (a question is up).
+    // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up).
     public static void Message(string text) {
         string[] part = text.Split(new[] { ' ' }, 5);
         if (part.Length < 2 || ghost == null) return;
         heard = DateTime.Now;
-        if (part[1] == "work") { working = true; Hush(); }
+        if (part[1] == "work") { working = true; high = false; Hush(); }
+        else if (part[1] == "place" && part.Length >= 3) high = part[2] == "top";
         else if (part[1] == "say" && part.Length >= 4) { if (fast) Say(part[3] + (part.Length > 4 ? " " + part[4] : ""), part[2] == "answer"); }
         else if (part[1] == "hush") Hush();
         else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; if (part.Length > 3) Theme(part[3]); drawnLabel = null; }

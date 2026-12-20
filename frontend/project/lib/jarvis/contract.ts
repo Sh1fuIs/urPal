@@ -59,7 +59,8 @@ export type JarvisEvent =
   | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
   /** File changes were applied and can be undone. `approval` is the card they came from ('' on Autopilot). */
   | { type: 'undo'; id: string; approval: string; title: string; explanation: string; changes?: FileChange[] }
-  | { type: 'status'; label: string; help?: SkipHelp }
+  /** agents: how many work side by side from here on (0: one does it all after all). */
+  | { type: 'status'; label: string; help?: SkipHelp; agents?: number }
   | { type: 'step'; tool: string; target?: string }
   /** Voice mode: what urPal has heard of the current spoken task (turn counts the tasks). caption: only what was said
    *  last, for the live subtitles (a follow-up starts a new one). */

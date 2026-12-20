@@ -539,7 +539,7 @@ class Crew:
         """(the answer for the user, the reports), or None when the windows couldn't be opened: one agent does it all then."""
         take_turns()
         began = time.time()
-        self.emit("status", label=f"Working as {len(self.members)} agents")
+        self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
         self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
         opened = False
         try:
@@ -549,6 +549,8 @@ class Crew:
         finally:
             self.cursors.close()
             self.tidy(split=opened)
+            if not opened:
+                self.emit("status", label="Working in one window", agents=0)
 
     def tidy(self, split=True):
         """The work is over: the windows stay open, side by side, for the user to look at and close. Only one kept on top is an

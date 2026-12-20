@@ -313,7 +313,13 @@ class Together(FastSetup):
         self.assertIn("B: 950", self.asked[0])
         self.assertEqual(self.finished, [])  # one answer, given by the main agent: no agent ends the task by itself
         self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
+        self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
+
+    def test_not_split_after_all_brings_urpals_bubble_back_down(self):
+        with patch.object(agents.Crew, "open_windows", return_value=False):
+            self.assertIsNone(self.crew([], []))
+        self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2, 0])
 
     def test_a_click_waits_while_the_other_agent_types(self):
         # Real: one agent typed while the other clicked its own text box; the text landed in the wrong window 6 of 12 times.
