@@ -28,7 +28,13 @@ CARDS = threading.Lock()  # an approval card: one at a time too
 NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window"}
 EDGE = 24  # windows side by side share a few pixels of border: not in each other's way
 NARROWEST = 560  # a part of the screen narrower than this (at 100% size) isn't worth working in: one agent does it all
-COLOURS = [("Blue", "#3B82F6"), ("Orange", "#F97316"), ("Green", "#22C55E")]
+
+
+def colours():
+    """Every agent's name and colour: the colours of the island's look."""
+    return cursors.team(library.prefs().get("urpal-fast-look"))
+
+
 OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
 THIS_WINDOW = live_mode.IN_FRONT
 FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
@@ -130,7 +136,7 @@ class Member:
 
     def __init__(self, crew, number, part, area):
         self.crew, self.number, self.part, self.area = crew, number, part, area
-        self.name, self.colour = COLOURS[number]
+        self.name, self.colour = colours()[number]
         self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
         self.pulled, self.beaten, self.borrowed = set(), set(), {}
         self.working_in, self.failed, self.waiting = None, "", False
@@ -510,7 +516,7 @@ class Crew:
         self.board, self.members, self.times, self.cursors, self.in_pictures = Board(), [], {}, None, False
         self.tell = emit
         for n, part in enumerate(parts):
-            agent.log_line(f"AGENT {COLOURS[n][0]}: opens {str(part.get('open'))[:80]} | {part['task'][:300]}")
+            agent.log_line(f"AGENT {colours()[n][0]}: opens {str(part.get('open'))[:80]} | {part['task'][:300]}")
             self.members.append(Member(self, n, part, areas(len(parts))[n]))
 
     def emit(self, kind, **fields):

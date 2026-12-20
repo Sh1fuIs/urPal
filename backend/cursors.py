@@ -1,6 +1,6 @@
-"""What the user sees of every agent: urPal's own cursor (Buddy.cs: the same arrow, eyes, sparks, sizes and glide) in the agent's
-colour, and what it's doing in the same small white bubble as urPal's own updates, with a dot in its colour, at a fixed place at
-the top of its part of the screen. A bubble goes away by itself once it can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
+"""What the user sees of every agent: urPal's own cursor (Buddy.cs: the same arrow, eyes, sparks, sizes and glide) in one of the
+colours of the island's look, and what it's doing in the same small white bubble as urPal's own updates, typed in in its colour, at a fixed place at
+the bottom of its part of the screen. A bubble goes away by itself once it can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
 
 It's drawn by a process of its own (this file, run), so it can't hold an agent up: an agent looks at the open windows many times
 a step, and each window drawn by the agents' own process had to answer every look."""
@@ -14,6 +14,17 @@ import threading
 import time
 from ctypes import c_float as F, c_int as I, c_uint32 as U, c_void_p as V, wintypes as w
 
+# The colours of the island's looks (globals.css, .fast-look-*), urPal's own first (Buddy.cs, Themes); every agent gets one.
+THEMES = {"sunset": (("Orange", "#FF7A30"), ("Pink", "#FF5478"), ("Black", "#2A1200")),
+          "citrus": (("Orange", "#FF8C00"), ("Black", "#2A1200"), ("Yellow", "#FFB347")),
+          "tangerine": (("Orange", "#FF8C00"), ("Pink", "#FF5E62"), ("Black", "#2A1200")),
+          "peach": (("Orange", "#FF9628"), ("Pink", "#FF708C"), ("Black", "#2A1200"))}
+
+
+def team(look=None):
+    """[(name, "#RRGGBB")] for the agents, in the colours of the look the island has."""
+    return THEMES.get(look) or THEMES["sunset"]
+
 
 class Cursors:
     """agents: [(name, "#RRGGBB", (left, top, width, height) of its part of the screen)], or none yet (add)."""
@@ -22,11 +33,11 @@ class Cursors:
         self.lock = threading.Lock()
         self.shown = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + (["film"] if in_pictures else []),
                                       stdin=subprocess.PIPE, creationflags=0x08000000)
-        for name, _, area in agents:
-            self.add(name, area)
+        for name, colour, area in agents:
+            self.add(name, colour, area)
 
-    def add(self, name, area):
-        self._tell("add", name, *area)
+    def add(self, name, colour, area):
+        self._tell("add", name, colour, *area)
 
     def move(self, name, x, y):
         self._tell("move", name, x, y)
@@ -51,20 +62,16 @@ class Cursors:
 
 
 # ---- the process that draws ----
-LOOKS = {  # ink (eyes, text, the arrow's edge), peel, zest (the pill's two shades), the pill's rim. Orange is urPal's own.
-    "Orange": (0xFF2A1200, 0xFFFF8C00, 0xFFFFA228, 0x6EFFD6A0),
-    "Blue": (0xFF00142E, 0xFF2E9BFF, 0xFF5CB4FF, 0x6EB0DBFF),
-    "Green": (0xFF002612, 0xFF2BC96A, 0xFF5ADE8E, 0x6EB8F7D0)}
 GLIDE, SPARK_TURN, ARROW_SWAY, STEPS = 0.06, 1400, 1600, 18
 STARTING = "Starting"
 # The bubble, as in Buddy.cs: seconds to come and go, how long an update and an agent's report stay, and lines at most.
-FADE_IN, FADE_OUT, STEP_STAYS, REPORT_STAYS, STEP_LINES, REPORT_LINES = 0.14, 0.28, 2.6, (5, 14), 2, 4
-WHITE, INK = 0xFFFFFFFF, 0xFF0E0E10
+FADE_IN, FADE_OUT, STEP_STAYS, STEP_LINES, REPORT_LINES = 0.14, 0.28, 2.6, 2, 4
+WHITE, BELOW, LINE_STEP = 0xFFFFFFFF, 22, 1.33
 
 
 def drawing():
     """Everything below needs Windows' drawing library, which the agents' own process never loads."""
-    global user, gdi, kernel, plus, PROC, TYPO, WRAP
+    global user, gdi, kernel, plus, PROC, TYPO
     user, gdi, kernel, plus = (ctypes.WinDLL(n) for n in ("user32", "gdi32", "kernel32", "gdiplus"))
     PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
     for call, takes, gives in (
@@ -76,12 +83,9 @@ def drawing():
             (gdi.CreateDIBSection, [w.HDC, V, w.UINT, V, w.HANDLE, w.DWORD], w.HGDIOBJ), (gdi.SelectObject, [w.HDC, w.HGDIOBJ], w.HGDIOBJ),
             (gdi.DeleteObject, [w.HGDIOBJ], w.BOOL), (user.MsgWaitForMultipleObjectsEx, [w.DWORD, V, w.DWORD, w.DWORD, w.DWORD], w.DWORD)):
         call.argtypes, call.restype = takes, gives
-    token, TYPO, WRAP = ctypes.c_size_t(), V(), V()
+    token, TYPO = ctypes.c_size_t(), V()
     plus.GdiplusStartup(ctypes.byref(token), (U * 6)(1, 0, 0, 0, 0, 0), None)
     plus.GdipStringFormatGetGenericTypographic(ctypes.byref(TYPO))
-    plus.GdipCloneStringFormat(TYPO, ctypes.byref(WRAP))
-    plus.GdipSetStringFormatFlags(WRAP, I(0x2000))  # whole lines only
-    plus.GdipSetStringFormatTrimming(WRAP, I(4))  # "…" after the last word that fits
 
 
 class Picture:
@@ -149,28 +153,54 @@ def measure(canvas, text, face):
     return took[2], took[3]
 
 
-def wrapped(canvas, text, face, width, lines):
-    """(width, height, letters that fit, lines) of text in at most that width and that many lines."""
-    took, letters, filled, line = (F * 4)(), I(), I(), F()
-    plus.GdipGetFontHeight(face, canvas, ctypes.byref(line))
-    plus.GdipMeasureString(canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(0, 0, width, line.value * lines + 2), WRAP, took,
-                           ctypes.byref(letters), ctypes.byref(filled))
-    return took[2], took[3], letters.value, filled.value
+def in_lines(text, face, room, most, s):
+    """(the lines, how wide): at most that wide and that many, the rest cut with "…". As narrow as the same number of lines
+    allows, so the last isn't one lonely word. Worked out for the whole text, so no word jumps while it's being typed."""
+    ruler = Picture(1, 1)
 
+    def wide(words):
+        return measure(ruler.canvas, words, face)[0]
 
-def bubble(text, lines, colour, room, s):
-    """The white bubble of Buddy.cs, with a dot in the agent's colour before the words."""
-    ruler, face = Picture(1, 1), font(15 * s)
-    wide, high, letters, count = wrapped(ruler.canvas, text, face, room, lines)
-    narrower = room - 12 * s  # as narrow as the same number of lines allows, so the last line isn't one lonely word
-    while count > 1 and narrower > 120 * s:
-        tried = wrapped(ruler.canvas, text, face, narrower, lines)
-        if tried[3] != count or tried[2] < letters:
-            break
-        wide, high, narrower = tried[0], tried[1], narrower - 12 * s
+    def fill_lines(width):
+        made, line = [], ""
+        for word in text.split():
+            if line and wide(line + " " + word) <= width:
+                line += " " + word
+                continue
+            if line:
+                made.append(line)
+            while len(word) > 1 and wide(word) > width:  # a long address: cut where the line ends
+                fits = 1
+                while fits < len(word) - 1 and wide(word[:fits + 1]) <= width:
+                    fits += 1
+                made.append(word[:fits])
+                word = word[fits:]
+            line = word
+            if len(made) > most:
+                break
+        return made + [line] if line else made
+    best = fill_lines(room)
+    if len(best) > most:
+        last = best[most - 1]
+        while len(last) > 1 and wide(last + "…") > room:
+            last = last[:-1]
+        best = best[:most - 1] + [last.rstrip(" ,.;:") + "…"]
+    else:
+        narrower = room - 12 * s
+        while len(best) > 1 and narrower > 120 * s:
+            tried = fill_lines(narrower)
+            if len(tried) != len(best):
+                break
+            best, narrower = tried, narrower - 12 * s
+    widest = max(map(wide, best), default=0)
     ruler.close()
-    edge, pad, down, dot = 10 * s, 16 * s, 11 * s, 18 * s
-    left, top, width, height = edge, edge * 0.6, wide + 2 * s + pad * 2 + dot, high + down * 2
+    return best, widest
+
+
+def paper(wide, high, s):
+    """The white bubble of Buddy.cs without its words."""
+    edge = 10 * s
+    left, top, width, height = edge, edge * 0.6, wide + 32 * s, high + 22 * s
     picture = Picture(left + width + edge, top + height + edge * 1.4)
     for ring in range(10, 0, -1):
         out = edge * 0.95 * ring * ring / 100
@@ -181,13 +211,99 @@ def bubble(text, lines, colour, room, s):
     fill(picture.canvas, body, WHITE)
     outline(picture.canvas, body, 0x1A000000, 1)
     plus.GdipDeletePath(body)
-    spot = rounded(left + pad, top + down + (high / count - 10 * s) / 2, 10 * s, 10 * s, 5 * s)
-    fill(picture.canvas, spot, colour)
-    plus.GdipDeletePath(spot)
-    ink = solid(INK)
-    plus.GdipDrawString(picture.canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(left + pad + dot, top + down, wide + 2 * s, high + 2), WRAP, ink)
-    plus.GdipDeleteBrush(ink)
+    plus.GdipFlush(picture.canvas, I(1))
     return picture
+
+
+class Bubble:
+    """What an agent says, typed in. Buddy.cs' Say, Type and BubbleTick: every update comes up the moment
+    it's told, and the quicker they come, the quicker they're typed."""
+
+    def __init__(self, layer, area, scale, colour):
+        self.layer, self.area, self.scale, self.colour = layer, area, scale, colour
+        self.said, self.told, self.pace = "", 0, 1.8
+        self.lines, self.wide, self.letters, self.typing = [], 0, 0, 1
+        self.typed_from = self.until = 0
+        self.seen, self.drawn, self.last = 0.0, -1, time.time()
+        self.sheet, self.sheet_lines, self.plain = None, 0, b""
+
+    def say(self, text):
+        text, now, report = " ".join(text.split()), time.time(), text.startswith("Done")
+        if not text:
+            return
+        if not report:
+            gap = now - self.told
+            if gap > 0.15:  # less: the same step, told twice
+                self.told = now
+                if gap < 8:
+                    self.pace = self.pace * 0.6 + gap * 0.4
+            if text == self.said and now < self.until:
+                self.until = max(self.until, now + STEP_STAYS)
+                return
+        self.type(text, report)
+
+    def type(self, text, report=False):
+        self.said = text
+        self.lines, self.wide = in_lines(text, font(15 * self.scale), min(300 * self.scale, self.area[2] - 70 * self.scale),
+                                         REPORT_LINES if report else STEP_LINES, self.scale)
+        self.letters = sum(map(len, self.lines))
+        self.typing = min(self.letters / 30, 4) if report else min(self.letters / 28, max(0.3, min(1.2, self.pace * 0.45)))
+        self.typed_from = time.time() + (0 if self.seen else FADE_IN)
+        self.until = self.typed_from + self.typing + (min(10, 3.5 + self.letters * 0.04) if report else STEP_STAYS)
+        self.drawn, self.sheet_lines = -1, 0
+
+    def picture(self, typed):
+        """Its first `typed` letters: one line high at first, growing down as the lines fill."""
+        s, line, left = self.scale, 0, typed
+        while line < len(self.lines) - 1 and left > len(self.lines[line]):
+            left, line = left - len(self.lines[line]), line + 1
+        if self.sheet_lines != line + 1:
+            if self.sheet:
+                self.sheet.close()
+            self.sheet, self.sheet_lines = paper(self.wide + 2 * s, 15 * LINE_STEP * s * (line + 1), s), line + 1
+            self.plain = ctypes.string_at(self.sheet.bits, self.sheet.size[0] * self.sheet.size[1] * 4)
+        ctypes.memmove(self.sheet.bits, self.plain, len(self.plain))
+        for n, words in enumerate(self.lines[:line + 1]):
+            words = words if n < line else words[:left]
+            if words:
+                write(self.sheet.canvas, words, 26 * s, 17 * s + 15 * LINE_STEP * s * n, font(15 * s), self.colour)
+        return self.sheet
+
+    def tick(self):
+        now = time.time()
+        dt, self.last = min(0.05, max(0.001, now - self.last)), now
+        on, was = now < self.until, self.seen
+        if not on and not was:
+            return self.layer.hide()
+        self.seen = max(0.0, min(1.0, was + (dt / FADE_IN if on else -dt / FADE_OUT)))
+        typed = int(max(0, min(self.letters, (now - self.typed_from) / self.typing * self.letters))) if on else max(0, self.drawn)
+        if self.seen != was or typed != self.drawn or not self.layer.visible:
+            s, ease, (left, top, width, height) = self.scale, self.seen * self.seen * (3 - 2 * self.seen), self.area
+            whole = (28 + 15 * LINE_STEP * len(self.lines)) * s  # its bottom edge, once typed, is always at the same height
+            shown = self.picture(typed)
+            self.layer.show(shown, int(left + (width - shown.size[0]) / 2), int(top + height - BELOW * s - whole + (1 - ease) * 6 * s), ease)
+            self.drawn = typed
+
+
+def mixed(colour, other, part):
+    return 0xFF000000 | sum(round((colour >> n & 0xFF) * (1 - part) + (other >> n & 0xFF) * part) << n for n in (16, 8, 0))
+
+
+def light(colour):
+    """How light a colour looks, 0 to 1 (WCAG)."""
+    parts = ((colour >> n & 0xFF) / 255 for n in (16, 8, 0))
+    return sum(k * (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4) for k, c in zip((0.2126, 0.7152, 0.0722), parts))
+
+
+def shades(colour):
+    """From one colour: ink (eyes, the arrow's edge), peel and zest (the pill's two shades), its rim, and the words: the same
+    colour, only as much deeper as it takes to read on white."""
+    peel = 0xFF000000 | int(colour.lstrip("#"), 16)
+    words = 0xFF000000 | sum(round(((peel >> n & 0xFF) / 255) ** 1.25 * 255) << n for n in (16, 8, 0))  # fuller, not browner
+    while 1.05 / (light(words) + 0.05) < 3.7:
+        words = mixed(words, 0, 0.02)
+    ink = 0xFFFFFFFF if light(peel) < 0.1 else 0xFF2A1200
+    return ink, peel, mixed(peel, WHITE, 0.16), 0x6E000000 | mixed(peel, WHITE, 0.6) & 0xFFFFFF, words
 
 
 def solid(colour):
@@ -253,13 +369,13 @@ def eyes(canvas, left, middle, scale, colour, blink=False):
 class Pal:
     """One agent on the screen. Buddy.cs' Orange, Edge, Sparks, BlobArrow, Glide and Bubble, for this agent's colour."""
 
-    def __init__(self, name, area, scale, film):
-        self.name, self.area, self.scale = name, area, scale
-        self.ink, self.peel, self.zest, self.rim = LOOKS.get(name) or LOOKS["Orange"]
+    def __init__(self, colour, area, scale, film):
+        self.area, self.scale = area, scale
+        self.ink, self.peel, self.zest, self.rim, words = shades(colour)
         self.at = self.to = (area[0] + area[2] / 2, area[1] + area[3] / 2)
         self.speed, self.drawn_at, self.last, self.ticks = [0.0, 0.0], None, time.time(), 0
-        self.said, self.words, self.until, self.seen = "", None, 0, 0.0
         self.card, self.pointer = Layer(film), Layer(film)
+        self.words = Bubble(self.card, area, scale, words)
         f = 1.05 * scale
         self.arrow = V()
         plus.GdipCreatePath(I(0), ctypes.byref(self.arrow))
@@ -283,15 +399,7 @@ class Pal:
         self.say(STARTING)
 
     def say(self, text):
-        report = text.startswith("Done")
-        self.until = time.time() + (max(REPORT_STAYS[0], min(REPORT_STAYS[1], 3.5 + len(text) * 0.045)) if report else STEP_STAYS)
-        if text != self.said:
-            self.said = text
-            if self.words:
-                self.words.close()
-            room = min(300 * self.scale, self.area[2] - 90 * self.scale)
-            self.words = bubble(text, REPORT_LINES if report else STEP_LINES, self.peel, room, self.scale)
-            self.seen = min(self.seen, 0.99)  # shows the new words
+        self.words.say(text)
 
     def draw_pill(self):
         s, k = self.scale, self.scale * 1.35
@@ -339,15 +447,6 @@ class Pal:
         outline(canvas, self.arrow, self.ink, 2 * s)
         plus.GdipResetWorldTransform(canvas)
 
-    def show_words(self, now, dt):
-        on, was = now < self.until, self.seen
-        if not on and not was:
-            return self.card.hide()
-        self.seen = max(0.0, min(1.0, was + (dt / FADE_IN if on else -dt / FADE_OUT)))
-        if self.seen != was or not self.card.visible:
-            ease, (left, top, width, _) = self.seen * self.seen * (3 - 2 * self.seen), self.area
-            self.card.show(self.words, int(left + (width - self.words.size[0]) / 2), int(top + (64 - (1 - ease) * 6) * self.scale), ease)
-
     def tick(self):
         self.ticks, now = self.ticks + 1, time.time()
         dt, self.last = min(0.05, max(0.001, now - self.last)), now
@@ -367,7 +466,7 @@ class Pal:
             tip = int(3 * self.scale)
             self.pointer.show(self.frame, round(self.at[0]) - tip, round(self.at[1]) - tip)
             self.drawn_at = self.at
-        self.show_words(now, dt)
+        self.words.tick()
         if self.ticks % 3 == 0:  # an agent's own window, opened or typed in, comes up over them
             if self.card.visible:
                 self.card.keep_on_top()
@@ -399,8 +498,8 @@ def show(film):
             job, *rest = told.get()
             if job == "close":
                 return
-            if job == "add" and len(rest) == 5:
-                pals[rest[0]] = Pal(rest[0], [int(v) for v in rest[1:]], scale, film)
+            if job == "add" and len(rest) == 6:
+                pals[rest[0]] = Pal(rest[1], [int(v) for v in rest[2:]], scale, film)
             elif len(rest) >= 2 and rest[0] in pals:
                 pal = pals[rest[0]]
                 if job == "move" and len(rest) == 3:

@@ -39,12 +39,16 @@ class FastApp(unittest.TestCase):
         page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
         for told in ("say('step', event.label)", "say('answer', event.text)", "say('answer', words)", "say('answer', event.message)"):
             self.assertIn(told, page)
-        for part in ('part[1] == "say"', 'part[1] == "hush"', 'part[1] == "under"', "Say(part[4], false)"):
+        for part in ('part[1] == "say"', 'part[1] == "hush"', "Say(part[4], false)"):
             self.assertIn(part, buddy)
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
         self.assertNotIn("setSteps", fast)  # no list of steps on the island
         self.assertNotIn("|| view === 'reply'", fast)  # an answer doesn't open it by itself
-        self.assertIn("buddy under", fast)
+        self.assertIn("area.Bottom - Below", buddy)  # at the bottom, away from a browser's tabs
+
+    def test_the_closed_island_always_shows_pals_eyes(self):
+        # With the answer still in it, the closed orb showed the answer's empty corner: an orange dot without eyes.
+        self.assertIn("reply && asked ? 'reply' : 'idle'", text("frontend/project/components/jarvis/fast-mode.tsx"))
 
     def test_a_question_is_a_bubble_the_window_lets_clicks_into(self):
         panel = text("frontend/project/components/jarvis/island-panel.tsx")

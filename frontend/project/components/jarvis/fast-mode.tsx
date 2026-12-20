@@ -186,13 +186,12 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 12  // px: the box's padding above and below
 const ORB = 48
-const ORB_TOP = 8  // px from the top of the screen (globals.css)
 const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode|Mic is muted)/i
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
 
 /** The small orange orb of Fast urPal: Pal's eyes inside a ring of two spinning sparks. Hovering opens it into the
- *  prompt box; it shrinks back slowly. What urPal says comes up in a small white bubble under it (Buddy.cs draws it) and
+ *  prompt box; it shrinks back slowly. What urPal says is typed into a small white bubble at the bottom (Buddy.cs) and
  *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
  *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
 export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
@@ -243,10 +242,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   }, [status])
 
   // The orange buddy by the spot urPal works on, only while Fast urPal is on.
-  useEffect(() => {
-    postToLauncher('buddy style fast')
-    return () => postToLauncher('buddy style normal')
-  }, [])
+  useEffect(() => postToLauncher(`buddy style fast ${look}`), [look])  // in the look's own colours
+  useEffect(() => () => postToLauncher('buddy style normal'), [])
 
   // When a task ends its reply comes up in the bubble (use-jarvis.ts), and here above the prompt box once pointed at.
   useEffect(() => {
@@ -299,22 +296,22 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
 
   const working = status === 'working'
   const mood: Mood = pending ? 'wide' : working ? 'look-l' : reply && fresh ? (reply.role === 'error' ? 'sad' : 'happy') : 'rest'
-  const view = loading ? 'loading' : reportTask !== undefined ? 'report' : voice ? 'voice' : working ? 'working' : reply ? 'reply' : 'idle'
+  // Pointed at, or in use. Closed, it must be the prompt box with Pal's eyes on top: with the answer still in it, the small
+  // orb showed the answer's empty corner and no eyes.
+  const asked = hover || draft.length > 0 || expanded
+  const view = loading ? 'loading' : reportTask !== undefined ? 'report' : voice ? 'voice' : working ? 'working' : reply && asked ? 'reply' : 'idle'
   const wide = view === 'report'
   // A long request gets a wider orb (it grows sideways first, then down), so the words aren't squeezed into a
   // narrow column; it eases back when the box is empty again.
   const roomy = !wide && longDraft
   const orbWidth = wide ? 380 : roomy ? ROOMY_WIDTH : 330
-  const open = view === 'loading' || wide || view === 'voice' || hover || draft.length > 0
+  const open = view === 'loading' || wide || view === 'voice' || asked
   // Voice mode: listening between tasks, or acting on one (the step shows instead of "Listening").
   const listening = !activity || /^(Listening|Starting voice mode)/.test(activity)
   const wasOpen = useRef(open)
   if (open && !wasOpen.current) openedAt.current = Date.now()
   wasOpen.current = open
   const ring = pending ? 'still' : view === 'voice' ? (listening ? 'voice' : 'fast') : working ? 'fast' : 'slow'
-  // The bubble's place is fixed, just under the orb; it only makes room when the orb is open over it.
-  const reach = open ? height : ORB
-  useEffect(() => postToLauncher(`buddy under ${Math.round((ORB_TOP + reach) * window.devicePixelRatio)}`), [reach])
   // The orb never scrolls: a box getting the cursor while the orb is still growing (the report's text box) would
   // otherwise scroll its content up, out of sight.
   const unscroll = (event: UIEvent<HTMLDivElement>) => { event.currentTarget.scrollTop = 0; event.currentTarget.scrollLeft = 0 }
