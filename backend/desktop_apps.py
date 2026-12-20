@@ -637,8 +637,8 @@ def drag(hwnd, start, end):
     return {"ok": False, "error": why[0]} if why else result
 
 
-def scroll(hwnd, direction, steps=5, x=500, y=500, gap=0.04):
-    amount = 120 if direction == "up" else -120
+def scroll(hwnd, direction, steps=5, x=500, y=500, gap=0.04, size=1):
+    amount = 120 * size if direction == "up" else -120 * size
     def act():
         for _ in range(max(1, min(int(steps), 30))):
             user32.mouse_event(0x0800, 0, 0, amount & 0xFFFFFFFF, 0)   # wheel

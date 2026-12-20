@@ -436,7 +436,7 @@ TOOLS = [{"functionDeclarations": [
     {"name": "scroll", "description": "Scroll the window.",
      "parameters": {"type": "OBJECT", "properties": {
          "direction": {"type": "STRING", "enum": ["up", "down"]},
-         "to_end": {"type": "BOOLEAN", "description": "true to go all the way (\"to the very top\", \"to the bottom\"), instead of "
+         "to_end": {"type": "BOOLEAN", "description": "true to go all the way (\"to the very top\", \"to the bottom\", also when they say to drag the scroll bar there), instead of "
                     "ctrl+home or ctrl+end; false for about half a screen."},
          "x": {"type": "INTEGER", "description": "Where to scroll, 0-1000 (the part of the window that scrolls)."},
          "y": {"type": "INTEGER"}},

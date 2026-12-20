@@ -2264,7 +2264,8 @@ TO_END = 6  # seconds at most on the way to the very top or bottom (a long chat 
 def scroll_to_end(hwnd, direction, x, y, emit):
     """All the way up or down: scrolls until nothing moves any more, and says whether it got there. "Scroll to the very top"
     was five turns of the wheel and Ctrl+Home, which only moved the cursor in a chat's message box; both said ok."""
-    x, y = (500 if x is None else x), (500 if y is None else y)
+    # A spot on the scroll bar or the window's edge: the wheel does nothing in the corner, and it isn't "already at the top".
+    x, y = min(max(500 if x is None else x, 40), 960), min(max(500 if y is None else y, 200), 800)
     end = "top" if direction == "up" else "bottom"
     emit("status", label=f"Scrolling to the very {end}")
     show_buddy(emit, f"Scrolling to the very {end}", hwnd, x, y)
@@ -2272,12 +2273,14 @@ def scroll_to_end(hwnd, direction, x, y, emit):
     while still < 2 and time.time() - began < TO_END:
         check_stop()
         before = window_sample(hwnd)
-        result = desktop_apps.scroll(hwnd, direction, 30, x, y, gap=0.005)
+        result = desktop_apps.scroll(hwnd, direction, 20, x, y, gap=0.005, size=30)
         if not result.get("ok"):
             return result
         time.sleep(SCROLL_SETTLE)
         if screen_moved(before, window_sample(hwnd)):
             moved, still = True, 0
+        elif not moved and (x, y) != (500, 500):
+            x = y = 500  # nothing scrolls there: the middle of the window
         else:
             still += 1
     there = still >= 2
