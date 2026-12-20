@@ -21,7 +21,6 @@ import library
 import live_mode
 import ui_tree
 
-FEWEST = 2  # steps a part takes: for one that's only opened, a second agent takes longer than it saves
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
 HANDS = threading.RLock()  # the mouse, the keyboard and the window in front: one agent at a time
 CARDS = threading.Lock()  # an approval card: one at a time too
@@ -79,9 +78,6 @@ def parts_of(args, front=None):
         return []
     if any(p.get("only_waits") is True for p in parts):
         agent.log_line("AGENT not split: one part would only wait for the other")
-        return []
-    if any(isinstance(p.get("steps"), (int, float)) and p["steps"] < FEWEST for p in parts):
-        agent.log_line("AGENT not split: too little to do in a part")
         return []
     here = [in_this_window(p.get("open")) for p in parts]
     if sum(here) > 1 or any(here) and not live_mode.is_browser(front):

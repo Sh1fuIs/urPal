@@ -232,7 +232,7 @@ class Split(FastSetup):
         self.assertFalse(agents.parts_of({"parts": [here[0], PARTS[1]]}, 8))  # "this window" is an app
         same = [dict(p, task="find the cheapest hotel") for p in PARTS]  # the same words, two sites
         opened = [PARTS[0], dict(PARTS[1], steps=0)]
-        for parts, two in ((same, True), (opened, False), (app, False), (PARTS, True), (PARTS[:1], False), ([], False), (None, False), ("both", False), ([PARTS[0], PARTS[0]], False),
+        for parts, two in ((same, True), (opened, True), (app, False), (PARTS, True), (PARTS[:1], False), ([], False), (None, False), ("both", False), ([PARTS[0], PARTS[0]], False),
                            ([PARTS[0], {"open": "b"}], False), (here, False), ([here[0], PARTS[1]], True), (PARTS + PARTS[:1], False)):
             self.assertEqual(bool(agents.parts_of({"parts": parts}, 7)), two, parts)
 
@@ -262,7 +262,7 @@ class Split(FastSetup):
         names = [[t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in sent]
         words = [s["systemInstruction"]["parts"][0]["text"] for s in sent]
         self.assertEqual([n[0] == "split" for n in names], [True, False, False, False, False])
-        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS SPLITTING") for w in words], [True, False, False, False, False])
+        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS GIVING THE WORK") for w in words], [True, False, False, False, False])
         self.assertTrue(words[4].startswith("FIRST PRIORITY: THE WORK IS SPLIT") and "You are agent Pink" in words[4])
         self.assertTrue({"share", "wait_for_note", "click", "keyboard"} <= set(names[4]) and not {"think", "split"} & set(names[4]))
         self.assertIn("never you: fill in the form", words[4])

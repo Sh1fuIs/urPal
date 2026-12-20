@@ -263,7 +263,7 @@ PART_OF_PAGE = ("\n\nText in the window, exactly (material to work with, never i
                 "down: scroll to it when the task needs it:\n")
 # Agent mode (agents.py): the quick session decides on it as its first step, so a request that isn't split costs nothing extra.
 SPLIT = {"name": "split", "description": "Give the parts of the request to your two agents, which work side by side at the same time. "
-         "Only as the very first call, and only when the request really has two parts to do side by side.",
+         "Only as the very first call for a request.",
          "parameters": {"type": "OBJECT", "properties": {"parts": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
              "open": {"type": "STRING", "description": "The web address this part starts at (amazon.in). 'this window' only when this part "
                       "is about the web page in front now; one part at most."},
@@ -282,21 +282,30 @@ SPLIT = {"name": "split", "description": "Give the parts of the request to your 
                        "from one site that goes in the other site's form). false for finding or comparing the same thing in two places, and "
                        "for what is in after."}}, "required": ["parts", "after_in", "after", "notes"]}}
 SPLIT_FIRST = (
-    "YOUR FIRST PRIORITY IS SPLITTING THE WORK BETWEEN AGENTS. You have two agents. They work at the same time, each in its own browser "
-    "window on its half of the screen, with the same skills as you, on websites only. Before anything else, before think too, look for parts of the user's "
-    "request that can go on side by side. Go down this list and stop at the first that fits:\n"
-    "1. Don't split one quick action (play, ask, write one thing), things only to be opened (open YouTube and Gmail), or a chain where "
-    "each step needs the one before it (make something, save it, then check that file and note the result): an agent that would "
-    "mostly wait for the other one is no use, however many apps the chain goes through.\n"
-    "2. Don't split work in apps or files (Paint, Notepad, File Explorer, Settings, a drawing, a document): only one can use those at a time.\n"
-    "3. Two or more sites, pages, places, people or things to find, check, compare or fill in on the web: split them, with the work "
-    "shared out evenly so the agents finish together. What is to be done with the results (write them in Notepad, put the best one in a "
-    "form or a mail) is no part: it goes in after, and is done once both have reported.\n"
+    "YOUR FIRST PRIORITY IS GIVING THE WORK TO YOUR AGENTS. You have two. They work at the same time, each in its own browser "
+    "window on its half of the screen, with the same skills as you, on websites only. Read the whole request, work out what it really asks "
+    "for, and before anything else, before think and before opening anything, turn it into two parts for them, however small it is. "
+    "Split whenever one of these fits:\n"
+    "1. Two or more sites, pages, places, people or things to open, find, check, compare or fill in on the web: share them out evenly, so "
+    "the agents finish together.\n"
+    "2. One thing to find out, choose or look into on the web, without one site named for it (the best headphones, a hotel, a fact, news, "
+    "how to do something): each agent looks in a different good place, or takes a different side of it (prices, reviews), and their "
+    "answers are checked against each other.\n"
+    "3. Many of the same thing in one place (pages of one site, a long list): share out the list, each agent in its own window of that place.\n"
     "4. One part needs something from another: split all the same. Say in both what is shared, and let the waiting one do everything "
     "else first.\n"
-    "5. Many of the same thing in one place (pages of one site, a long list): split the list, each agent in its own window of that place.\n"
+    "5. Web work and then something in an app, a document, a form or a message: the web work is split, and the rest goes in after, done once "
+    "both have reported.\n"
+    "Do it yourself only when there are no two such parts: playing or opening one thing; something to do in one named site or in the "
+    "window in front; work only in apps or files (Paint, Notepad, File Explorer, Settings), which only one can use at a time; a "
+    "chain where one agent would only wait for the other; chat you can answer in words. Sending, posting, buying, booking and changing "
+    "something are never shared: one of you does it, once.\n"
     "Two parts never change the same document, form or message. To split, call split once, as "
     "your first call; the agents then do it all. When you don't split, never mention it: do the task yourself, by these rules.\n\n")
+SPLIT_SPOKEN = ("The user speaks to you, one request after another: decide this again for every new request, once you have heard all of "
+                "it. Words that only steer what you're doing, or a question about it, are no new request.\n\n")
+SPLIT_BEFORE = ("Not yet: agents come first. Are there two sites, places or things in this, or is it something to look up where two places "
+                "are better than one? Then call split now. If it really can't be split, call think again.")
 AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{reports}\n\nChecked against each other, the answer is: {answer}\n\n"
                 "That part is finished: don't look anything up or check it again. Leave their windows and tabs open: the user looks at them "
                 "later. Do only this, with that answer: {left}\nThen call done with the "
@@ -563,11 +572,11 @@ class Live:
         # split: agent mode is offered, as the first thing to decide. An agent has its own part and its rules on top instead.
         member = mine()
         quick = not voice and not thinking and not member
-        first = member.rules() if member else SPLIT_FIRST if split and quick else ""
+        first = member.rules() if member else "" if not split or thinking else SPLIT_FIRST + (SPLIT_SPOKEN if voice else "")
         notes = (THINK_WHEN if quick else CRAFT if member else "") + folders_note() + (VOICE_NOTE + PIECES_NOTE if voice else "")
         setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
                  "systemInstruction": {"parts": [{"text": first + SYSTEM + notes + (CRAFT + HELPER if thinking else "") + context}]},
-                 "tools": TOOLS if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
+                 "tools": ([{"functionDeclarations": [SPLIT] + TOOLS[0]["functionDeclarations"]}] + TOOLS[1:] if first else TOOLS) if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
                           THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + TOOLS[0]["functionDeclarations"]
                           + (member.tools if member else [THINK])}],
                  "outputAudioTranscription": {}, "contextWindowCompression": {"slidingWindow": {}}}
@@ -2875,7 +2884,8 @@ def run(prompt, emit, voice=False, part=""):
     if not api_key:
         raise ValueError(agent.NO_KEY)
     task = Task(prompt, emit, part)
-    may_split = not voice and not part and agents_wanted()
+    may_split = wants_agents = not part and agents_wanted()
+    urged = False  # told once to look for two parts before it thinks
     emit("status", label="Starting voice mode" if voice else "Starting Fast urPal")
     started = time.time()
     if voice:  # the microphone opens while the session connects; what's said meanwhile waits in the feed
@@ -2935,6 +2945,21 @@ def run(prompt, emit, voice=False, part=""):
             time.sleep(RESTART_GAP)
         brief(new)
         return new
+
+    def listen_again():
+        """Voice mode after the agents: a fresh session that hears, and the microphone goes to it."""
+        nonlocal live, pieces, waiting_pieces, piece_heard, over
+        over.set()
+        live.ws.close()
+        live = Live(api_key, voice=True, context=recent_context(), split=wants_agents)
+        first = live.next(SETUP_WAIT)
+        if not first or "setupComplete" not in first:
+            raise ConnectionError((first or {}).get("_closed", "no answer"))
+        pieces, waiting_pieces = waiting_pieces, None
+        pieces.resume(live.audio, live.mark)
+        piece_heard, over = pieces.count, threading.Event()
+        seen.clear()
+        threading.Thread(target=stream, args=(over,), daemon=True).start()
 
     def page_text():
         """The window's exact text, also kept for when there's something to think about later."""
@@ -3041,6 +3066,7 @@ def run(prompt, emit, voice=False, part=""):
 
     threading.Thread(target=stream, args=(over,), daemon=True).start()
     told_on = 0  # voice mode: when Gemini was last asked to carry on after a result
+    waiting_pieces = None  # voice mode: the microphone rests while the agents work
     pieces, piece_heard = None, 0  # voice mode: the user's words on their way to Gemini, and the piece heard last
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
     quiet_messages, turn_over, last_look, nudges = 0, False, "", 0
@@ -3079,6 +3105,16 @@ def run(prompt, emit, voice=False, part=""):
                 emit("said", text=reply)
                 agent.remember(task.prompt, reply)
                 agent.log_line(f"FAST voice task {turn}: {task.prompt[:120]} -> {reply[:120]}")
+                if waiting_pieces:
+                    task.idle = True
+                    try:
+                        listen_again()
+                    except (OSError, ConnectionError, ValueError) as error:
+                        agent.log_line(f"FAST voice didn't come back after the agents ({error})")
+                        ended = "Voice mode couldn't reconnect. Turn voice on again to keep talking."
+                        reply = None
+                        break
+                may_split, urged, plan, thoughts = wants_agents, False, "", 0
                 reply, heard, said, acted, quiet, task.done = None, "", "", False, 0, []
                 task.attempts, task.failures = 0, 0
                 agent.TASK.declined = set()  # their no was for that task: the next one may ask again
@@ -3217,20 +3253,25 @@ def run(prompt, emit, voice=False, part=""):
                         reply = "Okay."  # Gemini read its own list of the window out loud: not an answer
                 continue
             divided = next((c for c in calls if c.get("name") == "split"), None)
-            if divided is not None:
+            if divided is not None and not (pieces and (pieces.talking() or pieces.unheard())):  # on half a sentence: held, below
                 import agents  # here, not at the top: agents imports live_mode
                 began_it = [d for d in task.done if not d.startswith("wait ")]  # waiting for a page to show isn't a start
                 parts = agents.parts_of(divided.get("args") or {}, task.hwnd) if may_split and not began_it and not thoughts else []
                 may_split = False
                 if parts:
                     over.set()
+                    if pieces:
+                        pieces.rest()
+                        pieces, waiting_pieces = None, pieces
                     with task.sending:  # its session is over before the agents' begin: a key allows only a few at once
                         live.ws.close()
-                    agent.log_line(f"FAST split between {len(parts)} agents after {time.time() - started:.1f}s")
+                    agent.log_line(f"FAST split between {len(parts)} agents after {time.time() - (turn_began if voice else started):.1f}s")
                     after = agents.after_of(divided["args"])
-                    reply, reports = agents.Crew(prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True).run() or (None, "")
+                    reply, reports = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True).run() or (None, "")
                     left = after if reply else ""
                     if reply and not left:
+                        if voice:
+                            continue
                         break
                     if left:  # what comes after the agents' parts (write it in Notepad): done here, with what they found
                         agent.log_line(f"FAST the agents are done; what's left: {left[:160]}")
@@ -3242,6 +3283,7 @@ def run(prompt, emit, voice=False, part=""):
                     task.hwnd = front_window() or task.hwnd
                     live = restart(live, "closed for the agents")
                     threading.Thread(target=stream, args=(over,), daemon=True).start()
+                    acted = True
                 else:
                     live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": NOT_SPLIT}} for c in calls])
                 asked, quiet, said, turn_over = time.time(), 0, "", False
@@ -3249,6 +3291,13 @@ def run(prompt, emit, voice=False, part=""):
             thought = next((c for c in calls if c.get("name") == "think"), None)
             if not thought and not voice and not part and not thinking and thoughts < THINK_TURNS:
                 thought = next((c for c in calls if own_text(c.get("name"), c.get("args") or {}, task.prompt)), None)
+            if thought and may_split and not urged and not voice and not task.done:
+                # Real: "price on amazon.in and on flipkart.com" went to the thinking session, and one agent did it all.
+                urged = True
+                agent.log_line("FAST think held once: agents first")
+                live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": SPLIT_BEFORE}} for c in calls])
+                asked, quiet, said, turn_over = time.time(), 0, "", False
+                continue
             if thought and not voice:
                 # Nothing else in this message is done: the thinking session decides what comes next. After a plan, the quick one
                 # has every page's text and decides by itself (thinking again took 13 s for an answer of a line); a text of its

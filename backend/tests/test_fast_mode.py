@@ -1418,6 +1418,53 @@ class VoiceMode(FastSetup):
         self.assertIn("Turn voice on again", dict(events[-2:])["said"]["text"])
         self.assertEqual(self.finished, [])  # no single-task reply: voice mode ends quietly
 
+    def test_a_spoken_request_goes_to_the_agents_and_voice_listens_on(self):
+        import agents
+        parts = [{"open": "a.example", "task": "look at a", "only_waits": False}, {"open": "b.example", "task": "look at b", "only_waits": False}]
+        split = call("split", parts=parts, after_in="", after="", notes=False)
+        crews, kept, lives = [], [], [FakeLive([said("compare a and b"), split]),
+                                      FakeLive([said("now open settings"), call("done", reply="Settings is open."), self.CLOSED])]
+
+        class Crew:
+            def __init__(self, prompt, *more):
+                crews.append(prompt)
+
+            def run(self):
+                return "A is cheaper.", "reports"
+
+        FakeMic.opened = []
+        made = list(lives)
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: made.pop(0)), patch.object(agents, "Crew", Crew), \
+             patch.object(live_mode, "agents_wanted", return_value=True), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda *a, **k: None, voice=True)
+        self.assertEqual(crews, ["compare a and b"])  # the words that were said, not "(spoken)"
+        self.assertEqual(kept, [("compare a and b", "A is cheaper."), ("now open settings", "Settings is open.")])
+        self.assertTrue(all(live.closed for live in lives))
+
+    def test_the_microphone_rests_while_the_agents_work(self):
+        loud, quiet, heard = b"\x00\x20" * 1600, bytes(3200), []
+        pieces = live_mode.mic.Pieces(lambda sound: heard.append("old"), lambda what: None)
+        pieces.rest()
+        for _ in range(5):
+            pieces(loud)
+        self.assertEqual(heard, [])
+        pieces.resume(lambda sound: heard.append("new"), lambda what: None)
+        for sound in (quiet, loud, loud, loud):
+            pieces(sound)
+        self.assertEqual(set(heard), {"new"})
+
+    def test_the_pcs_own_sound_is_taken_out_only_while_it_plays(self):
+        heard, it = [], object.__new__(live_mode.mic.WithoutThePC)
+        it.on_sound, it.playing, it.heard = heard.append, False, time.time()
+        it.plain(b"user")                      # nothing plays: the microphone as it always was
+        it.playing = True
+        it.plain(b"video")                     # the filter's sound goes on in its place
+        it.heard = time.time() - 1
+        it.plain(b"filter gave nothing")       # never deaf
+        self.assertEqual(heard, [b"user", b"filter gave nothing"])
+
     def test_the_card_shows_the_words_and_where_they_go(self):
         with patch.object(agent.TASK, "typed", ["See you at 5"], create=True):
             words = live_mode.send_words(control("textbox", "Type a message to Asha", 400, 400))

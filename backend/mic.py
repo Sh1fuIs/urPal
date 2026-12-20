@@ -145,6 +145,7 @@ class Pieces:
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
         self.ended = 0     # when the last one ended
+        self.resting = False
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
 
     def loud(self, sound):
@@ -155,7 +156,28 @@ class Pieces:
         self.room = level if level < self.room else self.room * 1.01 + 1
         return is_loud
 
+    def rest(self):
+        """The agents work and no session listens: what is said meanwhile goes nowhere."""
+        self.resting = True
+
+    def resume(self, send, mark):
+        """A new session listens, with nothing left over from before."""
+        self.send, self.mark = send, mark
+        self.recent.clear()
+        self.waiting.clear()
+        self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
+        self.known, self.deciding, self.resting = self.count, 0, False
+
     def __call__(self, sound):
+        if self.resting:
+            return
+        try:
+            self._hear(sound)
+        except OSError:
+            if not self.resting:  # else: its session was closed for the agents just now
+                raise
+
+    def _hear(self, sound):
         loud = self.loud(sound)
         self.quiet = 0 if loud else self.quiet + 1
         self.waiting.append((sound, loud))
@@ -223,13 +245,92 @@ class Pieces:
             self.deciding = time.time() - self.HOLD / 2
 
 
+class Playing:
+    """Whether the PC plays sound right now (a video, music, a call), from Windows' own level meter. One thread only."""
+    FROM, AFTER = 0.002, 1.0  # a level that can be heard; seconds it still counts after that (echo, a pause in the speech)
+
+    def __init__(self):
+        from clean_mic import GUID, call
+        self.call, self.last, self.meter = call, 0, None
+        ole, P = ctypes.OleDLL("ole32"), ctypes.c_void_p
+        finder, device, meter, which = P(), P(), P(), GUID("C02216F6-8C67-4B5B-9D00-D008E73E0064")
+        ole.CoCreateInstance(ctypes.byref(GUID("BCDE0395-E52F-467C-8E3D-C4579291692E")), None, 23,
+                             ctypes.byref(GUID("A95664D2-9614-4F35-A746-DE8DB63617E6")), ctypes.byref(finder))
+        try:
+            call(finder, 4, (ctypes.c_int, 0), (ctypes.c_int, 0), (P, ctypes.addressof(device)))
+            try:
+                call(device, 3, (P, ctypes.addressof(which)), (w.DWORD, 23), (P, None), (P, ctypes.addressof(meter)))
+            finally:
+                call(device, 2)
+        finally:
+            call(finder, 2)
+        self.meter = meter
+
+    def now(self):
+        peak = ctypes.c_float()
+        self.call(self.meter, 3, (ctypes.c_void_p, ctypes.addressof(peak)))
+        if peak.value > self.FROM:
+            self.last = time.time()
+        return time.time() - self.last < self.AFTER
+
+    def close(self):
+        if self.meter:
+            self.call(self.meter, 2)
+            self.meter = None
+
+
+class WithoutThePC:
+    """The microphone without the PC's own sound: urPal took a YouTube video's words for the user's. While the PC plays
+    something, what Windows' echo filter (clean_mic.py) gives goes on in place of the plain microphone; else the plain one, as
+    always, because the filter gives nothing while the speakers are quiet. Without the filter: the plain one."""
+
+    def __init__(self, on_sound):
+        self.on_sound, self.over, self.playing, self.heard = on_sound, threading.Event(), False, 0
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def plain(self, sound):
+        if not (self.playing and time.time() - self.heard < 0.3):
+            self.on_sound(sound)
+
+    def _read(self):
+        clean = meter = None
+        try:
+            import clean_mic
+            clean = clean_mic.CleanMic(WAVEFORMATEX(WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0))
+            clean.open()
+            meter, kept = Playing(), b""
+            while not self.over.wait(0.02):
+                kept += clean.read()
+                self.playing = meter.now()
+                while len(kept) >= PIECE:
+                    self.heard = time.time()
+                    if self.playing:
+                        self.on_sound(kept[:PIECE])
+                    kept = kept[PIECE:]
+        except Exception as error:  # noqa: BLE001 - no filter on this PC, or the sound device changed: the plain microphone
+            self.failed = error
+        finally:
+            self.playing = False
+            for thing in (meter, clean):
+                try:
+                    if thing:
+                        thing.close()
+                except OSError:
+                    pass
+
+    def stop(self):
+        self.over.set()
+        self.thread.join(1)
+
+
 class Mic:
     """Calls on_sound(bytes) with each 100 ms of sound from the default microphone until stop()."""
 
     def __init__(self, on_sound):
         self.on_sound = on_sound
         self.over = threading.Event()
-        self.thread = None
+        self.thread = self.without_pc = None
 
     def start(self):
         """Opens the microphone. OSError if there's none, or Windows' privacy settings keep apps from it."""
@@ -246,6 +347,7 @@ class Mic:
             self.lib.waveInPrepareHeader(self.handle, ctypes.byref(header), size)
             self.lib.waveInAddBuffer(self.handle, ctypes.byref(header), size)
         self.lib.waveInStart(self.handle)
+        self.without_pc = WithoutThePC(self.on_sound)
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
 
@@ -263,7 +365,7 @@ class Mic:
             at = (at + 1) % BUFFERS
             if sound:
                 try:
-                    self.on_sound(sound)
+                    self.without_pc.plain(sound)
                 except OSError:  # the Live session is gone
                     self.over.set()
 
@@ -272,6 +374,7 @@ class Mic:
         if self.thread is None:
             return
         self.thread.join(1)
+        self.without_pc.stop()
         self.lib.waveInReset(self.handle)
         size = ctypes.sizeof(WAVEHDR)
         for header in self.headers:
