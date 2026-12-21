@@ -2580,3 +2580,47 @@ class TheLookOverSaysWhichWindow(unittest.TestCase):
         self.assertTrue(task.story[0].startswith("[in Paint]"))
         self.assertFalse(task.story[1].startswith("[in"))
         self.assertTrue(task.story[2].startswith("[in File Explorer]"))
+
+
+class AnOldFileIsntChangedFirst(unittest.TestCase):
+    """Told Paint showed 'shapes', Gemini saved the old picture at once: the first change there is held once."""
+
+    def _act(self, task, name, args, title="shapes - Paint"):
+        with patch.object(task, "title", return_value=title), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), patch.object(agent, "log_line"), \
+             patch.object(task, "back_from_closed", return_value=False), patch.object(task, "typed_already", return_value=0), \
+             patch.object(task, "keyboard", return_value={"ok": True}), patch.object(task, "where", return_value=title), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5):
+            return task.act(name, args)
+
+    def test_held_once_then_goes(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.old_doc, task.old_doc_told = 5, 5, False
+        self.assertIn("ctrl+n first", self._act(task, "press_keys", {"keys": "ctrl+shift+s"}).get("error", ""))
+        self.assertNotIn("ctrl+n first", str(self._act(task, "press_keys", {"keys": "ctrl+shift+s"}).get("error", "")))
+
+    def test_ctrl_n_isnt_held(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.old_doc, task.old_doc_told = 5, 5, False
+        self.assertNotIn("ctrl+n first", str(self._act(task, "press_keys", {"keys": "ctrl+n"}).get("error", "")))
+        self.assertIsNone(task.old_doc)
+
+
+class APictureIsTheTypeItsNameSays(unittest.TestCase):
+    """shapes.png was a HEIF file inside: held once at done."""
+
+    def test_a_png_that_isnt_one_is_said(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        with open(os.path.join(top, "shapes.png"), "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        with open(os.path.join(top, "ok.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of = task.done
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            said = task.wrong_types()
+            self.assertIn("'shapes.png'", said)
+            self.assertNotIn("ok.png", said)
+            self.assertEqual("", task.wrong_types())  # told once

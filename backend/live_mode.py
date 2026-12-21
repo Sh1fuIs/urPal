@@ -1674,6 +1674,33 @@ class Task:
         agent.log_line(f"FAST done held: the answer names {', '.join(missing)[:80]}, not on disk")
         return CLAIMED.format(names=", ".join(f"'{n}'" for n in missing[:4]), files=self.files_now() or " nothing")
 
+    def wrong_types(self):
+        """Pictures this task saved whose insides aren't the type their names say: shapes.png was a HEIF file (Paint
+        kept the old picture's type). Told once, at done. Reads 4 bytes of each picture: well under 1 ms."""
+        if getattr(self, "types_told", False) or getattr(self, "places_of", None) is not self.done:
+            return ""
+        wrong = []
+        for top in self.work_roots()[:2]:
+            for folder, subs, names in os.walk(top):
+                if folder[len(top):].count(os.sep) >= 3:
+                    subs[:] = []
+                for n in names:
+                    starts = IMAGE_STARTS.get(os.path.splitext(n)[1].casefold())
+                    if not starts:
+                        continue
+                    try:
+                        with open(os.path.join(folder, n), "rb") as f:
+                            head = f.read(4)
+                    except OSError:
+                        continue
+                    if head and not head.startswith(starts):
+                        wrong.append(n)
+        if not wrong:
+            return ""
+        self.types_told = True
+        agent.log_line(f"FAST done held: {', '.join(wrong)[:80]} isn't the type its name says")
+        return WRONG_TYPE.format(names=", ".join(f"'{n}'" for n in wrong[:4]))
+
     def files_now(self):
         """The folders this task saved files in (the one under Documents, Desktop or another known folder, whole), as
         they are on disk now: each file's place and the start of its text. Read here, not remembered, so a file left
@@ -2777,6 +2804,8 @@ class Task:
                         and not shown.casefold().startswith(("untitled", "new ")) and program_of(self.hwnd) in DOCUMENT_APPS:
                     # Paint came back on the last test's picture, blue background and all, and the new shapes went on it.
                     result = dict(result, note=OPENED_ON.format(doc=shown[:60]))
+                    self.old_doc, self.old_doc_told = self.hwnd, False
+                    agent.log_line(f"FAST opened on an old file: {shown[:60]}")
             return result
         if name == "switch_window":
             return self.switch(str(args.get("name") or ""))
@@ -2800,6 +2829,15 @@ class Task:
             # ctrl+w closed Notepad's last tab and the window with it: the next click looked for it for 9 s.
             return {"ok": False, "error": "The window you were working in has closed. Go to another one with "
                     "switch_window, or open the app again with open_app."}
+        if getattr(self, "old_doc", None) == self.hwnd and name in OLD_DOC_EDITS:
+            first = str(args.get("keys") or (args.get("steps") or [{}])[0].get("keys") or "").replace(" ", "").casefold()
+            if first == "ctrl+n" or shown_document(self.title()).casefold().startswith(("untitled", "new ")):
+                self.old_doc = None  # a new one now
+            elif not self.old_doc_told:
+                # Test 5: told Paint showed 'shapes', Gemini pressed ctrl+shift+s on it at once and saved the old picture.
+                self.old_doc_told = True
+                agent.log_line(f"FAST held: the first change is in an old file | {name}")
+                return {"ok": False, "error": OLD_DOC.format(doc=shown_document(self.title())[:60])}
         if name in ("keyboard", "type_text", "press_keys"):
             there = self.typed_already(name, args)
             if there and (name != "keyboard" or there == len(args["steps"])):
@@ -3614,6 +3652,14 @@ WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on 
 DOCUMENT_APPS = {"mspaint.exe", "notepad.exe", "wordpad.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
 OPENED_ON = ("It opened showing '{doc}', a file that already has its own content. If the task wants something new (a new "
              "image, a new document), press ctrl+n first, and don't draw or type over '{doc}'.")
+OLD_DOC_EDITS = {"click", "click_several", "drag", "keyboard", "press_keys", "type_text"}
+OLD_DOC = ("Nothing done: this window still shows '{doc}', a file from before this task. If the task wants something new, "
+           "press ctrl+n first. If it really means to work in '{doc}', send the same action again.")
+# What an image file starts with, to tell a .png saved as something else: Paint kept the type of the picture before.
+IMAGE_STARTS = {".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".gif": (b"GIF8",),
+                ".bmp": (b"BM",), ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*")}
+WRONG_TYPE = ("Not finished yet: {names} isn't that kind of file inside (it was saved as another type, so it won't open as "
+              "one). Save it again: ctrl+shift+s, pick that type in the 'Save as type' list, then the same name.")
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
@@ -4492,7 +4538,7 @@ def run(prompt, emit, voice=False, part=""):
                 if moving:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
-                missed = task.review() if name == "done" else ""
+                missed = (task.wrong_types() if name == "done" and not part else "") or (task.review() if name == "done" else "")
                 if not missed and name == "done" and not part:
                     missed = task.claimed_missing(args.get("reply"))
                 if missed:
