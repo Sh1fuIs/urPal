@@ -18,6 +18,9 @@ oleaut32.SysFreeString.restype = None
 # UI Automation property ids
 BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, HELP = 30001, 30003, 30005, 30010, 30022, 30019, 30045, 30013
 READ_ONLY = 30046  # a value that can't be changed: File Explorer's Date modified, Type and Size cells
+# Whether a checkbox is ticked and a radio button chosen: Paint's "Maintain aspect ratio" was clicked twice, on and
+# off again, because the list didn't say which it was.
+TOGGLE_STATE, IS_SELECTED = 30086, 30079
 DESCENDANTS = 4
 
 KINDS = {50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox", 50004: "textbox", 50005: "link",
@@ -43,7 +46,7 @@ class RECT(ctypes.Structure):
 def _cache_request(auto):
     request = ctypes.c_void_p()
     _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
-    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY):
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED):
         _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
     return request
 
@@ -73,6 +76,15 @@ def _number(element, prop):
 def _flag(element, prop):
     value = _cached_variant(element, prop)
     return value.vt == 11 and value.val & 0xFFFF == 0xFFFF  # VT_BOOL true
+
+
+def _state(element, kind):
+    """True / False for a ticked / not ticked checkbox or a chosen / not chosen radio button; None when it doesn't say."""
+    if kind == "checkbox":
+        state = _number(element, TOGGLE_STATE)
+        return None if state not in (0, 1) else state == 1
+    value = _cached_variant(element, IS_SELECTED)
+    return (value.val & 0xFFFF == 0xFFFF) if value.vt == 11 else None
 
 
 def _bounds(element):
@@ -212,9 +224,12 @@ def _read(hwnd):
                 value = "" if password else _text(element, VALUE)
                 if not name and not value and kind not in ("textbox", "document"):
                     continue
-                items.append({"kind": kind, "name": name, "value": value, "password": password,
-                              "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
-                              "readonly": _flag(element, READ_ONLY)})
+                item = {"kind": kind, "name": name, "value": value, "password": password,
+                        "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
+                        "readonly": _flag(element, READ_ONLY)}
+                if kind in ("checkbox", "radio"):
+                    item["on"] = _state(element, kind)
+                items.append(item)
             finally:
                 _release(element)
         return items

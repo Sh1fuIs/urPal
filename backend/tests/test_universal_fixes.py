@@ -2637,3 +2637,16 @@ class ADragIsJudgedWhereItWas(unittest.TestCase):
              patch.object(agent, "window_sample", side_effect=lambda h, w, rect=None: seen.append((w, rect)) or b"x"):
             task.drag_look(((530, 580), (580, 650)))
         self.assertEqual(seen, [(live_mode.DRAG_LOOK_WIDTH, (520, 570, 70, 90))])
+
+
+class TheListSaysWhatIsTicked(unittest.TestCase):
+    """Paint's 'Maintain aspect ratio' was clicked on and off again: the list now says ticked or not, chosen or not."""
+
+    def test_states_are_shown(self):
+        chosen = [(1, {"kind": "checkbox", "name": "Maintain aspect ratio", "x": 10, "y": 10, "on": True}),
+                  (2, {"kind": "radio", "name": "Pixels", "x": 10, "y": 300, "on": False}),
+                  (3, {"kind": "button", "name": "OK", "x": 10, "y": 600})]
+        lines = live_mode.list_lines(chosen)
+        self.assertTrue(lines[0].endswith("(ticked)"))
+        self.assertTrue(lines[1].endswith("(not chosen)"))
+        self.assertTrue(lines[2].endswith("at 10,600"))

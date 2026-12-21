@@ -3741,6 +3741,11 @@ def ranges(numbers):
     return ", ".join(out)
 
 
+# A checkbox's or radio button's state in the list: clicking one again undoes it.
+STATES = {("checkbox", True): " (ticked)", ("checkbox", False): " (not ticked)",
+          ("radio", True): " (chosen)", ("radio", False): " (not chosen)"}
+
+
 def list_lines(chosen, at=None):
     """The on_screen list's lines: one for each thing, but things beside each other that differ only by one number
     (seats, days, pages) share one: '9-12: 4 buttons "seat, row W, column #" with # = 2-4, 10'. A cinema's 300 seats
@@ -3765,7 +3770,7 @@ def list_lines(chosen, at=None):
             start = end
             continue
         lines.append(f'{n}: {item["kind"]} "{" ".join(item["name"].split())[:MARK_NAME]}" at {item["x"]},{item["y"]}'
-                     + (" (has the cursor)" if n == at else ""))
+                     + (" (has the cursor)" if n == at else "") + STATES.get((item["kind"], item.get("on")), ""))
         start += 1
     return lines
 
