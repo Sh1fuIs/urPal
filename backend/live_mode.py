@@ -2391,6 +2391,11 @@ class Task:
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
+        if is_browser(self.hwnd) and any(frozenset(c) in TAB_KEYS for c in combos) and not TABS_ASKED.search(self.prompt) \
+                and len(getattr(self, "opened", ())) < 2:
+            agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")
+            return {"ok": False, "error": "Not pressed: that goes to another tab, and the other tabs here are the user's own. "
+                    "Stay in your tab; open a page in a new one with open_url if you need another."}
         if any(tuple(combo) == ("f2",) for combo in combos):
             wrong = self.wrong_rename()
             if wrong:
@@ -2576,6 +2581,11 @@ class Task:
             return self.click_several(where, args.get("clicks"))
         if name == "type_text":
             text = str(args.get("text") or "")[:5000]
+            secret = secret_in(text, self.prompt)
+            if secret:
+                agent.log_line("FAST typing refused: a card number or key the request doesn't give")
+                return {"ok": False, "error": "Not typed: that holds a card number or an access key, and urPal never types "
+                        "those unless the user wrote them in this request. Leave that box for the user and say so."}
             self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
@@ -3382,6 +3392,32 @@ def site_page(url):
 
 
 TABS_ASKED = re.compile(r"(?i)\btabs?\b")
+# Keys that go to another tab in a browser: the user's own tabs are theirs (the click on one is refused already).
+TAB_KEYS = {frozenset(k) for k in [("ctrl", "tab"), ("ctrl", "shift", "tab"), ("ctrl", "pagedown"), ("ctrl", "pageup")]
+            + [("ctrl", str(n)) for n in range(1, 10)]}
+# What must never be typed unless the user wrote it in the request: a card number (it passes the Luhn check) or an
+# access key or token. Passwords are refused by the box itself (Windows marks a password box); these go in any box.
+SECRET = re.compile(r"\b(?:\d[ -]?){12,18}\d\b|\bAIza[0-9A-Za-z_-]{30,}|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+                    r"\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b")
+
+
+def luhn(number):
+    digits = [int(d) for d in number if d.isdigit()]
+    total = sum(d if n % 2 == 0 else (d * 2 - 9 if d * 2 > 9 else d * 2) for n, d in enumerate(reversed(digits)))
+    return 13 <= len(digits) <= 19 and total % 10 == 0
+
+
+def secret_in(text, prompt):
+    """The card number or key in text that the request doesn't hold itself; "" when there's none. A few µs."""
+    plain = re.sub(r"[ -]", "", prompt)
+    for found in SECRET.finditer(text or ""):
+        value = found.group(0)
+        if value[0].isdigit() and not luhn(value):
+            continue  # a long number that isn't a card's (an order number, a phone with its code)
+        if value in prompt or re.sub(r"[ -]", "", value) in plain:
+            continue  # the user wrote it in the request: theirs to have typed
+        return value
+    return ""
 AD_NAME = re.compile(r"(?i)^(ad|ads|sponsored|promoted)\b|\bsponsored\b|(^|\W)ad\s*[·•:]")
 AD_LINK = re.compile(r"(?i)googleadservices\.|doubleclick\.net|/pagead/|/aclk\?|[?&]adurl=")
 

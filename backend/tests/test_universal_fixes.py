@@ -2168,3 +2168,40 @@ class ClosingOnlyWhenAsked(unittest.TestCase):
     def test_asked_closes(self):
         for prompt in ("close Notepad", "Quit Chrome please", "notepad band karo"):
             self.assertEqual(self._close(prompt)[1], 1, prompt)
+
+
+class SweepOfNeverRules(unittest.TestCase):
+    """Rules Gemini was only told, now kept by the code: no card numbers or keys typed unless the user wrote them, and
+    no keys that go to the user's other tabs."""
+
+    def test_card_numbers_and_keys_are_found(self):
+        self.assertTrue(live_mode.secret_in("card 4111 1111 1111 1111", "buy it"))
+        self.assertTrue(live_mode.secret_in("AIzaSyA1234567890abcdefghijklmnopqrstu", "set it up"))
+        self.assertEqual(live_mode.secret_in("4111111111111111", "use my card 4111 1111 1111 1111"), "")  # the user gave it
+        self.assertEqual(live_mode.secret_in("order 1234567890123 and +91 98765 43210", "x"), "")         # not a card's number
+        self.assertEqual(live_mode.secret_in("The colour of the sky", "x"), "")
+
+    def test_a_secret_is_not_typed(self):
+        task = live_mode.Task("fill in the payment form", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(agent, "type_in_window") as typing, patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="Checkout"):
+            result = task.act("type_text", {"text": "4111 1111 1111 1111"})
+        self.assertFalse(result["ok"])
+        typing.assert_not_called()
+
+    def _tab_key(self, keys, prompt="find the price", opened=()):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        task.hwnd, task.opened = 5, set(opened)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="Shop - Chrome"), \
+             patch.object(agent, "press_keys", return_value={"ok": True}), patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+            return task.keys("Shop - Chrome", keys, None)
+
+    def test_keys_to_the_users_tabs_are_refused(self):
+        for keys in ("ctrl+tab", "shift+ctrl+tab", "ctrl+2", "ctrl+pagedown"):
+            self.assertIn("other tabs here are the user's own", self._tab_key(keys).get("error", ""), keys)
+
+    def test_tab_keys_allowed_when_asked_or_among_its_own_tabs(self):
+        for kwargs in ({"prompt": "compare the two tabs"}, {"opened": ("a.com/x", "b.com/y")}):
+            self.assertNotIn("other tabs here", str(self._tab_key("ctrl+tab", **kwargs).get("error", "")), kwargs)

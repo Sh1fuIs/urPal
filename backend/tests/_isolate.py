@@ -24,3 +24,13 @@ import mic  # noqa: E402
 
 mic.real_muted = mic.muted
 mic.muted = lambda: False
+
+# Nor press real keys or move and click the real mouse: a test whose key press got further than it meant to sent a
+# real ctrl+tab to the window in front. Every way urPal sends input goes through these, so here they go nowhere.
+# A test that checks what would be sent patches the function above them, as before.
+import desktop_apps  # noqa: E402
+import desktop_keys  # noqa: E402
+
+for _user32 in {id(m.user32): m.user32 for m in (desktop_apps, desktop_keys)}.values():
+    for _name in ("keybd_event", "mouse_event", "SendInput", "SetCursorPos"):
+        setattr(_user32, _name, lambda *a, **k: 1)
