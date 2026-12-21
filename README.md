@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.7 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.8 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -135,6 +135,30 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.1.8
+
+**Agent mode**
+- **Talk to the agents while they work.** Say "skip Flipkart, check Bing instead" and the change goes to the agent it's for. Say "stop" and both stop.
+- **One or two agents, your call.** Say it, type it, or click the pill, even while they're running.
+- **Agents finish the job.** Before reporting, an agent opens every option that could still win, not just the first result.
+- **Only the agents show live updates.** urPal itself gives you one clean final answer.
+
+**A cleaner look**
+- **The final answer sits in a plain white bubble** that opens smoothly. On a bright screen the answer turns black on white, so it's always readable.
+- **The first-start card stands on its own,** and Cancel leaves you the orb.
+
+**Hears you, not your PC**
+- **Your PC's own sound is kept out of the microphone,** so a YouTube video isn't taken as you talking.
+- **It knows your open apps by name,** so "Claude" isn't heard as "cloud".
+
+**Faster and more reliable**
+- **Known websites are typed straight into the address bar.** A drag in a drawing app is checked in 4 ms instead of 21, and shortcuts in Save windows are 1.5 s faster.
+- **Files land where you said, in the format their name says.** A .png is really a PNG, in the folder you named, never made twice.
+- **New means new.** If Paint or Notepad opens on an old file, urPal starts a fresh one first.
+- **It checks its work before it says "done",** reading the real files on disk.
+- **Old requests stay in the past.** urPal won't pick up an earlier task in the middle of a new one.
+- **Nothing is sent without asking,** and apps are closed only when you ask.
 
 ## What's new in 0.1.7
 
