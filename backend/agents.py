@@ -31,7 +31,7 @@ import ui_tree
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
 HANDS = threading.RLock()  # the mouse, the keyboard and the window in front: one agent at a time
 CARDS = threading.Lock()  # an approval card: one at a time too
-NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window"}
+NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window", "find_on_page"}  # find: ctrl+f and typing
 EDGE = 24  # windows side by side share a few pixels of border: not in each other's way
 NARROWEST = 560  # a part of the screen narrower than this (at 100% size) isn't worth working in: one agent does it all
 
@@ -603,6 +603,7 @@ def in_words(name, args):
     text = " ".join(str(args.get("text") or "").split())
     return {"click": f"Clicking {what}", "click_several": "Clicking several things", "type_text": f"Typing {text[:50]}" + (f" in {what}" if what else ""),
             "press_keys": f"Pressing {args.get('keys')}", "keyboard": "Working with the keyboard", "scroll": f"Scrolling {args.get('direction') or ''}".strip(),
+            "find_on_page": f"Finding {text[:50]} on the page",
             "share": f"Telling the others: {args.get('note')}", "wait_for_note": f"Waiting for a note: {args.get('what')}", "wait": "Waiting for the page",
             "open_url": f"Opening {args.get('url')}", "open_app": f"Opening {what}", "drag": f"Dragging {what}"}.get(name, name.replace("_", " ").capitalize())
 

@@ -1,12 +1,13 @@
 # A test build of Fast urPal from this branch, for trying a fix before a release.
 # It takes the app from the published Fast urPal 0.1.8 installer, swaps in this branch's Buddy.cs and the launcher
-# built from it ("Fast urPal.exe"), and builds FastUrPal-Setup.exe with installer/build.ps1 -Fast.
+# built from it ("Fast urPal.exe") and the backend Python files this branch changed, and builds FastUrPal-Setup.exe
+# with installer/build.ps1 -Fast.
 # The result is a workflow artifact only: no release and no public download changes.
 name: Fast urPal test build
 
 on:
   push:
-    branches: [fix/agent-run-hides-main-cursor]
+    branches: [fix/agent-run-hides-main-cursor, feat/find-in-page]
   workflow_dispatch:
 
 permissions:
@@ -20,10 +21,17 @@ jobs:
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10  # back to Fast urPal 0.1.8 (0c418cf), to compare the app's files with
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Find-in-page tests (must pass)
+        env:
+          PYTHONPATH: backend
+        run: py -3.12 -m unittest -v backend/tests/test_find_on_page.py
 
       - name: Tests
         continue-on-error: true
@@ -56,6 +64,21 @@ jobs:
             -r:System.Windows.Forms.dll -r:System.Drawing.dll "-out:app\Fast urPal.exe" `
             backend\Launcher.cs backend\Buddy.cs backend\ApprovalKeys.cs
           if ($LASTEXITCODE) { throw 'Fast urPal.exe failed to build' }
+
+      - name: Swap in the backend Python files this branch changed
+        shell: pwsh
+        run: |
+          $changed = @('live_mode.py', 'agents.py')
+          foreach ($name in $changed) {
+            $target = "app\backend\$name"
+            if (-not (Test-Path $target)) { throw "The 0.1.8 app has no backend\$name to replace" }
+            # The 0.1.8 app's copy should be the source this branch started from: say so in the log if it isn't.
+            cmd /c "git show 0c418cf:backend/$name > base.txt"
+            $same = (Get-FileHash base.txt).Hash -eq (Get-FileHash $target).Hash
+            Write-Host "$name in the 0.1.8 app matches the 0.1.8 source: $same"
+            Copy-Item "backend\$name" $target -Force
+          }
+          Get-ChildItem app -Recurse -Filter *.pyc | Where-Object { $_.Name -match '^(live_mode|agents)\.' } | Remove-Item -Force
 
       - name: Build the installer
         shell: pwsh
