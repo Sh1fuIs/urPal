@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="Change just one of two searches in this interactive, offline example of Fast urPal's Windows agents.">
+<title>Two agents, one PC · Fast urPal</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#361925;--muted:#70515a;--coral:#ff653f;--paper:#fffaf2;--rule:#e8d8cc;--orange:#ff7a30;--pink:#ff5478}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+button,a{font:inherit;color:inherit;touch-action:manipulation}
+button{cursor:pointer;border:0;font-weight:650;line-height:1.25;transition:background .18s,box-shadow .18s,transform .18s}
+button:hover{transform:translateY(-1px)}
+a{text-underline-offset:3px}
+:focus-visible{outline:3px solid #2364c3;outline-offset:4px}
+[hidden]{display:none!important}
+main{width:min(1040px,94%);margin:auto;padding-bottom:24px}
+nav,footer,.brand,.label,.intro,.bar,.priceRow,.actions,.call,.copier,.question,.status{display:flex;align-items:center}
+nav,footer,.intro,.priceRow,.copier{justify-content:space-between}
+nav{padding:20px 0 16px;border-bottom:1px solid var(--rule);gap:14px}
+.brand{font-size:22px;letter-spacing:-1px;font-weight:850;gap:10px;line-height:1.2}
+.orb{position:relative;width:37px;height:37px;flex:none;border-radius:50%;background:radial-gradient(circle at 51% 36%,#ffb7a8,transparent 55%),linear-gradient(50deg,#ff7b28,#ff5684);box-shadow:inset 0 0 0 2px #ffffff9c,0 2px 7px #ff623728}
+.orb:before,.orb:after{content:"";position:absolute;background:white;top:40%;width:17%;height:25%;border-radius:9px;box-shadow:0 0 8px white}
+.orb:before{left:25%}.orb:after{right:25%}
+.open{font-size:14px;font-weight:650;text-decoration:none;border-bottom:1.5px solid var(--ink)}
+.intro{gap:22px;padding:25px 0 21px}
+h1,h2,h3,p{margin:0}
+h1,h2{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-weight:850;line-height:1.05;letter-spacing:-.051em}
+h1{font-size:clamp(35px,5.25vw,59px)}
+.intro p{color:var(--muted);max-width:325px;font-size:15px}
+.scene{isolation:isolate;position:relative;padding:26px 6% 27px;border-radius:27px;overflow:hidden;background:radial-gradient(ellipse 52% 82% at 39% 95%,#fff5c2 15%,transparent 100%),linear-gradient(135deg,#ffb45c,#ffdb94 43%,#ff9b76 75%,#fe756c)}
+.scene:before{content:"";position:absolute;inset:0;opacity:.22;background:radial-gradient(#fff 1px,transparent 1px) 0 0/6px 6px;z-index:-3}
+.hills{position:absolute;width:100%;height:auto;bottom:-1px;left:0;z-index:-1}
+.sun{position:absolute;right:-2%;top:-9%;border-radius:50%;width:21%;aspect-ratio:1;background:#fff3bd;box-shadow:0 0 65px #fff8ad91;z-index:-2}
+.call{width:fit-content;max-width:100%;gap:12px;justify-content:center;background:#3a1e29;color:#fff8ed;padding:11px 22px 12px;margin:0 auto 26px;border-radius:22px;box-shadow:0 6px 18px #632b3114;font-weight:625;font-size:17px}
+.wave{color:#ff9965;width:27px;height:25px;flex:none}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:clamp(16px,3.3vw,38px)}
+.pane{position:relative;min-width:0;--tone:var(--orange);--wash:#ffe7cd;--inktone:#902908}
+.pane.pink{--tone:var(--pink);--wash:#ffe0df;--inktone:#a31a48}
+.page{background:#fffefa;border:1px solid #ffffffbf;box-shadow:0 16px 36px -18px #6c283178,0 4px 12px #81302d14;border-radius:18px;overflow:hidden}
+.bar{padding:10px 17px;background:var(--wash);gap:6px;color:var(--inktone);font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+.bar span{display:block;background:currentColor;opacity:.41;border-radius:50%;width:7px;height:7px}
+.bar b{margin-left:auto}
+.item{display:flex;align-items:center;gap:6%;padding:18px 5.5%}
+.item svg{display:block;width:31%;max-width:116px;height:auto;aspect-ratio:1;flex:none;padding:6px;border-radius:15px;background:var(--wash)}
+.priceBlock{min-width:0;flex:1}
+h3{font-size:clamp(19px,2.35vw,26px);letter-spacing:-.04em;line-height:1.25;font-weight:775}
+.item p{font-size:14px;color:var(--muted);margin:3px 0}
+.price{font-weight:800;font-size:clamp(23px,2.6vw,29px);line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+.status{position:relative;margin-left:7%;margin-top:-6px;gap:10px;min-height:65px}
+.pal{width:72px;height:65px;flex:none;position:relative;top:-6px;filter:drop-shadow(0 3px 4px #4c171c25);color:var(--tone)}
+.note{background:var(--ink);color:white;padding:7px 15px 8px;border-radius:4px 20px 20px 20px;font-weight:650;font-size:14px;box-shadow:0 5px 12px #64221624}
+.phase-run .pal{animation:bob 3.1s ease-in-out infinite alternate}
+.pink .pal{animation-delay:-1.6s}
+.phase-stop .status{filter:grayscale(.9)}
+@keyframes bob{0%{transform:translate(0,2px)}50%{transform:translate(-6px,-6px)}100%{transform:translate(5px,-1px)}}
+@keyframes change{from{opacity:.4;transform:translateY(8px)}to{opacity:1;transform:none}}
+.swapped .page{animation:change .45s ease both}
+.question{justify-content:center;margin:14px auto 0;width:fit-content;max-width:100%;gap:10px;background:#fffdf7;color:var(--ink);padding:13px 22px 14px;border-radius:20px;box-shadow:0 6px 22px #781d3221;font-size:16px;font-weight:600}
+.question .orb{width:26px;height:26px}
+.actionArea{text-align:center;padding:23px 0 24px}
+.eyebrow{font-size:12px;font-weight:800;color:var(--muted);letter-spacing:.115em;text-transform:uppercase}
+.actions{justify-content:center;gap:9px;flex-wrap:wrap;margin-top:11px}
+.actions button,.copier button,.copy{background:white;border-radius:24px;padding:12px 20px;min-height:46px;border:1px solid #d8c7bb;font-size:15px}
+.actions .primary{color:white;background:var(--ink);border-color:var(--ink)}
+.actions button:hover,.copier button:hover,.copy:hover{box-shadow:0 3px 12px #5222331c;background:#ffeddb}
+.actions .primary:hover{background:#592c3c}
+.actions button.stop{background:transparent;border:1px solid transparent;color:#8e2636}
+.actions button.stop:hover{border-color:#e2b0ab;background:#ffe9e5}
+.stop svg{vertical-align:-1px;margin-right:6px}
+.footnote{font-size:13px;color:var(--muted);margin-top:12px}
+details{border-top:1px solid var(--rule);padding:15px 0}
+summary{font-size:17px;font-weight:700;cursor:pointer}
+details p{max-width:78ch;font-size:15px;color:var(--muted);margin-top:9px}
+.copier{margin:14px 0 8px;gap:16px;background:#f7ede4;border-radius:16px;padding:16px 18px}
+.copier p{margin:0;color:var(--ink);font-weight:600}
+.copier button{flex:none}
+.builder{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;margin:15px 0 10px}
+.builder .wide{grid-column:1/-1}
+.builder label{display:grid;gap:5px;min-width:0;font-size:14px;font-weight:700}
+.builder input,.builder select,.builder textarea{border:1px solid #cbb4a9;border-radius:10px;font:400 16px/1.35 "Segoe UI",system-ui,sans-serif;padding:10px 12px;background:#fffefa;color:var(--ink);width:100%;min-width:0;min-height:46px}
+.builder textarea{resize:vertical;field-sizing:content}
+.presets .copy{padding:9px 14px;font-size:14px}
+.presets .copy[aria-pressed="true"]{background:#ffe5cc;border-color:#efa779}
+.builder select{cursor:pointer}
+.buildActions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
+.buildActions .primary{background:var(--ink);color:white}
+.buildActions .primary:hover{background:#592c3c}
+#problem{color:#9e2040;font-weight:650}
+#shareText{white-space:pre-wrap;overflow-wrap:anywhere}
+.copier p{min-width:0;overflow-wrap:anywhere}
+@media(max-width:540px){.builder{grid-template-columns:1fr;gap:9px}.buildActions{gap:8px}}
+footer{border-top:1px solid var(--rule);padding:17px 0;font-size:13px;color:var(--muted);gap:12px;flex-wrap:wrap}
+.footerLinks{display:flex;gap:18px}
+@media(max-width:800px){
+ .intro{display:block;padding:20px 0}.intro p{max-width:none;margin-top:9px}
+ .scene{padding:19px 3%}.status{margin-left:1%;gap:3px}.note{font-size:13px;padding:8px 11px}
+ .pal{width:55px}.bar{padding:10px 12px}.call{font-size:16px;margin-bottom:19px}
+}
+@media(max-width:620px){
+ main{width:93%}nav{padding:13px 0}.brand{font-size:19px}.orb{width:32px;height:32px}.open{font-size:13px}
+ .intro{padding:17px 0 14px}.intro p{font-size:14px;margin-top:7px}
+ .scene{border-radius:22px;padding:16px 3% 18px}.call{border-radius:16px;font-size:14px;gap:8px;padding:10px 12px;margin-bottom:14px;line-height:1.35}
+ .duo{gap:10px}.page{border-radius:14px}.bar{padding:8px 10px;font-size:10px;letter-spacing:.04em;gap:3px}.bar span{width:5px;height:5px}
+ .item{display:block;padding:9px 6%;text-align:center}.item svg{padding:3px;width:64px;margin:0 auto 5px}
+ .item p{font-size:12px;line-height:1.25;margin:4px 0 6px}.price{font-size:21px}
+ h3{font-size:clamp(15px,4.4vw,19px)}
+ .status{display:block;margin:0;padding-top:28px;min-height:0;text-align:center}
+ .pal{position:absolute;left:8%;top:-16px;width:46px;height:44px}
+ .note{font-size:12px;display:block;line-height:1.25;padding:8px 4px;min-height:46px;align-content:center;border-radius:4px 12px 12px 12px}
+ .hills{height:190px;width:auto;min-width:100%}.question{font-size:14px;padding:10px 14px;line-height:1.35;border-radius:14px}
+ .actionArea{padding:17px 0 18px}.actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+ .actions button{border-radius:18px;font-size:14px;padding:9px 6px}.actions #reset{grid-column:1/-1;justify-self:center;min-width:145px}
+ .footnote{font-size:12px}.copier{display:block}.copier button{margin-top:10px}.eyebrow{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="metal" x1="0" x2="1" y1=".4" y2=".6"><stop stop-color="#29202b"/><stop offset=".48" stop-color="#594c52"/><stop offset="1" stop-color="#1b1623"/></linearGradient>
+  <linearGradient id="sheen" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  <symbol id="phones" viewBox="0 0 148 148">
+    <ellipse cx="74" cy="128" rx="50" ry="6" fill="#51172f" opacity=".11"/>
+    <g transform="rotate(-13 74 74)">
+    <path d="M25 84V67a49 49 0 0 1 98 0v17" fill="none" stroke="#241a24" stroke-width="10" stroke-linecap="round"/>
+    <path d="M27 52a49 49 0 0 1 94 0" fill="none" stroke="url(#metal)" stroke-width="16" stroke-linecap="round"/>
+    <path d="M25 49a52 52 0 0 1 98 0" fill="none" stroke="#968693" stroke-width="2" stroke-linecap="round"/>
+    <g transform="rotate(-12 37 97)"><rect x="18" y="72" rx="13" width="33" height="49" fill="url(#metal)"/><rect x="32" y="69" width="21" height="55" rx="10" fill="#211923"/><path d="M39 76v40" stroke="#524554" stroke-width="3" stroke-linecap="round"/></g>
+    <g transform="rotate(12 108 96)"><rect x="85" y="68" rx="12" width="28" height="54" fill="#241a25"/><rect x="95" y="66" rx="18" width="38" height="58" fill="url(#metal)"/><ellipse cx="117" cy="95" rx="16" ry="26" fill="#342a36" stroke="#73626c" stroke-width="1.5"/><rect x="114" y="88" width="2" height="11" rx="1" fill="#e7d8cf"/><rect x="120" y="88" width="2" height="11" rx="1" fill="#e7d8cf"/></g>
+    </g>
+  </symbol>
+  <symbol id="pointer" viewBox="0 0 63 57">
+    <rect x="23" y="21" width="35" height="33" rx="16.5" fill="currentColor" stroke="#fff" stroke-width="2.25"/>
+    <rect x="23" y="21" width="35" height="33" rx="16.5" fill="url(#sheen)"/>
+    <g fill="#2a1200"><rect x="35" y="33" width="3.9" height="9" rx="2"/><rect x="42" y="33" width="3.9" height="9" rx="2"/></g>
+    <path d="M5 3Q2 2 3 5l7 24q1.8 3.6 3.6 0l2.7-8.7 8.7-2.7q3.4-1.6 0-3.4Z" fill="currentColor" stroke="#2a1200" stroke-width="2.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="voice" viewBox="0 0 32 32">
+    <path d="M2 14v4m5-10v16m6-21v26m6-19v12m6-16v20m5-13v6" stroke="currentColor" stroke-width="2.7" stroke-linecap="round"/>
+  </symbol>
+</defs>
+</svg>
+<main>
+<nav aria-label="Fast urPal">
+  <div class="brand"><span class="orb"></span>Fast urPal</div>
+  <a class="open" href="https://github.com/Sh1fuIs/urPal">View on GitHub ↗</a>
+</nav>
+<div class="intro">
+  <h1>Two agents, one PC.</h1>
+  <p>Try a voice correction on two simulated searches. Change one and watch the other keep going.</p>
+</div>
+<noscript>This interactive example needs JavaScript. The <a href="https://github.com/Sh1fuIs/urPal/releases/tag/fast-v0.1.8">release notes</a> cover the same features.</noscript>
+<section class="scene phase-run" id="scene" aria-label="Two illustrated browser windows with fictional prices">
+  <div class="sun"></div>
+  <svg class="hills" aria-hidden="true" viewBox="0 0 1100 254" preserveAspectRatio="xMidYMax slice">
+    <path d="M0 140 110 46l36 36 15-8 157 105 170-52 197 57 187-90 49 16 99-75 80 17v205H0" fill="#f57846"/>
+    <path d="M0 98q126-11 236 64t304-7q94-44 220 4t340-69v165H0" fill="#ef5834"/>
+    <path d="M0 121q112-13 245 70t327 7c209-82 314 58 528-71v132H0" fill="#ad3540"/>
+    <path d="M0 183q152-4 333 43t411-8q155-37 356-23v61H0" fill="#622038"/>
+    <g fill="#622038">
+      <path id="tree" d="M15 0 5 34h4L0 62h30l-9-28h4Z" transform="translate(21 132)"/>
+      <path d="m75 143-8 33h3l-7 24h24l-7-24h3zm43 30-7 20 2-1-5 18h21l-5-18 2 1zm838-27-9 35h3l-6 22h24l-6-22h3zm69-31-12 46h4l-11 39h38l-11-39h4zm48 35-7 27h2l-7 24h24l-7-24h2Z"/>
+    </g>
+  </svg>
+  <div class="call"><svg class="wave" aria-hidden="true"><use href="#voice"/></svg><span id="speech">“Check Amazon India and Flipkart for these headphones.”</span></div>
+  <div class="duo">
+    <article class="pane" aria-label="Orange agent">
+      <div class="page">
+        <div class="bar"><span></span><span></span><span></span><b>Orange</b></div>
+        <div class="item"><svg aria-hidden="true"><use href="#phones"/></svg>
+          <div class="priceBlock"><h3>Amazon India</h3><p>Headphones</p><div class="price">₹3,090</div></div>
+        </div>
+      </div>
+      <div class="status"><svg class="pal" aria-hidden="true"><use href="#pointer"/></svg><div class="note">Checking delivery</div></div>
+    </article>
+    <article class="pane pink" aria-label="Pink agent">
+      <div class="page">
+        <div class="bar"><span></span><span></span><span></span><b>Pink</b></div>
+        <div class="item"><svg aria-hidden="true"><use href="#phones"/></svg>
+          <div class="priceBlock"><h3>Flipkart</h3><p>Headphones</p><div class="price">₹3,190</div></div>
+        </div>
+      </div>
+      <div class="status"><svg class="pal" aria-hidden="true"><use href="#pointer"/></svg><div class="note">Checking delivery</div></div>
+    </article>
+  </div>
+  <div class="question"><span class="orb"></span><span id="reply" role="status" aria-live="polite">Which search would you change?</span></div>
+</section>
+<section class="actionArea" aria-labelledby="label">
+  <div class="eyebrow" id="label">Try a voice command</div>
+  <div class="actions" id="buttons">
+    <button class="primary" id="right" type="button">Replace Flipkart with Croma</button>
+    <button id="left" type="button">Replace Amazon with Croma</button>
+    <button id="compare" type="button">Compare totals</button>
+    <button class="stop" id="stop" type="button"><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2.5" fill="currentColor"/></svg>Stop both</button>
+    <button class="primary" id="reset" type="button" hidden>Start over</button>
+  </div>
+  <p class="footnote">Interactive illustration · Fictional prices · No microphone, store access or API key</p>
+</section>
+<details id="challenge">
+  <summary>Build your own two-agent challenge</summary>
+  <p>Choose a starting point or enter three public pages. You’ll get two lines to say in the app. Your entries stay on this page until you copy them.</p>
+  <div class="buildActions presets" role="group" aria-label="Choose an example to fill in the fields">
+    <button class="copy" type="button" id="defaultSites" data-preset="headphones">Headphones</button>
+    <button class="copy" type="button" data-preset="kyoto">Kyoto tickets</button>
+    <button class="copy" type="button" data-preset="github">GitHub releases</button>
+  </div>
+  <div class="builder" id="builder">
+    <label class="wide">What should the agents compare?
+      <textarea id="topic" rows="2" maxlength="150" autocomplete="off" spellcheck="false">the price of the black Sony WH-CH520 including any visible delivery fees</textarea>
+    </label>
+    <label>First site<input id="first" type="text" maxlength="65" value="Amazon India" autocomplete="off" spellcheck="false"></label>
+    <label>Second site<input id="second" type="text" maxlength="65" value="Flipkart" autocomplete="off" spellcheck="false"></label>
+    <label>Which search changes?
+      <select id="target"><option value="second">Second site</option><option value="first">First site</option></select>
+    </label>
+    <label>New site<input id="third" type="text" maxlength="65" value="Croma" autocomplete="off" spellcheck="false"></label>
+  </div>
+  <p id="problem" role="status" hidden></p>
+  <div id="script">
+    <p>Start <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal for Windows</a> in voice mode with your own Gemini key. Say the first line, then the second while both agents are working.</p>
+    <div class="copier"><p id="prompt"></p><button type="button" data-copy="prompt">Copy request</button></div>
+    <div class="copier"><p id="correction"></p><button type="button" data-copy="correction">Copy correction</button></div>
+    <p id="expected"></p>
+  </div>
+  <div class="buildActions">
+    <button class="copy primary" id="copyChallenge" type="button" data-copy="shareText">Copy full challenge</button>
+  </div>
+  <p id="shareText" hidden></p>
+  <p>Two agents are for web tasks with room for two windows. They use two Gemini Live sessions and share the PC’s keyboard and mouse. Voice and window data can go to Google. Use public pages, check actual prices and treat hidden fees as unknown.</p>
+</details>
+<footer><span>Fast urPal 0.1.8 · Windows · Open source</span><div class="footerLinks"><a href="https://github.com/Sh1fuIs/urPal/releases/tag/fast-v0.1.8">Release notes</a><a href="https://github.com/Sh1fuIs/urPal/tree/fast-v0.1.8">Source code</a></div></footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const get = id => document.getElementById(id);
+  const shops = [
+    {name:'Amazon India', price:3090, delivery:149},
+    {name:'Flipkart', price:3190, delivery:0},
+    {name:'Croma', price:3149, delivery:0}
+  ];
+  const panes = [...document.querySelectorAll('.pane')];
+  const money = n => '₹' + n.toLocaleString('en-IN');
+  let pair, changed;
+  function draw(phase, text) {
+    const running = phase === 'run', done = phase === 'done';
+    get('scene').className = 'scene phase-' + phase;
+    panes.forEach((pane, i) => {
+      const shop = pair[i];
+      pane.classList.toggle('swapped', changed === i && running);
+      pane.querySelector('h3').textContent = shop.name;
+      pane.querySelector('.priceBlock p').textContent = done ? money(shop.price) + ' + ' + money(shop.delivery) + ' delivery' : 'Headphones';
+      pane.querySelector('.price').textContent = money(shop.price + (done ? shop.delivery : 0));
+      const status = done ? 'Total checked' : !running ? 'Stopped' : changed === i ? 'Switched to Croma' :
+        changed < 0 ? 'Checking delivery' : 'Still checking ' + (i ? 'Flipkart' : 'Amazon');
+      pane.querySelector('.note').textContent = status;
+    });
+    get('reply').textContent = text;
+    get('left').hidden = get('right').hidden = !running || changed !== -1;
+    get('compare').hidden = get('stop').hidden = !running;
+    get('compare').classList.toggle('primary', changed !== -1);
+    get('reset').hidden = running;
+    get('label').textContent = done ? 'One answer · Both windows stay open' :
+      !running ? 'Task stopped · Voice mode stays on in the app' :
+      changed === -1 ? 'Choose a spoken instruction' : 'Finish the comparison or stop both agents';
+  }
+  function start() {
+    pair = [shops[0],shops[1]];
+    changed = -1;
+    get('speech').textContent = '“Check Amazon India and Flipkart for these headphones.”';
+    draw('run','Which search would you change?');
+  }
+  function redirect(i) {
+    const old = pair[i].name, keep = pair[1-i].name;
+    get('speech').textContent = '“Actually, check Croma instead of ' + old + '.”';
+    pair[i] = shops[2];
+    changed = i;
+    draw('run', keep + ' stays in. Croma replaces ' + old + '.');
+  }
+  function finish() {
+    const totals = pair.map(shop => shop.price + shop.delivery);
+    const lower = totals[0] < totals[1] ? 0 : 1;
+    const gap = Math.abs(totals[0] - totals[1]);
+    draw('done',gap ? pair[lower].name + ' costs ' + money(gap) + ' less including delivery.' : 'The totals match.');
+  }
+  function stop() {
+    get('speech').textContent = '“Stop.”';
+    draw('stop','Both searches stopped. No further steps.');
+  }
+  const acts = {right:() => redirect(1),left:() => redirect(0),compare:finish,stop,reset:start};
+  for (const [key, act] of Object.entries(acts)) {
+    get(key).addEventListener('click', e => {
+      act();
+      if (e.detail === 0) get('buttons').querySelector('button:not([hidden])').focus();
+    });
+  }
+  const fields = ['topic','first','second','third'];
+  const examples = {
+    headphones: fields.map(id => get(id).defaultValue),
+    kyoto: ['adult admission prices','Kyoto Railway Museum’s website','Kyoto Aquarium’s website','Kyoto International Manga Museum’s website'],
+    github: ['the latest stable release tags and dates','VS Code’s GitHub page','Neovim’s GitHub page','Helix Editor’s GitHub page']
+  };
+  const presets = document.querySelectorAll('[data-preset]');
+  function buildScript() {
+    const read = key => get(key).value.trim().replace(/\s+/g,' ');
+    const [first,second,third] = ['first','second','third'].map(read);
+    const topic = read('topic').replace(/[.?!]+$/,'').trim();
+    const onFirst = get('target').value === 'first';
+    for (const btn of presets) {
+      const example = examples[btn.dataset.preset];
+      btn.setAttribute('aria-pressed', !onFirst && fields.every((key, i) => read(key) === example[i]));
+    }
+    const sites = [first,second,third].map(s => s.toLowerCase());
+    const problem = !topic || sites.includes('') ? 'Enter a comparison and all three site names.' :
+      new Set(sites).size !== 3 ? 'Choose three different sites so the change is clear.' : '';
+    get('problem').textContent = problem;
+    get('problem').hidden = !problem;
+    get('script').hidden = !!problem;
+    get('copyChallenge').hidden = !!problem;
+    get('shareText').hidden = true;
+    if (problem) return;
+    get('prompt').textContent = 'Compare ' + topic + ' on ' + first + ' and ' + second +
+      '. Report both results. Use public pages only. Do not sign in, buy or submit anything.';
+    get('correction').textContent = 'Actually, check ' + third + ' instead of ' + (onFirst ? first : second) + '.';
+    get('expected').textContent = 'Watch ' + (onFirst ? second : first) + '. That search should keep going.';
+    get('shareText').textContent = ['Try this in Fast urPal voice mode on Windows with your Gemini key.',get('prompt').textContent,
+      'While both searches run, say “' + get('correction').textContent + '”', get('expected').textContent,
+      'https://github.com/Sh1fuIs/urPal'].join('\n');
+  }
+  get('builder').addEventListener('input',buildScript);
+  function fillExample(id) {
+    fields.forEach((key, i) => { get(key).value = examples[id][i] });
+    get('target').value = 'second';
+    buildScript();
+  }
+  for(const btn of presets) btn.addEventListener('click',() => fillExample(btn.dataset.preset));
+  buildScript();
+  function openBuilder() {
+    const name = location.hash.slice(1);
+    const hasExample = Object.prototype.hasOwnProperty.call(examples, name);
+    if(name === 'challenge' || hasExample){
+      if(hasExample) fillExample(name);
+      get('challenge').open = true;
+      get('challenge').scrollIntoView({block:'start'});
+    }
+  }
+  window.addEventListener('hashchange',openBuilder);
+  openBuilder();
+  for (const btn of document.querySelectorAll('[data-copy]')) {
+    const label = btn.textContent;
+    btn.addEventListener('click', async () => {
+      const content = get(btn.dataset.copy);
+      try {
+        await navigator.clipboard.writeText(content.textContent);
+        btn.textContent = 'Copied';
+      } catch {
+        content.hidden = false;
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        btn.textContent = 'Text selected';
+      }
+      setTimeout(() => {btn.textContent = label},1800);
+    });
+  }
+  start();
+})();
+</script>
+</body>
+</html>

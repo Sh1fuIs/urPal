@@ -42,6 +42,18 @@ https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
 | **Hands off** | Buttons are pressed for you, so your mouse stays yours. |
 | **You decide** | Sending, posting, buying and deleting always wait for your click. |
 
+## Two agents, one PC
+
+Ask Fast urPal to compare the same headphones on Amazon India and Flipkart. Each agent gets a browser window and a cursor. **What if you change your mind halfway through?**
+
+[![Say “Actually, check Croma instead of Flipkart.” Orange keeps checking Amazon India while Pink switches to Croma.](docs/two-agents/switch.png)](docs/two-agents/README.md)
+
+In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Orange keeps looking on Amazon. You get one answer and both pages stay open so you can check the result.
+
+[**Try it with headphones, Kyoto tickets or GitHub releases →**](docs/two-agents/README.md) · [Download for Windows](https://github.com/Sh1fuIs/urPal/releases/latest)
+
+<sub>Available for web tasks that can run side by side. Each agent uses one Gemini Live session and counts toward your quota.</sub>
+
 ## What it does
 
 - ⚡ **Live, not turn-by-turn.** It watches the window it's working in and acts as it goes, instead of stopping to take a screenshot and think after every step.
