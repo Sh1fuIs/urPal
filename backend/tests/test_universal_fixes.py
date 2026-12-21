@@ -2501,3 +2501,23 @@ class FoldersGoWhereTheRequestSays(unittest.TestCase):
         with patch.object(agent, "log_line"):
             said = self.task.wrong_place()
         self.assertIn(os.path.join(self.docs, "agent-test-05"), said)
+
+
+class AClickThatRepaintsThePictureIsSaid(unittest.TestCase):
+    """Paint's fill bucket clicked on the empty canvas turned the whole background blue: said at once, with ctrl+z."""
+
+    def _click(self, after_value):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.marks_for, task.canvas = 5, 5, (100, 100, 600, 600)
+        looks = [bytes([250]) * live_mode.LOOK_WIDTH * 100, bytes([after_value]) * live_mode.LOOK_WIDTH * 100]
+        with patch.object(task, "look", side_effect=lambda: looks.pop(0)), patch.object(task, "click", return_value={"ok": True}), \
+             patch.object(task, "where", return_value="Untitled - Paint"), patch.object(agent, "log_line"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True):
+            return task.act("click", {"x": 300, "y": 300, "name": "canvas"})
+
+    def test_most_of_the_picture_changing_is_said(self):
+        self.assertIn("ctrl+z", self._click(90).get("note", ""))
+
+    def test_a_small_change_says_nothing(self):
+        self.assertNotIn("note", self._click(250))

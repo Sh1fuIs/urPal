@@ -2780,7 +2780,12 @@ class Task:
         self.picked_last, self.last_tool = getattr(self, "last_tool", "") == "click", name
         if name == "click":
             self.enter_held = None
-            return self.click(where, args)
+            area = getattr(self, "canvas", None) if getattr(self, "marks_for", None) == self.hwnd else None
+            before = self.look() if area else b""
+            result = self.click(where, args)
+            if before and result.get("ok"):
+                result = self.whole_picture(before, area, result)
+            return result
         if name == "click_several":
             self.enter_held = None
             return self.click_several(where, args.get("clicks"))
@@ -2985,6 +2990,23 @@ class Task:
                         "works by a click (a fill, a color picker) draws nothing when dragged. Pick the right tool last, check "
                         "the start is on the thing (or the canvas) itself, then drag again."}
         return result
+
+    def whole_picture(self, before, area, result):
+        """After a click in a window with a drawing area: when most of the picture changed at once, says so. Test 5
+        twice: Paint's fill bucket was picked for "a filled ellipse" and a click on the empty canvas turned the whole
+        background blue, so the blue ellipse drawn after it couldn't be seen. Two looks, a few ms, only there."""
+        if self.story_of is not self.done:
+            self.story_of, self.story = self.done, []
+        after = self.look()
+        corner, other = (area[0], area[1]), (area[2], area[3])
+        old, new = part_of(before, corner, other), part_of(after, corner, other)
+        if not old or len(old) != len(new):
+            return result
+        changed = sum(abs(a - b) > WHOLE_CHANGE for a, b in zip(old, new)) / len(old)
+        if changed < WHOLE_SHARE:
+            return result
+        agent.log_line(f"FAST one click changed {changed:.0%} of the picture")
+        return dict(result, note=WHOLE_PICTURE)
 
     def last_pick(self):
         """The last click of this task, in short ("click 'Indigo', 'Oval', 'Fill'"), or ""."""
@@ -3538,6 +3560,10 @@ CLAIMED = ("Not finished yet: your answer names {names}, and there's no such fil
            "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
 NO_FOLDER = ("Not typed: the folder '{folder}' doesn't exist yet, so Windows would say the path doesn't exist. Press escape "
              "to close this Save window, make the folder first (in File Explorer), then save into it.")
+WHOLE_CHANGE, WHOLE_SHARE = 30, 0.5  # grey levels; share of the drawing area
+WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on the background, not on a shape). If you "
+                 "didn't mean to colour the whole background, press ctrl+z now to undo it. To fill a shape, click inside "
+                 "that shape's own outline.")
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
