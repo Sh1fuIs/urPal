@@ -617,7 +617,8 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(self._saved_doc("a.txt - Notepad", {"text": "line"}, have=None)[0]["ok"])  # can't be read
 
     def test_a_name_typed_in_a_save_window_marks_that_file_saved_and_an_open_one_does_not(self):
-        path = "C:\\nowhere\\inbox\\b.txt"
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(), "b.txt")                  # a folder that is there
         self.assertEqual(self._saved_doc("Save as", {"text": path}, saved=())[2].saved_files, {"b.txt"})
         self.assertEqual(self._saved_doc("Open", {"text": path}, saved=())[2].saved_files, set())
 
@@ -2427,3 +2428,32 @@ class AMessageThatTookTheKeyIsClosed(unittest.TestCase):
             self.assertEqual(task.ready((5, "c.txt - Notepad", "Text editor", (0, 0, 5, 5), 50030), {"keys": "ctrl+n"}, {"text": "alpha"}, {5}), "")
         notice.assert_called_once()
         self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
+
+
+class SavingOnlyIntoAFolderThatIsThere(unittest.TestCase):
+    """A whole path typed in a Save window whose folder doesn't exist is refused before Windows says so."""
+
+    def _type(self, path, isdir):
+        task = live_mode.Task("save a.txt in inbox", lambda *a, **k: None)
+        task.hwnd = 6
+        with patch.object(live_mode.os.path, "isdir", side_effect=isdir), patch.object(agent, "log_line"), \
+             patch.object(task, "saved_document", return_value=""), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}) as typed, \
+             patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+             patch.object(task, "where", return_value="Save as"), patch.object(live_mode, "front_window", return_value=6), \
+             patch.object(live_mode, "usable", return_value=True):
+            return task.act("type_text", {"text": path}), typed.called
+
+    def test_a_missing_folder_is_refused(self):
+        result, typed = self._type("C:\\Docs\\agent-test-04\\inbox\\a.txt", lambda p: False)
+        self.assertIn("doesn't exist yet", result.get("error", ""))
+        self.assertFalse(typed)
+
+    def test_the_answer_check_skips_files_it_says_werent_saved(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "t", "inbox"))
+        task = live_mode.Task("make b.txt", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}), patch.object(agent, "log_line"):
+            self.assertEqual(task.claimed_missing("I was unable to save 'b.txt'."), "")

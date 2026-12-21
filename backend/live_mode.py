@@ -1649,7 +1649,7 @@ class Task:
         # Not a name that's meant to be gone: "renamed b.txt to ...", "deleted old.txt", "from a.txt".
         named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", reply)
                  if FILE_EXTENSION.search(m.group(0)) and not re.match(r"['\"]?\s*(to|->|→|into a)\b|['\"]?\s*(->|→)", reply[m.end():m.end() + 8], re.I)
-                 and not re.search(r"(delet|remov|trash|recycl|from)\w*\W+(\w+\W+){0,2}$", reply[max(0, m.start() - 30):m.start()], re.I)}
+                 and not re.search(r"(delet|remov|trash|recycl|from|unable|not|couldn|can't|cannot|failed)\w*\W+(\w+\W+){0,3}$", reply[max(0, m.start() - 30):m.start()], re.I)}
         meant = {n.casefold() for n in getattr(self, "typed_names", ())} | {
             m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.prompt)}
         named &= meant
@@ -2784,6 +2784,13 @@ class Task:
                     agent.log_line(f"FAST typing refused: no box '{into[:40]}' in {where[:60]}")
                     return {"ok": False, "error": f"Not typed: there's no box called '{into}' in this window now (it "
                             "may have closed). Look at the new list, then type into a box that's there."}
+            path = first_line(text).strip().strip('"')
+            if agent.is_save_dialog(where) and WHOLE_PATH.match(path) and not os.path.isdir(path) \
+                    and not os.path.isdir(os.path.dirname(path)):
+                # a.txt saved to agent-test-04\inbox before that folder was made: "Path does not exist", then a dozen
+                # steps making folders inside the Save window, and two files never saved.
+                agent.log_line(f"FAST typing refused: no such folder | {os.path.dirname(path)[:80]}")
+                return {"ok": False, "error": NO_FOLDER.format(folder=os.path.dirname(path))}
             saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
             if saved:
                 agent.log_line(f"FAST typing refused: the document is already saved as {saved[:60]}")
@@ -3469,6 +3476,8 @@ NAMING_FOLDER = ("Not typed: this box names the new FOLDER, and '{name}' is a fi
                  "type, ctrl+s). If you really mean a folder called that, type it again.")
 CLAIMED = ("Not finished yet: your answer names {names}, and there's no such file in the folders this task worked in. What is "
            "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
+NO_FOLDER = ("Not typed: the folder '{folder}' doesn't exist yet, so Windows would say the path doesn't exist. Press escape "
+             "to close this Save window, make the folder first (in File Explorer), then save into it.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. Then read each file's text above "
