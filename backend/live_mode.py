@@ -2951,7 +2951,9 @@ class Task:
                 return {"ok": False, "error": "Not typed: you already typed this exact text earlier in this task. Look at "
                         "the window: if it's there, don't type it again, go on with the next step. Only if it really "
                         "isn't there, type it again."}
-            if explorer_path_typing(self.hwnd, where, text, into):
+            if explorer_path_typing(self.hwnd, where, text, into) and not getattr(self, "path_told", False):
+                # Told once: test 5 was refused twice in Documents' 100+ items and spent 30 steps sorting and scrolling.
+                self.path_told = True
                 agent.log_line(f"FAST typing refused: a path in File Explorer | {first_line(text)[:60]}")
                 return {"ok": False, "error": "Not typed: in File Explorer, go to a folder by double-clicking it in the "
                         "list (Documents is open_app 'Documents'), not by typing its path: clicks are faster and safer. To copy "
