@@ -2511,7 +2511,7 @@ class AClickThatRepaintsThePictureIsSaid(unittest.TestCase):
         task = live_mode.Task("draw", lambda *a, **k: None)
         task.hwnd, task.marks_for, task.canvas = 5, 5, (100, 100, 600, 600)
         looks = [bytes([250]) * live_mode.LOOK_WIDTH * 100, bytes([after_value]) * live_mode.LOOK_WIDTH * 100]
-        with patch.object(task, "look", side_effect=lambda: looks.pop(0)), patch.object(task, "click", return_value={"ok": True}), \
+        with patch.object(task, "area_look", side_effect=lambda area: looks.pop(0)), patch.object(task, "click", return_value={"ok": True}), \
              patch.object(task, "where", return_value="Untitled - Paint"), patch.object(agent, "log_line"), \
              patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
              patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True):
@@ -2522,6 +2522,16 @@ class AClickThatRepaintsThePictureIsSaid(unittest.TestCase):
 
     def test_a_small_change_says_nothing(self):
         self.assertNotIn("note", self._click(250))
+
+    def test_a_toolbar_click_isnt_looked_at(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.marks_for, task.canvas = 5, 5, (100, 100, 600, 600)
+        with patch.object(task, "area_look") as look, patch.object(task, "click", return_value={"ok": True}), \
+             patch.object(task, "where", return_value="Untitled - Paint"), patch.object(agent, "log_line"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True):
+            task.act("click", {"x": 900, "y": 50, "name": "Oval"})
+        look.assert_not_called()
 
 
 class AnAppThatOpensOnAnOldFileSaysSo(unittest.TestCase):

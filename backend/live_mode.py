@@ -2870,7 +2870,9 @@ class Task:
         if name == "click":
             self.enter_held = None
             area = getattr(self, "canvas", None) if getattr(self, "marks_for", None) == self.hwnd else None
-            before = self.look() if area else b""
+            if area and "closeup_x" not in args and not on_area(args, area):
+                area = None  # a toolbar button: only a click on the picture itself can repaint it (two looks, 14-24 ms)
+            before = self.area_look(area) if area else b""
             result = self.click(where, args)
             if before and result.get("ok"):
                 result = self.whole_picture(before, area, result)
@@ -3102,15 +3104,25 @@ class Task:
         except Exception:  # noqa: BLE001 - can't look: the drag isn't judged
             return b""
 
+    def area_look(self, area):
+        """The drawing area alone, small (WHOLE_LOOK_WIDTH across): enough to see most of it change, about 2 ms where
+        two looks at the whole window took 35."""
+        try:
+            left, top = desktop_apps.screen_point(self.hwnd, area[0], area[1])
+            right, bottom = desktop_apps.screen_point(self.hwnd, area[2], area[3])
+            if right <= left or bottom <= top:
+                return b""
+            return agent.window_sample(self.hwnd, WHOLE_LOOK_WIDTH, (left, top, right - left, bottom - top))
+        except Exception:  # noqa: BLE001 - can't look: not judged
+            return b""
+
     def whole_picture(self, before, area, result):
         """After a click in a window with a drawing area: when most of the picture changed at once, says so. Test 5
         twice: Paint's fill bucket was picked for "a filled ellipse" and a click on the empty canvas turned the whole
         background blue, so the blue ellipse drawn after it couldn't be seen. Two looks, a few ms, only there."""
         if self.story_of is not self.done:
             self.story_of, self.story = self.done, []
-        after = self.look()
-        corner, other = (area[0], area[1]), (area[2], area[3])
-        old, new = part_of(before, corner, other), part_of(after, corner, other)
+        old, new = before, self.area_look(area)
         if not old or len(old) != len(new):
             return result
         changed = sum(abs(a - b) > WHOLE_CHANGE for a, b in zip(old, new)) / len(old)
@@ -3646,6 +3658,15 @@ def without_number_0(args):
     return {k: v for k, v in args.items() if k not in ("mark", "to_mark") or str(v).strip() not in ("0", "0.0")}
 
 
+def on_area(args, area):
+    """The click's spot (x, y on the 0-1000 grid) is inside the area; False when it has no spot (a number, a name)."""
+    try:
+        x, y = float(args.get("x")), float(args.get("y"))
+    except (TypeError, ValueError):
+        return False
+    return area[0] <= x <= area[2] and area[1] <= y <= area[3]
+
+
 def part_of(sample, a, b, width=LOOK_WIDTH):
     """The rows and columns of a look() between two spots on the 0-1000 grid, and a little around them."""
     height = len(sample) // width
@@ -3680,7 +3701,7 @@ CLAIMED = ("Not finished yet: your answer names {names}, and there's no such fil
            "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
 NO_FOLDER = ("Not typed: the folder '{folder}' doesn't exist yet, so Windows would say the path doesn't exist. Press escape "
              "to close this Save window, make the folder first (in File Explorer), then save into it.")
-WHOLE_CHANGE, WHOLE_SHARE = 30, 0.5  # grey levels; share of the drawing area
+WHOLE_CHANGE, WHOLE_SHARE, WHOLE_LOOK_WIDTH = 30, 0.5, 48  # grey levels; share of the drawing area; pixels across
 WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on the background, not on a shape). If you "
                  "didn't mean to colour the whole background, press ctrl+z now to undo it. To fill a shape, click inside "
                  "that shape's own outline.")
