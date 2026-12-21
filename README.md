@@ -179,14 +179,6 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **Keyboard shortcuts come first** when a button has one, and saving into a new folder is one step.
 - **Forms aren't sent twice,** and Enter no longer asks for approval in apps that can't send anything.
 
-## What's new in 0.1.6
-
-- 🎯 **Buttons that ignored it now work.** WhatsApp's Calls and Chats opened first time in our test. Before, nothing happened.
-- 📁 **Going back to a pinned folder works.** Clicking Documents from a folder inside it used to do nothing.
-- ✅ **It notices single clicks that did nothing,** in every app, and looks before trying again.
-- ⚡ **Clicks in Chrome take about half the time,** because it stops waiting once the window is still.
-- 🎙 **Voice starts sooner.** Say "open YouTube and search for lofi", and it can open YouTube while you're still talking. It clicks nothing until it has heard the rest.
-
 <details>
 <summary><strong>Every fix so far</strong></summary>
 
