@@ -335,7 +335,8 @@ SPLIT_FIRST = (
 SPLIT_SPOKEN = ("The user speaks to you, one request after another: decide this again for every new request, once you have heard all of "
                 "it. Words that only steer what you're doing, or a question about it, are no new request.\n\n")
 SPLIT_BEFORE = ("Not yet: agents come first. Are there two sites, places or things in this, or is it something to look up where two places "
-                "are better than one? Then call split now. If it really can't be split, call think again.")
+                "are better than one? Then call split now. If it can't be split: steps on the screen (files, folders, apps), however many, "
+                "you just do now yourself, without think; call think again only for writing, planning or working something out.")
 AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{reports}\n\nChecked against each other, the answer is: {answer}\n\n"
                 "That part is finished: don't look anything up or check it again. Leave their windows and tabs open: the user looks at them "
                 "later. Do only this, with that answer: {left}\nThen call done with the "
@@ -343,7 +344,8 @@ AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{report
 NOT_SPLIT = ("Not split: do the whole task yourself, every part of it, by your other rules, as if split didn't exist. Is it one to work out, "
              "compare, choose or write? Then call think now, before any other action.")
 THINK = {"name": "think", "description": "Take time to think, for a task where the user leaves it to you to write, plan, choose, "
-         "compare, sum up, explain or work something out. Call it first, before any other action. Never for a simple request.",
+         "compare, sum up, explain or work something out. Call it first, before any other action. Never for a simple request, "
+         "and never for steps on the screen (making files and folders, moving, renaming, clicking), however many: do those.",
          "parameters": {"type": "OBJECT", "properties": {
              "about": {"type": "STRING", "description": "What needs thought, in a few words."}}, "required": ["about"]}}
 PLAN = {"name": "plan", "description": "Hand the plain steps to your quick helper, when other pages, files or windows must be looked "
@@ -1371,6 +1373,7 @@ class Task:
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
         self.trail = []  # the last few actions that worked: (window, its title before, the action), for went_round()
         self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
+        self.saved_windows = set()  # windows this task pressed ctrl+s in: a Save window's own name (Save clicked) counts too
         self.typed_names = set()  # every line this task typed: a file or folder named so was made by this task
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
@@ -1618,12 +1621,8 @@ class Task:
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
         return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now())
 
-    def files_now(self):
-        """The folders this task saved files in (the one under Documents, Desktop or another known folder, whole), as
-        they are on disk now: each file's place and the start of its text. Read here, not remembered, so a file left
-        in the wrong folder or never moved shows. "" when the task saved nothing. A few ms."""
-        if getattr(self, "places_of", None) is not self.done:
-            return ""
+    def work_roots(self):
+        """The top folders, under Documents, Desktop or another known folder, of the places this task saved files in."""
         roots = []
         for path in self.places:
             for root in agent.known_folders().values():
@@ -1633,6 +1632,44 @@ class Task:
                     if os.path.isdir(top) and top not in roots:
                         roots.append(top)
                     break
+        return roots
+
+    def claimed_missing(self, reply):
+        """File names the answer gives that the task typed or was asked for, and that are in none of the folders it
+        worked in: "renamed b.txt to b-kept.txt" when there was no b-kept.txt. Told once. A few ms, only at done."""
+        if getattr(self, "claims_told", False) or getattr(self, "places_of", None) is not self.done:
+            return ""
+        reply = str(reply or "")
+        # Not a name that's meant to be gone: "renamed b.txt to ...", "deleted old.txt", "from a.txt".
+        named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", reply)
+                 if FILE_EXTENSION.search(m.group(0)) and not re.match(r"['\"]?\s*(to|->|→|into a)\b|['\"]?\s*(->|→)", reply[m.end():m.end() + 8], re.I)
+                 and not re.search(r"(delet|remov|trash|recycl|from)\w*\W+(\w+\W+){0,2}$", reply[max(0, m.start() - 30):m.start()], re.I)}
+        meant = {n.casefold() for n in getattr(self, "typed_names", ())} | {
+            m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.prompt)}
+        named &= meant
+        roots = self.work_roots()
+        if not named or not roots:
+            return ""
+        there = set()
+        for top in roots[:2]:
+            for folder, subs, names in os.walk(top):
+                if folder[len(top):].count(os.sep) >= 3:
+                    subs[:] = []
+                there |= {n.casefold() for n in names}
+        missing = sorted(n for n in named if n not in there)
+        if not missing:
+            return ""
+        self.claims_told = True
+        agent.log_line(f"FAST done held: the answer names {', '.join(missing)[:80]}, not on disk")
+        return CLAIMED.format(names=", ".join(f"'{n}'" for n in missing[:4]), files=self.files_now() or " nothing")
+
+    def files_now(self):
+        """The folders this task saved files in (the one under Documents, Desktop or another known folder, whole), as
+        they are on disk now: each file's place and the start of its text. Read here, not remembered, so a file left
+        in the wrong folder or never moved shows. "" when the task saved nothing. A few ms."""
+        if getattr(self, "places_of", None) is not self.done:
+            return ""
+        roots = self.work_roots()
         lines = []
         for top in roots[:2]:
             for folder, subs, names in os.walk(top):
@@ -1641,6 +1678,8 @@ class Task:
                 if depth >= 3:
                     subs[:] = []
                 where = os.path.relpath(folder, top)
+                if where != "." and FILE_EXTENSION.search(os.path.basename(folder)):
+                    lines.append(f"{where}\\ is a FOLDER named like a file")
                 if not names and not subs:
                     lines.append(f"{where if where != '.' else os.path.basename(top)}\\ (empty)")
                 for name in sorted(names):
@@ -2189,6 +2228,12 @@ class Task:
                  and str(steps[n + 1]["keys"]).replace(" ", "").casefold() == "ctrl+shift+n"
                  and os.path.isdir(str(s["text"]).strip().strip('"')) else s for n, s in enumerate(steps)]
         for step, following in zip(steps, steps[1:]):
+            if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and FILE_EXTENSION.search(
+                    first_line(str(following.get("text") or "")).strip().strip('"')) and not getattr(self, "folder_told", False):
+                # Test 4: ctrl+shift+n then "a.txt", and "index.txt": two folders named like files, no files.
+                self.folder_told = True
+                agent.log_line(f"FAST keyboard refused: a folder named like a file | {first_line(following['text'])[:40]}")
+                return {"ok": False, "error": FOLDER_NOT_FILE.format(name=first_line(following["text"]).strip()[:60])}
             if str(step.get("keys") or "").replace(" ", "").casefold() in ADDRESS_KEYS and WEB_ADDRESS.match(
                     str(following.get("text") or "").strip()) and not is_browser(self.hwnd):
                 # Ctrl+L does nothing in a chat app: the address went into its message box, and Enter sent it.
@@ -2258,6 +2303,11 @@ class Task:
                 "enter", "return") and self.state() == before) and self.in_document():
             # A new line in a document: nothing is meant to open. A typed line with its Enter was waited on for 1.5 s and
             # called "nothing opened", so Gemini typed it again.
+            return ""
+        if to_type and re.fullmatch(r"alt\+[a-z0-9]", str(step.get("keys") or "").replace(" ", "").casefold()) \
+                and front_window() == self.hwnd and not self.in_document() and ui_focus.focus_in_text_box():
+            # alt+n in a Save window puts the cursor in File name, which often has it already: nothing changes, and it
+            # waited 1.5 s and said "nothing opened to type in" (test 4, twice), then the name went in by type_text.
             return ""
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
         # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
@@ -2421,10 +2471,14 @@ class Task:
         """The name of the file this document was saved as in this task, when typing would go into it; else "". Gemini
         saved a.txt, then typed the next file's text in the same document. The title is read first, so a task that
         has saved nothing pays nothing, and one that has asks Windows about the cursor only in that document."""
-        if not self.saved_files or not usable(self.hwnd):
+        if not (self.saved_files or self.hwnd in self.saved_windows) or not usable(self.hwnd):
             return ""
-        shown = shown_document(desktop_apps.describe(self.hwnd)["title"]).casefold()
+        title = desktop_apps.describe(self.hwnd)["title"]
+        shown = shown_document(title).casefold()
         name = next((n for n in self.saved_files if shown in (n.casefold(), os.path.splitext(n)[0].casefold())), "")
+        if not name and self.hwnd in self.saved_windows and FILE_EXTENSION.search(shown) and not title.lstrip().startswith(("*", "●", "•")):
+            # Saved with the name Notepad offered (Save clicked, "bravo.txt"): "charlie" went in after "bravo".
+            name = shown_document(title)
         if not name:
             return ""
         info = ui_tree.focus_info() or {}
@@ -2513,6 +2567,10 @@ class Task:
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
         else:
             self.emit("pointer", label=f"Pressing {text[:40]}")
+        if ("ctrl", "shift", "n") in [tuple(c) for c in combos] and program_of(self.hwnd) == "explorer.exe":
+            self.new_folder_at = time.time()  # the next typing names that folder
+        if {("ctrl", "s"), ("ctrl", "shift", "s")} & {tuple(c) for c in combos} and not is_browser(self.hwnd):
+            self.saved_windows.add(self.hwnd)  # saved here: a file's name in its title later is a finished file
         if ("ctrl", "s") in [tuple(c) for c in combos] and getattr(self, "typed_all", None) and not is_browser(self.hwnd):
             # A file made in File Explorer and opened never goes through a Save window: "charlie" went into b.txt.
             name = shown_document(self.title())
@@ -2711,6 +2769,11 @@ class Task:
                 agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
                 return {"ok": False, "error": NOT_YOURS_DOC}
             if not into and program_of(self.hwnd) == "explorer.exe":
+                if time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR and FILE_EXTENSION.search(
+                        first_line(text).strip().strip('"')) and not getattr(self, "folder_told", False):
+                    self.folder_told = True
+                    agent.log_line(f"FAST typing refused: a folder named like a file | {first_line(text)[:40]}")
+                    return {"ok": False, "error": NAMING_FOLDER.format(name=first_line(text).strip()[:60])}
                 text = file_name_as_shown(text, ui_tree.focus_info())
             if not into and len(text) > 20:
                 self.typed_last = (self.hwnd, first_line(text))
@@ -3361,6 +3424,14 @@ NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now woul
 IDLE_DONE = ("Not finished yet: nothing has been done on screen in this task. The user asked for this now, so do it now, "
              "step by step, even if the same was asked and done before: that earlier work may be gone. Only if the request "
              "really needs no action (a question you can answer), call done again with the answer.")
+FOLDER_NOT_FILE = ("Nothing done: ctrl+shift+n makes a FOLDER, and '{name}' is a file's name. A file is made in its app and "
+                   "saved: in Notepad press ctrl+n, type its text, ctrl+s, and save it into this folder. If you really mean a "
+                   "folder called that, send the same steps again.")
+NAMING_FOLDER = ("Not typed: this box names the new FOLDER, and '{name}' is a file's name. Type a folder's name here, or "
+                 "press escape and then ctrl+z to take the new folder away, and make the file in its app (Notepad: ctrl+n, "
+                 "type, ctrl+s). If you really mean a folder called that, type it again.")
+CLAIMED = ("Not finished yet: your answer names {names}, and there's no such file in the folders this task worked in. What is "
+           "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
@@ -3374,6 +3445,7 @@ BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed mes
 CHOICES = {"cancel", "no", "yes", "save", "don't save", "don\u2019t save", "retry", "ignore", "abort", "discard", "delete", "replace"}
 STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "o")}  # don't depend on what was behind a message
 ADDRESS_BAR = {"address bar", "address and search bar"}
+NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
          "delete", "pageup", "pagedown"}  # with ctrl or alone: select, copy, paste, undo, bold, move
@@ -4235,6 +4307,8 @@ def run(prompt, emit, voice=False, part=""):
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
                 missed = task.review() if name == "done" else ""
+                if not missed and name == "done" and not part:
+                    missed = task.claimed_missing(args.get("reply"))
                 if missed:
                     agent.log_line(f"FAST done held: looking over {len(task.done)} actions once")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": missed}})

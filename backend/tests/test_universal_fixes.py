@@ -2289,3 +2289,73 @@ class StepsAndFinishedFilesStayWhole(unittest.TestCase):
         task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
         with patch.object(agent, "known_folders", return_value={"Documents": root}):
             self.assertIn('"alpha" (spelled a-l-p-h-a)', task.files_now())
+
+
+class TestFourRunsMadeRight(unittest.TestCase):
+    """Mistakes from the test 4 runs, caught for every app: a folder named like a file, a document saved under the
+    name Notepad offered, an answer naming files that aren't there, a Save window's alt key, and screen work sent to
+    the slow thinking session."""
+
+    def test_a_folder_named_like_a_file_is_refused_once(self):
+        task = live_mode.Task("make a.txt in inbox", lambda *a, **k: None)
+        with patch.object(task, "act") as act, patch.object(agent, "log_line"):
+            result = task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "a.txt"}, {"keys": "enter"}])
+        self.assertIn("makes a FOLDER", result["error"])
+        act.assert_not_called()
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "a.txt"}, {"keys": "enter"}])
+        self.assertEqual(act.call_count, 3)                              # asked again on purpose: it goes
+
+    def test_a_folder_name_without_a_file_type_goes(self):
+        task = live_mode.Task("make inbox", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            self.assertTrue(task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "inbox"}, {"keys": "enter"}])["ok"])
+        self.assertEqual(act.call_count, 3)
+
+    def test_a_document_saved_with_the_offered_name_is_finished(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.hwnd = 5
+        task.saved_windows.add(5)
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "bravo.txt - Notepad"}), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value={"name": "Text editor"}), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="bravo"):
+            self.assertEqual(task.saved_document(), "bravo.txt")
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "*bravo.txt - Notepad"}):
+            self.assertEqual(task.saved_document(), "")                  # changed since: still being written
+
+    def _claims(self, reply, files, typed=("b-kept.txt",)):
+        import tempfile
+        root = tempfile.mkdtemp()
+        for part in files:
+            os.makedirs(os.path.dirname(os.path.join(root, "t", part)), exist_ok=True)
+            open(os.path.join(root, "t", part), "w").close()
+        task = live_mode.Task("rename b.txt to b-kept.txt", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "x.txt")]
+        task.typed_names.update(typed)
+        with patch.object(agent, "known_folders", return_value={"Documents": root}), patch.object(agent, "log_line"):
+            return task.claimed_missing(reply)
+
+    def test_an_answer_naming_a_file_that_isnt_there_is_held(self):
+        said = self._claims("Renamed b.txt to b-kept.txt.", ["inbox/bravo.txt"])
+        self.assertIn("'b-kept.txt'", said)
+        self.assertNotIn("'b.txt'", said)                                # meant to be gone
+
+    def test_an_answer_whose_files_are_there_goes(self):
+        self.assertEqual(self._claims("Renamed b.txt to b-kept.txt.", ["inbox/b-kept.txt"]), "")
+
+    def test_alt_and_a_letter_in_a_save_window_is_ready_at_once(self):
+        task = live_mode.Task("save it", lambda *a, **k: None)
+        task.hwnd = 7
+        with patch.object(live_mode, "front_window", return_value=7), patch.object(task, "in_document", return_value=False), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True), patch.object(task, "state") as state:
+            began = time.time()
+            self.assertEqual(task.ready(("x",), {"keys": "alt+n"}, {"text": "a.txt"}, {7}), "")
+        self.assertLess(time.time() - began, 0.2)
+        state.assert_not_called()
+
+    def test_screen_work_is_kept_from_the_thinking_session(self):
+        self.assertIn("never for steps on the screen", live_mode.THINK["description"])
+        self.assertIn("you just do now yourself, without think", live_mode.SPLIT_BEFORE)
