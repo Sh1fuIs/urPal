@@ -1087,7 +1087,7 @@ class UniversalFixes(unittest.TestCase):
         task.hwnd, looks = 5, [bytes([n]) * live_mode.LOOK_WIDTH * 100 for n in looks]
         task.marks = [{1: {"kind": "thumb", "name": "Volume", "x": 100, "y": 200}, 2: {"kind": "listitem", "name": "Recycle Bin", "x": 10, "y": 900}}]
         with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=blocked), \
-             patch.object(live_mode, "point_at"), patch.object(task, "look", side_effect=lambda: looks.pop(0) if len(looks) > 1 else looks[0]), \
+             patch.object(live_mode, "point_at"), patch.object(task, "drag_look", side_effect=lambda ends: looks.pop(0) if len(looks) > 1 else looks[0]), \
              patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), \
              patch.object(live_mode.ui_tree, "things_at", return_value=[("pane", n) for n in under]), \
              patch.object(agent, "ask_approval", side_effect=lambda *a, **k: asked.append(k.get("always_ask")) or approve), \
@@ -2624,3 +2624,16 @@ class APictureIsTheTypeItsNameSays(unittest.TestCase):
             self.assertIn("'shapes.png'", said)
             self.assertNotIn("ok.png", said)
             self.assertEqual("", task.wrong_types())  # told once
+
+
+class ADragIsJudgedWhereItWas(unittest.TestCase):
+    """The whole-window look kept one pixel in eleven and a thin ellipse fell between them: the drag's own area is looked
+    at sharply instead."""
+
+    def test_only_the_dragged_area_is_looked_at(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, seen = 5, []
+        with patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
+             patch.object(agent, "window_sample", side_effect=lambda h, w, rect=None: seen.append((w, rect)) or b"x"):
+            task.drag_look(((530, 580), (580, 650)))
+        self.assertEqual(seen, [(live_mode.DRAG_LOOK_WIDTH, (520, 570, 70, 90))])

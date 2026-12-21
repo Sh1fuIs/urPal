@@ -3054,24 +3054,38 @@ class Task:
             agent.log_line(f"FAST drag refused: the same drag drew nothing, nothing picked since | {ends}")
             return {"ok": False, "error": SAME_DRAG.format(picked=picked or "nothing")}
         point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[0])
-        before = self.look()
+        before = self.drag_look(ends)
         result = desktop_apps.drag(self.hwnd, *ends)
         if result.get("ok"):
             point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[1])
             agent.log_line(f"DRAGGED with the mouse | {what[:60]} | {ends[0]} to {ends[1]}")
-            after = self.look()
+            after = self.drag_look(ends)
             # Exactly the same, not screen_moved(): that leaves out small changes, and a thin line drawn in Paint is one.
             # Only where it was dragged: Paint shows the pointer's place at the bottom, so something always changes.
-            if before and part_of(before, *ends) == part_of(after, *ends):
+            if before and before == after:
                 time.sleep(DRAG_LATE)  # Paint's text box can take a moment to show: one more look before saying it failed
-                after = self.look()
-            if before and part_of(before, *ends) == part_of(after, *ends):
+                after = self.drag_look(ends)
+            if before and before == after:
                 self.failed_drag = (tuple(ends), picked)
                 return {"ok": False, "error": "The mouse was dragged, but nothing changed there: nothing was drawn or moved. "
                         f"What you clicked last: {picked or 'nothing yet'}. The last thing picked is what a drag uses: a tool that "
                         "works by a click (a fill, a color picker) draws nothing when dragged. Pick the right tool last, check "
                         "the start is on the thing (or the canvas) itself, then drag again."}
         return result
+
+    def drag_look(self, ends):
+        """The dragged area and a little around it, sharp: up to DRAG_LOOK_WIDTH pixels across. The whole-window look
+        keeps one pixel in eleven, and a thin ellipse drawn in Paint fell between them: "nothing changed", it said, and
+        it had. urPal's own cursor and bubbles are left out of every capture. A few ms."""
+        try:
+            (x1, x2), (y1, y2) = sorted((ends[0][0], ends[1][0])), sorted((ends[0][1], ends[1][1]))
+            left, top = desktop_apps.screen_point(self.hwnd, x1 - DRAG_MARGIN, y1 - DRAG_MARGIN)
+            right, bottom = desktop_apps.screen_point(self.hwnd, x2 + DRAG_MARGIN, y2 + DRAG_MARGIN)
+            if right <= left or bottom <= top:
+                return b""
+            return agent.window_sample(self.hwnd, DRAG_LOOK_WIDTH, (left, top, right - left, bottom - top))
+        except Exception:  # noqa: BLE001 - can't look: the drag isn't judged
+            return b""
 
     def whole_picture(self, before, area, result):
         """After a click in a window with a drawing area: when most of the picture changed at once, says so. Test 5
@@ -3586,6 +3600,7 @@ COPY_WAIT = 0.3  # seconds a slow app gets to put what it copies on the clipboar
 CANVAS_AT = ("from x {0} to {2} and from y {1} to {3}, as places in this window (0-1000), which are not the picture's own "
              "pixels.")
 DRAG_LATE = 0.2
+DRAG_MARGIN, DRAG_LOOK_WIDTH = 10, 400  # around a drag, on the 0-1000 grid; pixels across its look, at most
 HANDLE, EDGE = 12, 20  # screen pixels the drawing area stays inside the canvas's edge; places around it that count as that edge
 RESIZES = re.compile(r"(?i)resiz|handle|\bcrop|(bigger|larger|smaller|wider|taller) canvas|canvas (size|bigger|larger|smaller|wider|taller)")
 NOT_SETTINGS = re.compile(r"(?i)\b(message|comment|reply|post|chat|amount|pay\w*|price|password|pin|code|otp|to|recipient|subject)\b")
