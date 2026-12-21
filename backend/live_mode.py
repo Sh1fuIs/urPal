@@ -2961,6 +2961,11 @@ class Task:
             if not agent.ask_approval("click", "Delete by dragging in " + where[:60], what, f"This drops it in the bin: {what}.",
                                       self.emit, confirm="Delete", always_ask=True):
                 return {"ok": False, "error": "The user did not approve this. Don't retry it; explain or ask."}
+        picked = self.last_pick()
+        if getattr(self, "failed_drag", None) == (tuple(ends), picked):
+            # Test 5: the same ellipse drag four times, each drawing nothing, with "Fill" (the paint bucket) still picked.
+            agent.log_line(f"FAST drag refused: the same drag drew nothing, nothing picked since | {ends}")
+            return {"ok": False, "error": SAME_DRAG.format(picked=picked or "nothing")}
         point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[0])
         before = self.look()
         result = desktop_apps.drag(self.hwnd, *ends)
@@ -2974,10 +2979,18 @@ class Task:
                 time.sleep(DRAG_LATE)  # Paint's text box can take a moment to show: one more look before saying it failed
                 after = self.look()
             if before and part_of(before, *ends) == part_of(after, *ends):
+                self.failed_drag = (tuple(ends), picked)
                 return {"ok": False, "error": "The mouse was dragged, but nothing changed there: nothing was drawn or moved. "
-                        "Check in the newest frame that the right tool is picked and that the start is on the thing (or the "
-                        "canvas) itself, then drag again."}
+                        f"What you clicked last: {picked or 'nothing yet'}. The last thing picked is what a drag uses: a tool that "
+                        "works by a click (a fill, a color picker) draws nothing when dragged. Pick the right tool last, check "
+                        "the start is on the thing (or the canvas) itself, then drag again."}
         return result
+
+    def last_pick(self):
+        """The last click of this task, in short ("click 'Indigo', 'Oval', 'Fill'"), or ""."""
+        if self.story_of is not self.done:
+            return ""
+        return next((s for s in reversed(self.story) if s.startswith("click")), "")
 
     def beside_canvas(self, x, y):
         """The spot is on the empty space around the drawing area (the canvas's own corner handles and the app's
@@ -3525,6 +3538,8 @@ CLAIMED = ("Not finished yet: your answer names {names}, and there's no such fil
            "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
 NO_FOLDER = ("Not typed: the folder '{folder}' doesn't exist yet, so Windows would say the path doesn't exist. Press escape "
              "to close this Save window, make the folder first (in File Explorer), then save into it.")
+SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
+             "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. Then read each file's text above "

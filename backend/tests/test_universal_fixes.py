@@ -1081,8 +1081,8 @@ class UniversalFixes(unittest.TestCase):
             self.assertTrue(task.back_from_closed())
             self.assertEqual(task.hwnd, 5)
 
-    def _drag(self, args, under=(), approve=True, blocked="", looks=(0, 9)):
-        task, did, asked = live_mode.Task("draw", lambda *a, **k: None), [], []
+    def _drag(self, args, under=(), approve=True, blocked="", looks=(0, 9), task=None):
+        task, did, asked = task or live_mode.Task("draw", lambda *a, **k: None), [], []
         task.hwnd, looks = 5, [bytes([n]) * live_mode.LOOK_WIDTH * 100 for n in looks]
         task.marks = [{1: {"kind": "thumb", "name": "Volume", "x": 100, "y": 200}, 2: {"kind": "listitem", "name": "Recycle Bin", "x": 10, "y": 900}}]
         with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=blocked), \
@@ -1123,6 +1123,18 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("nothing was drawn or moved", result["error"])
         self.assertTrue(self._drag(spot)[0]["ok"])
         self.assertTrue(self._drag(spot, looks=(7, 7, 9))[0]["ok"])  # it showed a moment later
+
+    def test_a_drag_that_drew_nothing_names_the_last_pick_and_isnt_repeated_unchanged(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.tell_story("click_several", {"clicks": [{"name": "Indigo"}, {"name": "Oval"}, {"name": "Fill"}]}, True)
+        spot = {"name": "ellipse", "x": 1, "y": 1, "to_x": 5, "to_y": 5}
+        result, did, _ = self._drag(spot, looks=(7, 7), task=task)
+        self.assertIn("'Indigo', 'Oval', 'Fill'", result["error"])
+        result, did, _ = self._drag(spot, looks=(7, 7), task=task)
+        self.assertEqual(did, [])                                        # the same again: refused at once
+        self.assertIn("same drag that drew nothing", result["error"])
+        task.tell_story("click", {"name": "Oval"}, True)
+        self.assertEqual(len(self._drag(spot, task=task)[1]), 1)         # a new pick: it goes
 
     def test_only_the_dragged_part_of_the_screen_counts_as_a_change(self):
         width, blank = live_mode.LOOK_WIDTH, bytearray(live_mode.LOOK_WIDTH * 100)
