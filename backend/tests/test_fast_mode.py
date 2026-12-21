@@ -1797,3 +1797,19 @@ class VoiceMode(FastSetup):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedAgainIsDoneAgain(FastSetup):
+    """A task asked again is done again: "already finished" with nothing done on screen is held once."""
+
+    def test_nothing_done_is_held_once(self):
+        self.start(patch.object(agent, "HISTORY", [("make a folder agent-test-04 in Documents", "Made it.")]))
+        live = self.fast("make a folder agent-test-04 in Documents", [
+            call("done", reply="This task has already been finished."), call("done", reply="Done.")])
+        said = json.dumps(live.answers)
+        self.assertIn("nothing has been done on screen in this task", said)
+
+    def test_a_new_request_is_not_held(self):
+        self.start(patch.object(agent, "HISTORY", [("open youtube", "Open.")]))
+        live = self.fast("open settings", [call("done", reply="Settings is open.")])
+        self.assertNotIn("nothing has been done on screen", json.dumps(live.answers))

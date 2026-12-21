@@ -1001,7 +1001,16 @@ def recent_context():
     if not past:
         return ""
     lines = "\n".join(f"- The user asked: {p[:200]} / You answered: {' '.join(str(r).split())[:200]}" for p, r in past)
-    return "\n\nRecent conversation, oldest first (the new request may continue it):\n" + lines
+    return ("\n\nRecent conversation, oldest first (the new request may continue it). A request to do something is done "
+            "now, on screen, even when the same was asked and done before: what happened then is no proof it is still so.\n" + lines)
+
+
+def asked_before(prompt):
+    """True when this very request is in the recent conversation already: asked again, it's to be done again."""
+    same = " ".join(str(prompt).split()).casefold()
+    with agent.LOCK:
+        past = [p for p, _ in list(agent.HISTORY)[-RECENT:]]
+    return bool(same) and any(" ".join(str(p).split()).casefold() == same for p in past)
 
 
 def heard_in(message):
@@ -3349,6 +3358,9 @@ ONLY_THIS_ONE = ("Only this one is selected now: the one clicked just before isn
                  "one again with also true.")
 NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now would give something old or nothing. Select it first, "
                   "then copy. For the path in File Explorer's or a browser's address bar: ctrl+l, then ctrl+c.")
+IDLE_DONE = ("Not finished yet: nothing has been done on screen in this task. The user asked for this now, so do it now, "
+             "step by step, even if the same was asked and done before: that earlier work may be gone. Only if the request "
+             "really needs no action (a question you can answer), call done again with the answer.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
@@ -4194,6 +4206,14 @@ def run(prompt, emit, voice=False, part=""):
                 skipped = mine().skipped(args, pages) if part and name == "done" else ""
                 if skipped:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": skipped}})
+                    continue
+                if name == "done" and not part and not task.done and not getattr(task, "idle_told", False) \
+                        and asked_before(task.prompt):
+                    # Test 4 asked again: "it has already been finished", in 2 s, nothing done. The last run's files
+                    # had been moved away. Told once; a second done goes through (a question needs no action).
+                    task.idle_told = True
+                    agent.log_line("FAST done held: nothing done on screen in this task")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": IDLE_DONE}})
                     continue
                 unsaved = task.unsaved() if name == "done" and not task.unsaved_told else ""
                 if unsaved:
