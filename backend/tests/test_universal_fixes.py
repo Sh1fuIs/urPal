@@ -1,5 +1,6 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
 import os
+import shutil
 import tempfile
 import sys
 import re
@@ -2541,3 +2542,41 @@ class AnAppThatOpensOnAnOldFileSaysSo(unittest.TestCase):
     def test_a_new_one_says_nothing(self):
         self.assertNotIn("note", self._open("Untitled - Paint"))
         self.assertNotIn("note", self._open("Calculator", "calculatorapp.exe"))
+
+
+class AFolderThatIsThereIsntMadeAgain(unittest.TestCase):
+    """Test 5 made agent-test-05 again in Documents and Windows asked to merge: refused before typing, with what to do."""
+
+    def setUp(self):
+        self.docs = tempfile.mkdtemp()
+        os.mkdir(os.path.join(self.docs, "agent-test-05"))
+        self.task = live_mode.Task("make a folder Documents\\agent-test-05", lambda *a, **k: None)
+        self.task.hwnd, self.task.new_folder_at = 5, time.time()
+        self.addCleanup(shutil.rmtree, self.docs, True)
+
+    def _type(self, name):
+        title = os.path.basename(self.docs) + " - File Explorer"
+        with patch.object(self.task, "title", return_value=title), patch.object(live_mode, "program_of", return_value="explorer.exe"), \
+             patch.object(agent, "known_folders", return_value={"Documents": self.docs}), patch.object(agent, "log_line"):
+            return self.task.folder_taken(name)
+
+    def test_a_name_that_is_there_is_refused(self):
+        self.assertIn("ask to merge", self._type("agent-test-05"))
+
+    def test_a_new_name_is_fine(self):
+        self.assertEqual("", self._type("agent-test-06"))
+
+
+class TheLookOverSaysWhichWindow(unittest.TestCase):
+    """'agent-test-05' typed as a folder's name was taken for the picture's text: the look-over names each window."""
+
+    def test_each_window_is_named_when_it_changes(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        titles = iter(["Untitled - Paint", "Untitled - Paint", "Documents - File Explorer"])
+        with patch.object(task, "title", side_effect=lambda: next(titles)):
+            task.tell_story("click", {"name": "Oval"}, True)
+            task.tell_story("drag", {"x": 1, "y": 1, "to_x": 2, "to_y": 2}, True)
+            task.tell_story("type_text", {"text": "agent-test-05"}, True)
+        self.assertTrue(task.story[0].startswith("[in Paint]"))
+        self.assertFalse(task.story[1].startswith("[in"))
+        self.assertTrue(task.story[2].startswith("[in File Explorer]"))

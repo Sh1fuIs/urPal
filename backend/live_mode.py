@@ -1612,9 +1612,14 @@ class Task:
         """Keeps each action in a few words for review(). self.done is a new list for every task (voice mode runs
         several), so a story that belongs to another list is an old task's."""
         if self.story_of is not self.done:
-            self.story_of, self.story = self.done, []
+            self.story_of, self.story, self.story_place = self.done, [], None
         if worked:
-            self.story.append(in_short(name, args))
+            # Which window, when it changes: 'agent-test-05' typed as a folder's name read as the picture's text done.
+            place = str(self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
+            said = in_short(name, args)
+            if place and place != getattr(self, "story_place", None) and name != "done":
+                said, self.story_place = f"[in {place}] {said}", place
+            self.story.append(said)
         elif name == "keyboard" and "already done" in str(error):
             self.story.append(f"{in_short(name, args)} (stopped partway)")
 
@@ -1734,6 +1739,35 @@ class Task:
                 if w and not FILE_EXTENSION.search(w):
                     found.append((root, w))
         return found
+
+    def folder_taken(self, name):
+        """The folder a new folder is being named in, when one called that is already there: Windows asks to merge
+        them. Test 5 made agent-test-05 again in Documents and was stopped at "Confirm Folder Replace". "" when fine."""
+        name = first_line(str(name or "")).strip().strip('"')
+        if not name or any(c in name for c in '\\/:*?<>|'):
+            return ""
+        try:
+            title = self.title()
+            if agent.is_save_dialog(title):
+                shown = file_dialog.folder(self.hwnd)
+            elif program_of(self.hwnd) == "explorer.exe":
+                shown = str(title or "").rsplit(" - ", 1)[0].strip()
+            else:
+                return ""
+        except Exception:  # noqa: BLE001 - can't tell where it is: not checked
+            return ""
+        if not shown:
+            return ""
+        if os.path.isabs(shown):
+            places = [shown]
+        else:
+            places = [p for p in list(agent.known_folders().values()) + list(self.work_roots())
+                      if os.path.basename(os.path.normpath(p)).casefold() == shown.casefold()]
+        for place in places[:3]:
+            if os.path.isdir(os.path.join(place, name)):
+                agent.log_line(f"FAST folder refused: '{name[:40]}' is already in {place[:80]}")
+                return FOLDER_TAKEN.format(name=name, place=place)
+        return ""
 
     def folder_here(self, name):
         """Before a folder is made in a Save window: "" when it's fine, else why not. The request said
@@ -2290,7 +2324,8 @@ class Task:
                 agent.log_line(f"FAST keyboard refused: a folder named like a file | {first_line(following['text'])[:40]}")
                 return {"ok": False, "error": FOLDER_NOT_FILE.format(name=first_line(following["text"]).strip()[:60])}
             if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and following.get("text"):
-                why = self.folder_here(first_line(str(following["text"])))
+                moved = any(s.get("text") or s.get("enter") for s in steps[:steps.index(step)])  # somewhere else by then
+                why = self.folder_here(first_line(str(following["text"]))) or ("" if moved else self.folder_taken(following["text"]))
                 if why:
                     return {"ok": False, "error": why}
             if str(step.get("keys") or "").replace(" ", "").casefold() in ADDRESS_KEYS and WEB_ADDRESS.match(
@@ -2856,6 +2891,10 @@ class Task:
                 # Notepad opened on an old file: the new lines went after its text and were saved over it.
                 agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
                 return {"ok": False, "error": NOT_YOURS_DOC}
+            if not into and time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR:
+                taken = self.folder_taken(text)
+                if taken:
+                    return {"ok": False, "error": taken}
             if not into and program_of(self.hwnd) == "explorer.exe":
                 if time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR and FILE_EXTENSION.search(
                         first_line(text).strip().strip('"')) and not getattr(self, "folder_told", False):
@@ -3017,7 +3056,8 @@ class Task:
         """The last click of this task, in short ("click 'Indigo', 'Oval', 'Fill'"), or ""."""
         if self.story_of is not self.done:
             return ""
-        return next((s for s in reversed(self.story) if s.startswith("click")), "")
+        plain = (re.sub(r"^\[in [^\]]*\] ", "", s) for s in reversed(self.story))  # without the window's name
+        return next((s for s in plain if s.startswith("click")), "")
 
     def beside_canvas(self, x, y):
         """The spot is on the empty space around the drawing area (the canvas's own corner handles and the app's
@@ -3558,6 +3598,8 @@ IDLE_DONE = ("Not finished yet: nothing has been done on screen in this task. Th
 FOLDER_NOT_FILE = ("Nothing done: ctrl+shift+n makes a FOLDER, and '{name}' is a file's name. A file is made in its app and "
                    "saved: in Notepad press ctrl+n, type its text, ctrl+s, and save it into this folder. If you really mean a "
                    "folder called that, send the same steps again.")
+FOLDER_TAKEN = ("Not typed: '{place}' already has a folder called '{name}', so Windows would ask to merge the two. Press "
+                "escape, then ctrl+z to take the new folder away, and open the '{name}' that's there by double-clicking it.")
 NAMING_FOLDER = ("Not typed: this box names the new FOLDER, and '{name}' is a file's name. Type a folder's name here, or "
                  "press escape and then ctrl+z to take the new folder away, and make the file in its app (Notepad: ctrl+n, "
                  "type, ctrl+s). If you really mean a folder called that, type it again.")
@@ -3576,7 +3618,7 @@ SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, an
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
-          "task and find the action that did it. A part with no action isn't done: do it now. Then read each file's text above "
+          "task and find the action that did it, in the window it belongs in: text meant for a picture or a document is done only if it was typed in that app, not as a file's or folder's name. A part with no action isn't done: do it now. Then read each file's text above "
           "against the task and the folders as they are now: a list of files names exactly the files that are there now, and "
           "something written before what it describes was made or moved is out of date: fix it. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
