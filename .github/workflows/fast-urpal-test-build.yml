@@ -1,0 +1,63 @@
+# A test build of Fast urPal from this branch, for trying a fix before a release.
+# It takes the app from the published Fast urPal 0.1.8 installer, swaps in this branch's Buddy.cs and the launcher
+# built from it ("Fast urPal.exe"), and builds FastUrPal-Setup.exe with installer/build.ps1 -Fast.
+# The result is a workflow artifact only: no release and no public download changes.
+name: Fast urPal test build
+
+on:
+  push:
+    branches: [fix/agent-run-hides-main-cursor]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Tests
+        continue-on-error: true
+        run: py -3.12 -m unittest discover -s backend/tests
+
+      - name: Take the app from the 0.1.8 installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download fast-v0.1.8 --repo $env:GITHUB_REPOSITORY --pattern FastUrPal-Setup.exe --dir release
+          $setup = [Reflection.Assembly]::LoadFile((Resolve-Path release\FastUrPal-Setup.exe).Path)
+          $stream = $setup.GetManifestResourceStream('payload.zip')
+          if (-not $stream) { throw 'The 0.1.8 installer has no payload.zip' }
+          $file = [IO.File]::Create("$PWD\payload.zip"); $stream.CopyTo($file); $file.Close()
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\payload.zip", "$PWD\app")
+          Get-ChildItem app | Format-Table Name, Length
+
+      - name: Build the launcher with this branch's Buddy.cs
+        shell: pwsh
+        run: |
+          Copy-Item backend\Buddy.cs app\backend\Buddy.cs -Force
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          Remove-Item 'app\Fast urPal.exe'
+          & $csc -nologo -target:winexe -platform:x64 -optimize+ -win32icon:backend\urpal.ico "-resource:backend\urpal.ico,urpal.ico" `
+            -r:app\Microsoft.Web.WebView2.Core.dll -r:app\Microsoft.Web.WebView2.WinForms.dll `
+            -r:System.Windows.Forms.dll -r:System.Drawing.dll "-out:app\Fast urPal.exe" `
+            backend\Launcher.cs backend\Buddy.cs backend\ApprovalKeys.cs
+          if ($LASTEXITCODE) { throw 'Fast urPal.exe failed to build' }
+
+      - name: Build the installer
+        shell: pwsh
+        run: .\installer\build.ps1 -App "$PWD\app" -Out "$PWD\out" -Fast
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FastUrPal-Setup-test
+          path: out/FastUrPal-Setup.exe
+          retention-days: 14

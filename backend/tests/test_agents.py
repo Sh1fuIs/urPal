@@ -501,6 +501,14 @@ class Together(FastSetup):
             self.assertIsNone(self.crew([], []))
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2, 0])
 
+    def test_urpals_own_cursor_goes_away_while_the_agents_show_theirs(self):
+        # Real: with two agents at work, urPal's own orange cursor stayed where it last acted, beside the agents' orange and pink.
+        with patch.object(agents.Crew, "open_windows", return_value=False):
+            self.crew([], [])
+        self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f][0], 2)  # "buddy place top" (use-jarvis.ts)
+        buddy = (Path(__file__).resolve().parents[1] / "Buddy.cs").read_text(encoding="utf-8")
+        self.assertIn("if (highNext) shown = false;", buddy)  # hidden at once; the next "buddy point" shows it again
+
     def test_a_click_waits_while_the_other_agent_types(self):
         # Real: one agent typed while the other clicked its own text box; the text landed in the wrong window 6 of 12 times.
         # And every click in a browser brings its window to the front: with links, none of the 12 was typed.

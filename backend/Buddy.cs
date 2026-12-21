@@ -517,7 +517,12 @@ static class Buddy {
         if (part.Length < 2 || ghost == null) return;
         heard = DateTime.Now;
         if (part[1] == "work") { working = true; highNext = false; Hush(); }
-        else if (part[1] == "place" && part.Length >= 3) highNext = part[2] == "top";
+        else if (part[1] == "place" && part.Length >= 3) {
+            highNext = part[2] == "top";
+            // The agents have cursors of their own (cursors.py): urPal's own goes away, so there are never two in its colour.
+            // It comes back where urPal next acts itself (a step after the agents, or one agent after all).
+            if (highNext) shown = false;
+        }
         else if (part[1] == "say" && part.Length >= 4) { if (fast) Say(part[3] + (part.Length > 4 ? " " + part[4] : ""), part[2] == "answer"); }
         else if (part[1] == "hush") Hush();
         else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; if (part.Length > 3) Theme(part[3]); drawnLabel = null; }
