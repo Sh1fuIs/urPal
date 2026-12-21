@@ -1675,11 +1675,31 @@ class Task:
         agent.log_line(f"FAST done held: the answer names {', '.join(missing)[:80]}, not on disk")
         return CLAIMED.format(names=", ".join(f"'{n}'" for n in missing[:4]), files=self.files_now() or " nothing")
 
+    def save_type_wrong(self, name):
+        """Before a file name is typed in a Save window: why not, when its 'Save as type' list is set to another kind
+        ("Bitmap (*.bmp)" for shapes.png); else "". Paint keeps the last type used, and shapes.png was saved as a HEIF
+        file, then as a BMP. Read from the list Gemini was just given: no extra time."""
+        ext = os.path.splitext(first_line(str(name or "")).strip().strip('"'))[1].lstrip(".").casefold()
+        if not ext or getattr(self, "marks_for", None) != self.hwnd:
+            return ""
+        for marks in reversed(getattr(self, "marks", None) or []):
+            for item in marks.values():
+                shown = str(item.get("value") or "")
+                kinds = re.findall(r"\*\.(\w+)", shown.casefold())
+                if item.get("kind") == "combobox" and kinds:
+                    if ext in kinds:
+                        return ""
+                    agent.log_line(f"FAST typing refused: Save as type is {shown[:40]}, the name ends .{ext}")
+                    return SAVE_TYPE.format(shown=shown[:60], ext=ext, number=next(
+                        (n for n, i in marks.items() if i is item), "?"))
+        return ""
+
     def wrong_types(self):
         """Pictures this task saved whose insides aren't the type their names say: shapes.png was a HEIF file (Paint
         kept the old picture's type). Told once, at done. Reads 4 bytes of each picture: well under 1 ms."""
-        if getattr(self, "types_told", False) or getattr(self, "places_of", None) is not self.done:
+        if getattr(self, "types_told", 0) >= TYPES_TOLD or getattr(self, "places_of", None) is not self.done:
             return ""
+        since = max(getattr(self, "story_began", 0) - 1, getattr(self, "types_told_at", 0))
         wrong = []
         for top in self.work_roots()[:2]:
             for folder, subs, names in os.walk(top):
@@ -1691,17 +1711,20 @@ class Task:
                         continue
                     try:
                         # Only what this task saved: an old shapes.png in Pictures was "fixed" into an extra file.
-                        if os.path.getmtime(os.path.join(folder, n)) < getattr(self, "story_began", 0) - 1:
+                        # Run 12: told once, "fixed" by picking BMP, and not told again: a file saved after the last
+                        # telling is looked at again.
+                        if os.path.getmtime(os.path.join(folder, n)) <= since:
                             continue
                         with open(os.path.join(folder, n), "rb") as f:
                             head = f.read(4)
                     except OSError:
                         continue
-                    if head and not head.startswith(starts):
-                        wrong.append(os.path.join(folder, n))
+                    path = os.path.normcase(os.path.join(folder, n))
+                    if head and not head.startswith(starts) and path not in wrong:
+                        wrong.append(path)
         if not wrong:
             return ""
-        self.types_told = True
+        self.types_told, self.types_told_at = getattr(self, "types_told", 0) + 1, time.time()
         agent.log_line(f"FAST done held: {', '.join(wrong)[:80]} isn't the type its name says")
         return WRONG_TYPE.format(names=", ".join(f"'{n}'" for n in wrong[:4]))  # whole paths: which one it is
 
@@ -2347,6 +2370,14 @@ class Task:
                  and not steps[n + 1].get("text") and steps[n + 1].get("keys") and WHOLE_PATH.match(str(s["text"]).strip().strip('"'))
                  and str(steps[n + 1]["keys"]).replace(" ", "").casefold() == "ctrl+shift+n"
                  and os.path.isdir(str(s["text"]).strip().strip('"')) else s for n, s in enumerate(steps)]
+        if agent.is_save_dialog(self.title()):
+            # Only typing before anything else is pressed is in this Save window for sure.
+            for step in steps:
+                if step.get("keys"):
+                    break
+                wrong_type = self.save_type_wrong(step.get("text")) if step.get("text") else ""
+                if wrong_type:
+                    return {"ok": False, "error": wrong_type}
         for step, following in zip(steps, steps[1:]):
             if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and FILE_EXTENSION.search(
                     first_line(str(following.get("text") or "")).strip().strip('"')) and not getattr(self, "folder_told", False):
@@ -2934,6 +2965,9 @@ class Task:
                 # steps making folders inside the Save window, and two files never saved.
                 agent.log_line(f"FAST typing refused: no such folder | {os.path.dirname(path)[:80]}")
                 return {"ok": False, "error": NO_FOLDER.format(folder=os.path.dirname(path))}
+            wrong_type = self.save_type_wrong(path) if agent.is_save_dialog(where) else ""
+            if wrong_type:
+                return {"ok": False, "error": wrong_type}
             saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
             if saved:
                 agent.log_line(f"FAST typing refused: the document is already saved as {saved[:60]}")
@@ -3715,7 +3749,11 @@ OLD_DOC = ("Nothing done: this window still shows '{doc}', a file from before th
 IMAGE_STARTS = {".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".gif": (b"GIF8",),
                 ".bmp": (b"BM",), ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*")}
 WRONG_TYPE = ("Not finished yet: {names} isn't that kind of file inside (it was saved as another type, so it won't open as "
-              "one). Save it again: ctrl+shift+s, pick that type in the 'Save as type' list, then the same name.")
+              "one). Save it again: ctrl+shift+s, click 'Save as type' and pick the type whose (*.ext) matches the name "
+              "(for .png: PNG), then the same name.")
+SAVE_TYPE = ("Not typed: 'Save as type' is set to '{shown}', so the file would be saved as that kind whatever its name "
+             "says. Click 'Save as type' (number {number}) and pick the one for .{ext} first, then type the name.")
+TYPES_TOLD = 3  # times a wrongly typed picture is told, each after it was saved again
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown

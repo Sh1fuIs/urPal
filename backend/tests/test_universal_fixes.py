@@ -2633,7 +2633,7 @@ class APictureIsTheTypeItsNameSays(unittest.TestCase):
             said = task.wrong_types()
             self.assertIn("shapes.png'", said)
             self.assertNotIn("ok.png", said)
-            self.assertEqual("", task.wrong_types())  # told once
+            self.assertEqual("", task.wrong_types())  # not saved again since: not told again
 
 
 class ADragIsJudgedWhereItWas(unittest.TestCase):
@@ -2697,3 +2697,48 @@ class OnlyThisTasksPicturesAreChecked(unittest.TestCase):
         task.places_of, task.story_began = task.done, time.time()
         with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
             self.assertEqual("", task.wrong_types())
+
+
+class SaveAsTypeMatchesTheName(unittest.TestCase):
+    """Paint kept the last type: shapes.png was saved as HEIF, then BMP. The name is checked against 'Save as type'."""
+
+    def _task(self, shown):
+        task = live_mode.Task("save it as shapes.png", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        task.marks = [{28: {"kind": "combobox", "name": "Save as type:", "value": shown, "x": 1, "y": 1}}]
+        return task
+
+    def test_another_type_is_refused(self):
+        with patch.object(agent, "log_line"):
+            said = self._task("Bitmap (*.bmp;*.dib)").save_type_wrong("shapes.png")
+        self.assertIn("number 28", said)
+        self.assertIn(".png", said)
+
+    def test_the_right_type_or_no_extension_goes(self):
+        self.assertEqual("", self._task("PNG (*.png)").save_type_wrong("shapes.png"))
+        self.assertEqual("", self._task("Bitmap (*.bmp)").save_type_wrong("shapes"))
+        self.assertEqual("", self._task("All files (*.*)").save_type_wrong("shapes.png"))
+
+    def test_keyboard_in_a_save_window_is_checked(self):
+        task = self._task("JPEG (*.jpg;*.jpeg)")
+        with patch.object(task, "title", return_value="Save as"), patch.object(agent, "log_line"):
+            result = task.keyboard([{"text": "shapes.png", "enter": True}])
+        self.assertIn("Save as type", result.get("error", ""))
+
+
+class AWrongPictureIsToldAgainWhenSavedAgain(unittest.TestCase):
+    def test_told_again_after_a_new_save(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        path = os.path.join(top, "shapes.png")
+        with open(path, "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of, task.story_began = task.done, time.time() - 5
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            self.assertIn("shapes.png", task.wrong_types())
+            self.assertEqual("", task.wrong_types())  # not saved since: not told again
+            with open(path, "wb") as f:
+                f.write(b"BM\x00\x00")
+            os.utime(path, (time.time() + 2, time.time() + 2))
+            self.assertIn("shapes.png", task.wrong_types())
