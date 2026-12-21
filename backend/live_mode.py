@@ -2341,7 +2341,7 @@ class Task:
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
-            if new and to_type and now == before and not retried and time.time() - began >= STEP_OPENS / 2:
+            if new and to_type and now[:2] == before[:2] and not retried and time.time() - began >= STEP_OPENS / 2:
                 # Notepad just brought up let ctrl+n go by (twice in test 4); its New tab button then worked at once.
                 retried = True
                 agent.log_line("FAST ctrl+n moved nothing: pressed once more")
@@ -3465,13 +3465,15 @@ CLAIMED = ("Not finished yet: your answer names {names}, and there's no such fil
            "there now:{files}\nDo what is still missing, or call done again and say plainly what isn't done.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
-          "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
+          "task and find the action that did it. A part with no action isn't done: do it now. Then read each file's text above "
+          "against the task and the folders as they are now: a list of files names exactly the files that are there now, and "
+          "something written before what it describes was made or moved is out of date: fix it. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
 # The files as they are on disk at the end, for the look-over: where each one is and what it says. Gemini judged "any
 # file whose text contains h" from memory three times and left a.txt ('alpha') behind each time.
 FILES_SHOWN, FILE_WORDS, FILE_BYTES, SPELL_UP_TO = 40, 60, 20000, 24
 WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
-MAX_STEPS = 12  # keyboard steps in one call
+MAX_STEPS = 20  # keyboard steps in one call: 13 were sent for test 4's folders, refused, and a turn went by
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
 CHOICES = {"cancel", "no", "yes", "save", "don't save", "don\u2019t save", "retry", "ignore", "abort", "discard", "delete", "replace"}
 STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "o")}  # don't depend on what was behind a message

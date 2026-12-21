@@ -969,7 +969,7 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(did, ["f2"])
         self.assertFalse(self._steps([], {})[0]["ok"])
-        self.assertFalse(self._steps([{"keys": "down"}] * 13, {})[0]["ok"])
+        self.assertFalse(self._steps([{"keys": "down"}] * (live_mode.MAX_STEPS + 1), {})[0]["ok"])
 
     def test_keys_that_only_select_or_copy_never_wait(self):
         for combo in ("ctrl+a", "ctrl+c", "ctrl+v", "down", "shift+down", "backspace", "home"):
@@ -1657,7 +1657,8 @@ class UniversalFixes(unittest.TestCase):
     def test_a_new_document_is_never_taken_for_the_file_already_open(self):
         for after, ok in (("index.txt - Notepad", False), ("Untitled - Notepad", True)):   # a cursor appeared / a new tab
             result, did = self._steps([{"keys": "ctrl+n"}, {"text": "alpha"}], {"ctrl+n": (5, after, True)}, "index.txt - Notepad")
-            self.assertEqual((result["ok"], len(did)), (ok, 2 if ok else 1), after)
+            # The same file still showing: ctrl+n is pressed once more, and "alpha" is never typed into index.txt.
+            self.assertEqual((result["ok"], did), (ok, ["ctrl+n", "alpha"] if ok else ["ctrl+n", "ctrl+n"]), after)
 
     def _notice(self, name, args, buttons=("OK",), focus="OK"):
         task = live_mode.Task("p", lambda *a, **k: None)
