@@ -16,6 +16,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
+      - name: Keep line endings as they are in the repo (build.ps1 compares LICENSE with the app's)
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -24,6 +27,8 @@ jobs:
 
       - name: Tests
         continue-on-error: true
+        env:
+          PYTHONPATH: backend
         run: py -3.12 -m unittest discover -s backend/tests
 
       - name: Take the app from the 0.1.8 installer
