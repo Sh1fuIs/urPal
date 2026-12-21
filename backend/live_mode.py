@@ -1613,6 +1613,7 @@ class Task:
         several), so a story that belongs to another list is an old task's."""
         if self.story_of is not self.done:
             self.story_of, self.story, self.story_place = self.done, [], None
+            self.story_began = time.time()  # this task's first action: files older than it aren't this task's
         if worked:
             # Which window, when it changes: 'agent-test-05' typed as a folder's name read as the picture's text done.
             place = str(self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
@@ -1689,17 +1690,20 @@ class Task:
                     if not starts:
                         continue
                     try:
+                        # Only what this task saved: an old shapes.png in Pictures was "fixed" into an extra file.
+                        if os.path.getmtime(os.path.join(folder, n)) < getattr(self, "story_began", 0) - 1:
+                            continue
                         with open(os.path.join(folder, n), "rb") as f:
                             head = f.read(4)
                     except OSError:
                         continue
                     if head and not head.startswith(starts):
-                        wrong.append(n)
+                        wrong.append(os.path.join(folder, n))
         if not wrong:
             return ""
         self.types_told = True
         agent.log_line(f"FAST done held: {', '.join(wrong)[:80]} isn't the type its name says")
-        return WRONG_TYPE.format(names=", ".join(f"'{n}'" for n in wrong[:4]))
+        return WRONG_TYPE.format(names=", ".join(f"'{n}'" for n in wrong[:4]))  # whole paths: which one it is
 
     def files_now(self):
         """The folders this task saved files in (the one under Documents, Desktop or another known folder, whole), as
@@ -2350,6 +2354,10 @@ class Task:
                 self.folder_told = True
                 agent.log_line(f"FAST keyboard refused: a folder named like a file | {first_line(following['text'])[:40]}")
                 return {"ok": False, "error": FOLDER_NOT_FILE.format(name=first_line(following["text"]).strip()[:60])}
+            if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and PATH_CHARS.search(
+                    first_line(str(following.get("text") or "")).strip().strip('"')):
+                agent.log_line(f"FAST keyboard refused: a path as a new folder's name | {first_line(following['text'])[:60]}")
+                return {"ok": False, "error": PATH_AS_NAME.format(name=first_line(following["text"]).strip()[:80])}
             if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and following.get("text"):
                 moved = any(s.get("text") or s.get("enter") for s in steps[:steps.index(step)])  # somewhere else by then
                 why = self.folder_here(first_line(str(following["text"]))) or ("" if moved else self.folder_taken(following["text"]))
@@ -2700,7 +2708,8 @@ class Task:
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
         else:
             self.emit("pointer", label=f"Pressing {text[:40]}")
-        if ("ctrl", "shift", "n") in [tuple(c) for c in combos] and program_of(self.hwnd) == "explorer.exe":
+        if ("ctrl", "shift", "n") in [tuple(c) for c in combos] and (program_of(self.hwnd) == "explorer.exe"
+                                                                    or agent.is_save_dialog(self.title())):
             self.new_folder_at = time.time()  # the next typing names that folder
         if {("ctrl", "s"), ("ctrl", "shift", "s")} & {tuple(c) for c in combos} and not is_browser(self.hwnd):
             self.saved_windows.add(self.hwnd)  # saved here: a file's name in its title later is a finished file
@@ -2829,6 +2838,8 @@ class Task:
             # ctrl+w closed Notepad's last tab and the window with it: the next click looked for it for 9 s.
             return {"ok": False, "error": "The window you were working in has closed. Go to another one with "
                     "switch_window, or open the app again with open_app."}
+        if name != "type_text":
+            self.new_folder_at = 0  # only the typing right after ctrl+shift+n names the new folder (set again by it)
         if getattr(self, "old_doc", None) == self.hwnd and name in OLD_DOC_EDITS:
             first = str(args.get("keys") or (args.get("steps") or [{}])[0].get("keys") or "").replace(" ", "").casefold()
             if first == "ctrl+n" or shown_document(self.title()).casefold().startswith(("untitled", "new ")):
@@ -2929,6 +2940,10 @@ class Task:
                 # Notepad opened on an old file: the new lines went after its text and were saved over it.
                 agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
                 return {"ok": False, "error": NOT_YOURS_DOC}
+            if not into and time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR and PATH_CHARS.search(
+                    first_line(text).strip().strip('"')):
+                agent.log_line(f"FAST typing refused: a path as a new folder's name | {first_line(text)[:60]}")
+                return {"ok": False, "error": PATH_AS_NAME.format(name=first_line(text).strip()[:80])}
             if not into and time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR:
                 taken = self.folder_taken(text)
                 if taken:
@@ -3651,6 +3666,11 @@ IDLE_DONE = ("Not finished yet: nothing has been done on screen in this task. Th
 FOLDER_NOT_FILE = ("Nothing done: ctrl+shift+n makes a FOLDER, and '{name}' is a file's name. A file is made in its app and "
                    "saved: in Notepad press ctrl+n, type its text, ctrl+s, and save it into this folder. If you really mean a "
                    "folder called that, send the same steps again.")
+PATH_CHARS = re.compile(r"[\\/:]")  # in a folder's name, Windows drops these: C:\Users\X became "CUsersX"
+PATH_AS_NAME = ("Not typed: '{name}' is a path, and a new folder's name can't hold one: Windows would drop the \\ and : and "
+                "make a folder called something like 'CUsers...'. Press escape (and ctrl+z if a folder was made), go to the "
+                "place first (in a Save window: type that place in the File name box and press enter), then press "
+                "ctrl+shift+n and type only the folder's own name.")
 FOLDER_TAKEN = ("Not typed: '{place}' already has a folder called '{name}', so Windows would ask to merge the two. Press "
                 "escape, then ctrl+z to take the new folder away, and open the '{name}' that's there by double-clicking it.")
 NAMING_FOLDER = ("Not typed: this box names the new FOLDER, and '{name}' is a file's name. Type a folder's name here, or "

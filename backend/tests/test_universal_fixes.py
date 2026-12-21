@@ -2621,7 +2621,7 @@ class APictureIsTheTypeItsNameSays(unittest.TestCase):
         task.places_of = task.done
         with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
             said = task.wrong_types()
-            self.assertIn("'shapes.png'", said)
+            self.assertIn("shapes.png'", said)
             self.assertNotIn("ok.png", said)
             self.assertEqual("", task.wrong_types())  # told once
 
@@ -2650,3 +2650,40 @@ class TheListSaysWhatIsTicked(unittest.TestCase):
         self.assertTrue(lines[0].endswith("(ticked)"))
         self.assertTrue(lines[1].endswith("(not chosen)"))
         self.assertTrue(lines[2].endswith("at 10,600"))
+
+
+class APathIsntAFoldersName(unittest.TestCase):
+    """ctrl+shift+n then 'C:\\Users\\sahar\\Documents\\agent-test-05' made 'CUserssaharDocumentsagent-test-05' in Pictures."""
+
+    def test_keyboard_refuses_a_path_after_ctrl_shift_n(self):
+        task = live_mode.Task("make a folder", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(task, "title", return_value="Save as"), patch.object(agent, "log_line"):
+            result = task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "C:\\Users\\me\\Documents\\agent-test-05"}, {"enter": True}])
+        self.assertIn("is a path", result.get("error", ""))
+
+    def test_only_the_typing_right_after_names_it(self):
+        task = live_mode.Task("make a folder", lambda *a, **k: None)
+        task.hwnd, task.new_folder_at = 5, time.time()
+        with patch.object(task, "click", return_value={"ok": True}), patch.object(task, "where", return_value="Save as"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(task, "back_from_closed", return_value=False), patch.object(agent, "log_line"):
+            task.act("click", {"name": "File name:"})
+        self.assertEqual(task.new_folder_at, 0)
+
+
+class OnlyThisTasksPicturesAreChecked(unittest.TestCase):
+    """An old shapes.png in Pictures was taken for this task's and 'fixed' into an extra file."""
+
+    def test_an_older_picture_isnt_looked_at(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        old = os.path.join(top, "shapes.png")
+        with open(old, "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        os.utime(old, (time.time() - 600, time.time() - 600))
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of, task.story_began = task.done, time.time()
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            self.assertEqual("", task.wrong_types())
