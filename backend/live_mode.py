@@ -2737,6 +2737,11 @@ class Task:
             if result.get("ok") and result.get("window"):
                 self.hwnd = desktop_apps.find(result["window"]) or self.hwnd
                 point_at(self.emit, self.hwnd, "Opened " + str(args.get("name") or "the app")[:40])
+                shown = shown_document(desktop_apps.describe(self.hwnd)["title"]) if usable(self.hwnd) else ""
+                if os.path.splitext(shown)[1] or shown and shown.casefold() != str(args.get("name") or "").casefold() \
+                        and not shown.casefold().startswith(("untitled", "new ")) and program_of(self.hwnd) in DOCUMENT_APPS:
+                    # Paint came back on the last test's picture, blue background and all, and the new shapes went on it.
+                    result = dict(result, note=OPENED_ON.format(doc=shown[:60]))
             return result
         if name == "switch_window":
             return self.switch(str(args.get("name") or ""))
@@ -3564,6 +3569,9 @@ WHOLE_CHANGE, WHOLE_SHARE = 30, 0.5  # grey levels; share of the drawing area
 WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on the background, not on a shape). If you "
                  "didn't mean to colour the whole background, press ctrl+z now to undo it. To fill a shape, click inside "
                  "that shape's own outline.")
+DOCUMENT_APPS = {"mspaint.exe", "notepad.exe", "wordpad.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
+OPENED_ON = ("It opened showing '{doc}', a file that already has its own content. If the task wants something new (a new "
+             "image, a new document), press ctrl+n first, and don't draw or type over '{doc}'.")
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown

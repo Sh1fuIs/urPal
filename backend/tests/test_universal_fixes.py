@@ -2521,3 +2521,23 @@ class AClickThatRepaintsThePictureIsSaid(unittest.TestCase):
 
     def test_a_small_change_says_nothing(self):
         self.assertNotIn("note", self._click(250))
+
+
+class AnAppThatOpensOnAnOldFileSaysSo(unittest.TestCase):
+    """Paint came back on the last picture, blue background and all: open_app says so, and that ctrl+n starts anew."""
+
+    def _open(self, title, program="mspaint.exe"):
+        task = live_mode.Task("open paint and start a new image", lambda *a, **k: None)
+        with patch.object(agent, "open_app", return_value={"ok": True, "window": title}), \
+             patch.object(live_mode.desktop_apps, "find", return_value=5), patch.object(live_mode, "point_at"), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": title}), \
+             patch.object(live_mode, "usable", return_value=True), patch.object(live_mode, "program_of", return_value=program):
+            return task.act("open_app", {"name": "Paint"})
+
+    def test_an_old_picture_is_said(self):
+        self.assertIn("press ctrl+n first", self._open("shapes - Paint").get("note", ""))
+        self.assertIn("press ctrl+n first", self._open("dims.txt - Notepad", "notepad.exe").get("note", ""))
+
+    def test_a_new_one_says_nothing(self):
+        self.assertNotIn("note", self._open("Untitled - Paint"))
+        self.assertNotIn("note", self._open("Calculator", "calculatorapp.exe"))
