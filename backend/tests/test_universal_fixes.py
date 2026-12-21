@@ -2205,3 +2205,49 @@ class SweepOfNeverRules(unittest.TestCase):
     def test_tab_keys_allowed_when_asked_or_among_its_own_tabs(self):
         for kwargs in ({"prompt": "compare the two tabs"}, {"opened": ("a.com/x", "b.com/y")}):
             self.assertNotIn("other tabs here", str(self._tab_key("ctrl+tab", **kwargs).get("error", "")), kwargs)
+
+
+class TheLookOverSeesTheRealFiles(unittest.TestCase):
+    """At the end, Gemini sees each saved file where it really is, with its text, to check the task against."""
+
+    def test_files_are_listed_with_their_text(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        top = os.path.join(root, "agent-test-04")
+        for part, text in (("inbox/a.txt", "alpha"), ("archive/2026/c.txt", "charlie"), ("b-kept.txt", "bravo")):
+            os.makedirs(os.path.dirname(os.path.join(top, part)), exist_ok=True)
+            open(os.path.join(top, part), "w").write(text)
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.places_of = task.done
+        task.places = [os.path.join(top, "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}):
+            shown = task.files_now()
+        self.assertIn(os.path.join("agent-test-04", "inbox", "a.txt") + ': "alpha"', shown)
+        self.assertIn(os.path.join("agent-test-04", "archive", "2026", "c.txt") + ': "charlie"', shown)
+        self.assertIn(os.path.join("agent-test-04", "b-kept.txt") + ': "bravo"', shown)
+
+    def test_nothing_saved_nothing_shown(self):
+        task = live_mode.Task("open youtube", lambda *a, **k: None)
+        self.assertEqual(task.files_now(), "")
+
+
+class EnterOnlyOnWhatWasClicked(unittest.TestCase):
+    """In a file list, Enter opens whatever is selected: only what this task clicked there, or just made."""
+
+    def _enter(self, selected, picked_here=False, typed=()):
+        task = live_mode.Task("open the inbox folder", lambda *a, **k: None)
+        task.hwnd = 5
+        task.picked = (5, "agent-test-04 - File Explorer") if picked_here else None
+        task.typed_names.update(typed)
+        with patch.object(live_mode.ui_tree, "selected_now", return_value=selected), patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="agent-test-04 - File Explorer"), \
+             patch.object(live_mode, "program_of", return_value="explorer.exe"):
+            return task.not_clicked_here()
+
+    def test_the_folder_explorer_selected_by_itself_is_refused(self):
+        self.assertIn("Double-click the one you mean", self._enter(["inbox"]))
+
+    def test_clicked_made_or_nothing_selected_goes(self):
+        self.assertEqual(self._enter(["inbox"], picked_here=True), "")
+        self.assertEqual(self._enter(["agent-test-04"], typed={"agent-test-04"}), "")
+        self.assertEqual(self._enter(None), "")   # the focus is in a rename box or a dialog

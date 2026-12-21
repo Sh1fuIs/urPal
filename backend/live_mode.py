@@ -1607,7 +1607,51 @@ class Task:
             return ""
         self.reviewed = self.done
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
-        return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did)
+        return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now())
+
+    def files_now(self):
+        """The folders this task saved files in (the one under Documents, Desktop or another known folder, whole), as
+        they are on disk now: each file's place and the start of its text. Read here, not remembered, so a file left
+        in the wrong folder or never moved shows. "" when the task saved nothing. A few ms."""
+        if getattr(self, "places_of", None) is not self.done:
+            return ""
+        roots = []
+        for path in self.places:
+            for root in agent.known_folders().values():
+                if path.casefold().startswith(root.casefold() + os.sep):
+                    inside = path[len(root) + 1:].split(os.sep)
+                    top = os.path.join(root, inside[0]) if len(inside) > 1 else os.path.dirname(path)
+                    if os.path.isdir(top) and top not in roots:
+                        roots.append(top)
+                    break
+        lines = []
+        for top in roots[:2]:
+            for folder, subs, names in os.walk(top):
+                subs.sort()
+                depth = folder[len(top):].count(os.sep)
+                if depth >= 3:
+                    subs[:] = []
+                where = os.path.relpath(folder, top)
+                if not names and not subs:
+                    lines.append(f"{where if where != '.' else os.path.basename(top)}\\ (empty)")
+                for name in sorted(names):
+                    full = os.path.join(folder, name)
+                    try:
+                        if os.path.getsize(full) <= FILE_BYTES:
+                            with open(full, encoding="utf-8", errors="replace") as opened:
+                                text = opened.read(FILE_WORDS)
+                        else:
+                            text = "(large)"
+                    except OSError:
+                        text = "(can't read)"
+                    shown = os.path.join(os.path.basename(top), where, name) if where != "." else os.path.join(os.path.basename(top), name)
+                    lines.append(f"{shown}: {json.dumps(' '.join(text.split()), ensure_ascii=False)}")
+                if len(lines) >= FILES_SHOWN:
+                    break
+        if not lines:
+            return ""
+        return (" The files on disk now, each with the start of its text (check every condition of the task against "
+                "these, not memory): " + "; ".join(lines[:FILES_SHOWN]) + ".")
 
     def note_place(self, typed):
         """Keeps where a file is being saved: the path typed, or the folder the Save window shows with that name."""
@@ -2396,6 +2440,11 @@ class Task:
             agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")
             return {"ok": False, "error": "Not pressed: that goes to another tab, and the other tabs here are the user's own. "
                     "Stay in your tab; open a page in a new one with open_url if you need another."}
+        if [tuple(c) for c in combos] == [("enter",)] and program_of(self.hwnd) == "explorer.exe" \
+                and not agent.is_save_dialog(self.title()):
+            unclicked = self.not_clicked_here()
+            if unclicked:
+                return {"ok": False, "error": unclicked}
         if any(tuple(combo) == ("f2",) for combo in combos):
             wrong = self.wrong_rename()
             if wrong:
@@ -2830,6 +2879,23 @@ class Task:
                     "selects things by itself, the folder you came back from). Click the file you mean first, then "
                     "rename it.")
         return ""
+
+    def not_clicked_here(self):
+        """Why Enter mustn't go to a file list now; "" when it may. Enter opens whatever is selected, and after Back
+        File Explorer selects the folder it came from: Enter, Enter opened inbox again and pasted c.txt where it was
+        (an 'Interrupted Action' box, 11 s). Only Enter on the one thing this task clicked in this folder goes."""
+        try:
+            names = ui_tree.selected_now()  # only while the focus is in the list: a rename box or a dialog's button isn't
+        except Exception:  # noqa: BLE001 - can't tell: let it be
+            return ""
+        if not names or getattr(self, "picked", None) == (self.hwnd, self.title()):
+            return ""
+        made = " ".join(names[0].split()).casefold()
+        if made in self.typed_names or made in {t.rsplit(".", 1)[0] for t in self.typed_names}:
+            return ""  # the folder this task just made and named: Enter opens it, as it's told to
+        agent.log_line(f"FAST enter refused: '{names[0][:60]}' selected but not clicked here")
+        return (f"Not pressed: Enter opens what's selected, and that's '{names[0][:60]}', which you didn't click in this folder "
+                "(File Explorer selects the folder you came back from). Double-click the one you mean instead.")
 
     def ours_to_rename(self, name):
         """True when the request names this file or folder, or this task made it (typed its name). Test 4 renamed the
@@ -3266,9 +3332,12 @@ ONLY_THIS_ONE = ("Only this one is selected now: the one clicked just before isn
 NOTHING_COPIED = ("Nothing was copied: nothing was selected, so pasting now would give something old or nothing. Select it first, "
                   "then copy. For the path in File Explorer's or a browser's address bar: ctrl+l, then ctrl+c.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
-REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}. Go through every part of the "
+REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it. A part with no action isn't done: do it now. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
+# The files as they are on disk at the end, for the look-over: where each one is and what it says. Gemini judged "any
+# file whose text contains h" from memory three times and left a.txt ('alpha') behind each time.
+FILES_SHOWN, FILE_WORDS, FILE_BYTES = 40, 60, 20000
 WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 12  # keyboard steps in one call
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
