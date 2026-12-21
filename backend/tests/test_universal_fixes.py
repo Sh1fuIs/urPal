@@ -2457,3 +2457,35 @@ class SavingOnlyIntoAFolderThatIsThere(unittest.TestCase):
         task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
         with patch.object(agent, "known_folders", return_value={"Documents": root}), patch.object(agent, "log_line"):
             self.assertEqual(task.claimed_missing("I was unable to save 'b.txt'."), "")
+
+
+class FoldersGoWhereTheRequestSays(unittest.TestCase):
+    """Documents\\agent-test-05 asked, Pictures\\agent-test-05 made (Paint's Save window opened in Pictures)."""
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp()
+        self.docs, self.pics = os.path.join(self.root, "Documents"), os.path.join(self.root, "Pictures")
+        os.makedirs(os.path.join(self.pics, "agent-test-05"))
+        open(os.path.join(self.pics, "agent-test-05", "shapes.png"), "w").close()
+        self.start = patch.object(agent, "known_folders", return_value={"Documents": self.docs, "Pictures": self.pics})
+        self.start.start()
+        self.addCleanup(self.start.stop)
+        self.task = live_mode.Task("Make a folder Documents\\agent-test-05 and save the image there as shapes.png", lambda *a, **k: None)
+
+    def test_making_it_in_the_wrong_save_window_folder_is_refused(self):
+        with patch.object(self.task, "title", return_value="Save as"), patch.object(live_mode.file_dialog, "folder", return_value="Pictures"), \
+             patch.object(agent, "log_line"), patch.object(self.task, "act") as act:
+            result = self.task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "agent-test-05", "enter": True}])
+        self.assertIn("this Save window shows", result["error"])
+        act.assert_not_called()
+
+    def test_making_it_in_the_right_folder_goes(self):
+        with patch.object(self.task, "title", return_value="Save as"), patch.object(live_mode.file_dialog, "folder", return_value="Documents"):
+            self.assertEqual(self.task.folder_here("agent-test-05"), "")
+
+    def test_saved_under_another_known_folder_is_held(self):
+        self.task.places_of, self.task.places = self.task.done, [os.path.join(self.pics, "agent-test-05", "shapes.png")]
+        with patch.object(agent, "log_line"):
+            said = self.task.wrong_place()
+        self.assertIn(os.path.join(self.docs, "agent-test-05"), said)

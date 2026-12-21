@@ -1724,6 +1724,37 @@ class Task:
                 self.places_of, self.places = self.done, []
             self.places.append(path)
 
+    def asked_places(self):
+        """(known folder's path, folder name) for each "Documents\\agent-test-05" the request gives."""
+        asked = " ".join((self.prompt + " " + self.job()).split())
+        found = []
+        for known, root in agent.known_folders().items():
+            for w in re.findall(r"(?<!\w)(?:%s|%s)[\\/]+([^\\/\s\"<>|:*?]+)" % (re.escape(known), re.escape(os.path.basename(root))), asked, re.I):
+                w = w.rstrip(".,;:!?)'\"")
+                if w and not FILE_EXTENSION.search(w):
+                    found.append((root, w))
+        return found
+
+    def folder_here(self, name):
+        """Before a folder is made in a Save window: "" when it's fine, else why not. The request said
+        Documents\\agent-test-05, Paint's Save window showed Pictures, and the folder and both files went there."""
+        if not agent.is_save_dialog(self.title()):
+            return ""
+        meant = [root for root, w in self.asked_places() if w.casefold() == name.strip().strip('"').casefold()]
+        if not meant:
+            return ""
+        try:
+            shown = file_dialog.folder(self.hwnd)
+        except Exception:  # noqa: BLE001 - a Save window Windows can't read: not checked
+            return ""
+        places = agent.known_folders()
+        shown = places.get(shown) or next((p for p in places.values() if os.path.basename(p) == shown), shown)
+        if not shown or any(os.path.normcase(os.path.normpath(shown)) == os.path.normcase(os.path.normpath(m)) for m in meant):
+            return ""
+        agent.log_line(f"FAST folder refused: '{name[:40]}' belongs in {meant[0]}, the Save window shows {shown[:80]}")
+        return (f"Nothing done: the task puts '{name}' in {meant[0]}, and this Save window shows {shown}. Go there first: type "
+                f"{meant[0]} in the File name box and press enter, then make the folder.")
+
     def wrong_place(self):
         """What to tell Gemini, once, when a file it saved isn't in the folder the request gives by its path; else "".
         "Saved to Documents\\agent-test-03", it said, and the file was in agent-test-02. Costs nothing when no file was
@@ -1731,7 +1762,19 @@ class Task:
         if self.places_of is not self.done or self.place_told is self.done:
             return ""
         asked = " ".join((self.prompt + " " + self.job()).split())
+        requested = self.asked_places()
         for path in self.places:
+            under = next((r for r in agent.known_folders().values() if path.casefold().startswith(r.casefold() + os.sep)), "")
+            top = path[len(under) + 1:].split(os.sep)[0] if under and os.sep in path[len(under) + 1:] else ""
+            elsewhere = [(r, w) for r, w in requested if top and w.casefold() == top.casefold() and r.casefold() != under.casefold()]
+            if elsewhere and os.path.isfile(path):
+                # Pictures\agent-test-05 when the task said Documents\agent-test-05: the name matched, the place didn't.
+                self.place_told = self.done
+                agent.log_line(f"FAST done held: saved in the wrong folder | {path[:120]}")
+                return (f"Not finished yet: '{os.path.basename(path)}' was saved in {os.path.dirname(path)}, and the task says "
+                        f"{os.path.join(elsewhere[0][0], elsewhere[0][1])}. Make that folder (in File Explorer) and save the file "
+                        "there too (in its window ctrl+shift+s, then the whole path). Don't delete anything. Only if this place "
+                        "is right after all, call done again and say where it is.")
             names = {os.path.basename(path).casefold(), os.path.splitext(os.path.basename(path))[0].casefold()}
             for known, root in agent.known_folders().items():
                 wanted = {w.rstrip(".,;:!?)'\"") for w in re.findall(r"(?<!\w)(?:%s|%s)[\\/]+([^\\/\s\"<>|:*?]+)" % (
@@ -2246,6 +2289,10 @@ class Task:
                 self.folder_told = True
                 agent.log_line(f"FAST keyboard refused: a folder named like a file | {first_line(following['text'])[:40]}")
                 return {"ok": False, "error": FOLDER_NOT_FILE.format(name=first_line(following["text"]).strip()[:60])}
+            if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and following.get("text"):
+                why = self.folder_here(first_line(str(following["text"])))
+                if why:
+                    return {"ok": False, "error": why}
             if str(step.get("keys") or "").replace(" ", "").casefold() in ADDRESS_KEYS and WEB_ADDRESS.match(
                     str(following.get("text") or "").strip()) and not is_browser(self.hwnd):
                 # Ctrl+L does nothing in a chat app: the address went into its message box, and Enter sent it.
