@@ -32,6 +32,7 @@ from urllib.request import Request, urlopen
 
 import answer_memory
 import autopilot
+import chrome_agents
 import chrome_bridge
 import desktop_apps
 import ui_tree
@@ -1778,6 +1779,8 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50])
     if at and not new_document and focus_already_in(hwnd, at):
         log_line("TYPED where the focus already is: no click (it would undo what's highlighted)")
+    elif at and not new_document and chrome_agents.focus_at(hwnd, at[0], at[1]):
+        log_line("TYPING box chosen inside the page: no mouse")  # an agent's own Chrome window
     elif at and not new_document:
         clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
         if not clicked.get("ok"):
@@ -2843,9 +2846,14 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         if stop:
             return stop
         question = dialog_question(hwnd)  # "python-facts.txt already exists. Do you want to replace it?"
-        if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                            warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
-                            app=autopilot.from_window(window, exe), always_ask=bool(warning)):
+        TASK.approval_at = (hwnd, int(x), int(y))  # an agent's own window shows the card right beside this spot
+        try:
+            allowed = ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
+                                   warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
+                                   app=autopilot.from_window(window, exe), always_ask=bool(warning))
+        finally:
+            TASK.approval_at = None
+        if not allowed:
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     # One look: the same-spot check, and the browser press check. A double-click needs it only where something was
     # clicked before (27 ms), so opening folder after folder pays nothing.
@@ -2898,12 +2906,21 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         log_line(f"PRESSED through Windows | {pressed[:80]}")
         result = {"ok": True, "pressed": pressed[:80]}
     else:
-        log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
-        result = desktop_apps.click(hwnd, x, y, double)
+        # An agent's own Chrome window: pressed inside the page, so the real mouse stays free and the other agent goes on.
+        # Not when its press changed nothing just now (retry): then the real mouse, as always.
+        result = None if retry else chrome_agents.press_at(hwnd, int(x), int(y), target, double)
+        if result:
+            log_line(f"PRESSED inside the page | {str(target)[:60]}")
+        else:
+            log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
+            result = desktop_apps.click(hwnd, x, y, double)
         if result.get("ok") and before and not moving:
             if press_did_nothing(hwnd, before, small, x, y):
                 log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
-                doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
+                if result.get("in_page") and not risky:  # the real mouse next time
+                    TASK.dead_press, doubt = (hwnd, str(target)), RETRY
+                else:
+                    doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
             elif retry:
                 learn_mouse_app(exe)
     if doubt and result.get("ok"):

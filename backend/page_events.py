@@ -6,6 +6,7 @@ import threading
 import time
 from ctypes import wintypes
 
+import chrome_agents
 import ui_tree
 from ui_focus import POINT, VARIANT, _automation, _method, _parent, _release
 
@@ -127,7 +128,11 @@ def _ask(element, prop):
 
 def loading(hwnd):
     """Whether the browser is loading a page: its Reload button describes itself as "Stop loading this page" until it has.
-    None when the browser doesn't say. 8 to 45 ms."""
+    None when the browser doesn't say. 8 to 45 ms. In an agent's window that Chrome opened for urPal, Chrome has said it
+    already (its extension tells urPal when a page starts and finishes loading): no call at all."""
+    known = chrome_agents.loading(hwnd)
+    if known is not None:
+        return known
     pointer = ctypes.POINTER(ctypes.c_void_p)
     root, condition, found, kind = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), VARIANT()
     text = oleaut32.SysAllocString(RELOAD)

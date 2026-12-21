@@ -1,13 +1,13 @@
 # A test build of Fast urPal from this branch, for trying a fix before a release.
 # It takes the app from the published Fast urPal 0.1.8 installer, swaps in this branch's Buddy.cs and the launcher
-# built from it ("Fast urPal.exe") and the backend Python files this branch changed, and builds FastUrPal-Setup.exe
-# with installer/build.ps1 -Fast.
+# built from it ("Fast urPal.exe"), the backend Python files this branch changed or added, the frontend built from this
+# branch, and the Chrome extension folder, and builds FastUrPal-Setup.exe with installer/build.ps1 -Fast.
 # The result is a workflow artifact only: no release and no public download changes.
 name: Fast urPal test build
 
 on:
   push:
-    branches: [fix/agent-run-hides-main-cursor, feat/find-in-page]
+    branches: [fix/agent-run-hides-main-cursor, feat/find-in-page, feat/chrome-agents]
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,11 @@ jobs:
         env:
           PYTHONPATH: backend
         run: py -3.12 -m unittest -v backend/tests/test_find_on_page.py
+
+      - name: Chrome extension tests (must pass)
+        env:
+          PYTHONPATH: backend
+        run: py -3.12 -m unittest -v backend/tests/test_chrome_agents.py backend/tests/test_chrome_agents_hooks.py
 
       - name: Tests
         continue-on-error: true
@@ -68,7 +73,12 @@ jobs:
       - name: Swap in the backend Python files this branch changed
         shell: pwsh
         run: |
-          $changed = @('live_mode.py', 'agents.py')
+          $changed = @('live_mode.py', 'agents.py', 'agent.py', 'desktop_apps.py', 'chrome_bridge.py', 'page_events.py', 'library.py')
+          $added = @('chrome_agents.py')
+          foreach ($name in $added) {
+            if (Test-Path "app\backend\$name") { throw "The 0.1.8 app already has backend\$name" }
+            Copy-Item "backend\$name" "app\backend\$name"
+          }
           foreach ($name in $changed) {
             $target = "app\backend\$name"
             if (-not (Test-Path $target)) { throw "The 0.1.8 app has no backend\$name to replace" }
@@ -78,7 +88,36 @@ jobs:
             Write-Host "$name in the 0.1.8 app matches the 0.1.8 source: $same"
             Copy-Item "backend\$name" $target -Force
           }
-          Get-ChildItem app -Recurse -Filter *.pyc | Where-Object { $_.Name -match '^(live_mode|agents)\.' } | Remove-Item -Force
+          $stale = '^(' + (($changed + $added | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) }) -join '|') + ')\.'
+          Get-ChildItem app -Recurse -Filter *.pyc | Where-Object { $_.Name -match $stale } | Remove-Item -Force
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/project/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build the frontend from this branch (the Connect Chrome card)
+        shell: pwsh
+        working-directory: frontend/project
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { throw 'pnpm install failed' }
+          pnpm build
+          if ($LASTEXITCODE) { throw 'next build failed' }
+
+      - name: Swap in the frontend and the Chrome extension
+        shell: pwsh
+        run: |
+          if (-not (Test-Path app\frontend\project\out\index.html)) { throw 'The 0.1.8 app has no frontend\project\out' }
+          Remove-Item app\frontend\project\out -Recurse -Force
+          Copy-Item frontend\project\out app\frontend\project\out -Recurse
+          Write-Host "The 0.1.8 app has an extension folder: $(Test-Path app\extension)"
+          if (Test-Path app\extension) { Remove-Item app\extension -Recurse -Force }
+          Copy-Item extension app\extension -Recurse
+          Get-ChildItem app\extension | Format-Table Name, Length
 
       - name: Build the installer
         shell: pwsh

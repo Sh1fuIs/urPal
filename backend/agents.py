@@ -21,6 +21,7 @@ import webbrowser
 
 import agent
 import answer_memory
+import chrome_agents
 import cursors
 import desktop_apps
 import library
@@ -42,6 +43,7 @@ def colours():
 
 
 OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
+NEW_TAB_DRAW = 0.4  # at most: about what pressing ctrl+t and typing an address took
 THIS_WINDOW = live_mode.IN_FRONT
 FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
 SHARE = {"name": "share", "description": "Tell the other agents something they need, the moment you have it: a fact with its "
@@ -65,7 +67,11 @@ RULES = (
     "rules it out). Your done reply is your report to the main agent: what YOUR part found, with exact names and numbers, not only that "
     "it's finished. To choose one, open every option's own page: the cheapest in a list often isn't with its charges. Leave one unopened only "
     "when its price in the list alone is already no better than your best total. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
-    "All the rules below are the same for every agent, and they all hold for you.\n\n")
+    "{chrome}All the rules below are the same for every agent, and they all hold for you.\n\n")
+CHROME = ("- Your window is Chrome's, in a tab group of your colour. Chrome's own shortcuts are done for you there, the same way: open_url "
+          "opens a new tab, go_to goes to an address, find_on_page finds words, and alt+left, alt+right, ctrl+r and ctrl+tab go back, "
+          "forward, reload and to the next tab. The coloured edge, the tag with your name, 'Found by' tags and approval cards in the page "
+          "are urPal's own marks: never click, read or report them.\n")
 
 
 def wide_enough():
@@ -321,9 +327,12 @@ class Member:
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
     def say(self, text):
-        """Its own update for the user: on its card and at its cursor."""
+        """Its own update for the user: on its card and at its cursor, and in its Chrome window's group and side panel."""
         if self.crew.cursors:
             self.crew.cursors.say(self.name, text)
+        state = "needs" if text == "Waiting for your OK" else "done" if text.startswith("Done") else "working"
+        for hwnd in self.windows:
+            chrome_agents.status(hwnd, state, text)  # never waits: nothing at all when Chrome didn't open it
 
     def front(self):
         """Its front-most window; a dialog one of its windows opened counts as its own."""
@@ -372,14 +381,21 @@ class Member:
         one that was just asked for."""
         with HANDS:
             before = set(desktop_apps.all_windows())
-            if not open_in_window(url):
+            # With the extension, Chrome opens it at its place, in a tab group of the agent's colour; otherwise as before.
+            window = chrome_agents.open_window(self.name, self.colour, url, self.area, desktop_apps.user32.GetDpiForSystem() / 96,
+                                               self.crew.prompt) if chrome_agents.ready() else None
+            if window is None and not open_in_window(url):
                 return None
             began = time.time()
             while time.time() - began < OPEN_WAIT:
                 agent.check_stop()
                 new = next((h for h in desktop_apps.all_windows() if h not in before and live_mode.usable(h)), None)
                 if new:
-                    return new if self.take(new) else None
+                    if not self.take(new):
+                        return None
+                    if window is not None:
+                        chrome_agents.own(new, window, self.name, self.colour)
+                    return new
                 time.sleep(0.03)
         return None
 
@@ -407,7 +423,8 @@ class Member:
     def rules(self):
         parts = "; ".join(f"{m.name}: {m.part['task']}" for m in self.crew.members)
         return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.request(), parts=parts,
-                            notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "")
+                            notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "",
+                            chrome=CHROME if any(chrome_agents.owns(h) for h in self.windows) else "")
 
     def changed(self):
         """What the user said that changes this agent's part, told once; "" when nothing did."""
@@ -523,6 +540,11 @@ class Member:
                         "done with what you found."}
             if not task.done and self.part.get("open") and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
                 return {"ok": True, "note": "That's the page your window shows already. Go on in it."}
+            if task.hwnd in self.windows and chrome_agents.new_tab(task.hwnd, url):
+                # Chrome opens it in a new tab of the agent's group: no keys, so the other agent isn't held up. The page gets
+                # until it has loaded, at most as long as typing the address took before.
+                chrome_agents.wait_drawn(task.hwnd, time.time() - 0.05, NEW_TAB_DRAW)
+                return {"ok": True}
             if live_mode.is_browser(task.hwnd) and task.hwnd in self.windows:
                 with HANDS:  # a new tab in its own window: opened by the browser it could land in the other agent's
                     if task.act("keyboard", {"steps": [{"keys": "ctrl+t"}, {"text": url, "enter": True}]}).get("ok"):
@@ -546,12 +568,21 @@ class Member:
                 desktop_apps.bring_to_front(hwnd)
             task.hwnd = hwnd
             return {"ok": True}
-        if name not in NEEDS_HANDS:
+        if name not in NEEDS_HANDS or self.in_page(task, name, args):
             return task.act(name, args)
         asked = time.time()
         with HANDS:
             self.waited += time.time() - asked
             return task.act(name, args)
+
+    @staticmethod
+    def in_page(task, name, args):
+        """Done by the extension inside the agent's own Chrome window, with no keyboard: the other agent goes on meanwhile.
+        If Chrome doesn't answer after all, the keys way takes the keyboard itself (ui_tree.KEYBOARD)."""
+        if not (chrome_agents.owns(task.hwnd) and chrome_agents.ready()):
+            return False
+        return name == "find_on_page" or (name == "press_keys" and " ".join(str(args.get("keys") or "").casefold().replace(" ", "").split())
+                                          in chrome_agents.KEYS)
 
     @contextlib.contextmanager
     def asking(self):
@@ -580,7 +611,15 @@ class Member:
             if kind == "pointer":
                 if fields.get("x") is not None and self.crew.cursors:
                     self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
-            elif kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
+                return
+            if kind == "approval":  # the same card in the agent's own page, beside what it would click
+                hwnd, x, y = getattr(agent.TASK, "approval_at", None) or (self.working_in, None, None)
+                chrome_agents.card(hwnd if hwnd in self.windows else self.working_in, fields.get("id"), x, y, fields.get("title"),
+                                   fields.get("detail") or fields.get("explanation"), fields.get("confirm"), self.name, self.colour)
+                agent.TASK.approval_at = None
+            elif kind == "approval_result":
+                chrome_agents.card_gone(fields.get("id"))
+            if kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
             self.reply = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
@@ -814,6 +853,9 @@ class Crew:
         self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
         self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
         opened = False
+        chrome_agents.begin()
+        if chrome_agents.too_old():  # urPal works on the old way; one line so the user knows why
+            self.emit("status", label="Update urPal's Chrome extension: reload it in chrome://extensions")
         self.ears = Ears(self, self.pieces) if self.pieces else None
         try:
             opened = self.open_windows()
@@ -823,6 +865,10 @@ class Crew:
             if self.ears:
                 self.ears.close()
             self.cursors.close()
+            # Chrome's agent windows close, with every colour, edge, tag and card, unless what comes next works in them.
+            gone = set(chrome_agents.finish(close=opened and not self.after))
+            for member in self.members:
+                member.windows = [h for h in member.windows if h not in gone]
             self.tidy(split=opened)
             if not opened:
                 self.emit("status", label="Working in one window", agents=0)

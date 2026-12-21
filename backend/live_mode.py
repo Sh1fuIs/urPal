@@ -24,6 +24,7 @@ import time
 from urllib.parse import urlsplit
 
 import agent
+import chrome_agents
 import file_dialog
 import page_events
 import picked_file
@@ -2206,7 +2207,8 @@ class Task:
                 return
         while time.time() - waited < (SEARCH_START if enter else PAGE_START):
             if self.title() != title_before:
-                time.sleep(PAGE_DRAW)
+                # PAGE_DRAW, or less: in an agent's window Chrome says when the page has loaded.
+                chrome_agents.wait_drawn(self.hwnd, getattr(self, "acted_at", 0) or waited - SETTLE, PAGE_DRAW)
                 return
             time.sleep(0.05)
 
@@ -2630,19 +2632,22 @@ class Task:
         if SEARCH_ADDRESS.search(url):
             return {"ok": False, "error": "Not for searching: type the words into the site's own search box instead."}
         title_before = self.title()
-        pressed = desktop_apps.press(self.hwnd, [("ctrl", "l")])
-        if not pressed.get("ok"):
-            return pressed
-        if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
-            return {"ok": False, "error": "The address bar didn't take the cursor, so nothing was typed. Get there by clicking."}
-        point_at_focus(self.emit, "Typing the address")
-        shown = re.sub(r"(?i)^https://(www\.)?", "", url)  # what a person types; Chrome adds https
-        if not type_letters(shown, self.hwnd):
-            return {"ok": False, "error": "The browser lost the keyboard while the address was typed. Look and try again."}
-        desktop_apps.keys.tap("delete")  # what Chrome guessed after the typing (a longer address seen before): never gone to
-        time.sleep(0.03)
-        desktop_apps.keys.tap("enter")
-        agent.log_line(f"FAST went to {url[:120]}")
+        if chrome_agents.go(self.hwnd, url):  # an agent's window: Chrome goes there itself, no keys and no typing
+            agent.log_line(f"FAST went to {url[:120]} (through Chrome)")
+        else:
+            pressed = desktop_apps.press(self.hwnd, [("ctrl", "l")])
+            if not pressed.get("ok"):
+                return pressed
+            if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
+                return {"ok": False, "error": "The address bar didn't take the cursor, so nothing was typed. Get there by clicking."}
+            point_at_focus(self.emit, "Typing the address")
+            shown = re.sub(r"(?i)^https://(www\.)?", "", url)  # what a person types; Chrome adds https
+            if not type_letters(shown, self.hwnd):
+                return {"ok": False, "error": "The browser lost the keyboard while the address was typed. Look and try again."}
+            desktop_apps.keys.tap("delete")  # what Chrome guessed after the typing (a longer address seen before): never gone to
+            time.sleep(0.03)
+            desktop_apps.keys.tap("enter")
+            agent.log_line(f"FAST went to {url[:120]}")
         went = time.time()
         while self.title() == title_before and time.time() - went < LINK_WATCH:
             time.sleep(0.05)
@@ -2675,22 +2680,27 @@ class Task:
         which = grid(match) or 1
         which = max(1, min(which, len(places) or 1))  # with no text to count by, the first place
         title_before = self.title()
-        pressed = desktop_apps.press(self.hwnd, [("ctrl", "f")])
-        if not pressed.get("ok"):
-            return pressed
-        if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
-            desktop_apps.keys.tap("escape")
-            return {"ok": False, "error": "The find bar didn't open, so nothing was typed. Read the text you have, or scroll."}
-        point_at_focus(self.emit, f"Finding {words[:40]}")
-        if not type_letters(words, self.hwnd):
-            return {"ok": False, "error": "The browser lost the keyboard while the words were typed. Look and try again."}
-        time.sleep(FIND_SETTLE)
-        for _ in range(which - 1):  # typing shows the first place; Enter goes on to the next
-            desktop_apps.keys.tap("enter")
-            time.sleep(desktop_apps.KEY_GAP)
-        desktop_apps.keys.tap("escape")  # the bar closes; the page stays at that place, with it selected
-        time.sleep(desktop_apps.KEY_SETTLE)
-        agent.log_line(f"FAST found '{words[:60]}' | {len(places)} places, showing {which}")
+        shown_by_chrome = chrome_agents.find(self.hwnd, words, which)  # an agent's window: no find bar, no keys
+        if shown_by_chrome is not None:
+            agent.log_line(f"FAST found '{words[:60]}' through Chrome | {len(places)} places, showing {which}")
+        else:
+            with ui_tree._turn():  # the keys way: the other agent waits while the find bar has the keyboard
+                pressed = desktop_apps.press(self.hwnd, [("ctrl", "f")])
+                if not pressed.get("ok"):
+                    return pressed
+                if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
+                    desktop_apps.keys.tap("escape")
+                    return {"ok": False, "error": "The find bar didn't open, so nothing was typed. Read the text you have, or scroll."}
+                point_at_focus(self.emit, f"Finding {words[:40]}")
+                if not type_letters(words, self.hwnd):
+                    return {"ok": False, "error": "The browser lost the keyboard while the words were typed. Look and try again."}
+                time.sleep(FIND_SETTLE)
+                for _ in range(which - 1):  # typing shows the first place; Enter goes on to the next
+                    desktop_apps.keys.tap("enter")
+                    time.sleep(desktop_apps.KEY_GAP)
+                desktop_apps.keys.tap("escape")  # the bar closes; the page stays at that place, with it selected
+                time.sleep(desktop_apps.KEY_SETTLE)
+                agent.log_line(f"FAST found '{words[:60]}' | {len(places)} places, showing {which}")
         if self.title() != title_before:  # Escape never leaves a page: a key went somewhere else
             return {"ok": False, "error": "The page changed while finding, so look at it now before going on."}
         if not places:  # this page doesn't give its text: only the jump shows it
@@ -2863,7 +2873,12 @@ class Task:
         self.entered = self.before_enter(box) if ("enter",) in pressed else None
         to_end = {("ctrl", "home"): "up", ("ctrl", "end"): "down"}.get(tuple(combos[0])) if len(combos) == 1 else None
         before = agent.window_sample(self.hwnd) if to_end else b""
-        result = desktop_apps.press(self.hwnd, combos)
+        # In an agent's window, Chrome does its own back, forward, reload and next tab itself: no keys, no window to the front.
+        if chrome_agents.key(self.hwnd, text):
+            result = {"ok": True}
+        else:
+            with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
+                result = desktop_apps.press(self.hwnd, combos)
         if to_end and result.get("ok") and before:
             time.sleep(agent.SCROLL_SETTLE)
             if not agent.screen_moved(before, agent.window_sample(self.hwnd)):  # only the cursor in a message box went there
@@ -4782,6 +4797,7 @@ def run(prompt, emit, voice=False, part=""):
                 with task.sending:
                     task.busy, task.hold = True, False
                 began, before, title_before, worked_in = time.time(), front_window(), task.title(), task.hwnd
+                task.acted_at = began
                 if "gemini deciding" not in STEP:
                     STEP["gemini deciding"] = began - asked
                 try:

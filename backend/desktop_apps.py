@@ -235,6 +235,14 @@ def type_into(hwnd, text, new_document=False, replace=False):
             return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
                     "box's x and y so it's clicked first. An app with no text box (Calculator) takes typing as key "
                     "presses: use press_keys with the characters."}
+    if not new_document:
+        import chrome_agents
+        typed = chrome_agents.type_in(hwnd, text, replace)  # an agent's own Chrome window: no clipboard, no paste wait
+        if typed and typed.get("password_field"):
+            return {"ok": False, "password_field": True, "window": name, "error": PASSWORD_FIELD}
+        if typed:
+            return {"window": name, "ok": True, "verified": typed["verified"], **({} if typed["verified"] else {
+                "note": "Typed inside the page, but the box doesn't show all of it. Look at it before going on."})}
     saved = keys.get_clipboard()
     # A web page's box, read through Windows: no fixed waits, and no select-all and copy to see what it holds (1.4 s).
     held = ui_tree.focused_value() if in_box and not new_document and control_text(hwnd) is None else None

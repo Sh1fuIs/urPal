@@ -24,6 +24,11 @@ _pending = set()   # jobs urPal is still waiting for; a late answer is dropped
 _done = threading.Condition()
 _last_poll = [0.0]
 _reload_asked = [0.0]
+_held = [0]        # polls held open right now: a job given now reaches Chrome at once
+_held_lock = threading.Lock()
+_handlers = {}     # what the extension tells urPal by itself (a page loaded, a card answered): kind -> function
+QUICK = 1.5        # seconds at most for a command on an agent's path; past it urPal does it the old way
+_sick = [0.0]      # when Chrome last missed QUICK: until it answers again, no job waits on it
 EXTENSION = Path(__file__).resolve().parents[1] / "extension" / "manifest.json"
 _server = []
 
@@ -53,12 +58,51 @@ def outdated(running):
     return True
 
 
+def reloading():
+    """urPal asked Chrome to load the newer copy in its folder less than a minute ago."""
+    return time.time() - _reload_asked[0] < 60
+
+
 class NotConnected(Exception):
     pass
 
 
 def connected():
     return time.time() - _last_poll[0] < ALIVE
+
+
+def ready():
+    """Chrome takes a job this very moment: its extension polled just now, or has a poll waiting here. False costs nothing,
+    so urPal falls back to the old way at once and never waits on Chrome."""
+    return connected() and (_held[0] > 0 or time.time() - _last_poll[0] < 1) and time.time() - _sick[0] > ALIVE
+
+
+def quick(cmd, timeout=QUICK, **args):
+    """A command on an agent's path: its result, or None at once when Chrome can't take it now, and None after `timeout`
+    when it didn't answer (then Chrome isn't asked again on the path for ALIVE seconds: no second wait)."""
+    if not ready():
+        return None
+    try:
+        result = call(cmd, timeout, **args)
+    except NotConnected:
+        return None
+    if result.get("late"):
+        _sick[0] = time.time()
+        return None
+    return result
+
+
+def send(cmd, **args):
+    """A command nobody waits for (a colour, a card closing): queued, never blocks."""
+    if not connected():
+        return False
+    _jobs.put({"id": uuid.uuid4().hex, "cmd": cmd, "args": args, "until": time.time() + 10})
+    return True
+
+
+def on(kind, handler):
+    """handler(event) runs when the extension tells urPal something of this kind (in the bridge's thread: keep it short)."""
+    _handlers[kind] = handler
 
 
 def call(cmd, timeout=45, **args):
@@ -74,7 +118,7 @@ def call(cmd, timeout=45, **args):
         _pending.discard(job["id"])
         result = _results.pop(job["id"], None)
     if result is None:
-        return {"ok": False, "error": "Chrome didn't answer in time. The page may still be loading: read it again."}
+        return {"ok": False, "late": True, "error": "Chrome didn't answer in time. The page may still be loading: read it again."}
     return result if isinstance(result, dict) else {"ok": False, "error": "Chrome sent an unreadable answer."}
 
 
@@ -122,14 +166,20 @@ class Handler(BaseHTTPRequestHandler):
         _running[0] = self.headers.get("X-urPal-Version", "")
         if outdated(_running[0]):
             return self.reply(200, {"id": "reload", "cmd": "reload", "args": {}})
-        job = _next_job()
+        with _held_lock:
+            _held[0] += 1
+        try:
+            job = _next_job()
+        finally:
+            with _held_lock:
+                _held[0] -= 1
         _last_poll[0] = time.time()
         if job is None:
             return self.reply(204)
         self.reply(200, {"id": job["id"], "cmd": job["cmd"], "args": job["args"]})
 
     def do_POST(self):
-        if self.path != "/bridge/result" or not self.allowed():
+        if self.path not in ("/bridge/result", "/bridge/event") or not self.allowed():
             return self.reply(403)
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > MAX_BODY:
@@ -139,6 +189,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.reply(400)
         _last_poll[0] = time.time()
+        if not isinstance(body, dict):
+            return self.reply(400)
+        if self.path == "/bridge/event":
+            handler = _handlers.get(str(body.get("kind")))
+            if handler:
+                try:
+                    handler(body)
+                except Exception:  # noqa: BLE001 - one odd event never stops the bridge
+                    pass
+            return self.reply(204)
         with _done:
             if str(body.get("id")) in _pending:
                 _results[str(body.get("id"))] = body.get("result")
