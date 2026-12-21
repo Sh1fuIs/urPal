@@ -1645,7 +1645,10 @@ class Task:
                     except OSError:
                         text = "(can't read)"
                     shown = os.path.join(os.path.basename(top), where, name) if where != "." else os.path.join(os.path.basename(top), name)
-                    lines.append(f"{shown}: {json.dumps(' '.join(text.split()), ensure_ascii=False)}")
+                    words = " ".join(text.split())
+                    # Spelled out when short: a model reads "alpha" as one piece and doesn't see the h in it.
+                    spelled = f" (spelled {'-'.join(words)})" if 0 < len(words) <= SPELL_UP_TO and not words.startswith("(") else ""
+                    lines.append(f"{shown}: {json.dumps(words, ensure_ascii=False)}{spelled}")
                 if len(lines) >= FILES_SHOWN:
                     break
         if not lines:
@@ -2165,6 +2168,11 @@ class Task:
         steps = [s for s in steps if s.get("keys") or s.get("text")]
         if not steps or len(steps) > MAX_STEPS:
             return {"ok": False, "error": f"Give 1 to {MAX_STEPS} steps, each with keys or text."}
+        both = next((n for n, s in enumerate(steps, 1) if s.get("keys") and s.get("text")), 0)
+        if both:
+            # {"text": "alpha", "keys": "ctrl+shift+v"}: only the keys were pressed, and the text was lost without a word.
+            return {"ok": False, "error": f"Nothing done: step {both} has both keys and text. Each step is one or the other: "
+                    "split it into two steps, in the order you mean."}
         # A folder's path typed in a Save window and left without Enter goes nowhere: the new folder after it was made in
         # whatever folder the window showed, and calc.txt landed in another task's folder.
         steps = [dict(s, enter=True) if n + 1 < len(steps) and s.get("text") and not s.get("keys") and not s.get("enter")
@@ -2435,6 +2443,13 @@ class Task:
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
+        if any(tuple(combo) == ("ctrl", "a") for combo in combos):
+            saved = self.saved_document()
+            if saved:
+                # Back in a.txt, ctrl+a and a paste put a path where 'alpha' was: a finished file, emptied.
+                agent.log_line(f"FAST wipe refused: '{saved[:60]}' is a file this task finished")
+                return {"ok": False, "error": f"Not pressed: this document is saved as '{saved}', and selecting all would "
+                        "replace the whole file. Leave it as it is; text for another file goes in a new document (ctrl+n)."}
         if is_browser(self.hwnd) and any(frozenset(c) in TAB_KEYS for c in combos) and not TABS_ASKED.search(self.prompt) \
                 and len(getattr(self, "opened", ())) < 2:
             agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")
@@ -3337,7 +3352,7 @@ REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you rea
           "done again straight away, and say only what these actions did.")
 # The files as they are on disk at the end, for the look-over: where each one is and what it says. Gemini judged "any
 # file whose text contains h" from memory three times and left a.txt ('alpha') behind each time.
-FILES_SHOWN, FILE_WORDS, FILE_BYTES = 40, 60, 20000
+FILES_SHOWN, FILE_WORDS, FILE_BYTES, SPELL_UP_TO = 40, 60, 20000, 24
 WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 12  # keyboard steps in one call
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away

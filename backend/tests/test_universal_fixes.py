@@ -2216,7 +2216,8 @@ class TheLookOverSeesTheRealFiles(unittest.TestCase):
         top = os.path.join(root, "agent-test-04")
         for part, text in (("inbox/a.txt", "alpha"), ("archive/2026/c.txt", "charlie"), ("b-kept.txt", "bravo")):
             os.makedirs(os.path.dirname(os.path.join(top, part)), exist_ok=True)
-            open(os.path.join(top, part), "w").write(text)
+            with open(os.path.join(top, part), "w") as f:
+                f.write(text)
         task = live_mode.Task("make the files", lambda *a, **k: None)
         task.places_of = task.done
         task.places = [os.path.join(top, "inbox", "a.txt")]
@@ -2251,3 +2252,35 @@ class EnterOnlyOnWhatWasClicked(unittest.TestCase):
         self.assertEqual(self._enter(["inbox"], picked_here=True), "")
         self.assertEqual(self._enter(["agent-test-04"], typed={"agent-test-04"}), "")
         self.assertEqual(self._enter(None), "")   # the focus is in a rename box or a dialog
+
+
+class StepsAndFinishedFilesStayWhole(unittest.TestCase):
+    """A step with keys and text is refused, not half done; a file this task saved isn't selected all and replaced;
+    short file texts are spelled out for the look-over."""
+
+    def test_a_step_with_keys_and_text_is_refused(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        with patch.object(task, "act") as act:
+            result = task.keyboard([{"keys": "ctrl+n"}, {"text": "alpha", "keys": "ctrl+shift+v"}])
+        self.assertIn("step 2 has both keys and text", result["error"])
+        act.assert_not_called()
+
+    def test_select_all_in_a_finished_file_is_refused(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(task, "saved_document", return_value="a.txt"), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "log_line"), patch.object(agent, "press_keys") as pressing:
+            result = task.keys("a.txt - Notepad", "ctrl+a", None)
+        self.assertIn("replace the whole file", result["error"])
+        pressing.assert_not_called()
+
+    def test_short_texts_are_spelled(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "t", "inbox"))
+        with open(os.path.join(root, "t", "inbox", "a.txt"), "w") as f:
+            f.write("alpha")
+        task = live_mode.Task("x", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}):
+            self.assertIn('"alpha" (spelled a-l-p-h-a)', task.files_now())
