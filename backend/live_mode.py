@@ -2341,11 +2341,17 @@ class Task:
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
-            if new and to_type and now[:2] == before[:2] and not retried and time.time() - began >= STEP_OPENS / 2:
-                # Notepad just brought up let ctrl+n go by (twice in test 4); its New tab button then worked at once.
-                retried = True
-                agent.log_line("FAST ctrl+n moved nothing: pressed once more")
-                self.act("press_keys", {"keys": step["keys"]})
+            if new and to_type and not retried and time.time() - began >= STEP_OPENS / 2:
+                # Notepad brought up on a file that had been moved showed "Cannot find c.txt" a moment later, and that
+                # message took ctrl+n, three times in test 4. Closed (only a message with nothing but OK), it's pressed
+                # once more; so is a ctrl+n that changed nothing at all.
+                said = self.clear_notice() if now[0] != before[0] or now[4] == BUTTON else ""
+                if said or now[:2] == before[:2]:
+                    retried = True
+                    if said:
+                        self.hwnd = front_window() or self.hwnd
+                    agent.log_line(f"FAST ctrl+n went nowhere{' (a message had it)' if said else ''}: pressed once more")
+                    self.act("press_keys", {"keys": step["keys"]})
             if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
                 if to_type and (same or not ui_focus.focus_in_text_box() or desktop_apps.control_text(self.hwnd) != ""):
                     if naming and agent.is_save_dialog(now[1]):

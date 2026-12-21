@@ -2403,3 +2403,27 @@ class NamesAreTypedOnceAndFinished(unittest.TestCase):
              patch.object(live_mode, "STEP_OPENS", 0.1):
             task.ready(same, {"keys": "ctrl+n"}, {"text": "bravo"}, {7})
         self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
+
+
+class AMessageThatTookTheKeyIsClosed(unittest.TestCase):
+    """Notepad's "Cannot find c.txt" came up just after ctrl+n and took it: closed, and ctrl+n goes again."""
+
+    def test_ctrl_n_taken_by_a_message_is_pressed_again(self):
+        task = live_mode.Task("write it", lambda *a, **k: None)
+        task.hwnd = 5
+        message, new_tab = (9, "Notepad", "OK", (1, 1, 2, 2), live_mode.BUTTON), (5, "Untitled - Notepad", "Text editor", (0, 0, 5, 5), 50030)
+        now = [message]
+
+        def press(name, args):
+            now[0] = new_tab
+            return {"ok": True}
+        with patch.object(live_mode, "front_window", side_effect=lambda: now[0][0]), patch.object(task, "keys_go_to"), \
+             patch.object(task, "state", side_effect=lambda: now[0]), patch.object(task, "in_document", return_value=False), \
+             patch.object(task, "title", return_value="Notepad"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: now[0] is new_tab), \
+             patch.object(task, "clear_notice", return_value="Cannot find the c.txt file.") as notice, \
+             patch.object(task, "act", side_effect=press) as act, patch.object(agent, "log_line"), \
+             patch.multiple(live_mode, STEP_OPENS=0.2, STEP_LOOK=0.001):
+            self.assertEqual(task.ready((5, "c.txt - Notepad", "Text editor", (0, 0, 5, 5), 50030), {"keys": "ctrl+n"}, {"text": "alpha"}, {5}), "")
+        notice.assert_called_once()
+        self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
