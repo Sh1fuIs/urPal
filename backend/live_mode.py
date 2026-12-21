@@ -1009,8 +1009,20 @@ def recent_context():
     if not past:
         return ""
     lines = "\n".join(f"- The user asked: {p[:200]} / You answered: {' '.join(str(r).split())[:200]}" for p, r in past)
-    return ("\n\nRecent conversation, oldest first (the new request may continue it). A request to do something is done "
-            "now, on screen, even when the same was asked and done before: what happened then is no proof it is still so.\n" + lines)
+    return ("\n\nRecent conversation, oldest first, for reference only. Do only what the NEW request asks: never redo or "
+            "carry on an earlier request unless the new one plainly points back to it (again, that file, it). A request to "
+            "do something is done now, on screen, even when the same was asked and done before.\n" + lines)
+
+
+def from_history(text, prompt):
+    """Text that only an earlier request holds, not this one: "close all notepad windows" typed 'hello world' and opened
+    dims.txt, both from requests before it. Only whole texts of 4 or more letters, so a name or a word both share isn't."""
+    said = " ".join(str(text or "").split()).casefold().strip('"')
+    if len(said) < 4 or said in " ".join(str(prompt).split()).casefold():
+        return False
+    with agent.LOCK:
+        past = [" ".join(str(p).split()).casefold() for p, _ in list(agent.HISTORY)[-RECENT:]]
+    return any(said in p for p in past)
 
 
 def asked_before(prompt):
@@ -2007,7 +2019,8 @@ class Task:
             agent.bring_up(left[0])
             self.hwnd = left[0]
             result["still_open"] = [window_app(desktop_apps.describe(h)) for h in left]
-            result["error"] = ("These are still open, most likely asking about unsaved work. Leave that question to the user: never choose Save or "
+            result["error"] = ("These are still open, most likely asking about unsaved work. Don't do anything else for it and "
+                               "don't start other work: if closing was all that was asked, call done now. Leave that question to the user: never choose Save or "
                                "Don't save for them. Tell them which app is waiting for their answer.")
         return result
 
@@ -2880,6 +2893,13 @@ class Task:
                 self.old_doc_told = True
                 agent.log_line(f"FAST held: the first change is in an old file | {name}")
                 return {"ok": False, "error": OLD_DOC.format(doc=shown_document(self.title())[:60])}
+        if name in ("keyboard", "type_text") and not mine() and not getattr(self, "history_told", False):
+            texts = [args.get("text")] if name == "type_text" else [s.get("text") for s in args.get("steps") or []]
+            old = next((t for t in texts if t and from_history(first_line(str(t)), self.prompt)), None)
+            if old:
+                self.history_told = True
+                agent.log_line(f"FAST typing held: from an earlier request | {first_line(str(old))[:60]}")
+                return {"ok": False, "error": FROM_HISTORY.format(text=first_line(str(old))[:60], prompt=self.prompt[:200])}
         if name in ("keyboard", "type_text", "press_keys"):
             there = self.typed_already(name, args)
             if there and (name != "keyboard" or there == len(args["steps"])):
@@ -3742,6 +3762,9 @@ WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on 
 DOCUMENT_APPS = {"mspaint.exe", "notepad.exe", "wordpad.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
 OPENED_ON = ("It opened showing '{doc}', a file that already has its own content. If the task wants something new (a new "
              "image, a new document), press ctrl+n first, and don't draw or type over '{doc}'.")
+FROM_HISTORY = ("Nothing done: '{text}' comes from an earlier request, not this one: \"{prompt}\". Do only what this request "
+                "asks. If it's done, or stuck (a window waiting for the user's answer), call done now and say so. If this "
+                "request really means it, send the same again.")
 OLD_DOC_EDITS = {"click", "click_several", "drag", "keyboard", "press_keys", "type_text"}
 OLD_DOC = ("Nothing done: this window still shows '{doc}', a file from before this task. If the task wants something new, "
            "press ctrl+n first. If it really means to work in '{doc}', send the same action again.")

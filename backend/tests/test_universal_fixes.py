@@ -2742,3 +2742,25 @@ class AWrongPictureIsToldAgainWhenSavedAgain(unittest.TestCase):
                 f.write(b"BM\x00\x00")
             os.utime(path, (time.time() + 2, time.time() + 2))
             self.assertIn("shapes.png", task.wrong_types())
+
+
+class AnEarlierRequestIsntCarriedOn(unittest.TestCase):
+    """'close all notepad windows' typed 'hello world' and opened dims.txt, both from earlier requests: held once."""
+
+    def test_text_only_an_earlier_request_has(self):
+        with patch.object(agent, "HISTORY", [("type hello world in notepad", "done"), ("write size ok in dims.txt", "done")]):
+            self.assertTrue(live_mode.from_history("hello world", "close all notepad windows"))
+            self.assertTrue(live_mode.from_history("dims.txt", "close all notepad windows"))
+            self.assertFalse(live_mode.from_history("hello world", "type hello world again"))
+            self.assertFalse(live_mode.from_history("abc", "close all notepad windows"))
+            self.assertFalse(live_mode.from_history("goodbye", "close all notepad windows"))
+
+    def test_held_once_then_goes(self):
+        task = live_mode.Task("close all notepad windows", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(agent, "HISTORY", [("type hello world", "done")]), patch.object(agent, "log_line"), \
+             patch.object(live_mode, "usable", return_value=True), patch.object(task, "back_from_closed", return_value=False), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "typed_already", return_value=0), patch.object(task, "keyboard", return_value={"ok": True}):
+            self.assertIn("earlier request", task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", ""))
+            self.assertNotIn("earlier request", str(task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", "")))
