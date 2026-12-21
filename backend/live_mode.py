@@ -2445,11 +2445,14 @@ class Task:
             return {"ok": False, "error": NOT_YOURS}
         if any(tuple(combo) == ("ctrl", "a") for combo in combos):
             saved = self.saved_document()
-            if saved:
-                # Back in a.txt, ctrl+a and a paste put a path where 'alpha' was: a finished file, emptied.
+            if saved and getattr(self, "wipe_told", None) != (self.hwnd, saved):
+                # Back in a.txt, ctrl+a and a paste put a path where 'alpha' was: a finished file, emptied. Told once: a
+                # file the task is meant to rewrite (index.txt with the right list) goes through on a second ctrl+a.
+                self.wipe_told = (self.hwnd, saved)
                 agent.log_line(f"FAST wipe refused: '{saved[:60]}' is a file this task finished")
                 return {"ok": False, "error": f"Not pressed: this document is saved as '{saved}', and selecting all would "
-                        "replace the whole file. Leave it as it is; text for another file goes in a new document (ctrl+n)."}
+                        "replace the whole file. Text for another file goes in a new document (ctrl+n). Only if you mean to "
+                        f"replace all of '{saved}' with its new text, press ctrl+a again."}
         if is_browser(self.hwnd) and any(frozenset(c) in TAB_KEYS for c in combos) and not TABS_ASKED.search(self.prompt) \
                 and len(getattr(self, "opened", ())) < 2:
             agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")

@@ -2273,6 +2273,11 @@ class StepsAndFinishedFilesStayWhole(unittest.TestCase):
             result = task.keys("a.txt - Notepad", "ctrl+a", None)
         self.assertIn("replace the whole file", result["error"])
         pressing.assert_not_called()
+        with patch.object(task, "saved_document", return_value="a.txt"), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "log_line"), patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as pressing, \
+             patch.object(live_mode, "point_at"), patch.object(live_mode, "point_at_focus", return_value=True):
+            self.assertTrue(task.keys("a.txt - Notepad", "ctrl+a", None)["ok"])
+        pressing.assert_called_once()                                    # asked again on purpose: it goes
 
     def test_short_texts_are_spelled(self):
         import tempfile
