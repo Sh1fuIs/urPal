@@ -855,6 +855,12 @@ def extensions_hidden():
         return True  # not set: Windows hides them
 
 
+def same_name(shown, typed):
+    """The same file or folder name, with or without its extension, any case."""
+    shown, typed = " ".join(str(shown or "").split()).casefold(), " ".join(str(typed or "").split()).strip('"').casefold()
+    return bool(shown) and shown in (typed, FILE_EXTENSION.sub("", typed))
+
+
 def file_name_as_shown(text, focus):
     """The name to type into File Explorer's rename box. With extensions hidden the box holds the name without
     it, and Windows keeps the file's own: "notes.txt" typed there made notes.txt.txt. So the extension goes."""
@@ -2214,6 +2220,12 @@ class Task:
         # {"enter": true} on its own is the Enter key: dropped, the folder's name was never finished.
         steps = [{"keys": "enter"} if s.get("enter") and not s.get("keys") and not s.get("text") else s for s in steps]
         steps = [s for s in steps if s.get("keys") or s.get("text")]
+        # A name typed after ctrl+shift+n or F2 and left without Enter keeps its box open: the name was typed into it
+        # again next turn, and the folder was "agent-test-04agent-test-04". Its Enter is part of naming it.
+        steps = [dict(s, enter=True) if n and s.get("text") and not s.get("keys") and not s.get("enter")
+                 and str(steps[n - 1].get("keys") or "").replace(" ", "").casefold() in NAMES_SOMETHING
+                 and not (n + 1 < len(steps) and str(steps[n + 1].get("keys") or "").strip().casefold() in ("enter", "return"))
+                 and "\n" not in str(s["text"]) else s for n, s in enumerate(steps)]
         if not steps or len(steps) > MAX_STEPS:
             return {"ok": False, "error": f"Give 1 to {MAX_STEPS} steps, each with keys or text."}
         both = next((n for n, s in enumerate(steps, 1) if s.get("keys") and s.get("text")), 0)
@@ -2310,6 +2322,7 @@ class Task:
             # waited 1.5 s and said "nothing opened to type in" (test 4, twice), then the name went in by type_text.
             return ""
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
+        retried = False
         # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
         opened_folder = str(step.get("keys") or "").strip().casefold() in ("enter", "return") and before[4] not in TYPED_IN
         while True:
@@ -2328,6 +2341,11 @@ class Task:
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
+            if new and to_type and now == before and not retried and time.time() - began >= STEP_OPENS / 2:
+                # Notepad just brought up let ctrl+n go by (twice in test 4); its New tab button then worked at once.
+                retried = True
+                agent.log_line("FAST ctrl+n moved nothing: pressed once more")
+                self.act("press_keys", {"keys": step["keys"]})
             if time.time() - began >= (STEP_OPENS if to_type else STEP_CHANGES):
                 if to_type and (same or not ui_focus.focus_in_text_box() or desktop_apps.control_text(self.hwnd) != ""):
                     if naming and agent.is_save_dialog(now[1]):
@@ -2774,7 +2792,17 @@ class Task:
                     self.folder_told = True
                     agent.log_line(f"FAST typing refused: a folder named like a file | {first_line(text)[:40]}")
                     return {"ok": False, "error": NAMING_FOLDER.format(name=first_line(text).strip()[:60])}
-                text = file_name_as_shown(text, ui_tree.focus_info())
+                focus = ui_tree.focus_info()
+                if focus and focus.get("kind") in TYPED_IN and same_name(focus.get("text"), text) \
+                        and same_name(focus.get("text"), getattr(self, "named_last", "")):
+                    # Typed into this name box already and left open: typing again doubled the name.
+                    agent.log_line(f"FAST not typed twice: '{first_line(text)[:40]}' is in its name box already")
+                    if args.get("enter"):
+                        return dict(self.act("press_keys", {"keys": "enter"}), note="The name was in its box already, so "
+                                    "it wasn't typed again; Enter was pressed to finish it.")
+                    return {"ok": True, "note": "The name is in its box already, so it wasn't typed again."}
+                self.named_last = first_line(text).strip()
+                text = file_name_as_shown(text, focus)
             if not into and len(text) > 20:
                 self.typed_last = (self.hwnd, first_line(text))
             self.typed_all = getattr(self, "typed_all", []) + [text]
@@ -2997,6 +3025,9 @@ class Task:
             return True
         if name in self.typed_names or stem in {t.rsplit(".", 1)[0] for t in self.typed_names} or stem.startswith("new "):
             return True
+        if any(stem == a + b for a in self.typed_names for b in self.typed_names):
+            return True  # its name typed twice into one box: "agent-test-04agent-test-04", made here and left unfixable
+
         return bool(re.search(r"(?<![\w-])" + re.escape(stem) + r"(?![\w-])", " ".join(self.prompt.split()).casefold()))
 
     def by_shortcut(self, where, item):

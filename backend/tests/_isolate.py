@@ -32,6 +32,11 @@ mic.muted = lambda: False
 import desktop_apps  # noqa: E402
 import desktop_keys  # noqa: E402
 
+# Nor read the text in the real window in front: with a Notepad there holding text, two tests took it for the user's
+# own document and failed, only when run with that window open.
+desktop_apps.control_text = lambda *a, **k: None
+desktop_apps.focus_is_document = lambda *a, **k: False
+
 for _user32 in {id(m.user32): m.user32 for m in (desktop_apps, desktop_keys)}.values():
     for _name in ("keybd_event", "mouse_event", "SendInput", "SetCursorPos"):
         setattr(_user32, _name, lambda *a, **k: 1)

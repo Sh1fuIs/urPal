@@ -2359,3 +2359,46 @@ class TestFourRunsMadeRight(unittest.TestCase):
     def test_screen_work_is_kept_from_the_thinking_session(self):
         self.assertIn("never for steps on the screen", live_mode.THINK["description"])
         self.assertIn("you just do now yourself, without think", live_mode.SPLIT_BEFORE)
+
+
+class NamesAreTypedOnceAndFinished(unittest.TestCase):
+    """A name typed after ctrl+shift+n or F2 gets its Enter; typed again into the same open box it isn't doubled; a
+    doubled name this task made is still its own; ctrl+n that moved nothing is pressed once more."""
+
+    def test_a_name_after_ctrl_shift_n_gets_its_enter(self):
+        task = live_mode.Task("make agent-test-04", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "agent-test-04"}])
+        self.assertEqual(act.call_args_list[1][0], ("type_text", {"text": "agent-test-04", "enter": True}))
+
+    def test_an_enter_step_after_the_name_isnt_doubled(self):
+        task = live_mode.Task("make inbox", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "inbox"}, {"keys": "enter"}])
+        self.assertEqual(act.call_args_list[1][0], ("type_text", {"text": "inbox", "enter": False}))
+
+    def test_same_name(self):
+        self.assertTrue(live_mode.same_name("agent-test-04", "agent-test-04"))
+        self.assertTrue(live_mode.same_name("index", "index.txt"))
+        self.assertFalse(live_mode.same_name("New folder", "inbox"))
+        self.assertFalse(live_mode.same_name("", "inbox"))
+
+    def test_a_doubled_name_this_task_typed_is_its_own(self):
+        task = live_mode.Task("make agent-test-04", lambda *a, **k: None)
+        task.typed_names.add("agent-test-04")
+        self.assertTrue(task.ours_to_rename("agent-test-04agent-test-04"))
+        self.assertFalse(task.ours_to_rename("agent-test-02"))
+
+    def test_ctrl_n_that_moved_nothing_is_pressed_once_more(self):
+        task = live_mode.Task("write it", lambda *a, **k: None)
+        task.hwnd = 7
+        same = (7, "a.txt - Notepad", "Text editor", (0, 0, 1, 1), 50030)
+        with patch.object(live_mode, "front_window", return_value=7), patch.object(task, "state", return_value=same), \
+             patch.object(task, "in_document", return_value=False), patch.object(task, "title", return_value="a.txt - Notepad"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="alpha"), \
+             patch.object(task, "act", return_value={"ok": True}) as act, patch.object(agent, "log_line"), \
+             patch.object(live_mode, "STEP_OPENS", 0.1):
+            task.ready(same, {"keys": "ctrl+n"}, {"text": "bravo"}, {7})
+        self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
