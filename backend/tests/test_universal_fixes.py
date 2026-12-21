@@ -500,7 +500,7 @@ class UniversalFixes(unittest.TestCase):
         for what, name, asked in (("app", "Chrome", [1, 2, 4]), ("app", "notepad.exe", [3]), ("front", "", [3]),
                                   ("everything", "", [1, 2, 3, 4]), ("app", "YouTube", []), ("app", "", [])):
             for waiting in ([], [3]):  # Notepad asks about unsaved work and stays
-                task, gone = live_mode.Task("p", lambda *a, **k: None), []
+                task, gone = live_mode.Task("close them", lambda *a, **k: None), []
                 task.hwnd = 3
                 user32 = types.SimpleNamespace(PostMessageW=lambda h, m, a, b: gone.append(h.value), IsWindowVisible=lambda h: True,
                                                IsWindow=lambda h: h not in gone or h in waiting)
@@ -2107,7 +2107,7 @@ class RenamingOnlyTheOneMeant(unittest.TestCase):
     """A rename renames whatever is selected: never several things, never one this task didn't click in this folder."""
 
     def _task(self, selected, picked_here=True):
-        task = live_mode.Task("rename b.txt", lambda *a, **k: None)
+        task = live_mode.Task("rename b.txt and the inbox folder", lambda *a, **k: None)
         task.hwnd = 5
         task.picked = (5, "inbox - File Explorer") if picked_here else (5, "agent-test-04 - File Explorer")
         task.picked_at = (100, 200)
@@ -2137,3 +2137,34 @@ class RenamingOnlyTheOneMeant(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("rename every one", result["error"])
         press.assert_not_called()
+
+    def test_only_what_the_request_names_or_the_task_made(self):
+        task = live_mode.Task(r"In File Explorer, create Documents\agent-test-02b... actually call it agent-test-04. Rename b.txt",
+                              lambda *a, **k: None)
+        self.assertFalse(task.ours_to_rename("agent-test-02"))   # the user's folder from another test
+        self.assertTrue(task.ours_to_rename("b.txt"))
+        self.assertTrue(task.ours_to_rename("b"))                # extensions hidden
+        self.assertTrue(task.ours_to_rename("New folder"))
+        self.assertFalse(task.ours_to_rename("notes"))
+        with patch.object(agent, "log_line"):
+            task.typed_names.add("notes.txt")
+        self.assertTrue(task.ours_to_rename("notes"))            # made in this task
+
+
+class ClosingOnlyWhenAsked(unittest.TestCase):
+    """close_windows does nothing unless the request asks to close something."""
+
+    def _close(self, prompt):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        with patch.object(task, "close_windows", return_value={"ok": True}) as closing, patch.object(agent, "log_line"):
+            result = task.act("close_windows", {"what": "app", "name": "Notepad"})
+        return result, closing.call_count
+
+    def test_not_asked_is_refused(self):
+        result, calls = self._close("Make a folder agent-test-04 and three text files in it")
+        self.assertFalse(result["ok"])
+        self.assertEqual(calls, 0)
+
+    def test_asked_closes(self):
+        for prompt in ("close Notepad", "Quit Chrome please", "notepad band karo"):
+            self.assertEqual(self._close(prompt)[1], 1, prompt)

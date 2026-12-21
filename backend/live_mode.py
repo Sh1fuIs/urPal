@@ -300,6 +300,9 @@ HOW_MANY = {"name": "set_agents", "description": "Change urPal's own setting for
             "agent\", \"use two agents again\"); it's then the first call, before any other. Never for how to do only this one request.",
             "parameters": {"type": "OBJECT", "properties": {"count": {"type": "INTEGER", "description": "1 or 2"}}, "required": ["count"]}}
 # Closing, only when asked for. It was never allowed (Alt+F4 scared people), and "close Chrome" was refused every time.
+# Words a request uses to ask for closing: without one of them close_windows does nothing. Test 4 closed six of the
+# user's Notepad windows to tidy up, the tool's own rule ("only when the user asks") notwithstanding.
+CLOSE_ASKED = re.compile(r"\b(close|closing|quit|exit|shut|kill|end task|band\s+kar)", re.I)
 CLOSE_TOOL = {"name": "close_windows", "description": "Close apps or windows, only when the user asks for that in this request: never to tidy "
          "up, and never as a step the user didn't ask for. It asks each window to close, as its X does, so unsaved work is never lost.",
          "parameters": {"type": "OBJECT", "properties": {
@@ -1359,6 +1362,7 @@ class Task:
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
         self.trail = []  # the last few actions that worked: (window, its title before, the action), for went_round()
         self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
+        self.typed_names = set()  # every line this task typed: a file or folder named so was made by this task
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
@@ -2528,6 +2532,11 @@ class Task:
             return self.switch(str(args.get("name") or ""))
         if name == "set_agents":
             return how_many(args.get("count"))
+        if name == "close_windows" and not CLOSE_ASKED.search(" ".join(self.prompt.split())):
+            agent.log_line(f"FAST close refused: the request doesn't ask to close anything | {str(args.get('name'))[:40]}")
+            return {"ok": False, "error": "Not closed: the user didn't ask to close anything in this request, and urPal never "
+                    "closes windows on its own. Leave every window open, unsaved ones too, and say in your reply which "
+                    "one is waiting for an answer."}
         if name == "close_windows":
             return self.close_windows(str(args.get("what") or ""), str(args.get("name") or ""))
         if name == "wait":
@@ -2567,6 +2576,7 @@ class Task:
             return self.click_several(where, args.get("clicks"))
         if name == "type_text":
             text = str(args.get("text") or "")[:5000]
+            self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
             same = " ".join(text.split()).casefold()
@@ -2799,12 +2809,29 @@ class Task:
             agent.log_line(f"FAST rename refused: {len(names)} selected | {listed[:120]}")
             return (f"Not renamed: {len(names)} things are selected ({listed}), and a rename would rename every one of "
                     "them. Click the one you mean on its own (without also), then rename it.")
+        if not self.ours_to_rename(names[0]):
+            agent.log_line(f"FAST rename refused: '{names[0][:60]}' isn't named in the request nor made in this task")
+            return (f"Not renamed: '{names[0][:60]}' was there before this task and the request doesn't name it, so it "
+                    "isn't yours to rename. If you meant to make something new, make it new (ctrl+shift+n for a folder) "
+                    "and name it then.")
         if getattr(self, "picked", None) != (self.hwnd, self.title()):
             agent.log_line(f"FAST rename refused: '{names[0][:60]}' selected but not clicked here")
             return (f"Not renamed: '{names[0][:60]}' is selected, but you didn't click it in this folder (the window "
                     "selects things by itself, the folder you came back from). Click the file you mean first, then "
                     "rename it.")
         return ""
+
+    def ours_to_rename(self, name):
+        """True when the request names this file or folder, or this task made it (typed its name). Test 4 renamed the
+        user's agent-test-02 folder to agent-test-04 instead of making a new one. Names Windows gives a new thing (New
+        folder, New Text Document) are this task's too: nothing else makes them in the middle of a task."""
+        name = " ".join(str(name or "").split()).casefold()
+        stem = name.rsplit(".", 1)[0] if "." in name[1:] else name
+        if not stem:
+            return True
+        if name in self.typed_names or stem in {t.rsplit(".", 1)[0] for t in self.typed_names} or stem.startswith("new "):
+            return True
+        return bool(re.search(r"(?<![\w-])" + re.escape(stem) + r"(?![\w-])", " ".join(self.prompt.split()).casefold()))
 
     def by_shortcut(self, where, item):
         """The shortcuts-first rule, kept by urPal itself: a click on a button that has one is done on the keyboard, and
