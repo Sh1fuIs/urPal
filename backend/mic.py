@@ -6,6 +6,7 @@ import array
 import collections
 import ctypes
 import ctypes.wintypes as w
+import math
 import operator
 import queue
 import threading
@@ -86,6 +87,13 @@ def loudness(sound):
     return sum(top >= step for step in (400, 1200, 3500, 9000))
 
 
+def height(sound):
+    """How high the sound bars of voice mode stand: 0.0 to 4.0, finer than loudness(). Every doubling of the sound adds the same, as an ear hears it."""
+    samples = array.array("h", sound[:len(sound) // 2 * 2])
+    top = max(max(samples), -min(samples)) if samples else 0
+    return round(min(4.0, max(0.0, 0.7 * math.log2(max(top, 1) / 300))), 1)
+
+
 VOICE = 0.6  # pitch() of a voice: 86% of the pieces of all test voices had it; no breath, key, cough, door or fan did (0.52 at most)
 
 
@@ -118,7 +126,7 @@ class Feed:
     MOST = 300  # pieces (30 s): a connection further behind than this is as good as gone
 
     def __init__(self, on_level=None):
-        self.waiting, self.on_level, self.level = queue.Queue(), on_level, 0
+        self.waiting, self.on_level, self.level = queue.Queue(), on_level, 0.0
         self.pieces, self.lost, self.loudest, self.over = 0, 0, 0, False
 
     def __call__(self, sound):
@@ -127,8 +135,8 @@ class Feed:
             self.lost += 1
         else:
             self.waiting.put(sound)
-        level = loudness(sound)
-        self.loudest = max(self.loudest, level)
+        self.loudest = max(self.loudest, loudness(sound))
+        level = height(sound) if self.on_level else 0.0
         if level != self.level and self.on_level:
             self.level = level
             self.on_level(level)

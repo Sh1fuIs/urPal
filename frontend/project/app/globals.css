@@ -456,16 +456,28 @@
 .fast-orb[data-open="true"] .fast-input.fast-reveal { transition: opacity 250ms 200ms, height 260ms cubic-bezier(.3,1.2,.5,1); }
 @media (prefers-reduced-motion: reduce) { .fast-bolt, .fast-bolt-sway, .fast-orb::before { animation: none; } }
 
-/* Fast urPal voice mode: sound bars next to Pal's eyes while it listens; quicker and smaller while it acts. */
+/* Fast urPal voice mode (voice-view.tsx): light and sound bars rise from the bottom of the island as you talk. */
 .fast-orb[data-ring='voice'] { --fast-spin: 2.2s; }
-.voice-bars { display: flex; align-items: center; gap: 2.5px; height: 18px; flex-shrink: 0; }
-.voice-bars i { display: block; width: 3px; height: 5px; border-radius: 2px; background: currentColor; animation: voice-bar 0.95s ease-in-out infinite; }
-/* While listening the bars are as tall as the microphone is loud (--voice-level, 0 to 4): flat means it hears nothing. */
-.voice-bars:not(.voice-bars-busy) i { animation-name: voice-hear; }
-@keyframes voice-hear { 0%, 100% { height: 4px; } 50% { height: calc(4px + var(--voice-level, 0) * 3.5px); } }
-.voice-bars i:nth-child(2) { animation-delay: -0.3s; }
-.voice-bars i:nth-child(3) { animation-delay: -0.6s; }
-.voice-bars i:nth-child(4) { animation-delay: -0.15s; }
-.voice-bars-busy i { animation-duration: 0.5s; opacity: 0.6; }
-@keyframes voice-bar { 0%, 100% { height: 5px; } 50% { height: 18px; } }
-@media (prefers-reduced-motion: reduce) { .voice-bars i { animation: none; height: 10px; } }
+.voice-wave { position: relative; display: flex; height: 38px; align-items: center; justify-content: space-between; padding: 0 8px;
+  mask-image: linear-gradient(90deg, transparent, #000 26%, #000 74%, transparent); }
+/* Each bar is as tall as your voice was a moment ago: the newest sound in the middle, running out to both sides. */
+.voice-wave i { flex: none; width: 3px; height: 32px; border-radius: 1.5px; background: currentColor; transform: scaleY(0.1); transition: transform 110ms linear; }
+.voice-glow { position: absolute; inset: auto -12% -64px; height: 150px; pointer-events: none; opacity: 0.12; transition: opacity 160ms linear;
+  background: radial-gradient(closest-side, rgb(255 238 170 / 0.95), rgb(255 226 140 / 0.4) 48%, transparent); }
+/* What you say, without quote marks: the words come up one after another, the newest bright, and the end of it always in sight. */
+.voice-words { display: flex; flex-direction: column; justify-content: flex-end; max-height: 63px; overflow: hidden; margin-right: -9px; padding-right: 9px; }
+.voice-words[data-long='true'] { mask-image: linear-gradient(180deg, transparent, #000 21px); }
+.voice-words p { font-size: 16px; line-height: 21px; font-weight: 600; letter-spacing: -0.01em; transition: font-size 220ms ease, opacity 220ms ease; }
+.voice-word { display: inline-block; white-space: pre; animation: voice-word 260ms cubic-bezier(.2, .8, .3, 1) backwards; }
+.voice-word[data-old='true'] { opacity: 0.8; transition: opacity 400ms ease; }
+@keyframes voice-word { from { opacity: 0; transform: translateY(9px); filter: blur(3px); } }
+/* Still listening: a soft cursor waits after the last word. */
+.voice-caret { display: inline-block; width: 3px; height: 16px; margin: 0 -7px 0 4px; border-radius: 2px; vertical-align: -2.5px; background: currentColor; animation: voice-caret 1.1s ease-in-out infinite; }
+@keyframes voice-caret { 50% { opacity: 0.2; } }
+/* Understood: a tick, and your words step back for what urPal does now. */
+.voice-words[data-got='true'] { max-height: 38px; }
+.voice-words[data-got='true'] p { font-size: 13.5px; line-height: 19px; opacity: 0.92; }
+.voice-words[data-got='true'] .voice-word { opacity: 1; }
+.voice-tick { display: inline-block; margin-left: 5px; vertical-align: -2px; animation: voice-tick 320ms cubic-bezier(.3, 1.6, .5, 1) backwards; }
+@keyframes voice-tick { from { opacity: 0; transform: scale(0.3); } }
+@media (prefers-reduced-motion: reduce) { .voice-word, .voice-caret, .voice-tick { animation: none; } .voice-wave i, .voice-glow, .voice-words p { transition: none; } }

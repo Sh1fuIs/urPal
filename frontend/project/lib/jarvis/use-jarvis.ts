@@ -116,8 +116,8 @@ export function useJarvis() {
             continue
           }
           if (event.type === 'level') {
-            // Straight to the page's style: up to 10 a second, too many to redraw the island for.
-            document.documentElement.style.setProperty('--voice-level', String(event.value))
+            // Straight to the sound bars (voice-view.tsx): up to 10 a second, too many to redraw the island for.
+            window.dispatchEvent(new CustomEvent('urpal-voice-level', { detail: event.value }))
             continue
           }
           if (event.type === 'said') {

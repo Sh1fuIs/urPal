@@ -1848,7 +1848,8 @@ class VoiceMode(FastSetup):
         feed = live_mode.mic.Feed(levels.append)
         for top in (0, 0, 2000, 2100, 20000, 0):
             feed(top.to_bytes(2, "little", signed=True) * 100)
-        self.assertEqual(levels, [2, 4, 0])  # only when it changes
+        self.assertEqual(levels, [1.9, 2.0, 4.0, 0.0])  # only when it changes, and fine enough for bars that move like the voice
+        self.assertEqual(feed.loudest, 4)
         self.assertEqual(live_mode.mic.loudness(b""), 0)
 
     def test_a_muted_microphone_is_said(self):

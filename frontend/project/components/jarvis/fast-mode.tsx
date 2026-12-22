@@ -1,6 +1,6 @@
 'use client'
 
-import { ArrowUp, Check, Flag, Mic, MicOff, Square, Zap } from 'lucide-react'
+import { ArrowUp, Check, Flag, Mic, Square, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
@@ -13,6 +13,7 @@ import { quotaLeft, quotaTitle } from './glance'
 import { useVoiceKey } from '@/lib/jarvis/approval-keys'
 import { openReport, ReportPanel } from './report-problem'
 import { PalEyes, type Mood } from './pal-eyes'
+import { VoiceView } from './voice-view'
 
 /** Fast urPal is on (the small orange island instead of the usual one). */
 export const FAST_ON = 'urpal-fast'
@@ -364,24 +365,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                   <div className="rounded-[20px] bg-black/90 p-1 text-white"><ReportPanel task={reportTask ?? null} onClose={onReportClose} /></div>
                 </div>
               ) : view === 'voice' ? (
-                <div className="pb-3">
-                  <div className="flex h-[43px] items-center gap-2 pr-1 pl-[5.5px]">
-                    <span className="grid size-8 shrink-0 place-items-center"><PalEyes mood={listening ? 'rest' : 'look-l'} color="currentColor" /></span>
-                    <span className={cn('voice-bars', !listening && 'voice-bars-busy')} aria-hidden="true"><i /><i /><i /><i /></span>
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold opacity-75">{listening ? 'Listening…' : activity}</span>
-                    <button type="button" onClick={onStop} disabled={stopping} aria-label="Turn voice off" title={voiceKey ? `Turn voice off (${voiceKey})` : 'Turn voice off'}
-                      className="fast-button grid size-[39px] shrink-0 place-items-center rounded-full disabled:opacity-50">
-                      <MicOff aria-hidden="true" className="size-[19px]" strokeWidth={2.6} />
-                    </button>
-                  </div>
-                  <div className="px-[14px]" aria-live="polite">
-                    <AnimatePresence initial={false} mode="popLayout">
-                    {voice!.heard ? <motion.p key="heard" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="line-clamp-2 text-[14.5px] leading-snug font-semibold">“{voice!.heard}”</motion.p>
-                      : listening && <motion.p key="say" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="text-[14.5px] leading-snug font-semibold"><span className="opacity-70">Say a task. {voiceKey ? `${voiceKey} to stop.` : 'The button turns it off.'}</span></motion.p>}
-                    </AnimatePresence>
-                    {voice!.said && <span className="sr-only">{voice!.said}</span>}
-                  </div>
-                </div>
+                <VoiceView heard={voice!.heard} said={voice!.said} listening={listening} activity={activity} stopping={stopping} voiceKey={voiceKey} onStop={onStop} />
               ) : view === 'working' ? (
                 <div>
                   <div className="flex h-[48px] items-center gap-2.5 pr-2 pl-[5.5px]">
