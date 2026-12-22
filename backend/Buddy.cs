@@ -575,12 +575,22 @@ static class Buddy {
         bool appearing = !ghost.Visible;
         if (appearing) ghost.Show();  // Show moves the window to the form's own spot: draw (and place) it after
         bool spin = fast && ticks % 2 == 0;  // the sparks move at about 30 frames a second
-        if (relabel || appearing || spin || ghostAt != drawnAt) {
+        PointF at = fast ? Drift(now) : ghostAt;
+        if (relabel || appearing || spin || at != drawnAt) {
             int tip = (int)(3 * scale);
-            ghost.Draw(fast ? Sparks() : ghostImage, (int)Math.Round(ghostAt.X) - tip, (int)Math.Round(ghostAt.Y) - tip);
-            drawnAt = ghostAt;
+            ghost.Draw(fast ? Sparks() : ghostImage, (int)Math.Round(at.X) - tip, (int)Math.Round(at.Y) - tip);
+            drawnAt = at;
         }
         if (ticks % 30 == 0) ghost.KeepOnTop();
+    }
+
+    // While nothing has moved it for a moment (urPal is thinking, a page loads) it floats softly round its spot, so it always looks
+    // alive; it starts from the spot itself, and the next step takes it from there.
+    static PointF Drift(DateTime now) {
+        double still = (now - pointed).TotalSeconds - 1.0;
+        if (still <= 0) return ghostAt;
+        double much = Math.Min(1, still / 1.5) * scale;
+        return new PointF(ghostAt.X + (float)(Math.Sin(still * 1.7) * 12 * much), ghostAt.Y + (float)(Math.Sin(still * 2.6) * 6 * much));
     }
 
     // Fast urPal: an orange cursor and a small orange pill with Pal's eyes (drawn each frame, they blink).

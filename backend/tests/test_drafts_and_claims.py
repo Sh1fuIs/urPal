@@ -326,6 +326,24 @@ while time.time() < end:
         self.assertEqual((sent, tap.call_args.args), ([4, 4], ("enter",)))  # an emoji is two halves, each pressed and let go
 
 
+class CursorGoesAlong(unittest.TestCase):
+    def test_a_shortcut_has_a_place_of_its_own(self):
+        self.assertEqual(live_mode.shortcut_place([("ctrl", "a"), ("ctrl", "s")]), (40, 60))
+        self.assertEqual(live_mode.shortcut_place([("ctrl", "n")]), (150, 18))
+        self.assertIsNone(live_mode.shortcut_place([("enter",)]))  # that's where the keyboard is
+        for keys in live_mode.PLACE_OF:
+            self.assertTrue(all(part in desktop_apps.keys.VK for part in keys.split("+")), keys)
+
+    def test_the_cursor_goes_from_the_first_letter_to_the_last(self):
+        self.assertEqual(live_mode.text_ends((100, 200, 500, 240), "x" * 20), ((124, 220), (284, 220)))
+        for text in ("x", "x" * 9000, "one\n\ntwo", ""):
+            for box in ((0, 0, 800, 600), (100, 200, 500, 240), (5, 5, 9, 9)):
+                for x, y in live_mode.text_ends(box, text):
+                    self.assertTrue(box[0] <= x <= box[2] and box[1] <= y <= box[3], (text[:5], box, x, y))
+        first, last = live_mode.text_ends((0, 0, 800, 600), "one\ntwo")
+        self.assertGreater(last[1], first[1])
+
+
 class SaysWhatItDid(FastSetup):
     def test_writing_that_never_happened_is_sent_back_once(self):
         live = self.fast("put it in Notepad", [call("done", reply="I wrote it.", wrote_in="Notepad"), call("done", reply="It isn't written.")])

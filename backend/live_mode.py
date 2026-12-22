@@ -991,6 +991,36 @@ def point_at_focus(emit, label):
     return False
 
 
+# Where a shortcut's work shows when its button isn't on screen (0-1000 across the window): the tabs, the menus, Back and Reload,
+# the find bar, the side that scrolls. Only for urPal's cursor, so the user sees something happen where it happens.
+SHORTCUT_PLACES = {
+    (150, 18): ("ctrl+t", "ctrl+n", "ctrl+w", "ctrl+tab", "ctrl+shift+tab", "ctrl+shift+t"),
+    (40, 60): ("ctrl+s", "ctrl+shift+s", "ctrl+o", "ctrl+p", "alt+left", "alt+right", "alt+up", "f5", "ctrl+r"),
+    (300, 60): ("ctrl+l", "alt+d", "f6"), (850, 90): ("ctrl+f", "ctrl+h", "f3"),
+    (960, 850): ("pagedown", "ctrl+end"), (960, 180): ("pageup", "ctrl+home")}
+PLACE_OF = {keys: place for place, several in SHORTCUT_PLACES.items() for keys in several}
+
+
+def shortcut_place(combos):
+    """The place of the last of these shortcuts that has one, else None."""
+    return next((PLACE_OF[keys] for keys in ("+".join(combo) for combo in reversed(combos)) if keys in PLACE_OF), None)
+
+
+def text_ends(rect, text):
+    """((x, y) where text typed into this box begins, (x, y) where it ends), about: for urPal's cursor to go along with it."""
+    left, top, right, bottom = rect
+    wide, high = right - left, bottom - top
+    inset, line = min(24, wide // 4), 24
+    start, room = left + inset, max(1, wide - 2 * inset)
+    if high < 3 * line:  # one line
+        middle = (top + bottom) // 2
+        return (start, middle), (start + min(room, 8 * len(text)), middle)
+    lines = [max(1, -(-8 * len(part) // room)) for part in text.split("\n")]
+    last = min(room, 8 * len(text.split("\n")[-1]) - (lines[-1] - 1) * room)
+    first = top + line // 2 + 4
+    return (start, first), (start + max(0, last), min(bottom - line // 2, first + (sum(lines) - 1) * line))
+
+
 def is_composer(box):
     """A box whose words go to someone when Enter is pressed."""
     name = str((box or {}).get("name") or "")
@@ -2162,6 +2192,7 @@ class Task:
         if not agent.bring_up(hwnd):
             return {"ok": False, "error": f"Windows wouldn't bring '{title}' to the front."}
         self.hwnd = hwnd
+        point_at(self.emit, hwnd, "Switched to " + title[:40])
         agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms")
         return {"ok": True, "window_now": desktop_apps.describe(hwnd)["title"]}
 
@@ -2950,6 +2981,7 @@ class Task:
         title_before = self.title()
         shown_by_chrome = chrome_agents.find(self.hwnd, words, which)  # an agent's window: no find bar, no keys
         if shown_by_chrome is not None:
+            point_at(self.emit, self.hwnd, f"Finding {words[:40]}")
             agent.log_line(f"FAST found '{words[:60]}' through Chrome | {len(places)} places, showing {which}")
         else:
             with ui_tree._turn():  # the keys way: the other agent waits while the find bar has the keyboard
@@ -3099,6 +3131,8 @@ class Task:
         button = shortcut_spot(combos, list(newest.values()))
         if button:
             point_at(self.emit, self.hwnd, "Pressing " + text[:40], button[0], button[1])
+        elif shortcut_place(combos):
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40], *shortcut_place(combos))
         elif not point_at_focus(self.emit, "Pressing " + text[:40]):
             point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
         if box is None and any(tuple(combo) == ("enter",) for combo in combos):
@@ -3484,13 +3518,18 @@ class Task:
             typed_before, self.typed_all = getattr(self, "typed_all", []), getattr(self, "typed_all", []) + [text]
             if at:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
-            else:
-                point_at_focus(self.emit, "Typing " + text[:40])
+            ends = self.typing_ends(text)
+            if ends:
+                self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1])
+            elif not at:
+                self.emit("pointer", label="Typing " + text[:40])
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             with timed("typing", inner=True):
                 choice = {}
                 result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at,
                                               decide=self.held_text(text, args.get("over"), tool_before, choice))
+            if ends and result.get("ok"):  # it glides along with the words
+                self.emit("pointer", label="Typing " + text[:40], x=ends[1][0], y=ends[1][1])
             if result.get("draft"):  # nothing typed: the next try isn't a repeat
                 self.typed_last, self.typed_all = None, typed_before
                 return result
@@ -3545,10 +3584,20 @@ class Task:
                 return {"ok": False, "error": AT_THE_END.format(end="top" if direction == "up" else "bottom")}
             result = agent.scroll_window(where, direction, 5, grid(args.get("x")), grid(args.get("y")), self.emit)
             self.scrolled_out = spot if result.get("at_the_end") else None
+            if result.get("ok"):  # the cursor goes the way the page went
+                point_at(self.emit, self.hwnd, f"Scrolling {direction}", spot[3] or 500, 300 if direction == "up" else 700)
             return result
         if name == "drag":
             return self.drag(where, args)
         return {"ok": False, "error": f"Unknown tool {name}."}
+
+    def typing_ends(self, text):
+        """text_ends for the box that has the keyboard; None when there's none, or Windows can't say."""
+        try:
+            focus = ui_tree.focus_info()
+            return text_ends([int(side) for side in focus["rect"]], text) if focus and focus.get("rect") else None
+        except Exception:  # noqa: BLE001 - only for show
+            return None
 
     def drag(self, where, args):
         """Drags from one spot to another. An end given by number is checked like a click on it; the user's own tabs
