@@ -23,7 +23,7 @@ urPal only contacts outside services to do what you asked, or for the optional f
 |---|---|---|
 | **Google Gemini API** (with your own key) | Your request, the recent conversation, and the result of each step, including the output of commands you approved. When urPal looks at a window, a screenshot of **that window only** is sent. | Every task |
 | **Websites you research or open** | Normal web requests, like any browser | When a task looks something up |
-| **DuckDuckGo** | Your search words | Only when your Gemini key can't search the web itself |
+| **DuckDuckGo** | Search words only. Fast urPal tries to leave out names that are yours, like your app or channel | When Fast urPal can't find an answer on the pages it opened, or when your Gemini key can't search the web itself |
 | **wttr.in** (weather) | Your internet address, which shows roughly your city | About every 30 minutes, while weather is on. Turn it off in Settings → Weather |
 | **GitHub** | A check for the newest urPal version | At most every 6 hours, while update checks are on. Turn it off in Settings → Updates |
 | **Discord** | The message and the person you chose | Only if you set up the optional Discord bot and approve each message |

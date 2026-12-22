@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.9 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.10 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -122,7 +122,7 @@ When a real click is needed, your mouse is borrowed for a moment and put back wh
 
 ### How it stays fast and safe
 
-Fast urPal keeps a live view of only the one window it's working in, so it can act the moment something changes instead of waiting and re-checking. Anything that can't be undone, like sending, buying or deleting, still waits for your OK, and the view stops the moment the task ends. Your key and your history never leave your PC except to talk to Google's Gemini.
+Fast urPal keeps a live view of only the one window it's working in, so it can act the moment something changes instead of waiting and re-checking. Anything that can't be undone, like sending, buying or deleting, still waits for your OK, and the view stops the moment the task ends. Your key and your history never leave your PC except to talk to Google's Gemini. When urPal can't find an answer, it sends a few search words to DuckDuckGo, and tries to leave your own names out of them.
 
 ## Why Fast urPal
 
@@ -147,6 +147,41 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.1.10
+
+**It finds the answer**
+- **It finds out where to look.** When the answer isn't on the pages it opened, urPal searches in the background for a site that shows it, opens that site and reads the answer there. It starts by itself.
+- **Your two agents can do it too,** both at the same time and each in its own window. An agent checking one shop's price stays on that shop.
+- **Less guessing.** A number has to stand on a page it opened, next to words that say what it counts. If not, urPal looks again or tells you it isn't checked.
+- **It reads the page, not only the buttons.** Prices, totals and dates now reach Gemini as text, not only as a small picture.
+- **No more going in circles.** It remembers the pages it has read and stops scrolling up and down the same one.
+- **"I couldn't find it" comes with where it looked,** and never as "it isn't public".
+
+**It gets what you mean**
+- **Ask the way you talk.** "Our app", loose wording and several wishes at once are understood.
+- **Tell it something once.** "Our app is urPal" is kept, and nothing gets clicked. It never keeps a key or a card number.
+- **Follow-ups work.** "Write that down" uses the whole last answer.
+- **Lists come whole,** one item per line.
+- **Short names count.** PS5 and PlayStation 5 are the same product.
+
+**Quicker and livelier**
+- **Normal steps run on Gemini 3.8 Live.** In our tests it chose right more often than 3.1 and decided about 0.15 s sooner.
+- **The cursor follows every step,** also when urPal uses a shortcut, and floats softly while it thinks.
+- **Pal speaks up when it matters,** like when the connection drops or gets slow.
+- **Longer tasks fit:** up to 90 actions instead of 60.
+
+**Fewer surprises**
+- **Notes come out right.** Notepad no longer turns your text into repeated letters.
+- **Long texts go in whole.** They were cut at 5,000 characters.
+- **One bad step no longer ends the task,** and a dropped connection picks up where it was.
+- **Half-typed searches aren't sent.** If the box doesn't show all of the text, Enter waits.
+- **A promise isn't an answer.** If Gemini only says "Sure, opening YouTube", it's sent back to do it.
+- **The Gemini limit is explained kindly:** it needs to cool down for a minute.
+- **Your phone and Chrome's side panel use Fast mode too.**
+
+**Updates by themselves**
+- **Fast urPal finds its own new versions,** shows a card and updates when you click it. On 0.1.8 or older, or if no card shows up, download it by hand this one time.
 
 ## What's new in 0.1.9
 
