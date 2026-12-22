@@ -7,6 +7,7 @@ import { flushSync } from 'react-dom'
 import { MOVE_ASIDE, QUIET, usePin, usePref, useWantedSide, type Side } from '@/lib/jarvis/launcher'
 import { IDLE_PHRASE_INTERVAL_MS } from '@/lib/jarvis/idle-phrases'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
+import { useDive } from '@/lib/jarvis/use-dive'
 import { lookFor, THINKING } from '@/lib/jarvis/steps'
 import { cn } from '@/lib/utils'
 import { ClosedIsland } from './closed-island'
@@ -428,6 +429,7 @@ export function JarvisIsland() {
   const [quiet] = usePref(QUIET, false)
   const [side, setSide] = useState<Side>('top')
   const mover = useRef<HTMLDivElement>(null)
+  useDive(mover, { on: fastUi, look: fastLook, working: status === 'working', asking: !!pendingApproval })
   const [pin, setPin] = usePin()
   const target: Side = pin ?? (moveAside ? wantedSide : 'top')
   useEffect(() => {

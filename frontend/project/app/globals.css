@@ -476,6 +476,7 @@
 .fast-orb[data-pond="true"]::after { opacity: 0.75; }  /* a soft shore instead of the sharp sparks */
 .pond-canvas { position: absolute; top: 0; left: 50%; width: 490px; height: 200px; margin-left: -245px; opacity: 0; pointer-events: none; transition: opacity 300ms; }
 .pond-canvas[data-on="true"] { opacity: 1; }
+.dive-water { position: fixed; z-index: 60; pointer-events: none; }  /* the island diving away (dive.ts): its box is part of the window's shape (Launcher.cs) */
 .fast-orb[data-pond="true"] .pond-canvas { transition: none; }
 .pond-fish { z-index: 3; }
 .pond-fish[data-under="true"] { z-index: 1; }

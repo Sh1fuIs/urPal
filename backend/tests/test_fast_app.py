@@ -71,7 +71,7 @@ class FastApp(unittest.TestCase):
         panel = text("frontend/project/components/jarvis/island-panel.tsx")
         self.assertIn("<ApprovalBubble", text("frontend/project/components/jarvis/fast-mode.tsx"))
         self.assertIn('<dialog open aria-label="urPal needs your answer"', panel)
-        self.assertIn("querySelectorAll('dialog[open]')", text("backend/Launcher.cs"))
+        self.assertIn("querySelectorAll('dialog[open]", text("backend/Launcher.cs"))
         self.assertEqual(panel.count("useApproval(message, onDecide)"), 2)  # both looks keep the same safety pause and shortcuts
 
     def test_installer_key_screen_has_three_buttons_and_keeps_shared_data(self):

@@ -26,6 +26,7 @@ const FRAME_MS = 13         // no more than about 70 pictures a second, whatever
 const WEAK_MS = 27          // a PC that takes longer than this for a picture gets a simpler pond
 const REST_MS = 25000       // a card's or the box's water stands still after this, until it's touched again
 const SMALL = .5            // the two koi of the typing box
+const LOOK_MS = 2600        // a koi stays with a pointer that doesn't move for this long, then swims on
 const LETTER_MS = 90        // the least time between two letters' rings
 const TURN = Math.PI * 2
 const DARK = '#2f1503'      // the koi of the looks with a dark button
@@ -39,7 +40,7 @@ type Look = {
   koi: [string, string][]
   petals: [string, string]
 }
-const LOOKS: Record<PondLook, Look> = {
+export const LOOKS: Record<PondLook, Look> = {
   sunset: {
     down: 0, colours: [[1, .475, .205], [1, .345, .44], [1, .55, .28], [1, .40, .42], [1, .95, .86], [.97, .88, .88]],
     koi: [['#ffffff', '#ea4a1f'], ['#fff4e4', '#ffb03a'], ['#fff4e4', '#d92f1c'], ['#ffd9a6', '#ea4a1f'], ['#fff4e4', '#ffb03a'], ['#fff4e4', '#d92f1c']],
@@ -132,9 +133,9 @@ void main() {
 const CORNERS = '#version 300 es\nin vec2 at; void main() { gl_Position = vec4(at, 0, 1); }'
 const UNIFORMS = ['size', 'glassSize', 'down', 'time', 'flow', 'scale', 'calmness', 'shallow', 'tiny', 'drops', 'wet', 'colours', 'spread', 'words'] as const
 
-const clamp = (value: number, low = 0, high = 1) => Math.max(low, Math.min(high, value))
-const mix = (a: number, b: number, t: number) => a + (b - a) * t
-const smooth = (t: number) => { const v = clamp(t); return v * v * (3 - 2 * v) }
+export const clamp = (value: number, low = 0, high = 1) => Math.max(low, Math.min(high, value))
+export const mix = (a: number, b: number, t: number) => a + (b - a) * t
+export const smooth = (t: number) => { const v = clamp(t); return v * v * (3 - 2 * v) }
 /** Always the same "random" number for the same i: each koi's spots, each petal's place. */
 const chance = (i: number) => { const v = Math.sin(i * 127.1) * 43758.5453; return v - Math.floor(v) }
 
@@ -149,7 +150,7 @@ type Koi = {
   body: string; red: string
 }
 
-function newKoi(): Koi[] {
+export function newKoi(): Koi[] {
   return [80, 68, 72, 58, 62].map((long, i) => ({
     first: i === 0, long, size: 1, x: 245, y: 230, turn: 0, speed: 20, beat: i * 3, painted: 1, ball: 0, body: '#fff', red: '#f00',
     joints: Array.from({ length: JOINTS }, (_, j): Spot => [245 - j, 230]),
@@ -159,13 +160,13 @@ function newKoi(): Koi[] {
 }
 
 /** Puts it somewhere, stretched out behind its nose. */
-function place(koi: Koi, x: number, y: number, turn: number) {
+export function place(koi: Koi, x: number, y: number, turn: number) {
   Object.assign(koi, { x, y, turn })
   koi.joints = koi.joints.map((_, j) => [x - Math.cos(turn) * j * koi.long * koi.size / JOINTS, y - Math.sin(turn) * j * koi.long * koi.size / JOINTS])
 }
 
 /** The rest of the body follows the nose. */
-function follow(koi: Koi) {
+export function follow(koi: Koi) {
   const gap = koi.long * koi.size / JOINTS
   koi.joints[0] = [koi.x, koi.y]
   for (let j = 1; j < JOINTS; j++) {
@@ -185,7 +186,7 @@ function swimTo(koi: Koi, x: number, y: number, speed: number, dt: number, agile
   koi.y += Math.sin(sway) * koi.speed * dt
 }
 
-function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boolean) {
+export function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boolean) {
   const long = koi.long * koi.size, dark = koi.body === DARK
   /** A point on the body: joint j, side -1 (left) to 1 (right). */
   const at = (j: number, side: number): Spot => {
@@ -284,8 +285,13 @@ function along(way: Spot[], u: number): Spot {
 }
 
 export class KoiPond {
-  /** Where the pointer is in the water, in the island's own pixels: the koi come to it. */
-  pointer: Spot | null = null
+  /** Where the pointer moved to in the water, in the island's own pixels: the first koi comes to look. */
+  set pointer(spot: Spot | null) {
+    this.seen = spot
+    this.seenAt = this.now
+  }
+  private seen: Spot | null = null
+  private seenAt = 0
 
   private room = ISLAND
   /** On a card: the koi keep to this strip along its top, and everything under it is words. */
@@ -700,8 +706,11 @@ export class KoiPond {
       const small = boxed && this.small(i)
       koi.size += ((this.strip ? .86 : small ? SMALL : 1) - koi.size) * (1 - Math.exp(-dt * 5))
       let [x, y] = this.onRound(i, .3, koi.x)
-      const curious = !boxed && koi.first && (this.pointer ?? (phase === 'talk' && fresh ? [drop[0] - this.room.left, drop[1] + 50] : null))
-      if (curious) [x, y] = [this.room.left + curious[0], curious[1]]  // only one of them comes to look
+      const curious = !boxed && koi.first && ((this.now - this.seenAt < LOOK_MS ? this.seen : null) ?? (phase === 'talk' && fresh ? [drop[0] - this.room.left, drop[1] + 50] : null))
+      if (curious) {  // only one of them comes to look, and swims round it: on the spot it would curl up
+        const cx = this.room.left + curious[0], round = Math.atan2(koi.y - curious[1], koi.x - cx) + .9
+        ;[x, y] = [cx + 40 * Math.cos(round), curious[1] + 40 * Math.sin(round)]
+      }
       // They keep some distance, so each one can be seen.
       let sx = 0, sy = 0
       if (!boxed) for (const other of this.koi) if (other !== koi) for (const [mine, its] of [[1, 1], [1, 6], [6, 6], [1, 10]]) {

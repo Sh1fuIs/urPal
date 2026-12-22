@@ -577,10 +577,50 @@ def screen_point(hwnd, x, y):
     return left + round(width * min(max(x, 0), 1000) / 1000), top + round(height * min(max(y, 0), 1000) / 1000)
 
 
+user32.RegisterWindowMessageW.argtypes, user32.RegisterWindowMessageW.restype = [w.LPCWSTR], w.UINT
+MAKE_WAY = user32.RegisterWindowMessageW("urPal make way")  # the same name in Launcher.cs
+WAY_WAIT = 300  # milliseconds the island gets to answer: it takes about one
+
+
+def urpal_at(px, py):
+    """urPal's own window when that's what a click at screen pixel (px, py) would hit, else None."""
+    top = user32.GetAncestor(user32.WindowFromPoint(POINT(px, py)), 2)  # GA_ROOT
+    return top if top and is_urpal(keys.program(top)) else None
+
+
+def make_way(px, py):
+    """Fast urPal's island opens up at screen pixel (px, py) when it's over it, so what's under it gets the click, and then
+    dives away to another place (Launcher.cs). True once urPal isn't in the way there; False when it still is (classic
+    urPal's island, or one that didn't answer in time). Next to nothing when it wasn't in the way."""
+    try:
+        island = urpal_at(px, py)
+        if not island:
+            return True
+        opened = ctypes.c_size_t()
+        user32.SendMessageTimeoutW(island, MAKE_WAY, 0, (py & 0xFFFF) << 16 | px & 0xFFFF, 2, WAY_WAIT, ctypes.byref(opened))
+        return bool(opened.value) and not urpal_at(px, py)
+    except (OSError, TypeError, ctypes.ArgumentError):
+        return False
+
+
+def spots_of(hwnd, *places):
+    """The screen pixels of places given on the 0-1000 grid; none when the window can't be placed (it's minimised)."""
+    try:
+        return [screen_point(hwnd, x, y) for x, y in places]
+    except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+        return []
+
+
 @contextlib.contextmanager
-def jarvis_hidden():
-    """Hide urPal's own windows for a moment so they don't cover what's being looked at or clicked."""
+def jarvis_hidden(spots=()):
+    """Hide urPal's own windows for a moment so they don't cover what's being looked at or clicked. With the spots a click
+    goes to (screen pixels), Fast urPal's island stays: it only makes way there. Taking it off the screen and putting it back cost
+    0.15 s for each click, and the box that was just clicked in could lose the cursor by it."""
     own = keys.windows(lambda t, p: is_urpal(p))
+    if spots and own and all((keys.program(hwnd) or "").casefold().startswith("fast") for hwnd in own) \
+            and all(make_way(*spot) for spot in spots):
+        yield
+        return
     for hwnd in own:
         user32.ShowWindow(hwnd, 0)          # SW_HIDE
     try:
@@ -647,8 +687,9 @@ def clear_view(hwnd, point=None):
             user32.SetWindowPos(other, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # and on top again
 
 
-def _at_mouse(hwnd, x, y, action, quick=False):
-    with jarvis_hidden():
+def _at_mouse(hwnd, x, y, action, quick=False, also=()):
+    """also: more places it goes to with the button down (a drag's end)."""
+    with jarvis_hidden(spots_of(hwnd, (x, y), *also)):
         return _mouse(hwnd, x, y, action, quick)
 
 
@@ -719,7 +760,7 @@ def click_text_box(hwnd, x, y):
     above it, until Windows says a text box has the cursor. Spots on buttons, links and menus are skipped, so
     nothing gets set off. When Windows can't tell, the first click stands, as before."""
     import ui_focus
-    with jarvis_hidden():
+    with jarvis_hidden(spots_of(hwnd, (x, y))):
         if not bring_to_front(hwnd):
             return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
         with clear_view(hwnd):
@@ -727,6 +768,7 @@ def click_text_box(hwnd, x, y):
             for dx, dy in SNAP:
                 tx, ty = min(1000, max(0, x + dx)), min(1000, max(0, y + dy))
                 px, py = screen_point(hwnd, tx, ty)
+                make_way(px, py)
                 if ui_focus.what_is_at(px, py) == "control":
                     continue
                 result = _mouse_at(hwnd, px, py, _left_click)
@@ -808,7 +850,7 @@ def drag(hwnd, start, end):
             time.sleep(DRAG_HOLD)  # a list or canvas takes the drop where the mouse has come to rest
         finally:
             user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
-    result = _at_mouse(hwnd, *start, act)
+    result = _at_mouse(hwnd, *start, act, also=[end])
     return {"ok": False, "error": why[0]} if why else result
 
 

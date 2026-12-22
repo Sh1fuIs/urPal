@@ -47,6 +47,7 @@ import desktop_keys  # noqa: E402
 # own document and failed, only when run with that window open.
 desktop_apps.control_text = lambda *a, **k: None
 desktop_apps.focus_is_document = lambda *a, **k: False
+desktop_apps.urpal_at = lambda *a, **k: None  # nor make the real island dive away
 
 for _user32 in {id(m.user32): m.user32 for m in (desktop_apps, desktop_keys)}.values():
     for _name in ("keybd_event", "mouse_event", "SendInput", "SetCursorPos"):

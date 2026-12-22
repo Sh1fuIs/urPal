@@ -1629,7 +1629,7 @@ class UniversalFixes(unittest.TestCase):
             with patch.object(desktop_apps, "user32", Mouse()), patch.object(desktop_apps.time, "sleep"), \
                  patch.object(desktop_apps, "_move_mouse", side_effect=move), \
                  patch.object(desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
-                 patch.object(desktop_apps, "_at_mouse", side_effect=lambda h, x, y, act: act() or {"ok": True}):
+                 patch.object(desktop_apps, "_at_mouse", side_effect=lambda h, x, y, act, also: also == [(160, 80)] and act() or {"ok": True}):
                 if fail:
                     self.assertRaises(OSError, desktop_apps.drag, 5, (0, 0), (160, 80))
                 else:

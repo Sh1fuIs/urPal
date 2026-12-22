@@ -35,6 +35,7 @@ import autopilot
 import chrome_agents
 import chrome_bridge
 import desktop_apps
+import ui_focus
 import ui_tree
 import library
 import desktop_keys
@@ -1803,6 +1804,42 @@ def focus_already_in(hwnd, at):
         return False
 
 
+def no_cursor(result):
+    """type_into typed nothing because no text box had the cursor."""
+    return not result.get("ok") and str(result.get("error", "")).startswith("No text box has the cursor")
+
+
+def cursor_is_in(hwnd):
+    """For the log: what has the keyboard instead of the box, by its kind only (a name can hold what the user wrote)."""
+    try:
+        front = desktop_apps.user32.GetForegroundWindow()
+        focus = ui_tree.focus_info() or {}
+        return f"kind {focus.get('kind')}, {'its own window' if front == hwnd else desktop_keys.program(front) or 'no window'} in front"
+    except Exception:  # noqa: BLE001 - only a line in the log
+        return "can't tell"
+
+
+def back_in_box(hwnd, x, y):
+    """Puts the cursor in the text box at (x, y) through Windows. True once a text box has it."""
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, x, y)
+        desktop_apps.make_way(sx, sy)
+        if ui_focus.what_is_at(sx, sy) != "text":
+            return False
+        ui_tree.press_at(sx, sy)
+        end = time.time() + BACK_WAIT
+        while not ui_focus.focus_in_text_box():
+            if time.time() >= end:
+                return False
+            time.sleep(0.02)
+        return True
+    except (ValueError, OSError, TypeError, ctypes.ArgumentError):
+        return False
+
+
+BACK_WAIT = 0.3  # seconds at most
+
+
 def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False, decide=None):
     hwnd, error = target_window(query, emit)
     if error:
@@ -1811,6 +1848,7 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
         return {"ok": False, "error": "Typing into a terminal could run commands. Use run_powershell instead."}
     emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
     show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50])
+    clicked = None
     if at and not new_document and focus_already_in(hwnd, at):
         log_line("TYPED where the focus already is: no click (it would undo what's highlighted)")
     elif at and not new_document and chrome_agents.focus_at(hwnd, at[0], at[1]):
@@ -1821,6 +1859,12 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
             return with_screenshot(hwnd, clicked, 0.2)
         time.sleep(0.05)  # the box already has the cursor (click_text_box checked): just let it settle
     result = desktop_apps.type_into(hwnd, text, new_document, replace, *([decide] if decide else []))
+    if clicked and no_cursor(result):
+        # The box had it a moment ago and something took it. Put back through Windows, without the mouse, and typed after all: four
+        # tries at YouTube's search box each ended here, 4 seconds apiece.
+        log_line(f"CURSOR LOST after the click: {cursor_is_in(hwnd)} | put back in the box")
+        if back_in_box(hwnd, clicked.get("x", at[0]), clicked.get("y", at[1])):
+            result = desktop_apps.type_into(hwnd, text, new_document, replace, *([decide] if decide else []))
     if result.get("password_field") or result.get("draft"):  # a draft is in the box: nothing typed yet
         return result
     TASK.unchecked_typing = bool(result.get("ok"))
@@ -2196,6 +2240,7 @@ def press_in(hwnd, x, y, double=False, name=""):
     Its name, or None so the caller clicks with the mouse instead."""
     try:
         sx, sy = desktop_apps.screen_point(hwnd, x, y)
+        desktop_apps.make_way(sx, sy)  # urPal's own island is never what's in the way
         on_top = desktop_apps.user32.GetAncestor(desktop_apps.user32.WindowFromPoint(desktop_apps.POINT(sx, sy)), 2)
     except (ValueError, OSError, ctypes.ArgumentError):
         return None

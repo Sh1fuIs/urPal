@@ -20,6 +20,7 @@ class NoDownloads(unittest.TestCase):
         old = time.time() - 3600
         os.utime(self.folder / "old-setup.exe", (old, old))
         time.sleep(0.05)  # created before the clicks below
+        vars(agent.TASK).clear()  # nothing left from a task in another test file
         agent.TASK.prompt = "are u unable to send the exe file"
         agent.TASK.streak = ("", 0)
         agent.TASK.spots = []  # a new task: no spot clicked yet

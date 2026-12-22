@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -21,6 +22,65 @@ class IslandWindow : Form {
             settings.ExStyle |= 0x80;  // WS_EX_TOOLWINDOW
             return settings;
         }
+    }
+
+    // The island is on top of everything, so urPal's own clicks hit it instead of the box under it. Before each one the backend
+    // says where it goes (desktop_apps.make_way): a spot under the island is cut out of it at once, so the click reaches the app
+    // below, and the page is told, which dives away to a free place. The user's own clicks work everywhere else on it meanwhile.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern uint RegisterWindowMessage(string name);
+    static readonly uint MakeWay = RegisterWindowMessage("urPal make way");
+    const int HoleTime = 1200;  // milliseconds a spot stays open: the island has dived away by then
+    public Action<Point> InTheWay;  // Fast urPal: tells the page. Null in classic urPal, whose island is hidden for a click
+    public int HoleSize = 26;       // from its middle to its edge
+    Region shape = new Region(Rectangle.Empty);
+    readonly List<KeyValuePair<Point, DateTime>> holes = new List<KeyValuePair<Point, DateTime>>();
+    System.Windows.Forms.Timer closing;
+
+    // The island's shape as the page last gave it; the spots that are open stay open in it.
+    public void Shape(Region next) {
+        Region before = shape;
+        shape = next;
+        Cut();
+        before.Dispose();
+    }
+
+    void Cut() {
+        Region now = shape.Clone();
+        foreach (var hole in holes)
+            using (var round = new GraphicsPath()) {
+                round.AddEllipse(hole.Key.X - HoleSize, hole.Key.Y - HoleSize, 2 * HoleSize, 2 * HoleSize);
+                now.Exclude(round);
+            }
+        Region old = Region;
+        Region = now;
+        if (old != null) old.Dispose();
+    }
+
+    void OpenAt(Point spot) {
+        holes.RemoveAll(hole => hole.Key == spot);
+        holes.Add(new KeyValuePair<Point, DateTime>(spot, DateTime.UtcNow.AddMilliseconds(HoleTime)));
+        Cut();
+        if (closing == null) {
+            closing = new System.Windows.Forms.Timer();
+            closing.Interval = 100;
+            closing.Tick += delegate {
+                if (holes.RemoveAll(hole => hole.Value <= DateTime.UtcNow) > 0) Cut();
+                if (holes.Count == 0) closing.Stop();
+            };
+        }
+        closing.Start();
+    }
+
+    protected override void WndProc(ref Message message) {
+        if (message.Msg != MakeWay || InTheWay == null) { base.WndProc(ref message); return; }
+        long at = message.LParam.ToInt64();
+        Point spot = PointToClient(new Point((short)(at & 0xFFFF), (short)(at >> 16 & 0xFFFF)));
+        if (shape.IsVisible(spot)) {
+            OpenAt(spot);
+            BeginInvoke(InTheWay, spot);  // after the answer: the click doesn't wait for the page
+        }
+        message.Result = new IntPtr(1);
     }
 }
 
@@ -145,7 +205,8 @@ document.addEventListener('DOMContentLoaded', function () {
     var el = document.querySelector('.urpal-region');
     if (!el || !window.chrome || !window.chrome.webview) return;
     var boxes = [box(el)];
-    document.querySelectorAll('dialog[open]').forEach(function (d) { boxes.push(box(d)); });
+    // Open dialogs, and the water the island leaves behind as it dives away.
+    document.querySelectorAll('dialog[open], .dive-water').forEach(function (d) { boxes.push(box(d)); });
     // A hidden island (over a full-screen app, or until it's needed) has no shape at all.
     var all = el.getAttribute('data-away') === 'true' ? 'none' : boxes.join(';');
     if (all !== last) { last = all; window.chrome.webview.postMessage(all); }
@@ -203,7 +264,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.TopMost = true;
                 window.ShowInTaskbar = false;
                 window.BackColor = Color.Black;
-                window.Region = new Region(Rectangle.Empty);
+                window.Shape(new Region(Rectangle.Empty));
                 window.StartPosition = FormStartPosition.Manual;
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
                 float scale;
@@ -212,6 +273,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 // clicks outside the island pass through.
                 window.ClientSize = new Size(screen.Width, screen.Height);
                 window.Location = new Point(screen.Left, screen.Top);
+                window.HoleSize = (int)(26 * scale);
+                if (fastApp) window.InTheWay = spot => {
+                    if (view.CoreWebView2 != null)
+                        view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-in-the-way',{detail:{x:" + spot.X + ",y:" + spot.Y + "}}))");
+                };
                 view.DefaultBackgroundColor = Color.Transparent;
                 view.Dock = DockStyle.Fill;
                 window.Controls.Add(view);
@@ -344,9 +410,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 return;
                             }
                             if (text == "none") {
-                                Region gone = window.Region;
-                                window.Region = new Region(Rectangle.Empty);
-                                if (gone != null) gone.Dispose();
+                                window.Shape(new Region(Rectangle.Empty));
                                 return;
                             }
                             using (var path = new GraphicsPath()) {
@@ -382,9 +446,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 }
                                 if (path.PointCount == 0) return;
                                 path.FillMode = FillMode.Winding;
-                                Region old = window.Region;
-                                window.Region = new Region(path);
-                                if (old != null) old.Dispose();
+                                window.Shape(new Region(path));
                             }
                         };
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);

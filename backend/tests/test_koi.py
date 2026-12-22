@@ -20,6 +20,8 @@ class Koi(unittest.TestCase):
             opening = name.endswith("opens")  # the first 3 seconds, when they come in: it was 37% of them
             self.assertLess(found["pile"], .02 if opening else .002, name)
             self.assertLess(found["over"], .08 if opening else .01, name)
+            if "pointer" in name:  # the first koi went to look and lay there curled up: a quarter of the time
+                self.assertLess(found["curled"], .2, name)
             self.assertGreater(found["seen"], 1.2, name)  # and it isn't an empty pond
 
 

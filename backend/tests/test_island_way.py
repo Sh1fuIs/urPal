@@ -1,0 +1,205 @@
+"""urPal's own island is on top of everything, and its clicks hit it instead of the box under it: YouTube's search box got no
+word in four tries. It makes way for each click now (desktop_apps.make_way, Launcher.cs) and dives to a free place (dive.ts)."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agent
+import desktop_apps
+import live_mode
+
+ROOT = Path(__file__).resolve().parents[2]
+ISLAND, APP = 111, 222
+LAUNCHER = (ROOT / "backend/Launcher.cs").read_text(encoding="utf-8")
+
+
+class Screen:
+    """An app with urPal's island over part of it. The island opens up when it's asked, unless it's an old one."""
+
+    def __init__(self, program="fast urpal.exe", answers=True):
+        self.program, self.answers, self.open, self.asked, self.shown = program, answers, set(), [], []
+
+    def at(self, px, py):
+        return ISLAND if px < 500 and (px, py) not in self.open else None
+
+    def message(self, hwnd, message, wparam, spot, flags, wait, out):
+        at = (spot & 0xFFFF, spot >> 16)
+        self.asked.append((hwnd, message, at))
+        if self.answers:
+            self.open.add(at)
+            out._obj.value = 1
+        return 1
+
+
+class MakesWay(unittest.TestCase):
+    def on(self, screen):
+        for target, name, value in [
+                (desktop_apps, "urpal_at", screen.at), (desktop_apps.user32, "SendMessageTimeoutW", screen.message),
+                (desktop_apps.user32, "ShowWindow", lambda hwnd, how: screen.shown.append((hwnd, how))),
+                (desktop_apps.user32, "SetWindowPos", lambda *a: None), (desktop_apps.time, "sleep", lambda s: None),
+                (desktop_apps.keys, "windows", lambda match: [ISLAND]), (desktop_apps.keys, "program", lambda hwnd: screen.program)]:
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return screen
+
+    def test_it_opens_up_where_the_click_goes(self):
+        screen = self.on(Screen())
+        self.assertTrue(desktop_apps.make_way(420, 72))
+        self.assertEqual(screen.asked, [(ISLAND, desktop_apps.MAKE_WAY, (420, 72))])
+        self.assertIsNone(desktop_apps.urpal_at(420, 72))
+
+    def test_a_spot_that_is_free_costs_nothing(self):
+        screen = self.on(Screen())
+        self.assertTrue(desktop_apps.make_way(900, 72))
+        self.assertEqual(screen.asked, [])
+
+    def test_an_island_that_does_not_answer_is_hidden_as_before(self):
+        screen = self.on(Screen(answers=False))
+        self.assertFalse(desktop_apps.make_way(420, 72))
+        with desktop_apps.jarvis_hidden([(420, 72)]):
+            self.assertEqual(screen.shown, [(ISLAND, 0)])
+        self.assertEqual(screen.shown, [(ISLAND, 0), (ISLAND, 8)])
+
+    def test_it_stays_on_the_screen_for_a_click(self):
+        screen = self.on(Screen())
+        with desktop_apps.jarvis_hidden([(420, 72), (430, 90)]):  # a drag has two ends
+            self.assertIsNone(desktop_apps.urpal_at(420, 72))
+            self.assertIsNone(desktop_apps.urpal_at(430, 90))
+        self.assertEqual(screen.shown, [])
+
+    def test_classic_urpal_works_as_it_did(self):
+        screen = self.on(Screen(program="urpal.exe"))
+        with desktop_apps.jarvis_hidden([(900, 72)]):
+            self.assertEqual(screen.shown, [(ISLAND, 0)])
+        self.assertEqual(screen.asked, [])
+
+    def test_a_picture_still_hides_it(self):
+        screen = self.on(Screen())
+        with desktop_apps.jarvis_hidden():
+            self.assertEqual(screen.shown, [(ISLAND, 0)])
+
+    def test_every_way_to_click_asks_first(self):
+        asked = []
+        with patch.object(desktop_apps, "make_way", side_effect=lambda x, y: asked.append((x, y)) or True), \
+                patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), \
+                patch.object(desktop_apps.user32, "WindowFromPoint", return_value=APP), patch.object(desktop_apps.user32, "GetAncestor", return_value=APP), \
+                patch.object(agent.ui_tree, "press_at", return_value="Search"), patch.object(agent.ui_tree, "web_part", return_value=None), \
+                patch.object(agent.ui_tree, "names_at", return_value=["Search"]):
+            self.assertEqual(agent.press_in(APP, 420, 72), "Search")
+            task = live_mode.Task.__new__(live_mode.Task)
+            task.hwnd = APP
+            self.assertEqual(task.moved_away({"name": "Search", "x": 421, "y": 73}), "")
+        self.assertEqual(asked, [(420, 72), (421, 73)])
+
+    def test_the_box_is_clicked_with_the_island_open_there(self):
+        screen, clicked = self.on(Screen()), []
+        import ui_focus
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps, "clear_view"), \
+                patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), \
+                patch.object(ui_focus, "what_is_at", side_effect=lambda x, y: "text" if not desktop_apps.urpal_at(x, y) else "other"), \
+                patch.object(ui_focus, "focus_in_text_box", return_value=True), \
+                patch.object(desktop_apps, "_mouse_at", side_effect=lambda hwnd, x, y, do: clicked.append((x, y, desktop_apps.urpal_at(x, y))) or {"ok": True}):
+            self.assertTrue(desktop_apps.click_text_box(APP, 420, 72)["ok"])
+        self.assertEqual(clicked, [(420, 72, None)])
+        self.assertEqual(screen.shown, [])  # taking it off the screen and back could take the cursor out of the box
+
+
+class CursorLost(unittest.TestCase):
+    LOST = {"ok": False, "error": "No text box has the cursor in 'YouTube', so nothing was typed."}
+
+    def type(self, results, back=True):
+        with patch.object(agent, "target_window", return_value=(APP, None)), patch.object(desktop_apps, "is_terminal", return_value=False), \
+                patch.object(agent, "show_buddy"), patch.object(agent, "focus_already_in", return_value=False), \
+                patch.object(agent.chrome_agents, "focus_at", return_value=False), patch.object(agent.answer_memory, "record_action"), \
+                patch.object(desktop_apps, "click_text_box", return_value={"ok": True, "x": 420, "y": 80}), \
+                patch.object(desktop_apps, "type_into", side_effect=results) as typed, patch.object(agent, "cursor_is_in", return_value="kind 50033"), \
+                patch.object(agent, "back_in_box", return_value=back) as put, patch.object(agent, "with_screenshot", side_effect=lambda hwnd, r, wait: r), \
+                patch.object(agent.time, "sleep"), patch.object(agent.desktop_keys, "title", return_value="YouTube"):
+            result = agent.type_in_window("YouTube", "core", False, lambda *a, **k: None, "play core", at=(420, 72))
+        return result, typed.call_count, [call.args[1:] for call in put.call_args_list]
+
+    def test_it_goes_back_in_the_box_and_types(self):
+        done = {"ok": True, "window": "YouTube"}
+        self.assertEqual(self.type([self.LOST, done]), (done, 2, [(420, 80)]))  # where the click found the box
+
+    def test_only_once(self):
+        result, typed, _ = self.type([self.LOST, self.LOST])
+        self.assertFalse(result["ok"])
+        self.assertEqual(typed, 2)
+
+    def test_nothing_is_typed_when_the_box_cannot_get_it_back(self):
+        self.assertEqual(self.type([self.LOST], back=False)[1], 1)
+
+    def test_a_box_that_keeps_the_cursor_pays_nothing(self):
+        self.assertEqual(self.type([{"ok": True, "window": "YouTube"}])[1:], (1, []))
+
+
+class Launcher(unittest.TestCase):
+    def test_both_sides_know_the_message(self):
+        name = re.search(r'RegisterWindowMessageW\("([^"]+)"\)', (ROOT / "backend/desktop_apps.py").read_text(encoding="utf-8")).group(1)
+        self.assertIn(f'RegisterWindowMessage("{name}")', LAUNCHER)
+
+    def test_only_fast_urpal_makes_way(self):
+        self.assertIn("if (fastApp) window.InTheWay", LAUNCHER)
+        self.assertIn("InTheWay == null) { base.WndProc", LAUNCHER)
+
+    def test_the_page_is_told_after_the_answer(self):
+        self.assertIn("BeginInvoke(InTheWay, spot)", LAUNCHER)  # the click never waits for the animation
+        dive = (ROOT / "frontend/project/lib/jarvis/use-dive.ts").read_text(encoding="utf-8")
+        self.assertIn("urpal-in-the-way", LAUNCHER)
+        self.assertIn("'urpal-in-the-way'", dive)
+
+    def test_the_open_spots_stay_open_when_the_shape_changes(self):
+        self.assertEqual(len(re.findall(r"\bwindow\.Region = ", LAUNCHER)), 0)  # always through Shape, which keeps them
+
+    def test_the_water_it_leaves_is_seen(self):
+        self.assertIn("dialog[open], .dive-water", LAUNCHER)
+        self.assertIn("'dive-water'", (ROOT / "frontend/project/lib/jarvis/dive.ts").read_text(encoding="utf-8"))
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class FreePlace(unittest.TestCase):
+    POND, SCREEN = {"width": 400, "height": 186}, {"width": 1440, "height": 810}
+
+    def ask(self, *cases):
+        file = ROOT / "frontend/project/lib/jarvis/free-place.ts"
+        ran = subprocess.run(["node", "--no-warnings", str(Path(__file__).with_name("free_place.mjs")), str(file)], input=json.dumps(
+            [{"island": self.POND, "screen": self.SCREEN, "at": [0, 0], **case} for case in cases]), capture_output=True, text=True, timeout=60)
+        if "ERR_UNKNOWN_FILE_EXTENSION" in ran.stderr:
+            self.skipTest("this node can't read TypeScript")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout)
+
+    def test_it_never_comes_up_on_the_spot(self):
+        spots = [[x, y] for x in range(0, 1440, 45) for y in range(0, 810, 45)]
+        homes = [[0, 0], [-504, 0], [504, 340]]
+        cases = [{"spots": [spot], "at": at} for spot in spots for at in homes]
+        for case, to in zip(cases, self.ask(*cases)):
+            left, top = 720 - 200 + (to or case["at"])[0], 8 + (to or case["at"])[1]
+            (x, y), = case["spots"]
+            self.assertFalse(left <= x <= left + 400 and top <= y <= top + 186, (case, to))
+            self.assertTrue(0 <= left and left + 400 <= 1440 and top + 186 <= 810, (case, to))  # and all of it is on the screen
+
+    def test_it_stays_when_it_is_not_in_the_way(self):
+        self.assertEqual(self.ask({"spots": [[720, 500]]}, {"spots": []}), [None, None])
+
+    def test_it_goes_where_urpal_did_not_just_click(self):
+        left, right = self.ask({"spots": [[720, 100], [1300, 60]]}, {"spots": [[720, 100], [100, 60]]})
+        self.assertEqual((left, right), ([-504, 0], [504, 0]))
+
+    def test_a_small_screen_still_has_a_place(self):
+        to, = self.ask({"screen": {"width": 600, "height": 700}, "spots": [[300, 60]]})
+        self.assertEqual(to, [0, 294])
+
+
+if __name__ == "__main__":
+    unittest.main()

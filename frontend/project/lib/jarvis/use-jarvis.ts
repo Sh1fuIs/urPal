@@ -137,6 +137,7 @@ export function useJarvis() {
           if (event.type === 'pointer') {
             const at = typeof event.x === 'number' && typeof event.y === 'number' ? `${Math.round(event.x)} ${Math.round(event.y)}` : '- -'
             postToLauncher(`buddy point ${at} ${event.label.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
+            if (at !== '- -') window.dispatchEvent(new CustomEvent('urpal-pointed', { detail: { x: event.x, y: event.y } }))
             continue
           }
           if (event.type === 'answer_saved' || event.type === 'answered') {
