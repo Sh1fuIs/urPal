@@ -26,6 +26,9 @@ $versions = [regex]::Matches((Get-Content "$here\Installer.cs" -Raw), 'Version =
 $setupVersion = $versions[$versions.Count - 1].Groups[1].Value
 # Fast urPal has its own version (Installer.cs, FAST); the engine's version.txt stays classic urPal's.
 if (-not $Fast -and $appVersion -ne $setupVersion) { throw "backend\version.txt says $appVersion but Installer.cs says $setupVersion." }
+# The app reads it from fast-version.txt, which also tells it that it's Fast urPal: its update check looks for fast-v releases.
+$fastVersion = Join-Path $App 'backend\fast-version.txt'
+if ($Fast) { [IO.File]::WriteAllText($fastVersion, $versions[0].Groups[1].Value) } elseif (Test-Path $fastVersion) { throw "$fastVersion belongs to Fast urPal. Remove it." }
 
 # The license shipped with the app must be the repo's current one.
 $license = Join-Path $App 'LICENSE.txt'

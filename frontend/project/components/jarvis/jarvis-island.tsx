@@ -656,7 +656,7 @@ export function JarvisIsland() {
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       at === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} visible={!fastUi && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} fast={fastUi} visible={(!fastUi || (fastOk && !chromeAsk && !fastLoading && !hovered)) && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
       <div ref={mover} className={cn('relative flex', at === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
