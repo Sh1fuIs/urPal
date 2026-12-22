@@ -25,7 +25,9 @@ import { QuitButton, quitUrPal } from './quit-button'
 import { TabGlyph } from './tile-icons'
 import { Wordmark } from './wordmark'
 import { VOICE_PROMPT } from '@/lib/jarvis/backend'
+import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { FAST_APP, FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
+import { CHROME_ASKED, ChromeConnect, chromeAskDue, chromeConnected } from './chrome-connect'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 
 const GREETING_DELAY_MS = 350
@@ -92,14 +94,27 @@ const SETTINGS_PAGES: Partial<Record<Page, SettingsPart>> = {
   contacts: 'contacts', memory: 'memory', keys: 'keys', apps: 'apps', island: 'island', updates: 'updates',
 }
 
+const NO_MESSAGES: JarvisMessage[] = []
+const nothing = () => {}
+const notAsked = async () => {}
+
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents } = useJarvis()
   const [page, setPage] = useState<Page>('home')
   // Fast urPal (fast-mode.tsx, backend live_mode.py): the small orange island; its tasks go over Gemini Live.
   const [fastOn, setFastOn] = usePref(FAST_ON, false)
   const [fastOk, setFastOk] = usePref(FAST_OK, false)
+  // In the Fast urPal app nothing of classic is ever shown: the sharing card, or the orb. (Known after the first render:
+  // the page is built without an address.)
+  const [fastApp, setFastApp] = useState(false)
+  useLayoutEffect(() => setFastApp(FAST_APP), [])
+  const fastUi = fastOn || fastApp
   const [fastLook] = useFastLook()
   const [fastAsk, setFastAsk] = useState(false)
+  const fastCard = fastApp && fastAsk && !fastOk
+  // In the Fast urPal app, after the sharing card was agreed to: Connect Chrome, until it's connected or skipped on this version.
+  const [chromeAsk, setChromeAsk] = useState(false)
+  const chromeChecked = useRef(false)
   const [fastLoading, setFastLoading] = useState(false)
   // After an update: the card saying Fast urPal is now the default (fastIntroDue says when).
   const [fastIntro, setFastIntro] = useState(false)
@@ -273,8 +288,6 @@ export function JarvisIsland() {
     void loadPrefs().then(() => {
       if (!live || prefValue(FAST_ON) === 'on') return
       if (prefValue(FAST_OK) === 'on') return setFastOn(true)
-      setPage('home')
-      openIsland()
       setFastAsk(true)
     })
     return () => { live = false }
@@ -286,7 +299,10 @@ export function JarvisIsland() {
     if (voice) return void stop()
     if (status === 'working' || pendingApproval) return
     if (!fastOn) {
-      if (!fastOk) return
+      if (!fastOk) {
+        if (FAST_APP) setFastAsk(true)
+        return
+      }
       closeIsland()
       setFastOn(true)
     }
@@ -323,6 +339,21 @@ export function JarvisIsland() {
     setFastIntro(false)
     if (version) setPrefValue(FAST_ASKED, version)
     enterFast()
+  }
+
+  // Connect Chrome: once Fast urPal was agreed to (just now, or before) and the bolts are gone. Shown again after an
+  // update only if it was skipped and Chrome still isn't connected.
+  useEffect(() => {
+    if (!fastApp || !fastOk || fastLoading || !version || introPhase !== 'complete' || chromeChecked.current) return
+    chromeChecked.current = true
+    void loadPrefs().then(chromeConnected).then(({ ok }) => {
+      if (chromeAskDue(prefValue, version, ok)) setChromeAsk(true)
+    }).catch(() => {})
+  }, [fastApp, fastOk, fastLoading, version, introPhase])
+
+  function skipChrome() {
+    setChromeAsk(false)
+    if (version) setPrefValue(CHROME_ASKED, version)
   }
 
   // Pal's eyes on the small island: back to the usual one, opened at Home when the full answer is wanted.
@@ -441,7 +472,8 @@ export function JarvisIsland() {
     return 'auto'
   }
   function handleDragStart(event: ReactPointerEvent<HTMLDivElement>) {
-    if (isOpen || event.button !== 0 || moving.current) return
+    // Not in the Fast app: the drag holds on to the mouse, and a first click on the card's buttons did nothing.
+    if (isOpen || fastUi || event.button !== 0 || moving.current) return
     if ((event.target as Element).closest('[aria-label="Quit urPal"]')) return  // the red button is just a button
     drag.current = { x: event.clientX, y: event.clientY, id: event.pointerId, moved: false }
     // Hold on to the mouse from the press, so even a quick flick off the island still drags it.
@@ -586,7 +618,7 @@ export function JarvisIsland() {
   if (page === 'home' && reportTask !== undefined) body = <ReportPanel task={reportTask} onClose={() => setReportTask(undefined)} />
   useEffect(() => { if (!isOpen) setReportTask(undefined) }, [isOpen])
   // Out of sight over a full-screen app, or until needed (Settings > On the island).
-  const away = useAway({ open: isOpen, hovered, needsYou: !!pendingApproval, working: status === 'working', intro: introPhase !== 'complete' })
+  const away = useAway({ open: isOpen || fastCard, hovered, needsYou: !!pendingApproval, working: status === 'working', intro: introPhase !== 'complete' })
 
   const header = page === 'library' ? null : (
     <div className="relative flex h-[60px] items-center gap-2 px-6">
@@ -620,21 +652,34 @@ export function JarvisIsland() {
   )
 
   // Fast urPal always hangs from the top: it's small enough to stay out of the way there.
-  const at: Side = fastOn ? 'top' : side
+  const at: Side = fastUi ? 'top' : side
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       at === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} visible={!fastOn && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} visible={!fastUi && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
       <div ref={mover} className={cn('relative flex', at === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
-        <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen && !fastOn} data-side={at}
-          data-fast={fastOn || undefined} data-farewell={farewell || undefined} data-away={away || undefined}
+        <div className={cn('urpal-region pointer-events-auto relative', dropHint && 'cursor-grabbing')} data-open={isOpen && !fastUi} data-side={at}
+          data-fast={fastUi || undefined} style={fastCard || (fastApp && chromeAsk) ? { borderRadius: 26 } : undefined} data-farewell={farewell || undefined} data-away={away || undefined}
           onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
-          {fastOn ? (
+          {fastCard ? (
+            <FastConsent onCancel={() => setFastAsk(false)} onContinue={enterFast} />
+          ) : fastApp && fastOk && chromeAsk && status === 'idle' ? (
+            <ChromeConnect onSkip={skipChrome} onDone={() => setChromeAsk(false)} frame={mover} />
+          ) : fastApp && !fastOk ? (
+            // Cancel was pressed: only the orb is left, and it does nothing but bring the card back.
+            <div role="button" tabIndex={0} aria-label="Turn on Fast urPal" title="Turn on Fast urPal" className="cursor-pointer rounded-[24px] outline-none focus-visible:ring-2 focus-visible:ring-white"
+              onClick={() => setFastAsk(true)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setFastAsk(true) } }}>
+              <div inert className="pointer-events-none">
+                <FastIsland look={fastLook} loading={false} status="idle" activity="" stopping={false} messages={NO_MESSAGES} quota={null} reportTask={undefined}
+                  onReportClose={nothing} onSend={nothing} onVoice={nothing} voice={null} onStop={nothing} onDecide={notAsked} onNormal={nothing} />
+              </div>
+            </div>
+          ) : fastUi ? (
             <FastIsland look={fastLook} loading={fastLoading} status={status} activity={activity} stopping={stopping} messages={messages}
               quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)}
-              onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
+              onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} agents={agents} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
           ) : (<>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
           <span className="urpal-shoulder urpal-shoulder-right" aria-hidden="true" />
@@ -732,7 +777,7 @@ export function JarvisIsland() {
           </dialog>
         )}
         <AnimatePresence>
-          {isOpen && !fastOn && (
+          {isOpen && !fastUi && (
             <motion.div key="tabs" className={cn('flex gap-5', side === 'left' ? 'ml-4 flex-col' : 'mt-4')}
               initial={{ opacity: 0, filter: 'blur(6px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: 0.14 } }} transition={FADE}>

@@ -76,6 +76,7 @@ class FastSetup(unittest.TestCase):
             self.start(patch.object(live_mode, name, value))
         self.start(patch.object(agent, "read_key", return_value="test-key"))
         self.start(patch.object(live_mode, "agents_wanted", return_value=False))  # agent mode has its own tests (test_agents.py)
+        self.start(patch("agents.wide_enough", return_value=False))  # nor offered only when asked for
         self.start(patch.object(live_mode, "front_window", return_value=WINDOW))
         self.start(patch.object(live_mode, "usable", return_value=True))
         self.start(patch.object(live_mode, "shown", return_value=True))  # tests never ask the real screen
@@ -443,7 +444,7 @@ class FastTask(FastSetup):
         opened = []
         fronts = iter([WINDOW, WINDOW, WINDOW, WINDOW, 333])  # the browser comes to the front a moment after opening
         began = time.time()
-        with patch.object(agent, "open_in_browser", side_effect=lambda url, label, emit, prompt: (opened.append(url), {"ok": True})[1]), \
+        with patch.object(agent, "open_in_browser", side_effect=lambda url, label, emit, prompt, **_: (opened.append(url), {"ok": True})[1]), \
              patch.object(live_mode, "front_window", side_effect=lambda: next(fronts, 333)), \
              patch.object(live_mode.desktop_apps, "find", return_value=333), \
              patch.object(live_mode, "is_browser", return_value=True):
@@ -826,6 +827,15 @@ class FastTask(FastSetup):
         # Fast urPal posts and messages itself: Enter in a title, message or comment box may send it, so it asks.
         for name in ("Title", "Message", "Type a message", "Add a comment", "Body text"):
             self.assertIn("send", live_mode.card_for([("enter",)], control("textbox", name, 400, 400), "chrome.exe"), name)
+        # Real: WhatsApp's own box. The "to" in it made it a search box, and two messages were sent without a card.
+        for kind in ("textbox", "combobox"):
+            for name in ("Type a message to +91 98765 43210", "Type a message to Asha", "Message to Research team", "Reply to Find My",
+                         "Write a comment", "Ask anything", "Work with Codex" if kind == "textbox" else "Message #general"):
+                self.assertIn("send", live_mode.card_for([("enter",)], control(kind, name, 400, 400), "whatsapp.root.exe"), name)
+                self.assertFalse(kind == "textbox" and live_mode.is_search_box(control(kind, name, 400, 400)), name)
+        self.assertIn("send", live_mode.card_for([("enter",)], None, "whatsapp.root.exe", typed=True))  # Windows can't name the box
+        for name in ("Search or start a new chat", "Find or start a conversation", "Search messages", "To", "To:", "Where to?", "Recipients"):
+            self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 50), "whatsapp.root.exe", typed=True), "", name)
         for name in ("Search Google Maps", "Find code, projects, and people on GitHub:", "Address and search bar"):
             self.assertEqual(live_mode.card_for([("enter",)], control("textbox", name, 400, 50), "chrome.exe"), "", name)
         self.assertEqual(live_mode.card_for([("enter",)], control("textbox", "Text editor", 400, 400), "notepad.exe"), "")
@@ -1385,6 +1395,19 @@ class VoiceMode(FastSetup):
             self.assertTrue(FakeMic.opened[0].stopped)
         return live, events, kept
 
+    def test_always_use_one_agent_counts_from_the_very_next_spoken_request(self):
+        import agents
+        lives, offered, on, spoken = [FakeLive([said("always use one agent"), None, None, call("set_agents", count=1), call("done", reply="One from now on."), self.CLOSED]),
+                                      FakeLive([None, self.CLOSED])], [], [True], []
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: offered.append(k.get("split", False)) or lives[len(offered) - 1]), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), patch.object(agent, "remember"), \
+             patch.object(live_mode, "agents_wanted", side_effect=lambda: on[0]), patch.object(agents, "wide_enough", return_value=True), \
+             patch.object(agents, "set_count", side_effect=lambda count: on.__setitem__(0, count == 2)):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: spoken.append(k["text"]) if kind == "said" else None, voice=True)
+        self.assertEqual(offered, ["auto", "asked"])  # a fresh session: agents only for a request that asks for side-by-side work
+        self.assertEqual(spoken[0], "One from now on.")
+        self.assertTrue(lives[0].closed)
+
     def test_what_is_said_is_the_task_and_is_shown_as_it_is_heard(self):
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it
@@ -1408,6 +1431,219 @@ class VoiceMode(FastSetup):
         self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
         self.assertIn("Turn voice on again", dict(events[-2:])["said"]["text"])
         self.assertEqual(self.finished, [])  # no single-task reply: voice mode ends quietly
+
+    def test_a_spoken_request_goes_to_the_agents_and_voice_listens_on(self):
+        import agents
+        parts = [{"open": "a.example", "task": "look at a", "only_waits": False}, {"open": "b.example", "task": "look at b", "only_waits": False}]
+        split = call("split", parts=parts, after_in="", after="", notes=False)
+        told = []
+        crews, kept, lives = [], [], [FakeLive([said("compare a and b"), split]),
+                                      FakeLive([said("now open settings"), call("done", reply="Settings is open."), self.CLOSED])]
+
+        class Crew:
+            def __init__(self, prompt, *more):
+                crews.append(prompt)
+                self.stopped, self.said, self.later = threading.Event(), [], []
+
+            def run(self):
+                return "A is cheaper.", "reports"
+
+        FakeMic.opened = []
+        made = list(lives)
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: made.pop(0)), patch.object(agents, "Crew", Crew), \
+             patch.object(live_mode, "agents_wanted", return_value=True), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: told.append(k.get("agents", k.get("text")) if kind in ("status", "said") else None), voice=True)
+        told = [t for t in told if t is not None]
+        self.assertLess(told.index("A is cheaper."), told.index(0))  # then the bubble is in the middle again: it stayed up by the island
+        self.assertLess(told.index(0), told.index("Settings is open."))
+        self.assertEqual(crews, ["compare a and b"])  # the words that were said, not "(spoken)"
+        self.assertEqual(kept, [("compare a and b", "A is cheaper."), ("now open settings", "Settings is open.")])
+        self.assertTrue(all(live.closed for live in lives))
+
+    def test_what_was_said_for_later_is_done_after_the_agents_by_a_session_that_hears(self):
+        import agents
+        parts = [{"open": "a.example", "task": "look at a"}, {"open": "b.example", "task": "look at b"}]
+        made, kept, hears = [FakeLive([said("compare a and b"), call("split", parts=parts)]),
+                             FakeLive([call("done", reply="A is cheaper, and Claude is open."), self.CLOSED])], [], []
+        lives = list(made)
+
+        class Crew:
+            def __init__(self, prompt, *more):
+                self.stopped, self.said, self.later = threading.Event(), [], ["Open Claude"]
+
+            def run(self):
+                return "A is cheaper.", "reports"
+        FakeMic.opened = []
+        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: hears.append(k.get("voice")) or made.pop(0)), \
+             patch.object(agents, "Crew", Crew), patch.object(live_mode, "agents_wanted", return_value=True), \
+             patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: None, voice=True)
+        self.assertEqual(hears, [True, True])
+        self.assertIn("Open Claude", lives[1].texts[0])
+        self.assertIn("A is cheaper.", lives[1].texts[0])
+        self.assertEqual(kept, [("compare a and b Then: Open Claude", "A is cheaper, and Claude is open.")])
+
+    def test_the_microphone_rests_while_the_agents_work(self):
+        loud, quiet, heard = b"\x00\x20" * 1600, bytes(3200), []
+        pieces = live_mode.mic.Pieces(lambda sound: heard.append("old"), lambda what: None)
+        pieces.rest()
+        for _ in range(5):
+            pieces(loud)
+        self.assertEqual(heard, [])
+        pieces.resume(lambda sound: heard.append("new"), lambda what: None)
+        for sound in (quiet, loud, loud, loud):
+            pieces(sound)
+        self.assertEqual(set(heard), {"new"})
+
+    def test_what_is_said_while_the_next_session_opens_is_kept(self):
+        loud, sent = b"\x00\x20" * 1600, []
+        pieces = live_mode.mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.rest()
+        for sound in (bytes(3200), loud, loud, loud):
+            pieces(sound)
+        pieces.resume(sent.append, lambda what: None)
+        pieces(loud)
+        self.assertEqual(sent.count(loud), 4)
+
+    def test_the_pcs_own_sound_is_taken_out_only_while_it_plays(self):
+        heard, it = [], object.__new__(live_mode.mic.WithoutThePC)
+        it.on_sound, it.playing, it.heard = heard.append, False, time.time()
+        it.plain(b"user")                      # nothing plays: the microphone as it always was
+        it.playing = True
+        it.plain(b"video")                     # the filter's sound goes on in its place
+        it.heard = time.time() - 1
+        it.plain(b"filter gave nothing")       # never deaf
+        self.assertEqual(heard, [b"user", b"filter gave nothing"])
+
+    def test_the_echo_filter_starts_again_after_it_gave_up(self):
+        import clean_mic
+        mic, opened, heard = live_mode.mic, [], []
+
+        class Filter:
+            def __init__(self, sound_format):
+                self.reads = 0
+
+            def open(self):
+                opened.append(1)
+
+            def read(self):
+                self.reads += 1
+                if len(opened) == 1 and self.reads == 2:
+                    raise OSError("voice filter error 0x87cc000a")  # what Windows gives after a quiet moment
+                return b"c" * mic.PIECE
+
+            def close(self):
+                pass
+
+        class Sound:
+            def now(self):
+                return len(opened) > 1  # the video starts after the filter gave up
+
+            def close(self):
+                pass
+
+        with patch.object(clean_mic, "CleanMic", Filter), patch.object(mic, "Playing", Sound):
+            it = mic.WithoutThePC(heard.append)
+            until = time.time() + 3
+            while not heard and time.time() < until:
+                time.sleep(0.01)
+            it.plain(b"video")
+            it.stop()
+        self.assertEqual(len(opened), 2)
+        self.assertNotIn(b"video", heard)
+        self.assertEqual(set(heard), {b"c" * mic.PIECE})
+
+    def test_a_pc_without_the_echo_filter_uses_the_plain_microphone(self):
+        import clean_mic
+        mic, heard = live_mode.mic, []
+        with patch.object(clean_mic, "CleanMic", side_effect=OSError("not registered")) as made, \
+             patch.object(mic.WithoutThePC, "TRIES", 1):
+            it = mic.WithoutThePC(heard.append)
+            it.thread.join(2)
+        it.plain(b"user")
+        self.assertEqual((heard, made.call_count), ([b"user"], 1))
+
+    def test_names_of_open_apps_help_hearing_and_never_a_chats_or_a_files(self):
+        shown = [{"title": "urPal github — Claude", "app": "claude"}, {"title": "(152) WhatsApp", "app": "whatsapp.root"},
+                 {"title": "Bank - Google Chrome", "app": "chrome"}, {"title": "Asha Rao", "app": "discord"}]
+        with patch.object(live_mode.desktop_apps, "list_open_windows", return_value=shown):
+            self.assertEqual(live_mode.open_names(), ["Claude", "WhatsApp", "Google Chrome", "Discord"])
+        with patch.object(live_mode, "languages", return_value=["en-IN"]):
+            self.assertEqual(live_mode.hearing(["Claude"]), {"customVocabulary": ["urPal", "Claude"], "languageCodes": ["en-IN"]})
+
+    def test_to_the_very_top_goes_on_until_nothing_moves_and_never_says_so_before(self):
+        for looks, there in (([b"a", b"b", b"b", b"c", b"c", b"c", b"c", b"c"], True), (None, False)):
+            ticks = iter(range(10 ** 6))
+            with patch.object(agent, "window_sample", side_effect=looks or (lambda hwnd: next(ticks))), \
+                 patch.object(agent, "screen_moved", side_effect=lambda a, b: a != b), patch.object(agent, "TO_END", 0.2 if not there else 6), \
+                 patch.object(agent, "SCROLL_SETTLE", 0.01), patch.object(agent, "show_buddy"), patch.object(agent, "check_stop"), \
+                 patch.object(agent.desktop_keys, "title", return_value="Chat"), \
+                 patch.object(agent.desktop_apps, "scroll", return_value={"ok": True}) as wheel:
+                result = agent.scroll_to_end(7, "up", None, None, lambda *a, **k: None)
+            self.assertEqual(result["at_the_end"], there)
+            self.assertIn("very top" if there else "Not at the top yet", result["note"])
+            self.assertGreater(wheel.call_count, 2)
+
+    def test_any_open_app_can_be_switched_to_by_its_own_name(self):
+        shown = {1: {"title": "claude notes - Google Chrome", "app": "chrome"}, 2: {"title": "urPal github — Claude", "app": "claude"}}
+        task = object.__new__(live_mode.Task)
+        with patch.object(live_mode.desktop_apps, "all_windows", return_value=[1, 2]), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=shown.get):
+            self.assertEqual([h for _, h in task.open_app_window("claude")], [2])  # not the page that only mentions it
+            self.assertEqual([h for _, h in task.open_app_window("notes")], [])
+
+    def test_a_request_is_over_only_after_a_real_silence(self):
+        Pieces = live_mode.mic.Pieces
+        with patch.object(Pieces, "OVER", 0.1):
+            pieces = Pieces(lambda sound: None, lambda what: None)
+            pieces.ended = time.time()
+            self.assertTrue(pieces.finished())
+            self.assertGreaterEqual(time.time() - pieces.ended, 0.1)
+            pieces.ended, pieces.speaking = time.time(), True  # "... on Amazon and Flipkart"
+            self.assertFalse(pieces.finished())
+
+    def test_a_thing_aimed_at_by_eye_in_vain_is_not_aimed_at_again(self):
+        task = object.__new__(live_mode.Task)
+        task.marks = [{7: {"name": "Logitech M185 Compact Ambidextrous Wireless Mouse"}, 8: {"name": "USB cable"}}]
+        self.assertIn("7: 'Logitech M185 Compact", task.alike("Logitech M185 Wireless USB Mouse"))
+        self.assertNotIn("8:", task.alike("Logitech M185 Wireless USB Mouse"))
+        self.assertEqual(task.alike("Buy now"), "")
+
+    def test_the_card_shows_the_words_and_where_they_go(self):
+        with patch.object(agent.TASK, "typed", ["See you at 5"], create=True):
+            words = live_mode.send_words(control("textbox", "Type a message to Asha", 400, 400))
+        self.assertIn("See you at 5", words)
+        self.assertIn("to Asha", words)
+
+    def test_cancel_on_the_card_ends_the_task_and_the_next_one_may_ask_again(self):
+        def refuse(task, name, args):
+            agent.TASK.declined.add("keys")
+            return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
+
+        agent.TASK.declined = set()
+        self.addCleanup(setattr, agent.TASK, "declined", set())
+        with patch.object(live_mode.Task, "act", refuse):
+            live, events, kept = self.voice([said("send hi"), call("press_keys", keys="enter"), self.CLOSED])
+        self.assertEqual(kept, [("send hi", live_mode.SAID_NO)])
+        self.assertEqual(agent.TASK.declined, set())
+        self.assertIn("This task is over", live.answers[0][0]["response"]["next"])
+
+    def test_it_cant_say_sent_when_nothing_was(self):
+        live, events, kept = self.voice([said("cancel"), call("done", reply="The draft message has been sent to ChatGPT."),
+                                         call("done", reply="Nothing was sent. The text is still there."), self.CLOSED])
+        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_SENT)
+        self.assertEqual(kept, [("cancel", "Nothing was sent. The text is still there.")])
+
+    def test_a_stall_doesnt_turn_voice_off(self):
+        with patch.object(live_mode, "NUDGE_TURN", -1), patch.object(live_mode, "NUDGE_AFTER", -1), patch.object(live_mode, "NUDGE_SILENT", -1), \
+                 patch.object(live_mode.mic.Pieces, "awaited", return_value=False), patch.object(live_mode.mic.Pieces, "unheard", return_value=False), \
+                 patch.object(live_mode, "screen_moved", return_value=False):
+            live, events, kept = self.voice([said("press 1"), call("press", keys="1")] + [None] * (live_mode.QUIET_LIMIT + 1)
+                                            + [said("press 2"), call("done", reply="Pressed 2."), self.CLOSED])
+        self.assertEqual([reply for _, reply in kept], ["I lost track there. Please say that again.", "Pressed 2."])
 
     def test_talking_mid_task_steers_it(self):
         live, events, kept = self.voice([said("open settings"), call("press", keys="win+i"), None,
@@ -1562,3 +1798,19 @@ class VoiceMode(FastSetup):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedAgainIsDoneAgain(FastSetup):
+    """A task asked again is done again: "already finished" with nothing done on screen is held once."""
+
+    def test_nothing_done_is_held_once(self):
+        self.start(patch.object(agent, "HISTORY", [("make a folder agent-test-04 in Documents", "Made it.")]))
+        live = self.fast("make a folder agent-test-04 in Documents", [
+            call("done", reply="This task has already been finished."), call("done", reply="Done.")])
+        said = json.dumps(live.answers)
+        self.assertIn("nothing has been done on screen in this task", said)
+
+    def test_a_new_request_is_not_held(self):
+        self.start(patch.object(agent, "HISTORY", [("open youtube", "Open.")]))
+        live = self.fast("open settings", [call("done", reply="Settings is open.")])
+        self.assertNotIn("nothing has been done on screen", json.dumps(live.answers))

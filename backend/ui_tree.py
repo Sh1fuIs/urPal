@@ -18,6 +18,9 @@ oleaut32.SysFreeString.restype = None
 # UI Automation property ids
 BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, HELP = 30001, 30003, 30005, 30010, 30022, 30019, 30045, 30013
 READ_ONLY = 30046  # a value that can't be changed: File Explorer's Date modified, Type and Size cells
+# Whether a checkbox is ticked and a radio button chosen: Paint's "Maintain aspect ratio" was clicked twice, on and
+# off again, because the list didn't say which it was.
+TOGGLE_STATE, IS_SELECTED = 30086, 30079
 DESCENDANTS = 4
 
 KINDS = {50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox", 50004: "textbox", 50005: "link",
@@ -43,7 +46,7 @@ class RECT(ctypes.Structure):
 def _cache_request(auto):
     request = ctypes.c_void_p()
     _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
-    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY):
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED):
         _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
     return request
 
@@ -73,6 +76,15 @@ def _number(element, prop):
 def _flag(element, prop):
     value = _cached_variant(element, prop)
     return value.vt == 11 and value.val & 0xFFFF == 0xFFFF  # VT_BOOL true
+
+
+def _state(element, kind):
+    """True / False for a ticked / not ticked checkbox or a chosen / not chosen radio button; None when it doesn't say."""
+    if kind == "checkbox":
+        state = _number(element, TOGGLE_STATE)
+        return None if state not in (0, 1) else state == 1
+    value = _cached_variant(element, IS_SELECTED)
+    return (value.val & 0xFFFF == 0xFFFF) if value.vt == 11 else None
 
 
 def _bounds(element):
@@ -212,9 +224,12 @@ def _read(hwnd):
                 value = "" if password else _text(element, VALUE)
                 if not name and not value and kind not in ("textbox", "document"):
                     continue
-                items.append({"kind": kind, "name": name, "value": value, "password": password,
-                              "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
-                              "readonly": _flag(element, READ_ONLY)})
+                item = {"kind": kind, "name": name, "value": value, "password": password,
+                        "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
+                        "readonly": _flag(element, READ_ONLY)}
+                if kind in ("checkbox", "radio"):
+                    item["on"] = _state(element, kind)
+                items.append(item)
             finally:
                 _release(element)
         return items
@@ -591,9 +606,19 @@ SCROLL_PATTERN = 10004
 IID_SCROLL = "{88f4d42a-e881-459d-a77c-73bbbb7e02dc}"
 
 
+SCROLL_LOOKS = 12  # times, 20 ms apart, for the page's new position after a scroll
+
+
+def at_the_end(percent, up):
+    """Whether a page at this place (0 to 100, less than 0: it doesn't scroll) can't go further that way."""
+    return percent >= 0 and (percent <= 0.1 if up else percent >= 99.9)
+
+
 def _scroll(x, y, up):
     """Scrolls the list or page at screen pixel (x, y) one screenful through Windows: no mouse, so the user's
-    pointer never jumps. True if it moved, False if nothing there scrolls (or it's already at the end)."""
+    pointer never jumps. True if it moved, "end" if its real position says it's at the very top or bottom already, False if
+    nothing there scrolls or it didn't say. Chrome gives the new position a moment later: read at once it looked like the end,
+    23% down a page."""
     from ui_focus import POINT, _parent
     element = ctypes.c_void_p()
     _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)),
@@ -609,9 +634,15 @@ def _scroll(x, y, up):
                     _method(pattern, 10, ctypes.POINTER(ctypes.c_int))(pattern, ctypes.byref(able))  # VerticallyScrollable
                     if able.value:
                         _method(pattern, 6, ctypes.POINTER(ctypes.c_double))(pattern, ctypes.byref(before))
+                        if at_the_end(before.value, up):
+                            return "end"
                         _method(pattern, 3, ctypes.c_int, ctypes.c_int)(pattern, 2, 0 if up else 3)  # a page up or down
-                        _method(pattern, 6, ctypes.POINTER(ctypes.c_double))(pattern, ctypes.byref(after))
-                        return abs(after.value - before.value) > 0.01
+                        for _ in range(SCROLL_LOOKS):
+                            _method(pattern, 6, ctypes.POINTER(ctypes.c_double))(pattern, ctypes.byref(after))
+                            if abs(after.value - before.value) > 0.01:
+                                return True
+                            time.sleep(0.02)
+                        return False
                 finally:
                     _release(pattern)
             parent = _parent(element)
@@ -636,6 +667,66 @@ def scroll_at(x, y, up):
     helper.start()
     helper.join(PRESS_WAIT)
     return None if helper.is_alive() else box.get("moved")
+
+
+LIST_PATTERN = 10001  # Selection: the list that holds the rows, and which of them are selected
+IID_LIST_PATTERN = "{5ED5202E-B2AC-47A6-B638-4B0BF140D78E}"
+
+
+def selected_now(x=None, y=None):
+    """The names of the files, folders or rows selected in the list that has the keyboard focus, or else the list at
+    screen pixel (x, y) (the file clicked last), as Windows reports them (a few ms); None when there's no such list or
+    Windows can't say. A rename, a delete or a cut acts on
+    all of them, not just the one meant."""
+    from ui_focus import _kind, _parent
+    element, pattern, found = ctypes.c_void_p(), None, ctypes.c_void_p()
+    try:
+        ui_focus._focused(_automation(), element)
+        if (not element or _kind(element) not in SELECTABLE) and x is not None:
+            _release(element)
+            element = ctypes.c_void_p()
+            auto = _automation()
+            _method(auto, 7, ui_focus.POINT, ctypes.POINTER(ctypes.c_void_p))(auto, ui_focus.POINT(int(x), int(y)),
+                                                                               ctypes.byref(element))  # ElementFromPoint
+            for _ in range(3):  # the name's text inside the row: up to the row
+                if not element or _kind(element) in SELECTABLE:
+                    break
+                parent = _parent(element)
+                _release(element)
+                element = parent
+        if not element or _kind(element) not in SELECTABLE:
+            return None
+        for _ in range(4):
+            parent = _parent(element)
+            _release(element)
+            element = parent
+            if not element:
+                return None
+            pattern = _pattern(element, LIST_PATTERN, IID_LIST_PATTERN)
+            if pattern:
+                break
+        if not pattern:
+            return None
+        _method(pattern, 3, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(found))  # GetCurrentSelection
+        if not found:
+            return []
+        count = ctypes.c_int()
+        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))  # get_Length
+        names = []
+        for i in range(min(count.value, 50)):
+            row = ctypes.c_void_p()
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, i, ctypes.byref(row))
+            try:
+                names.append(_name(row) if row else "")
+            finally:
+                _release(row)
+        return names + [""] * max(0, count.value - 50)
+    except OSError:
+        return None
+    finally:
+        _release(found)
+        _release(pattern)
+        _release(element)
 
 
 def focus_info():

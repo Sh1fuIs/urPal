@@ -17,6 +17,17 @@ def text(path):
 
 
 class FastApp(unittest.TestCase):
+    def test_the_fast_app_never_shows_classic(self):
+        # The first-start card hung in classic's window, and Cancel left classic open.
+        page = text("frontend/project/components/jarvis/jarvis-island.tsx")
+        self.assertIn("const fastUi = fastOn || fastApp", page)
+        drawn = page[page.index("{fastCard ?"):]
+        self.assertLess(drawn.index("<FastConsent"), drawn.index("jarvis-shell"))  # the card by itself, before anything of classic
+        self.assertLess(drawn.index(") : fastUi ? ("), drawn.index("jarvis-shell"))
+        self.assertIn("if (isOpen || fastUi || event.button !== 0", page)  # dragging took the first click on Cancel
+        start = page[page.index("if (!FAST_APP || introPhase"):]
+        self.assertNotIn("openIsland", start[:start.index("}, [introPhase])")])
+
     def test_launcher_opens_fast_mode_by_its_name_and_quits_from_the_tray(self):
         launcher = text("backend/Launcher.cs")
         self.assertIn('StartsWith("Fast"', launcher)
@@ -37,14 +48,19 @@ class FastApp(unittest.TestCase):
 
     def test_everything_urpal_says_comes_up_in_the_bubble_not_on_the_island(self):
         page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
-        for told in ("say('step', event.label)", "say('answer', event.text)", "say('answer', words)", "say('answer', event.message)"):
+        for told in ("say(event.text)", "say(words)", "say(event.message)"):
             self.assertIn(told, page)
-        for part in ('part[1] == "say"', 'part[1] == "hush"', "Say(part[4], false)"):
+        self.assertNotIn("say step", page)  # urPal's own steps aren't shown, only its agents' and the answer
+        self.assertNotIn("Say(part[4], false)", buddy)
+        for part in ('part[1] == "say"', 'part[1] == "hush"'):
             self.assertIn(part, buddy)
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
         self.assertNotIn("setSteps", fast)  # no list of steps on the island
         self.assertNotIn("|| view === 'reply'", fast)  # an answer doesn't open it by itself
         self.assertIn("high ? under - lower * scale : ", buddy)  # with agents at work: right under the island
+        self.assertIn("highNext = false; Hush()", buddy)  # a new task: in the middle again
+        self.assertIn("high = highNext;", buddy)  # moves with the next thing it says, never while it's being read
+        self.assertIn("black = isAnswer && BrightBehind();", buddy)  # white on a dark screen, black on a bright one
         self.assertIn("area.Height * Low", buddy)  # a little below the middle, as high as the agents' (cursors.py, LOW)
 
     def test_the_closed_island_always_shows_pals_eyes(self):

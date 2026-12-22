@@ -237,6 +237,9 @@ def default_browser():
 
 
 EXTENSION = Path(__file__).resolve().parents[1] / "extension"
+# urPal for Chrome's page on the Chrome Web Store. Empty until it's published there: the Connect Chrome card then shows
+# only the steps for adding it from urPal's own folder.
+CHROME_STORE = ""
 
 
 def connect_chrome():
@@ -244,7 +247,7 @@ def connect_chrome():
     so the island shows the address for the user to paste.)"""
     if not (EXTENSION / "manifest.json").exists():
         return {"ok": False, "error": "The extension folder is missing. Reinstall urPal."}
-    return {"ok": True, "folder": str(EXTENSION)}
+    return {"ok": True, "folder": str(EXTENSION), "store": CHROME_STORE, "version": chrome_bridge.folder_version()}
 
 
 def connections():
@@ -258,7 +261,7 @@ def connections():
              "detail": f"Opens in {browser}" if browser else "No default browser found"},
             {"id": "chrome", "name": "Chrome", "ok": chrome_bridge.connected(),
              "detail": "Connected · urPal browses in its own background tabs" if chrome_bridge.connected()
-             else "Not connected · urPal uses screenshots instead"},
+             else "Not connected · urPal uses screenshots instead", "version": chrome_bridge.running_version()},
             {"id": "microphone", "name": "Microphone", "ok": False, "detail": "Coming with voice"},
         ],
         "contacts": answer_memory.contacts(),
@@ -566,6 +569,10 @@ def handle(payload):
             return 200, {"updates": payload.get("on") is True}
         if action == "connect_chrome":
             return 200, connect_chrome()
+        if action == "open_chrome_store":
+            if CHROME_STORE.startswith("https://chromewebstore.google.com/"):
+                webbrowser.open(CHROME_STORE)
+            return 200, {"opened": bool(CHROME_STORE)}
         if action == "open_releases":
             webbrowser.open(RELEASES_PAGE)
             return 200, {"opened": True}
@@ -592,6 +599,13 @@ def handle(payload):
                          "models": agent.models(), "wait": CHECKUP_WAIT}
         if action == "checkup":
             return 200, checkup()
+        if action == "set_agents":
+            count = payload.get("count")
+            if count not in (1, 2):
+                return 400, {"message": "Choose one or two agents."}
+            import agents
+            agents.set_count(count)
+            return 200, {"count": count}
         if action == "set_work_style":
             style = payload.get("style")
             if style not in agent.WORK_STYLES:

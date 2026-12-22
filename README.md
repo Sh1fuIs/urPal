@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.8 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.9 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -148,6 +148,50 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
 
+## What's new in 0.1.9
+
+**New: agents in Chrome**
+- **Connect Chrome.** A card in the app shows how to add urPal's extension from its folder, in about a minute. Drag it out of the way if it covers something. Skip it and urPal works as before.
+- **Each agent has its own Chrome window,** with a tab group and edge in its colour and its name on the page.
+- **Your mouse and keyboard stay free.** With Chrome connected, clicks Windows can't press, typing and shortcuts happen inside the agent's page.
+- **No fixed waits.** Chrome tells urPal the moment a page has loaded.
+- **OK cards sit next to the button** in the agent's window.
+- **Works with one agent too,** not only with two.
+- **The extension has more to use:** a side panel, a right-click menu, notifications, a badge and Alt+Shift+S.
+
+**New: find on page**
+- urPal jumps straight to a word, price, date or rule on a page with ctrl+f, instead of scrolling and looking.
+
+**Smarter agents**
+- **Ask in any words.** "Set up 2 agents, one Discord and one WhatsApp" starts both.
+- **Windows stay open** after the task, so you can check the answer yourself. They close when the agents next start, but never one you've used since. Say "close them" and only those windows close.
+- **They stay on the site they were given** and don't make up addresses.
+- **The right product.** The name an agent found is compared with the one you asked for, and it looks again when it's another model or another maker's copy.
+- **Back really goes back,** also when a result opened in its own tab.
+- **They know where the page ends.** No more giving up near the top or scrolling past the bottom.
+- **"I didn't find it" is said as that,** never as "it's not available".
+- **An earlier answer no longer mixes into the new one.**
+- urPal's own cursor goes away while the two agents show theirs.
+- The agents' bubbles grow smoothly, line by line, like the final answer.
+
+**Typing you can watch**
+- **Letter by letter.** Addresses, searches and short texts are typed in about a third of a second. Long texts, code and lists still go in at once.
+- **No more doubled text.** Old text in a search box or a short draft is cleared first.
+- **Longer drafts aren't added to by accident.** urPal deals with the whole message instead of sticking new text on the end.
+- **Notes go on a new page** when the open document has your own text in it.
+- **Notes are written straight away,** and a file's path no longer ends up in the text.
+
+**Safer**
+- **"Close everything except Claude" keeps Claude open.** If it isn't clear what stays, nothing is closed.
+- **"Don't save" is only clicked when you ask for it.**
+- **"Saved" means saved.** urPal looks for the file on your disk before it says so.
+- **"Done" means done.** It's checked when urPal says it wrote something but nothing was typed.
+
+**Voice and speed**
+- **Voice mode understands Indian English** on PCs set up for India, also with Hindi mixed in.
+- App names still help urPal hear you when Gemini turns down the language hints.
+- **Apps open sooner.** urPal no longer waits about a second to read your list of apps first, and it notices the new window faster.
+
 ## What's new in 0.1.8
 
 **Agent mode**
@@ -175,7 +219,7 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 ## What's new in 0.1.7
 
 **Agent mode**
-- **Two agents, side by side.** When a request has two separate parts on websites, urPal splits the screen and gives each part to its own agent, with its own window and cursor. They can share what they find, and you get one answer. It's automatic.
+- **Two agents, side by side.** When a request has two separate parts on websites, urPal splits the screen and gives each part to its own agent, with its own window and cursor. They can share what they find, and you get one answer. It's automatic. Prefer one window? Say or type "always use one agent", or click **Always use one** while they work; "use two agents" turns it back on.
 - **The windows stay open** side by side when the work is done, so you can look at what they found.
 
 **A new look**
@@ -214,6 +258,8 @@ Each fix is made for every app, not just the one where the problem showed up.
 - Reads a selected file's type, size and dimensions without opening it.
 - Refuses made-up file names and shows Gemini the real files in the folder.
 - Opens folders by clicking, and types full paths only in Open and Save windows.
+- Clears old text in a search box before typing the new one.
+- Checks that a file is really on the disk before it says "saved".
 
 **🎙 Voice**
 - Listens from your first word, even while it's still connecting.
@@ -229,7 +275,9 @@ Each fix is made for every app, not just the one where the problem showed up.
 **🛡 Safety**
 - Asks before deleting or replacing a file.
 - Never closes your windows or presses Alt+F4.
-- Never types over text it didn't write.
+- Clears a short draft before typing a new message, and doesn't just add to a longer one.
+- Never clicks "Don't save" unless you ask for it.
+- Keeps open what you leave out of "close everything".
 - Stops when it keeps going round in circles.
 
 </details>

@@ -1,5 +1,6 @@
 // urPal for Chrome: lets urPal (running on this PC) open, read and use web pages in its own "urPal" tab group,
-// in the background and signed in as you, without touching your own tabs. It only talks to urPal on this computer
+// in the background and signed in as you, without touching your own tabs. When urPal splits a task between two agents,
+// each one gets a window of its own in a tab group of its colour (agents.js). It only talks to urPal on this computer
 // (127.0.0.1) and never sends anything anywhere else. It clicks and types only in urPal's own tabs.
 const BRIDGE = 'http://127.0.0.1:47613/bridge/'
 const HEADERS = { 'X-urPal-Bridge': '1' }
@@ -9,7 +10,8 @@ let polling = false
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-/** Ask urPal for the next job, do it, send the result back. Stops when urPal isn't running; the alarm restarts it. */
+/** Ask urPal for the next job and start it, then ask for the next one at once: jobs run side by side, so one agent's
+ * page that is slow to answer never holds up the other agent. Stops when urPal isn't running; the alarm restarts it. */
 async function poll() {
   if (polling) return
   polling = true
@@ -26,24 +28,32 @@ async function poll() {
       }
       if (response.status === 204) continue
       if (!response.ok) return
-      const job = await response.json()
-      let result
-      try {
-        result = await run(job.cmd, job.args || {})
-      } catch (error) {
-        result = { ok: false, error: String((error && error.message) || error) }
-      }
-      await fetch(BRIDGE + 'result', {
-        method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: job.id, result }),
-      }).catch(() => {})
+      start(await response.json())
     }
   } finally {
     polling = false
   }
 }
 
+function start(job) {
+  run(job.cmd, job.args || {})
+    .catch(error => ({ ok: false, error: String((error && error.message) || error) }))
+    .then(result => fetch(BRIDGE + 'result', {
+      method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: job.id, result }),
+    }))
+    .catch(() => {})
+}
+
+/** Tells urPal something it didn't ask for (a page loaded, a card answered). Never waits for an answer. */
+function tell(kind, fields = {}) {
+  fetch(BRIDGE + 'event', {
+    method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, ...fields }),
+  }).catch(() => {})
+}
+
 async function run(cmd, args) {
+  if (AGENT_COMMANDS[cmd]) return AGENT_COMMANDS[cmd](args)
   switch (cmd) {
     case 'hello': return { ok: true, version: chrome.runtime.getManifest().version }
     case 'reload': // urPal has a newer version of this extension in its folder: load it
@@ -360,6 +370,8 @@ chrome.tabs.onCreated.addListener(async tab => {
     if (own && opener.groupId === own.id) await chrome.tabs.group({ tabIds: [tab.id], groupId: own.id })
   } catch { /* the tab closed */ }
 })
+
+importScripts('agents.js') // the agents' windows, groups, page marks, cards and side panel
 
 chrome.alarms.create('urpal', { periodInMinutes: 0.5 })
 chrome.alarms.onAlarm.addListener(poll)

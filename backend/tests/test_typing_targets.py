@@ -50,7 +50,7 @@ class TheBoxThatWasMeant(unittest.TestCase):
         seen = {}
         with patch.object(agent, "visible_controls", return_value=SEARCH_BAR), \
              patch.object(task, "where", return_value="YouTube"), \
-             patch.object(agent, "type_in_window", side_effect=lambda where, text, new, emit, prompt, at=None: (
+             patch.object(agent, "type_in_window", side_effect=lambda where, text, new, emit, prompt, at=None, **k: (
                  seen.update(at=at), {"ok": True})[1]):
             task.act("type_text", {"into": "Search", "text": "core"})
         self.assertEqual(seen["at"], (400, 60))

@@ -65,9 +65,10 @@ class Cursors:
 GLIDE, SPARK_TURN, ARROW_SWAY, STEPS = 0.06, 1400, 1600, 18
 STARTING = "Starting"
 # The bubble, as in Buddy.cs: seconds to come and go, how long an update and an agent's report stay, and lines at most.
-FADE_IN, FADE_OUT, STEP_STAYS, STEP_LINES, REPORT_LINES = 0.14, 0.28, 2.6, 2, 4
+FADE_IN, FADE_OUT, STEP_STAYS, MOST_LINES = 0.14, 0.28, 2.6, 4
 WHITE, LOW, LETTER, LINE_STEP, AROUND, PAD_X, PAD_Y = 0xFFFFFFFF, 0.74, 17, 1.33, 16, 16, 12
 FACE, GAP, POP = 30, 11, 0.35  # Pal's face in the bubble, the room after it, and the seconds of its little bounce
+BOX_GLIDE, SOFT = 0.08, 26  # seconds the box takes to follow its words; the words come up out of nothing over this many pixels
 
 
 def drawing():
@@ -198,11 +199,10 @@ def in_lines(text, face, room, most, s):
     return best, widest
 
 
-def paper(wide, high, s, glow, fills):
-    """The bubble of Buddy.cs without its words and eyes: filled with the cursor's colour, with its glow and Pal's white face."""
-    edge = AROUND * s
-    left, top, width, height = edge, edge * 0.6, wide + (PAD_X * 2 + FACE + GAP) * s, high + PAD_Y * 2 * s
-    picture = Picture(left + width + edge, top + height + edge * 1.4)
+def paper(picture, box, s, glow, fills):
+    """The bubble of Buddy.cs without its words and eyes, on an empty picture: filled with the cursor's colour, with its glow and
+    Pal's white face. box: where it is in there."""
+    edge, (left, top, width, height) = AROUND * s, box
     for ring in range(10, 0, -1):
         out = edge * 0.95 * ring * ring / 100
         above = min(out, top)
@@ -219,7 +219,15 @@ def paper(wide, high, s, glow, fills):
     fill(picture.canvas, face, WHITE)
     plus.GdipDeletePath(face)
     plus.GdipFlush(picture.canvas, I(1))
-    return picture
+
+
+def glide(at, to, speed, dt, seconds):
+    """(where, how fast) a moment later: a spring that eases out and in, and keeps its speed when the goal changes mid-move."""
+    omega = 2 / seconds
+    x = omega * dt
+    decay, change = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x), at - to
+    temp = (speed + omega * change) * dt
+    return to + (change + temp) * decay, (speed - omega * temp) * decay
 
 
 def bounce(part):
@@ -229,18 +237,22 @@ def bounce(part):
 
 
 class Bubble:
-    """What an agent says, typed in. Buddy.cs' Say, Type and BubbleTick: every update comes up the moment
-    it's told, and the quicker they come, the quicker they're typed."""
+    """What an agent says. Buddy.cs' Say, Type, Grow and BubbleTick, as urPal's final answer has them: the words come up softly, and
+    the box opens with them, to the sides and line by line, always a little ahead of them. Every update comes up the moment it's
+    told, and the quicker they come, the quicker they're typed."""
 
     def __init__(self, layer, area, scale, colour, rim=None):
         self.layer, self.area, self.scale, self.colour, self.rim = layer, area, scale, colour, rim or colour
         self.fills = filled(colour)
         self.popped, self.hop, self.blink = 0, 0, False
-        self.said, self.told, self.pace = "", 0, 1.8
-        self.lines, self.wide, self.letters, self.typing = [], 0, 0, 1
+        self.said, self.told, self.pace, self.report = "", 0, 1.8, False
+        self.lines, self.widths, self.letters, self.typing = [], [], 0, 1
         self.typed_from = self.until = 0
-        self.seen, self.drawn, self.last = 0.0, -1, time.time()
-        self.sheet, self.plain = None, b""
+        self.seen, self.drawn, self.last, self.fresh = 0.0, 0, time.time(), False
+        self.room = min(340 * scale, area[2] - 120 * scale)
+        self.reach = self.total = 0.0  # how far the words have come, in pixels along all the lines; all of it
+        self.wide = self.high = self.wide_speed = self.high_speed = 0.0  # the words' part of the box now
+        self.sheet, self.plain, self.plain_for = None, b"", None
 
     def say(self, text):
         text, now, report = " ".join(text.split()), time.time(), text.startswith("Done")
@@ -258,33 +270,72 @@ class Bubble:
         self.type(text, report)
 
     def type(self, text, report=False):
-        self.said = text
-        self.lines, self.wide = in_lines(text, font(LETTER * self.scale), min(340 * self.scale, self.area[2] - 120 * self.scale),
-                                         REPORT_LINES if report else STEP_LINES, self.scale)
-        self.letters = sum(map(len, self.lines))
+        face, s = font(LETTER * self.scale), self.scale
+        self.said, self.report = text, report
+        self.lines, _ = in_lines(text, face, self.room, MOST_LINES, s)
+        ruler = Picture(1, 1)
+        self.widths = [measure(ruler.canvas, line, face)[0] for line in self.lines]
+        ruler.close()
+        self.letters, self.total, self.reach, self.drawn = sum(map(len, self.lines)), sum(self.widths) + SOFT * s, 0.0, 0
         self.typing = min(self.letters / 30, 4) if report else min(self.letters / 28, max(0.3, min(1.2, self.pace * 0.45)))
         self.typed_from = time.time() + (0 if self.seen else FADE_IN)
         self.until = self.typed_from + self.typing + (min(10, 3.5 + self.letters * 0.04) if report else STEP_STAYS)
-        self.popped, self.hop, self.drawn = time.time(), 7 if self.seen else 18, -1
-        if self.sheet:
-            self.sheet.close()
-        self.sheet = None
+        if not self.seen:  # opens from Pal's face
+            self.wide = self.wide_speed = self.high_speed = 0.0
+            self.high = LETTER * LINE_STEP * s
+        self.popped, self.hop, self.fresh = time.time(), 7 if self.seen else 18, True
 
-    def picture(self, typed):
-        """Pal's face and the first `typed` letters."""
-        s, left = self.scale, typed
-        high = LETTER * LINE_STEP * s * len(self.lines)
+    def grow(self, t, dt):
+        """One moment further, t seconds after the first letter. True when something changed."""
+        s, was = self.scale, (self.wide, self.high, self.reach)
+        step, pace = LETTER * LINE_STEP * s, self.total / self.typing  # pixels a second
+        self.reach = self.total * max(0.0, min(1.0, t / self.typing))
+        wide = least = before = 0.0
+        lines = 1
+        for n, width in enumerate(self.widths):
+            edge = self.reach - before
+            if edge > 0:
+                wide = max(wide, min(width, edge + pace * BOX_GLIDE + 8 * s))  # a little ahead of the words
+                least = max(least, min(width, edge - SOFT * s / 2))
+            if n and edge > -pace * 0.15:
+                lines = n + 1  # the next line's room is there when its first word is
+            before += width
+        high = step * lines
+        if not self.report:  # the next update goes on from the size it has, or a quick run of them would open and close it all the time
+            wide, high = max(wide, min(self.wide, max(self.widths))), max(high, min(self.high, step * len(self.lines)))
+        self.wide, self.wide_speed = glide(self.wide, wide, self.wide_speed, dt, BOX_GLIDE * 2 if wide < self.wide else BOX_GLIDE)
+        self.high, self.high_speed = glide(self.high, high, self.high_speed, dt, BOX_GLIDE)
+        self.wide = wide if abs(self.wide - wide) < 0.2 else max(least, self.wide)
+        self.high = high if abs(self.high - high) < 0.2 else self.high
+        self.drawn = int(self.letters * self.reach / self.total)
+        return was != (self.wide, self.high, self.reach)
+
+    def picture(self):
+        """The bubble as it is at this moment. The picture always has the same size, so nothing shakes while the box opens: from its
+        middle to both sides, and up."""
+        s, most = self.scale, (LETTER * LINE_STEP * MOST_LINES + PAD_Y * 2) * self.scale
         if not self.sheet:
-            self.sheet = paper(self.wide + 2 * s, high, s, self.rim, self.fills)
-            self.plain = ctypes.string_at(self.sheet.bits, self.sheet.size[0] * self.sheet.size[1] * 4)
-        ctypes.memmove(self.sheet.bits, self.plain, len(self.plain))
-        top = (AROUND * 0.6 + PAD_Y) * s
-        eyes(self.sheet.canvas, (AROUND + PAD_X + FACE / 2 - 15.9) * s, top + high / 2, s, self.colour, self.blink)
+            self.sheet = Picture(self.room + (PAD_X * 2 + FACE + GAP + AROUND * 2 + 4) * s, most + AROUND * 2 * s)
+        sheet, size = self.sheet, self.sheet.size[0] * self.sheet.size[1] * 4
+        width, height = self.wide + (PAD_X * 2 + FACE + GAP) * s, self.high + PAD_Y * 2 * s
+        left, top = (sheet.size[0] - width) / 2, AROUND * 0.6 * s + most - height
+        if self.plain_for != (self.wide, self.high):
+            plus.GdipFlush(sheet.canvas, I(1))
+            ctypes.memset(sheet.bits, 0, size)
+            paper(sheet, (left, top, width, height), s, self.rim, self.fills)
+            self.plain, self.plain_for = ctypes.string_at(sheet.bits, size), (self.wide, self.high)
+        else:
+            ctypes.memmove(sheet.bits, self.plain, size)
+        eyes(sheet.canvas, left + (PAD_X + FACE / 2 - 15.9) * s, top + height / 2, s, self.colour, self.blink)
+        body = rounded(left, top, width, height, min(22 * s, height / 2))
+        x, y, before = left + (PAD_X + FACE + GAP) * s, top + PAD_Y * s, 0.0
+        if self.reach >= self.total:
+            x, y = round(x), round(y)
         for n, words in enumerate(self.lines):
-            if left > 0:
-                write(self.sheet.canvas, words[:left], (AROUND + PAD_X + FACE + GAP) * s, top + LETTER * LINE_STEP * n * s, font(LETTER * s), WHITE)
-            left -= len(words)
-        return self.sheet
+            appear(sheet.canvas, words, x, y + LETTER * LINE_STEP * n * s, font(LETTER * s), self.widths[n], self.reach - before, SOFT * s, body)
+            before += self.widths[n]
+        plus.GdipDeletePath(body)
+        return sheet
 
     def tick(self):
         now = time.time()
@@ -293,16 +344,15 @@ class Bubble:
         if not on and not was:
             return self.layer.hide()
         self.seen = max(0.0, min(1.0, was + (dt / FADE_IN if on else -dt / FADE_OUT)))
-        typed = int(max(0, min(self.letters, (now - self.typed_from) / self.typing * self.letters))) if on else max(0, self.drawn)
+        grew = on and self.grow(now - self.typed_from, dt) or self.fresh
         popping, blink = on and now - self.popped < POP + 0.05, now % 4 > 3.86
-        if self.seen != was or typed != self.drawn or popping or blink != self.blink or not self.layer.visible:
-            self.blink = blink
+        if self.seen != was or grew or popping or blink != self.blink or not self.layer.visible:
+            self.blink, self.fresh = blink, False
             s, ease, (left, top, width, height) = self.scale, self.seen * self.seen * (3 - 2 * self.seen), self.area
-            whole = (AROUND * 0.6 + PAD_Y * 2 + LETTER * LINE_STEP * len(self.lines)) * s  # its bottom edge is always at the same height
+            whole = (AROUND * 0.6 + PAD_Y * 2 + LETTER * LINE_STEP * MOST_LINES) * s  # its bottom edge is always at the same height
             lower = (1 - bounce((now - self.popped) / POP)) * self.hop if on else (1 - ease) * 6
-            shown = self.picture(typed)
+            shown = self.picture()
             self.layer.show(shown, int(left + (width - shown.size[0]) / 2), int(top + height * LOW - whole + lower * s), ease)
-            self.drawn = typed
 
 
 def mixed(colour, other, part):
@@ -344,6 +394,30 @@ def write(canvas, text, x, y, face, colour):
     brush = solid(colour)
     plus.GdipDrawString(canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(x, y, 0, 0), TYPO, brush)
     plus.GdipDeleteBrush(brush)
+
+
+def appear(canvas, text, x, y, face, width, edge, soft, body):
+    """The words of a line as far as they've come (edge, in pixels), the last of them still coming up, and none outside the box."""
+    if edge <= 0:
+        return
+    if edge >= width + soft:
+        plus.GdipSetClipPath(canvas, body, I(0))
+        write(canvas, text, x, y, face, WHITE)
+        return plus.GdipResetClip(canvas)
+    high = soft * 2
+    for start, end in ((x - soft, x + edge - soft), (x + edge - soft, x + edge)):
+        if end <= x:
+            continue
+        plus.GdipSetClipPath(canvas, body, I(0))
+        plus.GdipSetClipRect(canvas, F(start), F(y - high), F(end - start), F(high * 3), I(1))  # 1: only where both are
+        if start < x + edge - soft:
+            write(canvas, text, x, y, face, WHITE)
+        else:
+            brush = V()
+            plus.GdipCreateLineBrush((F * 2)(start - 0.5, 0), (F * 2)(end + 0.5, 0), U(WHITE), U(0x00FFFFFF), I(0), ctypes.byref(brush))
+            plus.GdipDrawString(canvas, ctypes.c_wchar_p(text), I(-1), face, (F * 4)(x, y, 0, 0), TYPO, brush)
+            plus.GdipDeleteBrush(brush)
+    plus.GdipResetClip(canvas)
 
 
 def arcs(*corners):
@@ -479,13 +553,9 @@ class Pal:
         self.ticks, now = self.ticks + 1, time.time()
         dt, self.last = min(0.05, max(0.001, now - self.last)), now
         at = []
-        for n in (0, 1):  # a spring that eases out and in, and keeps its speed when the spot changes mid-move
-            omega = 2 / GLIDE
-            x = omega * dt
-            decay, change = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x), self.at[n] - self.to[n]
-            temp = (self.speed[n] + omega * change) * dt
-            self.speed[n] = (self.speed[n] - omega * temp) * decay
-            at.append(self.to[n] + (change + temp) * decay)
+        for n in (0, 1):
+            where, self.speed[n] = glide(self.at[n], self.to[n], self.speed[n], dt, GLIDE)
+            at.append(where)
         self.at = tuple(at)
         if max(abs(self.to[n] - self.at[n]) for n in (0, 1)) < 0.5 and sum(map(abs, self.speed)) < 20:
             self.at, self.speed = self.to, [0.0, 0.0]

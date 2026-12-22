@@ -86,6 +86,9 @@ static class Buddy {
         public void KeepOnTop() { SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
     }
 
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr to, int x, int y, int w, int h, IntPtr from, int fx, int fy, int fw, int fh, uint how);
+
     static Layer ghost;
     static Timer clock;
     static float scale = 1;
@@ -96,8 +99,8 @@ static class Buddy {
     const float GlideTime = 0.06f;              // seconds: about 0.2 s to settle on a far spot, a smooth ease both ends
 
     // One step of a critically damped spring from `at` toward `to` (smooth start and stop, no overshoot).
-    static float Glide(float at, float to, ref float speed, float dt) {
-        float omega = 2f / GlideTime, x = omega * dt;
+    static float Glide(float at, float to, ref float speed, float dt, float time = GlideTime) {
+        float omega = 2f / time, x = omega * dt;
         float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
         float change = at - to, temp = (speed + omega * change) * dt;
         speed = (speed - omega * temp) * decay;
@@ -130,14 +133,16 @@ static class Buddy {
     static bool answer;                         // the bubble holds an answer, not an update: it outlives the task
     static string[] lines = new string[0];      // what it says, line by line
     static bool cut;                            // there's more than fits
-    static int letters, drawnLetters = -1;
+    static int letters;
     static float lineWidth;
     static Bitmap paper;                        // the bubble without its words and eyes
     static DateTime popped = DateTime.MinValue;  // when it last bounced, and how far (px)
     static float hop;
     static bool blink;
-    static bool high;                           // "buddy place top": agents work side by side below, so it's right under the island
+    static bool high, highNext;                 // "buddy place top": agents work side by side below, so it's right under the island;
+                                                // from the next thing it says on, so nothing jumps while it's being read
     static int drawnTop;
+    static bool drawn;                          // what it says now has been drawn once
     static Form island;
     static readonly Graphics ruler = Graphics.FromImage(new Bitmap(1, 1));
     static DateTime sayAt = DateTime.MinValue, sayUntil = DateTime.MinValue, told = DateTime.MinValue, bubbleTick = DateTime.Now;
@@ -186,7 +191,12 @@ static class Buddy {
         sayAt = DateTime.Now.AddSeconds(bubbleSeen > 0 ? 0 : FadeIn);
         sayUntil = sayAt.AddSeconds(typing + (isAnswer ? Math.Min(10, 3.5 + letters * 0.04) : StepStays));
         if (paper != null) { paper.Dispose(); paper = null; }
-        drawnLetters = -1;
+        black = isAnswer && BrightBehind();
+        DrawWords(scale);
+        high = highNext;
+        drawn = false;
+        reach = hinted = 0;
+        if (bubbleSeen <= 0) { boxW = boxWSpeed = boxHSpeed = 0; boxH = Letter * LineStep * scale; }  // opens from Pal's face
         popped = DateTime.Now;
         hop = bubbleSeen > 0 ? 7 : 18;
     }
@@ -215,24 +225,23 @@ static class Buddy {
         if (!on && bubbleSeen <= 0) { if (bubble.Visible) bubble.Hide(); return; }
         float was = bubbleSeen;
         bubbleSeen = (float)Math.Max(0, Math.Min(1, bubbleSeen + (on ? dt / FadeIn : -dt / FadeOut)));
-        int typed = typing <= 0 ? letters : (int)Math.Max(0, Math.Min(letters, (now - sayAt).TotalSeconds / typing * letters));
-        if (!on) typed = Math.Max(0, drawnLetters);
+        bool grew = on && Grow((now - sayAt).TotalSeconds, (float)Math.Max(0.001, dt), scale) || !drawn;
         bool appearing = !bubble.Visible;
         if (appearing) bubble.Show();
         double sincePop = (now - popped).TotalSeconds;
         bool shut = now.TimeOfDay.TotalMilliseconds % 4000 > 3860;
         Rectangle area = Screen.PrimaryScreen.WorkingArea;
         int under = !high ? 0 : on || drawnTop == 0 ? UnderIsland(area) : drawnTop;  // going away: it stays where it is
-        if (appearing || under != drawnTop || bubbleSeen != was || typed != drawnLetters || shut != blink || on && sincePop < Pop + 0.05) {
+        if (appearing || under != drawnTop || bubbleSeen != was || grew || shut != blink || on && sincePop < Pop + 0.05) {
             blink = shut;
             drawnTop = under;
             float ease = bubbleSeen * bubbleSeen * (3 - 2 * bubbleSeen);
             float lower = on ? (1 - Bounce(sincePop / Pop)) * hop : (1 - ease) * 6;
             // Its bottom edge is always at the same height.
-            float whole = (PadY * 2 + Letter * LineStep * lines.Length + (cut && answer ? 12 * HintStep : 0) + Around * 0.6f) * scale;
-            using (Bitmap image = Typed(typed, scale))
+            float whole = (PadY * 2 + Letter * LineStep * AnswerLines + 12 * HintStep + Around * 0.6f) * scale;
+            using (Bitmap image = Picture(scale, high))
                 bubble.Draw(image, area.Left + (area.Width - image.Width) / 2, (int)(high ? under - lower * scale : area.Top + area.Height * Low - whole + lower * scale), (byte)(255 * ease));
-            drawnLetters = typed;
+            drawn = true;
         }
         if (ticks % 30 == 0) bubble.KeepOnTop();
     }
@@ -288,55 +297,203 @@ static class Buddy {
     const float PadX = 16, PadY = 12, Around = 16, Face = 30, Gap = 11;  // Around: room for the glow; Face: Pal's, beside the words
     const double Pop = 0.35;  // seconds of its little bounce
 
-    // The bubble with Pal's face and its first `typed` letters.
-    internal static Bitmap Typed(int typed, float k) {
-        bool hint = cut && answer;
-        using (Font font = WordFont(k)) using (Font small = HintFont(k)) {
-            float step = font.Size * LineStep, high = step * lines.Length + (hint ? small.Size * HintStep : 0);
-            if (paper == null) paper = Paper(lineWidth + 2 * k, high, k);
-            Bitmap image = (Bitmap)paper.Clone();
-            using (Graphics g = Graphics.FromImage(image)) using (SolidBrush eye = new SolidBrush(Words)) {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                float x = (Around + PadX) * k, y = (Around * 0.6f + PadY) * k, tall = (blink ? 1.4f : 8f) * k, wide = 3.4f * k;
-                for (int i = 0; i < 2; i++) {
-                    RectangleF one = new RectangleF(x + (Face / 2 - 4.9f + i * 6.4f) * k, y + (high - tall) / 2, wide, tall);
-                    using (GraphicsPath path = Rounded(one, Math.Min(wide, tall) / 2)) g.FillPath(eye, path);
+    static readonly Color Dark = Color.FromArgb(0x1C, 0x1C, 0x1E);
+    static bool black;                          // the answer's box is black with white words: the screen behind it is bright
+    static Color Fill { get { return black ? Dark : Color.White; } }
+    static Color Text { get { return black ? Color.White : Dark; } }
+    const int Bright = 150;                     // average brightness behind it, 0 to 255
+
+    // Whether the screen is bright where the answer comes up: that spot shrunk to a few pixels, averaged and forgotten at once
+    // (nothing is saved or sent). The bubble itself is left out of it, as of every screenshot.
+    static bool BrightBehind() {
+        try {
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            int wide = (int)((Room + PadX * 2 + Face + Gap) * scale), tall = (int)((Letter * LineStep * lines.Length + PadY * 2) * scale);
+            int top = highNext ? UnderIsland(area) : (int)(area.Top + area.Height * Low) - tall;
+            using (Bitmap few = new Bitmap(24, 8, PixelFormat.Format32bppRgb)) {
+                using (Graphics g = Graphics.FromImage(few)) {
+                    IntPtr screen = GetDC(IntPtr.Zero), to = g.GetHdc();
+                    SetStretchBltMode(to, 4);  // HALFTONE: every pixel counts
+                    StretchBlt(to, 0, 0, few.Width, few.Height, screen, area.Left + (area.Width - wide) / 2, top, wide, tall, 0x00CC0020);
+                    g.ReleaseHdc(to);
+                    ReleaseDC(IntPtr.Zero, screen);
                 }
-                x += (Face + Gap) * k;
-                int left = typed;
-                for (int i = 0; i < lines.Length && left > 0; left -= lines[i].Length, i++)
-                    g.DrawString(lines[i].Substring(0, Math.Min(left, lines[i].Length)), font, Brushes.White, x, y + step * i, StringFormat.GenericTypographic);
-                if (hint && typed >= letters) g.DrawString(ReadAll, small, Brushes.White, x, y + step * lines.Length + 2 * k, StringFormat.GenericTypographic);
+                return Brightness(few) > Bright;
             }
-            return image;
-        }
+        } catch (Exception) { return false; }  // a locked screen: white, as always
     }
 
-    // Filled with the island's colours, with a glow, a thin light rim (so it stands out on a screen of the same colour) and
-    // Pal's white face.
-    static Bitmap Paper(float wide, float high, float k) {
-        float edge = Around * k, round = 22 * k;
-        RectangleF body = new RectangleF(edge, edge * 0.6f, wide + (PadX * 2 + Face + Gap) * k, high + PadY * k * 2);
-        Bitmap image = new Bitmap((int)Math.Ceiling(body.Right + edge), (int)Math.Ceiling(body.Bottom + edge * 1.4f), PixelFormat.Format32bppArgb);
+    internal static double Brightness(Bitmap few) {
+        double sum = 0;
+        for (int x = 0; x < few.Width; x++) for (int y = 0; y < few.Height; y++) {
+            Color c = few.GetPixel(x, y);
+            sum += c.R * 0.299 + c.G * 0.587 + c.B * 0.114;
+        }
+        return sum / (few.Width * few.Height);
+    }
+
+    // ---- Its size and its words move with time, a little further every frame: the box opens as the words reach its edge ----
+    const float BoxGlide = 0.08f, Room = 340;   // seconds its size takes to follow the words; the widest a line gets
+    static float boxW, boxH, boxWSpeed, boxHSpeed;  // the size of the words' part of the box now
+    static float reach, total;                  // how far the words have come, in pixels along all the lines; all of it
+    static float hinted;                        // 0..1: how much of "read it all" is there
+    static float[] widths = new float[0];       // how wide each line is
+    static int[] inked;                         // all the words, drawn once
+    static int inkedW, inkedH;
+
+    static float Soft(float k) { return 26 * k; }  // the words come up out of nothing over this many pixels
+
+    // The whole text, once: while it's typed only how much of it shows changes, so no letter moves or changes shape.
+    static void DrawWords(float k) {
+        bool hint = cut && answer;
+        using (Font font = WordFont(k)) using (Font small = HintFont(k)) {
+            float step = font.Size * LineStep;
+            inkedW = (int)Math.Ceiling(Room * k + 6 * k);
+            inkedH = (int)Math.Ceiling(step * lines.Length + (hint ? small.Size * HintStep : 0) + 5 * k);
+            widths = new float[lines.Length];
+            total = 0;
+            using (Bitmap image = new Bitmap(inkedW, inkedH, PixelFormat.Format32bppPArgb)) {
+                using (Graphics g = Graphics.FromImage(image)) using (SolidBrush ink = new SolidBrush(answer ? Text : Color.White)) {
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    for (int i = 0; i < lines.Length; i++) {
+                        widths[i] = Wide(g, font, lines[i]);
+                        total += widths[i];
+                        g.DrawString(lines[i], font, ink, 0, step * i, StringFormat.GenericTypographic);
+                    }
+                    if (hint) g.DrawString(ReadAll, small, ink, 0, step * lines.Length + 2 * k, StringFormat.GenericTypographic);
+                }
+                BitmapData data = image.LockBits(new Rectangle(0, 0, inkedW, inkedH), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                inked = new int[inkedW * inkedH];
+                Marshal.Copy(data.Scan0, inked, 0, inked.Length);
+                image.UnlockBits(data);
+            }
+        }
+        total += Soft(k);
+    }
+
+    // The words as far as they've come, the last of them still coming up.
+    static Bitmap Shown(float k) {
+        int[] now = new int[inked.Length];
+        float step = Letter * k * LineStep, before = 0, soft = Soft(k);
+        for (int i = 0; i <= lines.Length; i++) {  // the last round is the hint's line
+            // A line's g and y reach a little into the next one's space.
+            int below = (int)(Letter * k * 0.2f), top = i == 0 ? 0 : (int)(step * i) + below, end = i == lines.Length ? inkedH : Math.Min(inkedH, (int)(step * (i + 1)) + below);
+            float edge = i == lines.Length ? 0 : reach - before;
+            if (i < lines.Length) before += widths[i];
+            for (int x = 0; x < inkedW; x++) {
+                int much = i == lines.Length ? (int)(256 * hinted) : (int)(256 * Math.Min(1, (edge - x) / soft));
+                if (much <= 0) break;
+                for (int y = top, at = top * inkedW + x; y < end; y++, at += inkedW) {
+                    uint c = (uint)inked[at];
+                    if (c == 0) continue;
+                    now[at] = much >= 256 ? (int)c : (int)(((c >> 8 & 0xFF00FF) * (uint)much & 0xFF00FF00) | ((c & 0xFF00FF) * (uint)much >> 8 & 0xFF00FF));
+                }
+            }
+        }
+        Bitmap image = new Bitmap(inkedW, inkedH, PixelFormat.Format32bppPArgb);
+        BitmapData data = image.LockBits(new Rectangle(0, 0, inkedW, inkedH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(now, 0, data.Scan0, now.Length);
+        image.UnlockBits(data);
+        return image;
+    }
+
+    // One moment further. t: seconds since the first letter. True when something changed.
+    internal static bool Grow(double t, float dt, float k) {
+        float wasW = boxW, wasH = boxH, wasReach = reach, wasHint = hinted;
+        float step = Letter * k * LineStep, pace = typing <= 0 ? 0 : (float)(total / typing);  // pixels a second
+        reach = typing <= 0 ? total : (float)(total * Math.Max(0, Math.Min(1, t / typing)));
+        bool hint = cut && answer;
+        float widest = 0, wide = 0, least = 0, before = 0;
+        int open = 1;
+        for (int i = 0; i < widths.Length; i++) {
+            float edge = reach - before;
+            widest = Math.Max(widest, widths[i]);
+            if (edge > 0) {
+                wide = Math.Max(wide, Math.Min(widths[i], edge + pace * BoxGlide + 8 * k));  // a little ahead of the words
+                least = Math.Max(least, Math.Min(widths[i], edge - Soft(k) / 2));
+            }
+            if (i > 0 && edge > -pace * 0.15f) open = i + 1;  // the next line's room is there when its first word is
+            before += widths[i];
+        }
+        float all = step * widths.Length + (hint ? 12 * k * HintStep : 0);
+        float tall = step * open + (hint && reach >= total ? 12 * k * HintStep : 0);
+        // The next update: from the size it has, or a quick run of them would make it open and close all the time. The
+        // answer draws it in and opens it anew with its words.
+        if (!answer) {
+            wide = Math.Max(wide, Math.Min(boxW, widest));
+            tall = Math.Max(tall, Math.Min(boxH, all));
+        }
+        boxW = Math.Max(least, Glide(boxW, wide, ref boxWSpeed, dt, wide < boxW ? BoxGlide * 2 : BoxGlide));
+        boxH = Glide(boxH, tall, ref boxHSpeed, dt, BoxGlide);
+        if (Math.Abs(boxW - wide) < 0.2f) boxW = wide;
+        if (Math.Abs(boxH - tall) < 0.2f) boxH = tall;
+        hinted = hint && typing > 0 ? (float)Math.Max(0, Math.Min(1, (t - typing - 0.12) / 0.25)) : hint ? 1 : 0;
+        return boxW != wasW || boxH != wasH || reach != wasReach || hinted != wasHint;
+    }
+
+    static float paperW, paperH;
+    static bool paperTop;
+
+    // Where the box is in its picture. The picture always has the same size, so nothing shakes while the box opens: from its
+    // middle to both sides, and up (down when it hangs under the island).
+    static RectangleF Body(float k, bool fromTop, out Size picture) {
+        float edge = Around * k, most = (Letter * LineStep * AnswerLines + 12 * HintStep + PadY * 2) * k;
+        picture = new Size((int)Math.Ceiling((Room + PadX * 2 + Face + Gap + Around * 2 + 4) * k), (int)Math.Ceiling(most + edge * 2));
+        float wide = boxW + (PadX * 2 + Face + Gap) * k, tall = boxH + PadY * 2 * k;
+        return new RectangleF((picture.Width - wide) / 2, edge * 0.6f + (fromTop ? 0 : most - tall), wide, tall);
+    }
+
+    // The bubble as it is at this moment: Pal's face and the words.
+    internal static Bitmap Picture(float k, bool fromTop) {
+        Size size;
+        RectangleF body = Body(k, fromTop, out size);
+        if (paper == null || paperW != boxW || paperH != boxH || paperTop != fromTop) {
+            if (paper != null) paper.Dispose();
+            paper = Paper(body, size, k);
+            paperW = boxW; paperH = boxH; paperTop = fromTop;
+        }
+        Bitmap image = (Bitmap)paper.Clone();
+        using (Graphics g = Graphics.FromImage(image)) using (SolidBrush eye = new SolidBrush(answer ? Text : Words)) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float x = body.Left + PadX * k, tall = (blink ? 1.4f : 8f) * k, wide = 3.4f * k;
+            for (int i = 0; i < 2; i++) {
+                RectangleF one = new RectangleF(x + (Face / 2 - 4.9f + i * 6.4f) * k, body.Top + (body.Height - tall) / 2, wide, tall);
+                using (GraphicsPath path = Rounded(one, Math.Min(wide, tall) / 2)) g.FillPath(eye, path);
+            }
+            x += (Face + Gap) * k;
+            float y = body.Top + PadY * k;
+            bool still = reach >= total && boxWSpeed * boxWSpeed + boxHSpeed * boxHSpeed < 4;
+            using (Bitmap words = Shown(k)) using (GraphicsPath inside = Rounded(body, Math.Min(22 * k, body.Height / 2))) {
+                g.SetClip(inside);
+                if (still) g.DrawImageUnscaled(words, (int)Math.Round(x), (int)Math.Round(y));
+                else g.DrawImage(words, x, y, words.Width, words.Height);
+            }
+        }
+        return image;
+    }
+
+    // The final answer is plain white with dark words, or black with white ones on a bright screen, and has a soft shadow. An update is filled with the island's colours, with a
+    // glow, a thin light rim (so it stands out on a screen of the same colour) and Pal's white face.
+    static Bitmap Paper(RectangleF body, Size size, float k) {
+        float edge = Around * k, round = Math.Min(22 * k, body.Height / 2);
+        Bitmap image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
         using (Graphics g = Graphics.FromImage(image)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
             for (int ring = 10; ring > 0; ring--) {
                 float far = edge * 0.95f * ring * ring / 100;
                 RectangleF shade = RectangleF.Inflate(body, far, far);
                 shade.Height = Math.Min(shade.Height, image.Height - shade.Top);
                 if (shade.Top < 0) { shade.Height += shade.Top; shade.Y = 0; }
-                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(Color.FromArgb(20, Peel)))
+                using (GraphicsPath path = Rounded(shade, round + far)) using (SolidBrush paint = new SolidBrush(answer ? Color.FromArgb(5, 0, 0, 0) : Color.FromArgb(20, Peel)))
                     g.FillPath(paint, path);
             }
-            using (GraphicsPath path = Rounded(body, Math.Min(round, body.Height / 2)))
-            using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(body.Left - 1, 0), new PointF(body.Right + 1, 0), Words, WordsEnd))
-            using (Pen rim = new Pen(Color.FromArgb(0x73, 255, 255, 255), 1.5f * k)) {
+            using (GraphicsPath path = Rounded(body, round))
+            using (LinearGradientBrush paint = new LinearGradientBrush(new PointF(body.Left - 1, 0), new PointF(body.Right + 1, 0), answer ? Fill : Words, answer ? Fill : WordsEnd))
+            using (Pen rim = new Pen(answer ? black ? Color.FromArgb(0x30, 255, 255, 255) : Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x73, 255, 255, 255), (answer ? 1 : 1.5f) * k)) {
                 g.FillPath(paint, path);
                 g.DrawPath(rim, path);
             }
-            g.FillEllipse(Brushes.White, body.Left + PadX * k, body.Top + (body.Height - Face * k) / 2, Face * k, Face * k);
+            using (SolidBrush face = new SolidBrush(answer ? Fill : Color.White)) g.FillEllipse(face, body.Left + PadX * k, body.Top + (body.Height - Face * k) / 2, Face * k, Face * k);
         }
         return image;
     }
@@ -359,8 +516,13 @@ static class Buddy {
         string[] part = text.Split(new[] { ' ' }, 5);
         if (part.Length < 2 || ghost == null) return;
         heard = DateTime.Now;
-        if (part[1] == "work") { working = true; high = false; Hush(); }
-        else if (part[1] == "place" && part.Length >= 3) high = part[2] == "top";
+        if (part[1] == "work") { working = true; highNext = false; Hush(); }
+        else if (part[1] == "place" && part.Length >= 3) {
+            highNext = part[2] == "top";
+            // The agents have cursors of their own (cursors.py): urPal's own goes away, so there are never two in its colour.
+            // It comes back where urPal next acts itself (a step after the agents, or one agent after all).
+            if (highNext) shown = false;
+        }
         else if (part[1] == "say" && part.Length >= 4) { if (fast) Say(part[3] + (part.Length > 4 ? " " + part[4] : ""), part[2] == "answer"); }
         else if (part[1] == "hush") Hush();
         else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; if (part.Length > 3) Theme(part[3]); drawnLabel = null; }
@@ -368,7 +530,6 @@ static class Buddy {
         else if (part[1] == "point" && part.Length == 5) {
             working = true;
             label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
-            if (fast) Say(part[4], false);
             int x, y;
             if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
                 if (!shown) { ghostAt = new PointF(x, y); speedX = speedY = 0; }  // appears right where urPal acts

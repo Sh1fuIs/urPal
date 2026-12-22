@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
-import type { Quota } from '@/lib/jarvis/library'
+import { library, type Quota } from '@/lib/jarvis/library'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
 import { ApprovalBubble } from './island-panel'
@@ -146,6 +146,8 @@ type FastIslandProps = {
   onVoice: () => void
   /** Voice mode: what was heard and said last (the subtitles), or null when it's off. */
   voice: { heard: string; said: string } | null
+  /** How many agents work side by side right now. */
+  agents?: number
   onStop: () => void
   onDecide: (id: string, decision: 'run' | 'cancel' | 'trust') => Promise<void>
   /** Pal's eyes: back to classic urPal. open: show the full answer there. */
@@ -190,11 +192,36 @@ const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode|Mic is muted
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1)'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1)'
 
+/** Right under the island while two agents work: the one place that shows the choice. The same can be said or typed. */
+function AgentsPill() {
+  const [one, setOne] = useState(false)
+  const [busy, setBusy] = useState(false)
+  async function choose(count: 1 | 2) {
+    setBusy(true)
+    try {
+      await library('set_agents', { count })
+      setOne(count === 1)
+    } catch { /* not saved: the pill goes on saying how it is */ }
+    setBusy(false)
+  }
+  return (
+    // A dialog, so the window's shape takes it in (Launcher.cs); never modal and never focused.
+    <dialog open aria-label="Agents" className="fast-ask fast-agents" onPointerDown={event => event.stopPropagation()}>
+      <div className="flex items-center gap-3">
+        <p className="text-[13.5px] font-semibold whitespace-nowrap" aria-live="polite">{one ? 'One agent from next time' : 'Two agents'}</p>
+        <button type="button" disabled={busy} onClick={() => void choose(one ? 2 : 1)}
+          className="rounded-full bg-black/[0.08] px-3 py-1.5 text-[12.5px] font-bold whitespace-nowrap hover:bg-black/[0.14] disabled:opacity-45">{one ? 'Undo' : 'Always use one'}</button>
+      </div>
+      {one && <p className="mt-0.5 text-[11.5px] font-medium text-black/55">Say “use two agents” any time to go back.</p>}
+    </dialog>
+  )
+}
+
 /** The small orange orb of Fast urPal: Pal's eyes inside a ring of two spinning sparks. Hovering opens it into the
  *  prompt box; it shrinks back slowly. What urPal says is typed into a small white bubble at the bottom (Buddy.cs) and
  *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
  *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
-export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
+export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
   // More: the whole reply (or error) opens right here in the orb, scrolling if it's long; it stays until Less.
@@ -439,6 +466,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
       </div>
     </div>
     {pending && !loading && <ApprovalBubble key={pending.approval!.id} message={pending} onDecide={onDecide} />}
+    {agents > 1 && !pending && working && !stopping && <AgentsPill />}
   </>)
 }
 

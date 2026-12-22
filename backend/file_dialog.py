@@ -79,6 +79,13 @@ def save_name_box(dialog):
                                           and class_name(user32.GetAncestor(child, 1)) == "ComboBox"), None)
 
 
+def folder(dialog):
+    """The folder a Save or an Open window shows: its whole path, or only its name for Documents and the like; "" when
+    Windows doesn't say. Read from its address bar ("Address: C:\\..."), found by its id, so in any language."""
+    bar = next((c for c in windows(dialog) if user32.GetDlgCtrlID(c) == SAVE_NAME_BOX and class_name(c) == "ToolbarWindow32"), None)
+    return text(bar).partition(": ")[2].strip() if bar else ""
+
+
 def file_name_box(dialog):
     """The File name box's edit control, or None when the window isn't a file window."""
     for child in windows(dialog):

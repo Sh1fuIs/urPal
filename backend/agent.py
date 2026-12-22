@@ -32,6 +32,7 @@ from urllib.request import Request, urlopen
 
 import answer_memory
 import autopilot
+import chrome_agents
 import chrome_bridge
 import desktop_apps
 import ui_tree
@@ -858,7 +859,9 @@ def research(question, emit):
     return {"findings": text[:OUTPUT_LIMIT] or "No results.", "sources": sources[:8]}
 
 
-def open_in_browser(url, label, emit, prompt):
+def open_in_browser(url, label, emit, prompt, chrome=None):
+    """chrome: Fast urPal's way to open it in urPal's own Chrome window through the extension; when it can't, the
+    default browser opens it as before."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return {"ok": False, "error": "Only http and https links can be opened."}
@@ -869,7 +872,7 @@ def open_in_browser(url, label, emit, prompt):
                 "scroll_window if there's more), note what you see, then open this page. One page at a time means "
                 "each one comes to the front by itself, with no tab clicking."}
     emit("status", label=f"Opening {label}")
-    if not webbrowser.open_new_tab(url):
+    if not (chrome and chrome(url)) and not webbrowser.open_new_tab(url):
         return {"ok": False, "error": "Windows could not open the browser."}
     answer_memory.record_action(prompt, f"Opened {label}", {"url": url})
     opened(label, url)
@@ -878,13 +881,44 @@ def open_in_browser(url, label, emit, prompt):
 
 APPS_FRESH = 120  # seconds the installed-apps list is reused: reading it starts PowerShell (about a second)
 _apps_cache = [0.0, []]
+_apps_reading = threading.Lock()  # held while the list is read, so it's never read twice at once
+WARM_APPS = not os.environ.get("URPAL_TEST_DATA")  # tests read no real list in the background (they set their own)
+APP_LOOK = 0.05  # seconds between looks for an app's window after opening it (0.5 found it up to half a second late)
 
 
 def start_apps(fresh=False):
-    if not fresh and _apps_cache[1] and time.time() - _apps_cache[0] < APPS_FRESH:
+    """The installed apps, for open_app. An older list (past APPS_FRESH) is used at once and read again in the background
+    for next time: opening an app waited a second for PowerShell first, after every two quiet minutes. An app missing
+    from it reads it again at once (open_app_fresh). A read already under way, as warm_start_apps starts one when a Fast
+    task begins, is waited for instead of started a second time."""
+    asked = time.time()
+    if not fresh and _apps_cache[1]:
+        if asked - _apps_cache[0] >= APPS_FRESH:
+            warm_start_apps()
         return _apps_cache[1]
-    _apps_cache[:] = [time.time(), _read_start_apps()]
-    return _apps_cache[1]
+    with _apps_reading:
+        if _apps_cache[1] and (not fresh or _apps_cache[0] >= asked):  # (fresh: only a read that began after asking)
+            return _apps_cache[1]
+        _apps_cache[:] = [time.time(), _read_start_apps()]
+        return _apps_cache[1]
+
+
+def warm_start_apps():
+    """Reads the installed-apps list in the background when it's missing or old, while the task is starting, so its
+    first open_app has it at once. Nothing happens if it's fresh or already being read."""
+    if not WARM_APPS or _apps_cache[1] and time.time() - _apps_cache[0] < APPS_FRESH:
+        return
+    if not _apps_reading.acquire(blocking=False):
+        return
+
+    def read():
+        try:
+            _apps_cache[:] = [time.time(), _read_start_apps()]
+        except Exception:  # noqa: BLE001 - PowerShell slow or missing: open_app reads it itself, as before
+            pass
+        finally:
+            _apps_reading.release()
+    threading.Thread(target=read, daemon=True).start()
 
 
 def _read_start_apps():
@@ -998,10 +1032,10 @@ def wait_for_window(name, seconds=None):
                     return dict(window, hwnd=hwnd)
         if time.time() >= end:
             return None
-        if switch is not None and switch.wait(0.5):
+        if switch is not None and switch.wait(APP_LOOK):
             raise Stopped()
         if switch is None:
-            time.sleep(0.5)
+            time.sleep(APP_LOOK)
 
 
 # ---- Look before reporting ----------------------------------------------------------------------------------
@@ -1190,7 +1224,10 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
     time, and the other agent works on meanwhile."""
     member = getattr(TASK, "crew", None)
     with member.asking() if member else contextlib.nullcontext():
-        return ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+        allowed = ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+    if allowed:
+        TASK.allowed = getattr(TASK, "allowed", 0) + 1  # Fast urPal: nothing was sent in a task where this didn't grow
+    return allowed
 
 
 def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
@@ -1240,6 +1277,13 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
     if decision != "run" and declined is not None:
         declined.add(kind)
     return decision == "run"
+
+
+def let_go_of_cards():
+    """The work was stopped by voice: a card that waits goes away, as a no."""
+    with LOCK:
+        for entry in PENDING.values():
+            entry["event"].set()
 
 
 def decide(ident, decision):
@@ -1758,7 +1802,7 @@ def focus_already_in(hwnd, at):
         return False
 
 
-def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False):
+def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False, decide=None):
     hwnd, error = target_window(query, emit)
     if error:
         return error
@@ -1768,13 +1812,15 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50])
     if at and not new_document and focus_already_in(hwnd, at):
         log_line("TYPED where the focus already is: no click (it would undo what's highlighted)")
+    elif at and not new_document and chrome_agents.focus_at(hwnd, at[0], at[1]):
+        log_line("TYPING box chosen inside the page: no mouse")  # an agent's own Chrome window
     elif at and not new_document:
         clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
         if not clicked.get("ok"):
             return with_screenshot(hwnd, clicked, 0.2)
         time.sleep(0.05)  # the box already has the cursor (click_text_box checked): just let it settle
-    result = desktop_apps.type_into(hwnd, text, new_document, replace)
-    if result.get("password_field"):
+    result = desktop_apps.type_into(hwnd, text, new_document, replace, *([decide] if decide else []))
+    if result.get("password_field") or result.get("draft"):  # a draft is in the box: nothing typed yet
         return result
     TASK.unchecked_typing = bool(result.get("ok"))
     if result.get("ok"):
@@ -2057,13 +2103,16 @@ def spot_changed(before, after):
     return moved * 3 > places
 
 
-def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
+def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
     """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
-    change, so a press that works costs one look. `spot` is the thing's own spot_look() before: a cinema seat turned
+    change, so a press that works costs one look. In a browser that's being listened to (page_events), its own word that
+    the page changed after the press (`since`) is enough: it comes within about 0.01 s, the picture only once it shows. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
     end = time.time() + PRESS_CHECK
     waited = False
     while True:
+        if page_answered(hwnd, since):
+            return False
         after = window_sample(hwnd)
         if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
             return False
@@ -2074,6 +2123,15 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0):
                 return True
             end, waited = time.time() + SCROLL_SETTLE, True  # once: an app that stays busy mustn't hold urPal
         time.sleep(PRESS_LOOK)
+
+
+def page_answered(hwnd, since):
+    """Whether the browser being listened to said its page changed after the press at `since` (and was quiet before)."""
+    news = getattr(TASK, "page_news", None)
+    try:
+        return bool(since and news and int(news.hwnd) == int(hwnd) and news.answered(since))
+    except (TypeError, ValueError):
+        return False
 
 
 # Programs whose buttons ignore a press made through Windows and only act on the mouse (WhatsApp's side buttons do),
@@ -2236,10 +2294,11 @@ def scroll_window(query, direction, steps, x, y, emit):
         moved = ui_tree.scroll_at(sx, sy, direction == "up")
     except (ValueError, OSError, TypeError, ctypes.ArgumentError):
         moved = None
-    if moved:  # scrolled through Windows: the user's mouse stayed where it was
+    ended = moved == "end" and bool(steps)  # its real position says so
+    if moved and moved != "end":  # scrolled through Windows: the user's mouse stayed where it was
         log_line(f"SCROLLED through Windows | {direction} | {desktop_keys.title(hwnd)[:60]}")
         return with_screenshot(hwnd, {"ok": True, "window": desktop_keys.title(hwnd)}, 0.3)
-    if moved is False and steps:  # it can scroll there, but it's at the end already
+    if ended:
         log_line(f"SCROLL end reached | {direction} | {desktop_keys.title(hwnd)[:60]}")
     before = window_sample(hwnd)
     result = desktop_apps.scroll(hwnd, direction, steps, x, y)
@@ -2248,11 +2307,47 @@ def scroll_window(query, direction, steps, x, y, emit):
         time.sleep(SCROLL_SETTLE)
         if not screen_moved(before, window_sample(hwnd)):
             log_line(f"SCROLL moved nothing | {direction} | {desktop_keys.title(hwnd)[:60]}")
-            return with_screenshot(hwnd, dict(result, moved=False, note=(
-                f"Nothing moved: this part of the window is already at the {'top' if direction == 'up' else 'bottom'}"
-                ". Scrolling again here won't show anything new. Use what's on screen, scroll another part (give its "
-                "x and y), or press a key such as end or page down.")), 0.2)
+            said = (f"Nothing moved: this part of the window is already at the {'top' if direction == 'up' else 'bottom'}"
+                    ". Scrolling again here won't show anything new. Use what's on screen, scroll another part (give its "
+                    "x and y), or press a key such as end or page down.")
+            return with_screenshot(hwnd, dict(result, moved=False, at_the_end=True, note=said, check=said), 0.2)
+    if ended and result.get("ok"):  # something moves on the page by itself (a banner), but the page is where it was
+        result = dict(result, at_the_end=True, check=f"This is the very {'top' if direction == 'up' else 'bottom'} already. Don't scroll "
+                      "that way again here.")
     return with_screenshot(hwnd, result, 0.6) if result["ok"] else result
+
+
+TO_END = 6  # seconds at most on the way to the very top or bottom (a long chat loads more as it goes)
+
+
+def scroll_to_end(hwnd, direction, x, y, emit):
+    """All the way up or down: scrolls until nothing moves any more, and says whether it got there. "Scroll to the very top"
+    was five turns of the wheel and Ctrl+Home, which only moved the cursor in a chat's message box; both said ok."""
+    # A spot on the scroll bar or the window's edge: the wheel does nothing in the corner, and it isn't "already at the top".
+    x, y = min(max(500 if x is None else x, 40), 960), min(max(500 if y is None else y, 200), 800)
+    end = "top" if direction == "up" else "bottom"
+    emit("status", label=f"Scrolling to the very {end}")
+    show_buddy(emit, f"Scrolling to the very {end}", hwnd, x, y)
+    began, moved, still = time.time(), False, 0
+    while still < 2 and time.time() - began < TO_END:
+        check_stop()
+        before = window_sample(hwnd)
+        result = desktop_apps.scroll(hwnd, direction, 20, x, y, gap=0.005, size=30)
+        if not result.get("ok"):
+            return result
+        time.sleep(SCROLL_SETTLE)
+        if screen_moved(before, window_sample(hwnd)):
+            moved, still = True, 0
+        elif not moved and (x, y) != (500, 500):
+            x = y = 500  # nothing scrolls there: the middle of the window
+        else:
+            still += 1
+    there = still >= 2
+    log_line(f"SCROLLED to the {end} | {'there' if there else 'not there yet'} | {time.time() - began:.1f}s | {desktop_keys.title(hwnd)[:60]}")
+    return {"ok": True, "at_the_end": there, "moved": moved, "note": (
+        f"This is the very {end}: scrolling on moves nothing." + ("" if moved else " It was there already. If that's not what the user "
+        "means, another part of the window may be the one that scrolls: give its x and y.")) if there else
+        f"Not at the {end} yet: it's long, or still loading. Scroll on with to_end, and don't say it's there before at_the_end is true."}
 
 
 CLICK_LIMIT = 6  # clicks and key presses in one window in a row, with nothing typed or opened in between
@@ -2788,9 +2883,14 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         if stop:
             return stop
         question = dialog_question(hwnd)  # "python-facts.txt already exists. Do you want to replace it?"
-        if not ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                            warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
-                            app=autopilot.from_window(window, exe), always_ask=bool(warning)):
+        TASK.approval_at = (hwnd, int(x), int(y))  # an agent's own window shows the card right beside this spot
+        try:
+            allowed = ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
+                                   warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
+                                   app=autopilot.from_window(window, exe), always_ask=bool(warning))
+        finally:
+            TASK.approval_at = None
+        if not allowed:
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     # One look: the same-spot check, and the browser press check. A double-click needs it only where something was
     # clicked before (27 ms), so opening folder after folder pays nothing.
@@ -2819,6 +2919,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     elif not double and exe in mouse_apps():
         ui_tree.LAST.miss, pressed = "this app ignores presses", None
     else:
+        pressed_at = time.time()
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
     how = ui_tree.LAST.press if pressed else ""
     if pressed and moving:
@@ -2828,7 +2929,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
                 TASK.dead_press, doubt = (hwnd, str(target)), MOVING
                 break
             time.sleep(PRESS_LOOK)
-    elif pressed and before and (how == "press" or exe in BROWSERS) and press_did_nothing(hwnd, before, small, x, y):
+    elif pressed and before and (how == "press" or exe in BROWSERS) and press_did_nothing(hwnd, before, small, x, y, pressed_at):
         # Not a row that's selected already or a box that has the cursor: a second click on a file's name renames it.
         if risky:
             log_line(f"PRESS CHANGED NOTHING | {pressed[:60]} | a final button: not pressed again")
@@ -2842,12 +2943,21 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         log_line(f"PRESSED through Windows | {pressed[:80]}")
         result = {"ok": True, "pressed": pressed[:80]}
     else:
-        log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
-        result = desktop_apps.click(hwnd, x, y, double)
+        # An agent's own Chrome window: pressed inside the page, so the real mouse stays free and the other agent goes on.
+        # Not when its press changed nothing just now (retry): then the real mouse, as always.
+        result = None if retry else chrome_agents.press_at(hwnd, int(x), int(y), target, double)
+        if result:
+            log_line(f"PRESSED inside the page | {str(target)[:60]}")
+        else:
+            log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
+            result = desktop_apps.click(hwnd, x, y, double)
         if result.get("ok") and before and not moving:
             if press_did_nothing(hwnd, before, small, x, y):
                 log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
-                doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
+                if result.get("in_page") and not risky:  # the real mouse next time
+                    TASK.dead_press, doubt = (hwnd, str(target)), RETRY
+                else:
+                    doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
             elif retry:
                 learn_mouse_app(exe)
     if doubt and result.get("ok"):

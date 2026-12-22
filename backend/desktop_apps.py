@@ -115,13 +115,18 @@ def find(query):
     return None
 
 
+WINDOW_LOOK = 0.05  # seconds between looks for a window. 0.4 made target_window's half-second look take 0.8 s
+                    # before it tried the window a changed title was known by, and found a new window up to 0.4 s late
+
+
 def wait_for(query, seconds=10):
     deadline = time.time() + seconds
     while True:
         hwnd = find(query)
-        if hwnd or time.time() > deadline:
+        left = deadline - time.time()
+        if hwnd or left <= 0:
             return hwnd
-        time.sleep(0.4)
+        time.sleep(min(WINDOW_LOOK, left))
 
 
 def parse_keys(text):
@@ -215,8 +220,77 @@ def wait_for_paste(hwnd, text, before, held=None):
         time.sleep(PASTE_LOOK)
 
 
-def type_into(hwnd, text, new_document=False, replace=False):
-    """Paste text at the cursor in hwnd and confirm it arrived; with replace, in place of what the box holds.
+TYPE_TIME, TYPE_GAP, TYPE_MOST = 0.35, 0.03, 1000  # typing letter by letter: seconds at most, between two letters, characters at most
+# Typed one by one, these make editors do things of their own: menus of names and commands, lists, links, closing brackets.
+SPECIAL = re.compile(r"[@#/\\`*_~\[\]{}<>()=:|\t\n]")
+LIST_LINE = re.compile(r"(?m)^\s*([-+*#>]|\d+[.)])\s|\t|```")
+
+
+def type_letters(hwnd, text, seconds):
+    """Types text letter by letter into hwnd within `seconds`: with many letters several go at once, so it always flows. False when
+    hwnd stops being in front, and nothing more is typed."""
+    began, sent = time.time(), 0
+    while sent < len(text):
+        if user32.GetForegroundWindow() != hwnd:
+            return False
+        due = min(len(text), max(sent + 1, int((time.time() - began) / max(seconds, 0.001) * len(text)) + 1))
+        keys.send_letters(text[sent:due])
+        sent = due
+        if sent < len(text):
+            time.sleep(0.01)
+    return True
+
+
+def by_letters(hwnd, text):
+    """The text can go in letter by letter: not a long one, and nothing in it an editor would turn into something else. Of the
+    documents only Notepad's: Word and code editors change what is typed into them. A new line elsewhere would send the message."""
+    if not text.strip() or len(text) > TYPE_MOST:
+        return False
+    if focus_is_document(hwnd):
+        return keys.program(hwnd) == "notepad.exe" and not LIST_LINE.search(text)
+    return not SPECIAL.search(text)
+
+
+def letters_into(hwnd, text, name, replace, held):
+    """type_into's letter by letter way, with the cursor in the box: its result, or None when the box was empty and holds something
+    else than the text afterwards."""
+    if user32.GetForegroundWindow() != hwnd:
+        return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
+    if replace:
+        keys.tap("ctrl", "a")
+        keys.tap("backspace")
+    plain = control_text(hwnd)
+    before = plain if plain is not None else "" if replace else held
+    if not type_letters(hwnd, text, min(TYPE_TIME, TYPE_GAP * len(text))):
+        return {"ok": False, "error": f"'{name}' lost the keyboard while typing, so only a part may be in the box. Look at it, then type the "
+                "whole text again with over 'replace'."}
+    end, seen = time.time() + PASTE_WAIT, None
+    while True:
+        seen = control_text(hwnd) if plain is not None else ui_tree.focused_value()
+        if seen is None or holds(seen, text) or time.time() >= end:
+            break
+        time.sleep(PASTE_LOOK)
+    if seen is None:  # a box Windows can't read out: select all and copy, as after a paste
+        seen = keys.focused_text()
+        keys.tap("ctrl", "end")
+    result = {"window": keys.title(hwnd), "ok": True, "verified": seen is not None and holds(seen, text)}
+    if seen is not None and not result["verified"]:
+        if before is not None and not before.strip():
+            return None
+        return dict(result, ok=False, error="Typed, but the box doesn't show all of it. Look at the screenshot before going on.")
+    if seen is None:
+        image, blank = screenshot_png(hwnd)
+        result.update(_png=image, note="Typed, but this app doesn't let urPal read its text back. " + (
+            "It hides its content, so it couldn't be checked. Tell the user to check it." if blank else
+            "Check the attached screenshot before telling the user it worked."))
+    return result
+
+
+def type_into(hwnd, text, new_document=False, replace=False, decide=None):
+    """Types text at the cursor in hwnd, letter by letter where that's safe and pasted otherwise, and confirms it arrived; with
+    replace, what the box holds goes first (ctrl+a, backspace).
+    decide(held, one_line): asked when the box holds something already; gives "replace", None (at the cursor) or a result to
+    give back with nothing typed. It's asked with the cursor in the box, so it's always about the right one.
     Returns a result for Gemini."""
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
@@ -235,10 +309,36 @@ def type_into(hwnd, text, new_document=False, replace=False):
             return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
                     "box's x and y so it's clicked first. An app with no text box (Calculator) takes typing as key "
                     "presses: use press_keys with the characters."}
+    if not new_document:
+        import chrome_agents
+        # An agent's own Chrome window: no clipboard, no paste wait.
+        typed = chrome_agents.type_in(hwnd, text, replace, look=True) if decide and not replace else chrome_agents.type_in(hwnd, text, replace)
+        if typed and typed.get("held"):
+            choice, decide = decide(typed["held"], typed.get("one_line")), None
+            if isinstance(choice, dict):
+                return choice
+            replace = choice == "replace"
+            typed = chrome_agents.type_in(hwnd, text, replace)
+        if typed and typed.get("password_field"):
+            return {"ok": False, "password_field": True, "window": name, "error": PASSWORD_FIELD}
+        if typed:
+            return {"window": name, "ok": True, "verified": typed["verified"], **({} if typed["verified"] else {
+                "note": "Typed inside the page, but the box doesn't show all of it. Look at it before going on."})}
     saved = keys.get_clipboard()
     # A web page's box, read through Windows: no fixed waits, and no select-all and copy to see what it holds (1.4 s).
     held = ui_tree.focused_value() if in_box and not new_document and control_text(hwnd) is None else None
     settle = 0.1 if held is None else 0.02
+    if decide and in_box and not new_document and not replace:
+        have = control_text(hwnd) if held is None else held
+        choice = decide(have, None) if have and have.strip() else None
+        if isinstance(choice, dict):
+            return choice
+        replace = choice == "replace"
+    if in_box and not new_document and by_letters(hwnd, text):
+        typed = letters_into(hwnd, text, name, replace, held)
+        if typed is not None:
+            return typed
+        replace = True  # the box made something else of it: that goes, and the text is pasted
     try:
         keys.set_clipboard(text)
         time.sleep(settle)
@@ -247,6 +347,8 @@ def type_into(hwnd, text, new_document=False, replace=False):
         if replace and not new_document:
             keys.tap("ctrl", "a")  # only ever inside the box: the check above made sure the cursor is in one
             time.sleep(settle)
+            if in_box:
+                keys.tap("backspace")
         before = control_text(hwnd)
         keys.tap("ctrl", "v")
         landed = wait_for_paste(hwnd, text, before, held)
@@ -637,12 +739,12 @@ def drag(hwnd, start, end):
     return {"ok": False, "error": why[0]} if why else result
 
 
-def scroll(hwnd, direction, steps=5, x=500, y=500):
-    amount = 120 if direction == "up" else -120
+def scroll(hwnd, direction, steps=5, x=500, y=500, gap=0.04, size=1):
+    amount = 120 * size if direction == "up" else -120 * size
     def act():
         for _ in range(max(1, min(int(steps), 30))):
             user32.mouse_event(0x0800, 0, 0, amount & 0xFFFFFFFF, 0)   # wheel
-            time.sleep(0.04)
+            time.sleep(gap)
     return _at_mouse(hwnd, x, y, act)
 
 

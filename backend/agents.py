@@ -5,27 +5,34 @@ isn't split costs nothing extra.
 
 Windows has one mouse and sends typing to one window at a time, so those actions take turns (HANDS). Reading, deciding and
 clicks pressed through Windows happen at the same time."""
+import base64
 import contextlib
+import io
+import json
 import os
+import queue
 import re
 import subprocess
 import threading
 import time
+import urllib.request
+import wave
 import webbrowser
 
 import agent
 import answer_memory
+import chrome_agents
 import cursors
 import desktop_apps
 import library
 import live_mode
+import mic
 import ui_tree
 
-FEWEST = 2  # steps a part takes: for one that's only opened, a second agent takes longer than it saves
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
 HANDS = threading.RLock()  # the mouse, the keyboard and the window in front: one agent at a time
 CARDS = threading.Lock()  # an approval card: one at a time too
-NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window"}
+NEEDS_HANDS = {"type_text", "press_keys", "keyboard", "drag", "open_url", "open_app", "switch_window", "find_on_page"}  # find: ctrl+f and typing
 EDGE = 24  # windows side by side share a few pixels of border: not in each other's way
 NARROWEST = 560  # a part of the screen narrower than this (at 100% size) isn't worth working in: one agent does it all
 
@@ -36,6 +43,7 @@ def colours():
 
 
 OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
+NEW_TAB_DRAW = 0.4  # at most: about what pressing ctrl+t and typing an address took
 THIS_WINDOW = live_mode.IN_FRONT
 FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
 SHARE = {"name": "share", "description": "Tell the other agents something they need, the moment you have it: a fact with its "
@@ -50,22 +58,47 @@ RULES = (
     "The whole request, so you know what your part is for: {request}\nThe parts: {parts}\n"
     "- Your window is open already, on its page.{notes}\n"
     "- Only look things up and fill in what your part says.{after}\n"
+    "- Stay on the site your part names, also when it doesn't have what you look for. Search there, then open the result that fits best: its own "
+    "page says the price, the stock and the rest. Never make up an address. Something doesn't work there (a box that isn't listed, a question over the page)? Look at the new "
+    "list and try another way on that site: a search box that's only a link opens the real one when clicked. If it really can't be done, "
+    "report that and why. Never put another site's result in its place.\n"
+    "- Your part names a certain thing (a model, a version, a size, a person, a place, a date)? Report only what its own page says. Before "
+    "you take a number from a page, read the name on it: a newer or older model, another size, an accessory or a namesake is something "
+    "else, and so is a copy by another maker with the name in its title. If the site doesn't have it, report that you didn't find it, never the closest one as if it were it. "
+    "Not in the results only means \"I didn't find it in the search results\": never say it's not available, sold out or not sold there unless a page says so.\n"
     "- When another app's window gets over yours, yours is pulled back on top of it by itself: just go on. Never close, move or minimise a "
     "window that isn't yours. Your own pages and tabs stay open too: the user looks at them later and closes them.\n"
     "- Every choice is held against all the limits in the request, with every charge and condition the page gives (a date that's full "
     "rules it out). Your done reply is your report to the main agent: what YOUR part found, with exact names and numbers, not only that "
-    "it's finished. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
-    "All the rules below are the same for every agent, and they all hold for you.\n\n")
+    "it's finished. To choose one, open every option's own page: the cheapest in a list often isn't with its charges. Leave one unopened only "
+    "when its price in the list alone is already no better than your best total. Report your own result also when another agent's is better, and leave theirs out: the main agent compares them.\n"
+    "{chrome}All the rules below are the same for every agent, and they all hold for you.\n\n")
+CHROME = ("- Your window is Chrome's, in a tab group of your colour. Chrome's own shortcuts are done for you there, the same way: open_url "
+          "opens a new tab, go_to goes to an address, find_on_page finds words, and alt+left, alt+right, ctrl+r and ctrl+tab go back, "
+          "forward, reload and to the next tab. The coloured edge, the tag with your name, 'Found by' tags and approval cards in the page "
+          "are urPal's own marks: never click, read or report them.\n")
+
+
+def wide_enough():
+    try:
+        return areas(COUNT)[0][2] / (desktop_apps.user32.GetDpiForSystem() / 96) >= NARROWEST
+    except Exception:  # noqa: BLE001 - can't tell: one agent, as always
+        return False
 
 
 def wanted():
     """Agent mode is on, and the screen is wide enough for windows side by side."""
     try:
-        if answer_memory.setting("agent_mode", "auto") == "off":
-            return False
-        return areas(COUNT)[0][2] / (desktop_apps.user32.GetDpiForSystem() / 96) >= NARROWEST
+        return answer_memory.setting("agent_mode", "auto") != "off" and wide_enough()
     except Exception:  # noqa: BLE001 - can't tell: one agent, as always
         return False
+
+
+def set_count(count):
+    """From the next request on: one agent does each, or two share it. Asked for in words (live_mode.HOW_MANY) or with
+    the pill under the island while two of them work."""
+    answer_memory.set_setting("agent_mode", "off" if count == 1 else "auto")
+    agent.log_line(f"AGENT setting: {'always one agent' if count == 1 else 'two agents when it helps'}")
 
 
 def parts_of(args, front=None):
@@ -80,9 +113,6 @@ def parts_of(args, front=None):
     if any(p.get("only_waits") is True for p in parts):
         agent.log_line("AGENT not split: one part would only wait for the other")
         return []
-    if any(isinstance(p.get("steps"), (int, float)) and p["steps"] < FEWEST for p in parts):
-        agent.log_line("AGENT not split: too little to do in a part")
-        return []
     here = [in_this_window(p.get("open")) for p in parts]
     if sum(here) > 1 or any(here) and not live_mode.is_browser(front):
         return []  # one window for two agents, or an app
@@ -92,11 +122,31 @@ def parts_of(args, front=None):
     return parts
 
 
+def words_in_order(text):
+    """The words in the order they stand: "Air Pods" joined is "airpods"."""
+    return re.findall(r"\w+", str(text).casefold())
+
+
+def told_before(sentence):
+    """Mostly the words of an answer given to an earlier request: a result, not something to do. No words are looked for, so
+    it holds in any language."""
+    words = words_of(sentence)
+    with agent.LOCK:
+        past = [words_of(reply) for _, reply in list(agent.HISTORY)[-live_mode.RECENT:]]
+    return len(words) >= 4 and any(len(words & said) >= 0.7 * len(words) for said in past)
+
+
 def after_of(args):
-    """What the request wants done with the results, when it names a place for them; "" when it only wants the answer."""
+    """What the request wants done with the results, when it names a place for them; "" when it only wants the answer. Without an
+    earlier request's results: with the last run's price in it, Notepad would get that, whatever the agents found this time."""
     where, what = (" ".join(str(args.get(k) or "").split()) for k in ("after_in", "after"))
     if not what or not where.strip(' ."\'') or re.match(r"(?i)\W*(none|nothing|n/?a|no|empty|null|the answer|the user|chat|here)\b", where):
         return ""
+    sentences = re.split(r"(?<=[.!?;])\s+", what)
+    kept = [s for s in sentences if not told_before(s)]
+    if len(kept) < len(sentences):
+        agent.log_line(f"AGENT an earlier answer left out of what comes after ({len(sentences) - len(kept)} of {len(sentences)} sentences)")
+        what = " ".join(kept) or "Write the answer there"
     return what if where.casefold() in what.casefold() else f"{what} (in {where})"
 
 
@@ -108,6 +158,27 @@ def in_this_window(what):
 NOTES = (" The others' notes come with your results: use them. The moment you find something another agent needs, call share with the exact "
          "fact, once you've seen it on its own page. Only wait for a note when nothing else in your part is left to do.")
 AFTER = " This comes after, and the main agent does it with everyone's results, so never you: {after}"
+
+
+def number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def host_of(url):
+    return (live_mode.urlsplit(url).hostname or "").casefold().removeprefix("www.").removeprefix("m.")
+
+
+def site_of(host):
+    """The site a host belongs to: docs.example.com and example.com are one, a.co.uk and b.co.uk two."""
+    parts = host.split(".")
+    return ".".join(parts[-3:] if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else parts[-2:])
+
+
+def words_of(text):
+    return set(re.findall(r"\w+", str(text).casefold()))
 
 
 class Board:
@@ -126,9 +197,159 @@ class Board:
             return [f"{who}: {text}" for _, who, text in self.notes[seen:] if who != me], len(self.notes)
 
 
+CHOOSING = {"type": "BOOLEAN", "description": "true only when your part leaves it to you which thing to take, among different ones (the cheapest "
+            "hotel, the best phone). false when it names the thing itself (the price of one model, the weather)."}
+OPTIONS = {"type": "ARRAY", "description": "Only when choosing is true: every option your site "
+           "lists for it, also those you left out (of a long list the eight that come closest). Empty for anything else.", "items": {"type": "OBJECT", "properties": {
+               "name": {"type": "STRING", "description": "As the site writes it."},
+               "opened": {"type": "BOOLEAN", "description": "You opened its own page and read it."},
+               "cannot_win": {"type": "STRING", "description": "Not opened: the fact in the list itself that rules it out, with its number (its "
+                              "price there, before any charges, is already no better than your best total; it's marked full). Empty when "
+                              "there's none."},
+               "list_total": {"type": "NUMBER", "description": "Its price in the list times the nights or pieces asked for, a bare number; 0 "
+                              "when the list gives none, or when it doesn't fit (full, too small)."}},
+               "required": ["name", "opened", "cannot_win", "list_total"]}}
+BEST = {"type": "NUMBER", "description": "When the lowest price is asked for: the total of the one you report, with all charges, a bare number. "
+        "Otherwise 0."}
+FOUND_ON = {"type": "STRING", "description": "The name of what you report on, as its own page writes it, with model, version and size. Empty "
+            "when you found nothing."}
+ASKED_FOR = {"type": "STRING", "description": "The name of the one thing your part is about, exactly as your part gives it (a model with its "
+             "version, a person, a place). Empty when it names none, only a kind of thing (a cheap mouse, hotels)."}
+HOLDS = 2  # times a report goes back for options that weren't looked at
 CLOSING_KEYS = re.compile(r"\bctrl\+(shift\+)?w\b|\bctrl\+f4\b")
 STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks at them later. For another page use open_url; to go back "
               "press alt+left.")
+
+
+HEARERS = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest")  # 2 s, and right on all the test recordings; bigger ones took 14
+HEAR_WAIT = 6
+MEANING = {"type": "OBJECT", "properties": {
+    "heard": {"type": "STRING", "description": "The exact words in this sound only, in their own language; nothing that was said before."},
+    "kind": {"type": "STRING", "enum": ["change", "stop", "later", "not_for_us"], "description":
+             "change: it corrects, narrows or adds to the work going on. stop: all of the work should end now. later: something else, to do "
+             "after it. not_for_us: talk to someone else, a video, noise, or nothing to act on. When unsure, not_for_us."},
+    "agent_1": {"type": "STRING", "description": "Only for change: agent 1's whole part as it is now, complete in itself, with the site it "
+                "is on. Empty when its part stays as it was."},
+    "agent_2": {"type": "STRING", "description": "The same for agent 2."},
+    "later": {"type": "STRING", "description": "For later, or for a stop that asks for something else instead: that request, complete."}},
+    "required": ["heard", "kind"]}
+OVERHEARD = ("Two agents of the user's computer assistant are working right now. The sound is what the microphone picked up meanwhile. Decide "
+             "what it means for their work.\nThe request: {request}\nAgent 1's part: {one}\nAgent 2's part: {two}\n"
+             "{home}. When they name another place to look, it's a shop, site or search engine people there use. The agents never open apps: "
+             "opening or doing something in an app is later. How many agents to use from now on or next time is a setting, not a change of "
+             "this work: kind later, and in later the whole rule ('From now on always use one agent').\n{before}{names}")
+
+
+def understand(sound, words):
+    """What was said while the agents work: MEANING's fields. An ordinary request, not a Live session: a key allows two of those
+    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(mic.RATE)
+        file.writeframes(sound)
+    body = json.dumps({"contents": [{"parts": [{"text": words}, {"inlineData": {
+        "mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}}]}], "generationConfig": {
+            "responseMimeType": "application/json", "responseSchema": MEANING, "thinkingConfig": {"thinkingLevel": "low"}}}).encode()
+    key, failed = agent.read_key("api_key.txt"), None
+    for model in HEARERS:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", body,
+                    {"Content-Type": "application/json", "x-goog-api-key": key}), timeout=HEAR_WAIT) as response:
+                data = json.load(response)
+            library.count_request(key)
+            got = json.loads(data["candidates"][0]["content"]["parts"][-1]["text"])
+            if isinstance(got, dict):
+                return got
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            failed = error
+    raise ConnectionError(f"{type(failed).__name__}: {str(failed)[:100]}")
+
+
+class Early:
+    """Understanding begun before it's sure that the user has finished; nobody looks at it when they go on."""
+
+    def __init__(self, sound, crew):
+        self.got, self.done = None, threading.Event()
+        threading.Thread(target=self.work, args=(sound, crew), name="urPal early ear", daemon=True).start()
+
+    def work(self, sound, crew):
+        try:
+            self.got = understand(sound, crew.situation())
+        except Exception as error:  # noqa: BLE001 - asked again with the whole sentence
+            agent.log_line(f"AGENT ears: the early try failed ({type(error).__name__}: {error})")
+        finally:
+            self.done.set()
+
+    def result(self):
+        self.done.wait(2 * HEAR_WAIT + 1)
+        return self.got
+
+
+class Ears:
+    """Hears the user while the agents work. What they say is cut where they pause, understood by itself, and told to the crew;
+    the agents go on meanwhile."""
+    PAUSE = 8  # pieces of 100 ms: the quiet that ends what they say
+    SOON = 4   # the quiet after which understanding begins already; it only counts when they say no more
+    TRIES = 2  # early ones for one sentence: somebody who pauses a lot doesn't use up the key
+
+    def __init__(self, crew, pieces):
+        self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
+        self.cut = mic.Pieces(self.sound.append, self.mark)
+        self.cut.room, self.cut.FIRST, self.cut.REST = pieces.room, self.PAUSE, self.PAUSE
+        self.pieces, self.early, self.tries = pieces, None, 0
+        threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
+        pieces.meanwhile = self.hear
+
+    def hear(self, sound):
+        self.cut(sound)
+        if not self.cut.speaking:
+            return
+        if not self.cut.gap:
+            self.early = None  # they went on: half a sentence means nothing
+        elif self.cut.gap == self.SOON and self.tries < self.TRIES and not self.busy and self.said.empty():
+            # not while the sentence before is being understood: it may change what this one means
+            self.tries += 1
+            self.early = Early(b"".join(self.sound), self.crew)
+
+    def mark(self, what):
+        if what == "activityStart":
+            self.sound.clear()
+            self.early, self.tries = None, 0
+        else:
+            self.said.put((b"".join(self.sound), self.early))
+            self.cut.answered()  # nobody has to answer before the next words can come
+
+    def listen(self):
+        while True:
+            said = self.said.get()
+            if said is None:
+                return
+            self.busy = True
+            try:
+                (sound, early), began = said, time.time()
+                got = (early.result() if early else None) or understand(sound, self.crew.situation())
+                agent.log_line(f"AGENT ears: {len(sound) / 2 / mic.RATE:.1f}s of sound understood {time.time() - began:.1f}s after its end"
+                               + (" (begun early)" if early else ""))
+                self.crew.heard(got)
+            except Exception as error:  # noqa: BLE001 - not understood: the work goes on as it was
+                agent.log_line(f"AGENT ears: not understood ({type(error).__name__}: {error})")
+                self.crew.all_say("I didn't catch that, please say it again")
+            finally:
+                self.busy = False
+
+    def settle(self, most=4.0):
+        """Waits for the end of what the user is saying, and for what it means. Nothing said: no wait."""
+        end = time.time() + most
+        while (self.cut.talking() or self.busy or not self.said.empty()) and time.time() < end and not self.crew.stopped.is_set():
+            agent.check_stop()
+            time.sleep(0.03)
+
+    def close(self):
+        self.pieces.meanwhile = None
+        self.said.put(None)
 
 
 class Member:
@@ -140,12 +361,23 @@ class Member:
         self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
         self.pulled, self.beaten, self.borrowed = set(), set(), {}
         self.working_in, self.failed, self.waiting = None, "", False
+        self.held = 0  # reports that went back for options it hadn't looked at
+        self.other, self.other_told = "", False  # the thing it reports on, when that isn't the one its part names
+        self.change, self.task = None, None  # what the user said that changes its part, until it's told
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
     def say(self, text):
-        """Its own update for the user: on its card and at its cursor."""
+        """Its own update for the user: on its card and at its cursor, and in its Chrome window's group and side panel."""
         if self.crew.cursors:
             self.crew.cursors.say(self.name, text)
+        state = "needs" if text == "Waiting for your OK" else "done" if text.startswith("Done") else "working"
+        for hwnd in self.windows:
+            chrome_agents.status(hwnd, state, text)  # never waits: nothing at all when Chrome didn't open it
+
+    def point(self, _kind, **fields):
+        """Its cursor goes where it types an address."""
+        if fields.get("x") is not None and self.crew.cursors:
+            self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
 
     def front(self):
         """Its front-most window; a dialog one of its windows opened counts as its own."""
@@ -194,14 +426,26 @@ class Member:
         one that was just asked for."""
         with HANDS:
             before = set(desktop_apps.all_windows())
-            if not open_in_window(url):
+            # With the extension, Chrome opens it at its place, in a tab group of the agent's colour; otherwise as before.
+            window = chrome_agents.open_window(self.name, self.colour, url, self.area, desktop_apps.user32.GetDpiForSystem() / 96,
+                                               self.crew.prompt) if chrome_agents.ready() else None
+            if window is None and chrome_agents.connected():
+                agent.log_line(f"AGENT {self.name}: Chrome extension not used ({chrome_agents.failed() or chrome_agents.why_not()})")
+            if window is None and not open_in_window(url):
                 return None
             began = time.time()
             while time.time() - began < OPEN_WAIT:
                 agent.check_stop()
                 new = next((h for h in desktop_apps.all_windows() if h not in before and live_mode.usable(h)), None)
                 if new:
-                    return new if self.take(new) else None
+                    if not self.take(new):
+                        return None
+                    if window is not None:
+                        chrome_agents.own(new, window, self.name, self.colour)
+                        self.crew.in_chrome.add(new)
+                        agent.log_line(f"AGENT {self.name} opened its window through Chrome ({(time.time() - began) * 1000:.0f} ms)")
+                        live_mode.visit(new, url, self.point)
+                    return new
                 time.sleep(0.03)
         return None
 
@@ -228,12 +472,89 @@ class Member:
 
     def rules(self):
         parts = "; ".join(f"{m.name}: {m.part['task']}" for m in self.crew.members)
-        return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.prompt, parts=parts,
-                            notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "")
+        return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.request(), parts=parts,
+                            notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "",
+                            chrome=CHROME if any(chrome_agents.owns(h) for h in self.windows) else "")
+
+    def changed(self):
+        """What the user said that changes this agent's part, told once; "" when nothing did."""
+        change, self.change = self.change, None
+        if not change:
+            return ""
+        words, part = change
+        self.part, self.held = dict(self.part, task=part, open=""), 0
+        if self.task is not None:
+            self.task.part = part
+        agent.log_line(f"AGENT {self.name} is told: {part[:200]}")
+        return (f"The user just said, while you work: \"{words}\". Your part is now: {part} Drop what no longer belongs to it, go to another "
+                "site with open_url if it names one, and report on this part only.")
+
+    @staticmethod
+    def with_options(tools):
+        """The tools of a single agent, where done also asks for every option there was."""
+        done = next(t for t in tools if t["name"] == "done")
+        asked = dict(done["parameters"], properties={"choosing": CHOOSING, "options": OPTIONS, "best_total": BEST, "asked_for": ASKED_FOR, "found_on": FOUND_ON, **done["parameters"]["properties"]},
+                     required=["choosing", "options", "best_total", "asked_for", "found_on", *done["parameters"].get("required", [])])
+        # Agents work on websites: an app they could name but never open only cost them steps (Notepad, twice in one part).
+        return [dict(done, parameters=asked) if t is done else t for t in tools if t["name"] != "open_app"]
+
+    def skipped(self, args, titles):
+        """The options in its report that could still win and that it never opened; "" when there are none. titles: of the pages
+        it read. Real: one looked cheaper in the list, had a charge on its page, and the next one was never opened."""
+        options = [o for o in args.get("options") or [] if isinstance(o, dict) and str(o.get("name") or "").strip()]
+        if args.get("choosing") is not True or len(options) < 2 or self.held >= HOLDS:
+            return ""
+        read = [words_of(title) for title in titles]
+        left, best = [], number(args.get("best_total"))
+        for option in options:
+            name = words_of(option["name"])
+            opened = option.get("opened") is True and (not name or any(len(name & title) * 2 >= len(name) for title in read))
+            # Real: "The Dunes is cheapest at 11,600", with one for 9,800 in the list that it had ruled out.
+            cheaper = 0 < number(option.get("list_total")) < best
+            if not opened and (cheaper or not re.search(r"\w", str(option.get("cannot_win") or ""))):
+                left.append(" ".join(str(option["name"]).split())[:80])
+        if not left:
+            return ""
+        self.held += 1
+        agent.log_line(f"AGENT {self.name}: report held, not looked at: {'; '.join(left)[:300]}")
+        return ("Not finished yet: you never opened " + "; ".join(left[:6]) + ". Open each one's own page now, one after another, unless the list "
+                "itself rules it out (its price there alone is no better than your best total with all charges). Then compare the "
+                "totals and call done.")
+
+    def lacks(self, args, title):
+        """The words of the name asked for that aren't in the name it reports on, or in the title of the page it's on when that page is
+        about something close to it; [] when all are there. Its own word for it wasn't enough: it called AirPods 5 the AirPods Pro."""
+        part = words_of(self.part["task"])
+        asked = [word for word in words_of(args.get("asked_for")) if word in part]
+
+        def missing(name):
+            words, whole = words_of(name), "".join(words_in_order(name))
+            return [word for word in asked if word not in words and not (len(word) > 2 and word in whole)]
+        found, on_page = missing(args.get("found_on") or ""), missing(title)
+        if found and str(args.get("found_on") or "").strip():
+            return found
+        return on_page if 0 < len(on_page) < len(asked) else []
+
+    def wrong_thing(self, args, title=""):
+        """Its report is about something else than its part names (another model): sent back once to find the right one; "" when
+        it's right. The second time it's passed on, saying so. Real: AirPods Pro asked for, the page of AirPods 5 read."""
+        found, asked = (" ".join(str(args.get(k) or "").split())[:120] for k in ("found_on", "asked_for"))
+        lacks = self.lacks(args, title) if found else []
+        self.other = found if lacks and self.other_told else ""
+        agent.log_line(f"AGENT {self.name}: asked for '{asked}', reports on '{found}'" + (f", without: {' '.join(lacks)}" if lacks else ""))
+        if not lacks or self.other_told:
+            return ""
+        self.other_told = True
+        return (f"Not finished yet: '{' '.join(lacks)}' of '{asked}' isn't in the name of what you report on ('{found}') or of the page you're on "
+                f"('{title[:120]}'). Another model? Read the page of exactly the one asked for; if the site doesn't have it, report that, with "
+                "found_on empty. The very same thing under another name? Call done again as it is.")
 
     def told(self, answer, result):
         """The others' notes go along with what an action gives back: reading them costs no call. Only when a part needs one:
         told of each other's half-looked-up results, both agents reported those as their own."""
+        change = self.changed()
+        if change:
+            answer["your_part_changed"] = change
         if not self.crew.notes:
             return answer
         notes = list((result or {}).get("notes_from_others") or []) if isinstance(result, dict) else []
@@ -247,7 +568,7 @@ class Member:
     def act(self, task, name, args):
         """One action of this agent: its own tools here, the rest by the task, taking turns only when it must."""
         self.say(in_words(name, args))
-        self.working_in = task.hwnd
+        self.working_in, self.task = task.hwnd, task
         if name not in ("share", "wait_for_note", "wait"):
             self.clear(task.hwnd)
         result = self.do(task, name, args)
@@ -274,6 +595,37 @@ class Member:
                     return True
         return False
 
+    def astray(self, task, name, args):
+        """Why this address isn't gone to; "" when it's fine: another site than its part's, or a page's code it can't know. Links on a
+        page are always fine: click, or go_to with the link's name. Real: a shop's agent went to Google, then to the maker's site, and
+        made up a product address twice: 41 s for what its own results page showed after 6."""
+        if name == "keyboard":
+            steps = [s for s in args.get("steps") or [] if isinstance(s, dict)]
+            typed = [next_.get("text") for step, next_ in zip(steps, steps[1:])
+                     if str(step.get("keys") or "").replace(" ", "").casefold() in live_mode.ADDRESS_KEYS]
+        else:
+            typed = [args.get({"open_url": "url", "go_to": "address"}.get(name, ""))]
+        url, home = next((a for a in map(address, typed) if a), ""), address(self.part.get("open"))
+        if url and self.crew.after and live_mode.site_page(url).casefold() in self.crew.after.casefold():
+            return ("Not opened: that's for after both parts, and the main agent does it. If your part is finished, call done with what you "
+                    "found.")
+        if not url or not home:
+            return ""
+        host, words = host_of(url), f"{self.part['task']} {self.crew.request()}".casefold()
+        elsewhere = site_of(host) != site_of(host_of(home))
+        code = next((c for c in re.findall(r"[a-z0-9]{8,}", live_mode.urlsplit(url).path.casefold() + " " + live_mode.urlsplit(url).query.casefold())
+                     if re.search(r"\d", c.rstrip("0123456789")) or c.isdigit()), "")
+        if not elsewhere and not code or elsewhere and (host in words or site_of(host).split(".")[0] in words_of(words)):
+            return ""
+        page = f"{words} {live_mode.ui_tree.document_url(task.hwnd)} {live_mode.ui_tree.document_text(task.hwnd, live_mode.FIND_PAGE_LENGTH) or ''}".casefold()
+        if (host if elsewhere else code) in page:
+            return ""  # it's written on the page it's on, or in its part
+        agent.log_line(f"AGENT {self.name}: address refused, {'another site' if elsewhere else 'made up'} | {url[:120]}")
+        if elsewhere:
+            return (f"Not opened: your part is on {host_of(home)}, not {host}. Go on there: open the result that fits best. If the site doesn't have "
+                    "it, or it's out of stock, that's your report: call done.")
+        return f"Not opened: '{code}' in that address isn't on the page, so it's made up. Click the result itself, by its number or name."
+
     def do(self, task, name, args):
         if self.closes(task, name, args):
             agent.log_line(f"AGENT {self.name}: its pages stay open | {name} {str(args)[:80]}")
@@ -288,16 +640,22 @@ class Member:
                 return self.wait_for_news()
             finally:
                 self.waiting = False
+        astray = self.astray(task, name, args)
+        if astray:
+            return {"ok": False, "error": astray}
         if name == "open_url":
             url = address(args.get("url"))
             if not url:
                 return {"ok": False, "error": f"'{str(args.get('url'))[:60]}' isn't a website's address. To click something in the "
                         "window, use click with its name."}
-            if self.crew.after and live_mode.site_page(url).casefold() in self.crew.after.casefold():
-                return {"ok": False, "error": "Not opened: that's for after both parts, and the main agent does it. If your part is finished, call "
-                        "done with what you found."}
-            if not task.done and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
+            if not task.done and self.part.get("open") and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
                 return {"ok": True, "note": "That's the page your window shows already. Go on in it."}
+            if task.hwnd in self.windows and chrome_agents.new_tab(task.hwnd, url):
+                # Chrome opens the tab in the agent's group and the address is typed in. The page gets until it has loaded.
+                asked = time.time() - 0.05
+                live_mode.visit(task.hwnd, url, self.point)
+                chrome_agents.wait_drawn(task.hwnd, asked, NEW_TAB_DRAW)
+                return {"ok": True}
             if live_mode.is_browser(task.hwnd) and task.hwnd in self.windows:
                 with HANDS:  # a new tab in its own window: opened by the browser it could land in the other agent's
                     if task.act("keyboard", {"steps": [{"keys": "ctrl+t"}, {"text": url, "enter": True}]}).get("ok"):
@@ -321,12 +679,21 @@ class Member:
                 desktop_apps.bring_to_front(hwnd)
             task.hwnd = hwnd
             return {"ok": True}
-        if name not in NEEDS_HANDS:
+        if name not in NEEDS_HANDS or self.in_page(task, name, args):
             return task.act(name, args)
         asked = time.time()
         with HANDS:
             self.waited += time.time() - asked
             return task.act(name, args)
+
+    @staticmethod
+    def in_page(task, name, args):
+        """Done by the extension inside the agent's own Chrome window, with no keyboard: the other agent goes on meanwhile.
+        If Chrome doesn't answer after all, the keys way takes the keyboard itself (ui_tree.KEYBOARD)."""
+        if not (chrome_agents.owns(task.hwnd) and chrome_agents.ready()):
+            return False
+        return name == "find_on_page" or (name == "press_keys" and " ".join(str(args.get("keys") or "").casefold().replace(" ", "").split())
+                                          in chrome_agents.KEYS)
 
     @contextlib.contextmanager
     def asking(self):
@@ -348,16 +715,27 @@ class Member:
 
     def work(self, stop):
         agent.TASK.crew, agent.TASK.stop, began = self, stop, time.time()
-        self.failed = ""
+        self.changed()  # it starts over with it: nothing to be told again
+        self.failed = self.other = ""
 
         def emit(kind, **fields):
             if kind == "pointer":
                 if fields.get("x") is not None and self.crew.cursors:
                     self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
-            elif kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
+                return
+            if kind == "approval":  # the same card in the agent's own page, beside what it would click
+                hwnd, x, y = getattr(agent.TASK, "approval_at", None) or (self.working_in, None, None)
+                chrome_agents.card(hwnd if hwnd in self.windows else self.working_in, fields.get("id"), x, y, fields.get("title"),
+                                   fields.get("detail") or fields.get("explanation"), fields.get("confirm"), self.name, self.colour)
+                agent.TASK.approval_at = None
+            elif kind == "approval_result":
+                chrome_agents.card_gone(fields.get("id"))
+            if kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
             self.reply = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
+            if self.other:
+                self.reply += f" (Careful: this is about '{self.other}', maybe not exactly what was asked for.)"
         except agent.Stopped:
             self.reply = "Stopped."
         except Exception as error:  # noqa: BLE001 - one agent failing is told to the main one, the others go on
@@ -377,6 +755,7 @@ def in_words(name, args):
     text = " ".join(str(args.get("text") or "").split())
     return {"click": f"Clicking {what}", "click_several": "Clicking several things", "type_text": f"Typing {text[:50]}" + (f" in {what}" if what else ""),
             "press_keys": f"Pressing {args.get('keys')}", "keyboard": "Working with the keyboard", "scroll": f"Scrolling {args.get('direction') or ''}".strip(),
+            "find_on_page": f"Finding {text[:50]} on the page",
             "share": f"Telling the others: {args.get('note')}", "wait_for_note": f"Waiting for a note: {args.get('what')}", "wait": "Waiting for the page",
             "open_url": f"Opening {args.get('url')}", "open_app": f"Opening {what}", "drag": f"Dragging {what}"}.get(name, name.replace("_", " ").capitalize())
 
@@ -460,7 +839,9 @@ FINISH = {"name": "answer", "description": "The one answer for the user.", "para
     "reply": {"type": "STRING", "description": "Then the answer, decided from all of them."}}, "required": ["each", "reply"]}}
 FINISHER = ("You are the main agent. Your agents finished their parts of the user's request and report to you. Check the reports against "
             "the request and each other (do the sums again, limits, contradictions, parts not done), then call answer once with the one answer for the "
-            "user: the result itself with the numbers that matter, in one to three short sentences. Say plainly what wasn't done.")
+            "user: the result itself with the numbers that matter, in one to three short sentences. Say plainly what wasn't done. The reports are all you know: "
+            "what one couldn't find, or found only for something else, is missing, and the answer says so. Never fill it in from memory. "
+            "Not found is said as not found (\"I didn't find it in Amazon's search results\"), never as not available or not sold there.")
 
 
 def ask(system, tool, words, thinking):
@@ -510,10 +891,14 @@ class Crew:
     """The agents of one request. front: the window the user was in, for a part that starts in "this window". after: what is done
     with the results later, by one agent. notes: whether one part needs something the other one finds."""
 
-    def __init__(self, prompt, emit, parts, front=None, after="", notes=False):
+    def __init__(self, prompt, emit, parts, front=None, after="", notes=False, pieces=None):
         self.prompt, self.front, self.sending = prompt, front, threading.Lock()
+        self.pieces, self.ears = pieces, None  # voice mode: the microphone
+        self.said, self.later, self.stopped, self.reported = [], [], threading.Event(), False
         self.after, self.notes = after, notes
         self.board, self.members, self.times, self.cursors, self.in_pictures = Board(), [], {}, None, False
+        self.in_chrome = set()  # the agents' windows Chrome opened through the extension: only these lose their colours at the end
+        self.keep = False  # the user wants their pages left open (setting up sites to use): the next request doesn't close them either
         self.tell = emit
         for n, part in enumerate(parts):
             agent.log_line(f"AGENT {colours()[n][0]}: opens {str(part.get('open'))[:80]} | {part['task'][:300]}")
@@ -522,6 +907,49 @@ class Crew:
     def emit(self, kind, **fields):
         with self.sending:  # two agents' cards go down one line to the island
             self.tell(kind, **fields)
+
+    def all_say(self, text):
+        for member in self.members:
+            member.say(text)
+
+    def request(self):
+        """The request, with what the user said to it while the agents worked."""
+        return self.prompt + ("\nWhile you worked the user also said (the latest words win): " + "; ".join(self.said) if self.said else "")
+
+    def situation(self):
+        names = live_mode.open_names(browsers=False)
+        return OVERHEARD.format(request=self.prompt, one=self.members[0].part["task"], two=self.members[1].part["task"],
+                                before="Said before, meanwhile: " + "; ".join(self.said) + "\n" if self.said else "",
+                                home=live_mode.home_note().split(":")[0].replace("\n", " ").strip() or "The user's country isn't known",
+                                names="Apps open on the PC, for when they ask to open or go to one: " + ", ".join(names) + "." if names else "")
+
+    def heard(self, got):
+        """What the user said while the agents work reaches only those it's for; the others don't notice."""
+        words, kind = " ".join(str(got.get("heard") or "").split())[:400], got.get("kind")
+        if not words or kind not in ("change", "stop", "later"):
+            agent.log_line("AGENT ears: not for urPal")
+            return
+        agent.log_line(f"AGENT ears: {kind} | {words[:200]}")
+        next_one = " ".join(str(got.get("later") or "").split())
+        if kind == "stop":
+            self.later = [next_one] if next_one else []
+            self.all_say("Stopping")
+            self.stopped.set()
+            agent.let_go_of_cards()
+        elif kind == "later" or self.reported:  # the answer is being written: a change is a request of its own now
+            self.later.append(next_one or words)
+            self.all_say(f"After this: {next_one or words}")
+        else:
+            changed = [(m, " ".join(str(got.get(f"agent_{n + 1}") or "").split())) for n, m in enumerate(self.members)]
+            changed = [(m, part) for m, part in changed if part and part.casefold() != m.part["task"].casefold()]
+            if changed:
+                self.said.append(words)
+            else:  # Real: "and then open Claude", called a change that changed nothing: it would have been lost
+                self.later.append(words)
+                self.all_say(f"After this: {words}")
+            for member, part in changed:
+                member.change = (words, part)
+                member.say(f"Heard you: {words}")
 
     def open_windows(self):
         """Every part's window, side by side; False when one can't have its own."""
@@ -542,12 +970,23 @@ class Crew:
         self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
         self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
         opened = False
+        chrome_agents.close_left(spare=self.front)  # the last request's windows make room, unless the user has used them since
+        chrome_agents.begin()
+        if chrome_agents.too_old():  # urPal works on the old way; one line so the user knows why
+            self.emit("status", label="Update urPal's Chrome extension: reload it in chrome://extensions")
+        self.ears = Ears(self, self.pieces) if self.pieces else None
         try:
             opened = self.open_windows()
             self.times["windows"] = time.time() - began
             return self.together(began) if opened else None
         finally:
+            if self.ears:
+                self.ears.close()
             self.cursors.close()
+            # Every colour, edge, tag and card goes. The windows stay open side by side, for the user to check the answer on.
+            chrome_agents.finish(close=False, only=self.in_chrome, leave=opened and not self.keep)
+            if opened:
+                chrome_agents.leave(h for m in self.members for h in m.windows if h not in m.borrowed)
             self.tidy(split=opened)
             if not opened:
                 self.emit("status", label="Working in one window", agents=0)
@@ -575,30 +1014,45 @@ class Crew:
             thread.start()
         for thread in threads:
             while thread.is_alive():
+                switch = agent.stopping()
+                if switch is not None and switch.is_set():
+                    stop.set()
                 agent.check_stop()
                 thread.join(0.1)
         agent.check_stop()  # they notice Stop themselves, and may be quicker than this
 
     def together(self, began):
-        stop, working = agent.stopping() or threading.Event(), time.time()
+        stop, working = self.stopped, time.time()  # the agents' own: "stop" said out loud ends them, not voice mode
         ui_tree.KEYBOARD = HANDS  # a click brings its window to the front, so it waits while the other one types
         try:
             self.side_by_side(self.members, stop)
+            while self.ears:  # said when an agent had finished already: it does its part again, changed
+                self.ears.settle()
+                again = [m for m in self.members if m.change]
+                if not again or stop.is_set():
+                    break
+                self.side_by_side(again, stop)
         finally:
             ui_tree.KEYBOARD = None
+        self.reported = True
+        if stop.is_set():
+            agent.log_line("AGENT stopped by what the user said")
+            return "Stopped.", "Nothing: the user stopped them before they were done."
         for member in [m for m in self.members if m.failed]:
             # Gemini refused its session (a key allows only so many at once): its part is done now the other one is free.
             agent.log_line(f"AGENT {member.name} starts again on its own")
             self.side_by_side([member], stop)
         self.times["work"], ending = time.time() - working, time.time()
-        self.emit("status", label="Putting it together")
+        self.emit("status", label="Putting it together", joined=True)  # the pill under the island makes room for the answer
         reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
         try:
             later = f"\n\nOnly give the answer that was found. One step of the request hasn't been done yet and comes next, so don't mention it, neither as done nor as missing: {self.after}" if self.after else ""
-            reply = str(ask(FINISHER, FINISH, f"The request: {self.prompt}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
+            reply = str(ask(FINISHER, FINISH, f"The request: {self.request()}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
         except (OSError, ConnectionError, ValueError) as error:
             agent.log_line(f"AGENT reports not joined ({error}): given as they are")
             reply = ""
+        if self.ears:
+            self.ears.settle()
         self.times["answer"], self.times["all"] = time.time() - ending, time.time() - began
         agent.log_line("AGENT times: " + ", ".join(f"{k} {v:.1f}s" for k, v in self.times.items()) + " | "
                        + ", ".join(f"{m.name} {m.took:.1f}s (waited {m.waited:.1f}s)" for m in self.members))

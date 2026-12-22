@@ -3,6 +3,7 @@ import ctypes
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +22,8 @@ FRONT = live_mode.front_window  # the real one, before any test replaces it
 AREAS = [(0, 0, 800, 900), (800, 0, 800, 900)]
 PARTS = [{"open": "a.example", "task": "look at a", "only_waits": False, "steps": 4}, {"open": "b.example", "task": "look at b", "only_waits": False, "steps": 3}]
 
+
+REAL_WIDE_ENOUGH = agents.wide_enough  # FastSetup fakes it; this test checks the real one
 
 class FakeCursors:
     def __init__(self, *a):
@@ -172,7 +175,8 @@ class Split(FastSetup):
         case = self
 
         class Crew:
-            def __init__(self, prompt, emit, parts, front, after, notes):
+            def __init__(self, prompt, emit, parts, front, after, notes, pieces=None):
+                self.stopped, self.said, self.later = threading.Event(), [], []
                 case.crews.append((prompt, [p["task"] for p in parts], front, lives[0].closed))
                 case.told = (after, notes)
 
@@ -180,7 +184,7 @@ class Split(FastSetup):
                 return answer
 
         def connect(key, voice=False, context="", thinking=False, split=False):
-            made.append(split)
+            made.append(split in (True, "auto"))
             return waiting.pop(0)
         with patch.object(live_mode, "Live", side_effect=connect), patch.object(agents, "Crew", Crew):
             live_mode.run("compare a and b", quiet)
@@ -232,9 +236,38 @@ class Split(FastSetup):
         self.assertFalse(agents.parts_of({"parts": [here[0], PARTS[1]]}, 8))  # "this window" is an app
         same = [dict(p, task="find the cheapest hotel") for p in PARTS]  # the same words, two sites
         opened = [PARTS[0], dict(PARTS[1], steps=0)]
-        for parts, two in ((same, True), (opened, False), (app, False), (PARTS, True), (PARTS[:1], False), ([], False), (None, False), ("both", False), ([PARTS[0], PARTS[0]], False),
+        for parts, two in ((same, True), (opened, True), (app, False), (PARTS, True), (PARTS[:1], False), ([], False), (None, False), ("both", False), ([PARTS[0], PARTS[0]], False),
                            ([PARTS[0], {"open": "b"}], False), (here, False), ([here[0], PARTS[1]], True), (PARTS + PARTS[:1], False)):
             self.assertEqual(bool(agents.parts_of({"parts": parts}, 7)), two, parts)
+
+    def test_with_agents_off_a_request_that_asks_for_side_by_side_work_still_gets_them(self):
+        """Agents turned off: the split is still offered, with rules that allow it only when the request asks for side-by-side work
+        (in any words, judged by Gemini, not by a list of words), and a narrow screen offers nothing."""
+        sent = []
+
+        class Socket:
+            def __init__(self, key):
+                pass
+
+            def send(self, message):
+                sent.append(message["setup"])
+
+            def recv(self):
+                return None
+            closed = ""
+        with patch.object(live_mode, "Socket", Socket):
+            live_mode.Live("k", split="asked"), live_mode.Live("k", split="auto")
+        words = [s["systemInstruction"]["parts"][0]["text"] for s in sent]
+        names = [[t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in sent]
+        self.assertTrue(words[0].startswith(live_mode.SPLIT_ASKED) and "split" in names[0])
+        self.assertTrue(words[1].startswith(live_mode.SPLIT_FIRST) and "split" in names[1])
+        self.assertIn("6. The user asks for the work to be shared out or done side by side", live_mode.SPLIT_FIRST)
+        with patch.object(live_mode, "agents_wanted", return_value=False), patch.object(agents, "wide_enough", return_value=True):
+            self.assertEqual(live_mode.agents_offer(), "asked")
+        with patch.object(live_mode, "agents_wanted", return_value=True):
+            self.assertEqual(live_mode.agents_offer(), "auto")
+        with patch.object(live_mode, "agents_wanted", return_value=False), patch.object(agents, "wide_enough", return_value=False):
+            self.assertEqual(live_mode.agents_offer(), "")
 
     def test_it_is_offered_first_and_never_to_an_agent_a_thinking_session_or_voice(self):
         sent = []
@@ -250,6 +283,7 @@ class Split(FastSetup):
                 return None
             closed = ""
         crew = object.__new__(agents.Crew)
+        crew.said = []
         crew.prompt, crew.board, crew.cursors, crew.notes, crew.after = "compare a and b", agents.Board(), None, True, "fill in the form"
         crew.members = [agents.Member(crew, n, p, a) for n, (p, a) in enumerate(zip(PARTS, AREAS))]
         with patch.object(live_mode, "Socket", Socket):
@@ -262,7 +296,7 @@ class Split(FastSetup):
         names = [[t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in sent]
         words = [s["systemInstruction"]["parts"][0]["text"] for s in sent]
         self.assertEqual([n[0] == "split" for n in names], [True, False, False, False, False])
-        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS SPLITTING") for w in words], [True, False, False, False, False])
+        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS GIVING THE WORK") for w in words], [True, False, False, False, False])
         self.assertTrue(words[4].startswith("FIRST PRIORITY: THE WORK IS SPLIT") and "You are agent Pink" in words[4])
         self.assertTrue({"share", "wait_for_note", "click", "keyboard"} <= set(names[4]) and not {"think", "split"} & set(names[4]))
         self.assertIn("never you: fill in the form", words[4])
@@ -270,10 +304,52 @@ class Split(FastSetup):
 
     def test_off_in_the_settings_or_on_a_narrow_screen_it_is_not_offered(self):
         for setting, wide, want in (("auto", 1280, True), ("off", 1280, False), ("auto", 500, False)):
-            with patch.object(agents.answer_memory, "setting", return_value=setting), \
+            with patch.object(agents.answer_memory, "setting", return_value=setting), patch.object(agents, "wide_enough", REAL_WIDE_ENOUGH), \
                  patch.object(agents, "areas", return_value=[(0, 0, wide, 900)] * 2), \
                  patch.object(agents.desktop_apps.user32, "GetDpiForSystem", return_value=96, create=True):
                 self.assertEqual(agents.wanted(), want)
+
+
+class HowMany(FastSetup):
+    """"Always use one agent", said, typed or with the pill."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = {}
+        self.start(patch.object(agents.answer_memory, "setting", side_effect=lambda name, default="": self.saved.get(name, default)))
+        self.start(patch.object(agents.answer_memory, "set_setting", side_effect=self.saved.__setitem__))
+        self.wide = self.start(patch.object(agents, "wide_enough", return_value=True))
+
+    def test_one_and_back_to_two(self):
+        self.assertTrue(agents.wanted())
+        one = live_mode.how_many(1)
+        self.assertFalse(agents.wanted())
+        self.assertIn("use two agents", one["next"])  # how to go back is always told
+        self.assertTrue(live_mode.how_many(2)["ok"] and agents.wanted())
+        self.assertFalse(live_mode.how_many(3)["ok"])
+        self.assertTrue(agents.wanted())
+
+    def test_two_on_a_narrow_screen_says_that_it_cannot(self):
+        self.wide.return_value = False
+        self.assertIn("too narrow", live_mode.how_many(2)["next"])
+
+    def test_the_pill_saves_the_same_setting(self):
+        self.assertEqual(agents.library.handle({"action": "set_agents", "count": 1}), (200, {"count": 1}))
+        self.assertFalse(agents.wanted())
+        for count in (0, 3, "1", None):
+            self.assertEqual(agents.library.handle({"action": "set_agents", "count": count})[0], 400)
+        agents.library.handle({"action": "set_agents", "count": 2})  # Undo
+        self.assertTrue(agents.wanted())
+
+    def test_it_is_a_tool_of_the_main_session_only(self):
+        sent = []
+        self.start(patch.object(live_mode, "Socket", side_effect=lambda key: types.SimpleNamespace(
+            send=lambda m: sent.append(m["setup"]), recv=lambda: None, close=lambda: None)))
+        for more in ({}, {"split": True}, {"voice": True}, {"voice": True, "split": True}, {"thinking": True}):
+            live_mode.Live("k", **more)
+        names = [[f["name"] for tool in s["tools"] for f in tool.get("functionDeclarations", [])] for s in sent]
+        self.assertEqual(["set_agents" in n for n in names], [True, True, True, True, False])
+        self.assertEqual(["split" in n for n in names], [False, True, False, True, False])
 
 
 class Together(FastSetup):
@@ -316,10 +392,153 @@ class Together(FastSetup):
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
 
+    def talk(self, orange, pink, meanings, when=0.1):
+        """The crew works while the user says something: each meaning is what Gemini makes of one sentence."""
+        pieces = agents.mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.rest()
+
+        def speak():
+            while not pieces.meanwhile:
+                time.sleep(0.01)
+            time.sleep(when)
+            for sound in [bytes(3200)] + [b"\x00\x20" * 1600] * 4 + [bytes(3200)] * 9:
+                if pieces.meanwhile:
+                    pieces(sound)
+        threading.Thread(target=speak, daemon=True).start()
+        with patch.object(agents, "understand", side_effect=lambda sound, words: self.situations.append(words) or meanings.pop(0)):
+            return self.crew(orange, pink, pieces=pieces)
+
+    def setUp_talk(self):
+        self.situations = []
+
+    def test_a_change_reaches_only_the_agent_it_is_for(self):
+        # Real: "not Flipkart, use Croma", heard by both sessions, made the Amazon agent give up too.
+        self.setUp_talk()
+        orange = FakeLive([None] * 30 + [call("wait", seconds=0), call("done", reply="A: 900")])
+        pink = FakeLive([None] * 30 + [call("done", reply="B: 950"), call("done", reply="C: 800")])
+        answer = self.talk([orange], [pink], [{"heard": "not b, use c", "kind": "change", "agent_1": "", "agent_2": "look at c"}])
+        self.assertEqual(answer[0], "A is cheaper.")
+        self.assertNotIn("your_part_changed", str(orange.answers))
+        self.assertIn("look at c", str(pink.answers[0]))  # its report was held: it was about the old part
+        self.assertIn("C: 800", self.asked[0])
+        self.assertIn("not b, use c", self.asked[0])  # the answer is held against the request as it is now
+        self.assertIn("look at b", self.situations[0])
+
+    def test_an_agent_that_had_finished_does_its_changed_part_again(self):
+        self.setUp_talk()
+        orange = FakeLive([None] * 60 + [call("done", reply="A: 900")])
+        self.talk([orange], [FakeLive([call("done", reply="B: 950")]), FakeLive([call("done", reply="C: 800")])],
+                  [{"heard": "not b, use c", "kind": "change", "agent_2": "look at c"}])
+        self.assertIn("C: 800", self.asked[0])
+        self.assertNotIn("B: 950", self.asked[0])
+
+    def test_stop_said_out_loud_ends_the_agents_and_not_voice_mode(self):
+        self.setUp_talk()
+        agent.TASK.stop = switch = threading.Event()
+        try:
+            reply, _ = self.talk([FakeLive([])], [FakeLive([])], [{"heard": "stop", "kind": "stop"}])
+        finally:
+            agent.TASK.stop = None
+        self.assertEqual((reply, self.asked, switch.is_set()), ("Stopped.", [], False))
+
+    def test_something_else_is_kept_for_after_and_other_talk_is_left_alone(self):
+        self.setUp_talk()
+        crew = agents.Crew("p", quiet, PARTS)
+        crew.heard({"heard": "then open claude", "kind": "later", "later": "Open Claude"})
+        crew.heard({"heard": "mom, dinner is at eight", "kind": "not_for_us"})
+        self.assertEqual((crew.later, crew.said, [m.change for m in crew.members]), (["Open Claude"], [], [None, None]))
+        crew.reported = True  # the answer is being written already
+        crew.heard({"heard": "only the black one", "kind": "change", "agent_1": "x"})
+        self.assertEqual(crew.later, ["Open Claude", "only the black one"])
+
+    def ears(self, sounds, understand):
+        """What the crew is told when these pieces of 100 ms come in; loud ones are 1, quiet ones 0."""
+        crew, told = agents.Crew("p", quiet, PARTS), []
+        crew.heard = told.append
+        pieces = agents.mic.Pieces(lambda sound: None, lambda what: None)
+        with patch.object(agents, "understand", side_effect=understand), patch.object(agents.Crew, "situation", return_value=""):
+            ears = agents.Ears(crew, pieces)
+            for loud in sounds:
+                pieces.meanwhile(b"\x00\x20" * 1600 if loud else bytes(3200))
+                time.sleep(0.005)
+            ears.settle()
+            ears.close()
+        return told
+
+    def test_understanding_begins_before_the_pause_is_over_and_is_asked_for_once(self):
+        asked = []
+        told = self.ears([0] + [1] * 5 + [0] * 8, lambda sound, words: asked.append(len(sound)) or {"heard": "x"})
+        self.assertEqual((len(asked), told), (1, [{"heard": "x"}]))
+
+    def test_half_a_sentence_understood_early_never_counts(self):
+        # "Not Flipkart ... use Croma": the first half alone would end that agent's work.
+        told = self.ears([0] + [1] * 5 + [0] * 5 + [1] * 5 + [0] * 8, lambda sound, words: {"heard": len(sound) // 3200})
+        self.assertEqual(len(told), 1)
+        self.assertGreater(told[0]["heard"], 14)
+
+    def test_pausing_a_lot_costs_two_early_tries_at_most(self):
+        asked = []
+        self.ears([0] + ([1] * 4 + [0] * 5) * 5 + [1] * 4 + [0] * 8, lambda sound, words: asked.append(1) or {"heard": "x"})
+        self.assertEqual(len(asked), 3)  # and the whole sentence
+
+    def test_an_early_try_that_fails_is_asked_again(self):
+        answers = [ConnectionError("away"), {"heard": "x"}]
+        self.assertEqual(self.ears([0] + [1] * 5 + [0] * 8, answers), [{"heard": "x"}])
+
+    def test_a_change_that_changes_nothing_is_not_lost(self):
+        crew = agents.Crew("p", quiet, PARTS)
+        crew.heard({"heard": "and then open claude", "kind": "change", "agent_1": PARTS[0]["task"], "agent_2": ""})
+        self.assertEqual((crew.later, crew.said), (["and then open claude"], []))
+
+    def test_the_browser_is_not_among_the_names_to_listen_for(self):
+        shown = [{"title": "Shop - Google Chrome", "app": "chrome"}, {"title": "Claude", "app": "claude"}]
+        with patch.object(live_mode.desktop_apps, "list_open_windows", return_value=shown):
+            self.assertEqual(live_mode.open_names(browsers=False), ["Claude"])
+            self.assertEqual(live_mode.open_names(), ["Google Chrome", "Claude"])
+
+    def test_not_understood_changes_nothing(self):
+        self.setUp_talk()
+        done = [FakeLive([None] * 20 + [call("done", reply="A: 900")])], [FakeLive([None] * 20 + [call("done", reply="B: 950")])]
+        self.assertEqual(self.talk(*done, [])[0], "A is cheaper.")  # pop from an empty list: as when Gemini is away
+
+    def test_a_report_goes_back_for_an_option_that_could_win_and_was_never_opened(self):
+        crew = agents.Crew("p", quiet, PARTS)
+        member, titles = crew.members[0], ["All hotels", "The Dunes on BeachRooms"]
+
+        def option(name, opened=False, why="", total=0):
+            return {"name": name, "opened": opened, "cannot_win": why, "list_total": total}
+        dunes = option("The Dunes", True, total=8600)
+        fine = [[], [dunes], [dunes, option("Surf Shack", why="full on 25 December")], [dunes, option("Palace", why="20,000", total=20000)],
+                "not a list", [dunes, "odd"]]
+        for options in fine:  # nothing to choose, or the list rules it out: no step more
+            self.assertEqual(member.skipped({"choosing": True, "options": options, "best_total": 11600}, titles), "", options)
+        # the price of one model, with others beside it in the list: no page is opened for those
+        self.assertEqual(member.skipped({"choosing": False, "options": [option("M185", total=780), option("M186", total=899)], "best_total": 780}, titles), "")
+        self.assertIn("Lagoon Stay", member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay")]}, titles))
+        # ruled out, but cheaper by its own numbers; and one it says it opened, with no such page read
+        self.assertIn("Lagoon Stay", member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay", why="dearer", total=9800)], "best_total": 11600}, titles))
+        self.assertEqual(member.skipped({"choosing": True, "options": [dunes, option("Lagoon Stay")]}, titles), "")  # twice at most: never round in circles
+        self.assertIn("Lagoon Stay", crew.members[1].skipped({"choosing": True, "options": [dunes, option("Lagoon Stay", True)], "best_total": "x"}, titles))
+
+    def test_the_report_is_held_before_it_counts(self):
+        skipped = [{"name": "One", "opened": False, "cannot_win": "", "list_total": 5}, {"name": "Two", "opened": False, "cannot_win": "", "list_total": 6}]
+        orange = FakeLive([call("done", reply="too early", choosing=True, options=skipped, best_total=9), call("done", reply="A: 900", options=[], best_total=0)])
+        self.crew([orange], [FakeLive([call("done", reply="B: 950")])])
+        self.assertIn("never opened One; Two", str(orange.answers[0]))
+        self.assertNotIn("too early", self.asked[0])
+
     def test_not_split_after_all_brings_urpals_bubble_back_down(self):
         with patch.object(agents.Crew, "open_windows", return_value=False):
             self.assertIsNone(self.crew([], []))
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2, 0])
+
+    def test_urpals_own_cursor_goes_away_while_the_agents_show_theirs(self):
+        # Real: with two agents at work, urPal's own orange cursor stayed where it last acted, beside the agents' orange and pink.
+        with patch.object(agents.Crew, "open_windows", return_value=False):
+            self.crew([], [])
+        self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f][0], 2)  # "buddy place top" (use-jarvis.ts)
+        buddy = (Path(__file__).resolve().parents[1] / "Buddy.cs").read_text(encoding="utf-8")
+        self.assertIn("if (highNext) shown = false;", buddy)  # hidden at once; the next "buddy point" shows it again
 
     def test_a_click_waits_while_the_other_agent_types(self):
         # Real: one agent typed while the other clicked its own text box; the text landed in the wrong window 6 of 12 times.

@@ -151,6 +151,40 @@ def windows(match):
     return found
 
 
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+
+
+def send_letters(text):
+    """Types letters into whatever has the keyboard: each is sent as itself, whatever the keyboard layout (emoji as their two halves).
+    A new line is the Enter key."""
+    for index, line in enumerate(text.split("\n")):
+        if index:
+            tap("enter")
+        raw = line.encode("utf-16-le", "surrogatepass")
+        events = (_INPUT * len(raw))()  # two bytes a unit, each pressed and let go: one event a byte
+        for at in range(0, len(raw), 2):
+            unit = int.from_bytes(raw[at:at + 2], "little")
+            for up in (0, 1):
+                events[at + up].type = 1
+                events[at + up].ki = _KEYBDINPUT(0, unit, 0x0004 | 0x0002 * up, 0, 0)  # KEYEVENTF_UNICODE, KEYEVENTF_KEYUP
+        if raw:
+            user32.SendInput(len(raw), ctypes.byref(events), ctypes.sizeof(_INPUT))
+
+
 def tap(*keys):
     codes = [(VK[k], user32.MapVirtualKeyW(VK[k], 0)) for k in keys]
     for code, scan in codes:

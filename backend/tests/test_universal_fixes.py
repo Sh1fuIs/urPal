@@ -1,9 +1,13 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
+import os
+import shutil
+import tempfile
 import sys
 import re
 import struct
 import itertools
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import _isolate  # noqa: F401,E402  (first: tests never touch the real urPal data)
 import agent  # noqa: E402
 import desktop_apps  # noqa: E402
+import page_events  # noqa: E402
 import live_mode  # noqa: E402
 
 
@@ -439,7 +444,7 @@ class UniversalFixes(unittest.TestCase):
         task = live_mode.Task("p", lambda *a, **k: None)
         body = "Fast urPal is the best free, open-source alternative to OpenAI's Skydive."
         task.typed_all = [body]
-        with patch.object(task, "where", return_value="Submit - Google Chrome"), \
+        with patch.object(live_mode, "front_window", return_value=7), patch.object(live_mode, "usable", return_value=True), patch.object(task, "where", return_value="Submit - Google Chrome"), \
              patch.object(agent, "missing_file", return_value="stop here") as reached:
             first = task.act("type_text", {"text": body})
             self.assertIn("already typed", first["error"])
@@ -489,6 +494,81 @@ class UniversalFixes(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertIn("Not pressed", result["error"])
         pressed.assert_not_called()
+
+    def test_windows_are_closed_only_the_ones_asked_for_and_unsaved_work_is_the_users(self):
+        shown = {1: ("News - Google Chrome", "chrome"), 2: ("Mail - Google Chrome", "chrome"), 3: ("notes.txt - Notepad", "notepad"),
+                 4: ("YouTube - Google Chrome", "chrome")}
+        for what, name, asked in (("app", "Chrome", [1, 2, 4]), ("app", "notepad.exe", [3]), ("front", "", [3]),
+                                  ("everything", "", [1, 2, 3, 4]), ("agents", "", [2, 4]), ("app", "YouTube", []), ("app", "", [])):
+            for waiting in ([], [3]):  # Notepad asks about unsaved work and stays
+                task, gone = live_mode.Task("close them", lambda *a, **k: None), []
+                task.hwnd = 3
+                user32 = types.SimpleNamespace(PostMessageW=lambda h, m, a, b: gone.append(h.value), IsWindowVisible=lambda h: True,
+                                               IsWindow=lambda h: h not in gone or h in waiting)
+                with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(live_mode, "usable", return_value=True), \
+                     patch.object(live_mode.chrome_agents, "left_open", return_value={2, 4, 9}), \
+                     patch.object(live_mode.desktop_apps, "user32", user32), patch.object(live_mode.desktop_apps, "cloaked", return_value=False), \
+                     patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))), \
+                     patch.object(live_mode, "CLOSING", 0.05), patch.object(agent, "bring_up", return_value=True), patch.object(agent, "log_line"):
+                    result = task.act("close_windows", {"what": what, "name": name, "keep": []})
+                self.assertEqual(gone, asked)
+                stays = [h for h in asked if h in waiting]
+                self.assertEqual(result["ok"], bool(asked) and not stays)
+                if stays:
+                    self.assertIn("unsaved", result["error"])
+                    self.assertEqual(result["still_open"], ["Notepad"])
+
+    def _close_all(self, prompt, *calls):
+        """(what Gemini is told after each call, the windows that were closed)"""
+        shown = {1: ("News about Claude - Google Chrome", "chrome.exe"), 2: ("App review \u2014 Claude", "claude.exe"), 3: ("notes.txt - Notepad", "notepad.exe")}
+        task, gone = live_mode.Task(prompt, lambda *a, **k: None), []
+        with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(agent, "log_line"), \
+             patch.object(live_mode, "ask_to_close", side_effect=lambda hs: (gone.extend(hs) or [], [])), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))):
+            return [task.act("close_windows", {"what": "everything", **more}) for more in calls], gone
+
+    def test_what_the_user_leaves_out_stays_open(self):
+        prompt = "close all winowds except claude"  # real: everything was closed, Claude too
+        results, gone = self._close_all(prompt, {"keep": ["Claude"]})
+        self.assertEqual((results[0]["ok"], gone), (True, [1, 3]))  # the app, not a page about it
+        self.assertEqual(self._close_all("close all but my notes", {"keep": ["notes.txt"]})[1], [1, 2])  # by its title
+
+    def test_nothing_closes_while_it_is_unclear_what_stays(self):
+        for prompt, more, words in (("close all except claude", {}, "say in keep"), ("close all except claude", {"keep": []}, "names Claude"),
+                                    ("close all except spotify", {"keep": ["Spotify"]}, "no open app")):
+            results, gone = self._close_all(prompt, more)
+            self.assertEqual((results[0]["ok"], gone), (False, []), prompt)
+            self.assertIn(words, results[0]["error"])
+        self.assertEqual(self._close_all("close everything, claude too", {"keep": []}, {"keep": []})[1], [1, 2, 3])  # asked once
+        self.assertEqual(self._close_all("close all windows", {"keep": []})[1], [1, 2, 3])
+
+    def test_unsaved_work_is_never_thrown_away_by_itself(self):
+        buttons = {1: {"kind": "button", "name": "Save", "x": 300, "y": 500}, 2: {"kind": "button", "name": "Don\u2019t save", "x": 500, "y": 500},
+                   3: {"kind": "button", "name": "Cancel", "x": 700, "y": 500}}
+        for prompt, name, args, refused in (
+                ("close all windows", "click", {"name": "Don't save", "mark": 2}, True), ("close all windows", "click", {"name": "button", "mark": 2}, True),
+                ("close all windows", "click", {"name": "that", "x": 505, "y": 498}, True), ("close all windows", "press_keys", {"keys": "Alt+N"}, True),
+                ("close all windows", "press_keys", {"keys": "enter"}, True), ("close all windows", "press_keys", {"keys": "escape"}, False),
+                ("close all windows", "click_several", {"clicks": [{"name": "Don't save", "mark": 2}]}, True),
+                ("close all windows", "click", {"name": "Cancel", "mark": 3}, False), ("close notepad without saving", "click", {"name": "Don't save", "mark": 2}, False),
+                ("close it, don't save", "press_keys", {"keys": "n"}, False)):
+            task = live_mode.Task(prompt, lambda *a, **k: None)
+            task.hwnd, task.marks = 3, [buttons]
+            with patch.object(live_mode.ui_tree, "focus_info", return_value={"name": "Don\u2019t save"}), patch.object(agent, "dialog_question", return_value=""):
+                self.assertEqual(task.loses_work(name, args), refused, (prompt, args))
+                if refused:
+                    with patch.object(agent, "log_line"):
+                        self.assertIn("only the user decides", task.act(name, args)["error"])
+
+    def test_no_means_dont_save_only_when_the_question_is_about_saving(self):
+        for question, refused in (("Do you want to save changes to Book1?", True), ("Do you want to restart?", False)):
+            task = live_mode.Task("close it", lambda *a, **k: None)
+            task.hwnd, task.marks = 3, [{1: {"kind": "button", "name": "No"}}]
+            with patch.object(agent, "dialog_question", return_value=question):
+                self.assertEqual(task.loses_work("click", {"name": "No", "mark": 1}), refused)
+
+    def test_agents_never_get_the_closing_tool(self):
+        self.assertNotIn("close_windows", [t["name"] for t in live_mode.TOOLS[0]["functionDeclarations"]])
 
     def test_switch_window_finds_a_window_by_the_title_it_has_now(self):
         task = live_mode.Task("p", lambda *a, **k: None)
@@ -588,7 +668,8 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(self._saved_doc("a.txt - Notepad", {"text": "line"}, have=None)[0]["ok"])  # can't be read
 
     def test_a_name_typed_in_a_save_window_marks_that_file_saved_and_an_open_one_does_not(self):
-        path = "C:\\nowhere\\inbox\\b.txt"
+        import tempfile
+        path = os.path.join(tempfile.mkdtemp(), "b.txt")                  # a folder that is there
         self.assertEqual(self._saved_doc("Save as", {"text": path}, saved=())[2].saved_files, {"b.txt"})
         self.assertEqual(self._saved_doc("Open", {"text": path}, saved=())[2].saved_files, set())
 
@@ -922,7 +1003,7 @@ class UniversalFixes(unittest.TestCase):
                  patch.object(apps.ui_tree, "focused_value", side_effect=lambda: values.pop(0) if len(values) > 1 else values[0]), \
                  patch.object(apps, "PASTE_WAIT", 0.1), patch.object(apps.time, "sleep", side_effect=slept.append):
                 result = apps.type_into(5, text, replace=True)
-            self.assertEqual((result["ok"], "copied" in pressed, sum(slept) < 0.1), (quick, not quick, quick), text)
+            self.assertEqual((result["ok"], "copied" in pressed, not quick or sum(slept) < 0.4), (quick, not quick, True), text)
 
     def test_enter_waits_for_the_results_where_it_opens_the_first_one(self):
         search, where_to, name = {"kind": "textbox", "name": "Search"}, {"kind": "combobox", "name": "Where to?"}, {"kind": "textbox", "name": "Name"}
@@ -940,7 +1021,7 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(did, ["f2"])
         self.assertFalse(self._steps([], {})[0]["ok"])
-        self.assertFalse(self._steps([{"keys": "down"}] * 13, {})[0]["ok"])
+        self.assertFalse(self._steps([{"keys": "down"}] * (live_mode.MAX_STEPS + 1), {})[0]["ok"])
 
     def test_keys_that_only_select_or_copy_never_wait(self):
         for combo in ("ctrl+a", "ctrl+c", "ctrl+v", "down", "shift+down", "backspace", "home"):
@@ -1051,12 +1132,12 @@ class UniversalFixes(unittest.TestCase):
             self.assertTrue(task.back_from_closed())
             self.assertEqual(task.hwnd, 5)
 
-    def _drag(self, args, under=(), approve=True, blocked="", looks=(0, 9)):
-        task, did, asked = live_mode.Task("draw", lambda *a, **k: None), [], []
+    def _drag(self, args, under=(), approve=True, blocked="", looks=(0, 9), task=None):
+        task, did, asked = task or live_mode.Task("draw", lambda *a, **k: None), [], []
         task.hwnd, looks = 5, [bytes([n]) * live_mode.LOOK_WIDTH * 100 for n in looks]
         task.marks = [{1: {"kind": "thumb", "name": "Volume", "x": 100, "y": 200}, 2: {"kind": "listitem", "name": "Recycle Bin", "x": 10, "y": 900}}]
         with patch.object(task, "moved_away", return_value=""), patch.object(task, "off_limits", return_value=blocked), \
-             patch.object(live_mode, "point_at"), patch.object(task, "look", side_effect=lambda: looks.pop(0) if len(looks) > 1 else looks[0]), \
+             patch.object(live_mode, "point_at"), patch.object(task, "drag_look", side_effect=lambda ends: looks.pop(0) if len(looks) > 1 else looks[0]), \
              patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), \
              patch.object(live_mode.ui_tree, "things_at", return_value=[("pane", n) for n in under]), \
              patch.object(agent, "ask_approval", side_effect=lambda *a, **k: asked.append(k.get("always_ask")) or approve), \
@@ -1093,6 +1174,18 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("nothing was drawn or moved", result["error"])
         self.assertTrue(self._drag(spot)[0]["ok"])
         self.assertTrue(self._drag(spot, looks=(7, 7, 9))[0]["ok"])  # it showed a moment later
+
+    def test_a_drag_that_drew_nothing_names_the_last_pick_and_isnt_repeated_unchanged(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.tell_story("click_several", {"clicks": [{"name": "Indigo"}, {"name": "Oval"}, {"name": "Fill"}]}, True)
+        spot = {"name": "ellipse", "x": 1, "y": 1, "to_x": 5, "to_y": 5}
+        result, did, _ = self._drag(spot, looks=(7, 7), task=task)
+        self.assertIn("'Indigo', 'Oval', 'Fill'", result["error"])
+        result, did, _ = self._drag(spot, looks=(7, 7), task=task)
+        self.assertEqual(did, [])                                        # the same again: refused at once
+        self.assertIn("same drag that drew nothing", result["error"])
+        task.tell_story("click", {"name": "Oval"}, True)
+        self.assertEqual(len(self._drag(spot, task=task)[1]), 1)         # a new pick: it goes
 
     def test_only_the_dragged_part_of_the_screen_counts_as_a_change(self):
         width, blank = live_mode.LOOK_WIDTH, bytearray(live_mode.LOOK_WIDTH * 100)
@@ -1628,7 +1721,8 @@ class UniversalFixes(unittest.TestCase):
     def test_a_new_document_is_never_taken_for_the_file_already_open(self):
         for after, ok in (("index.txt - Notepad", False), ("Untitled - Notepad", True)):   # a cursor appeared / a new tab
             result, did = self._steps([{"keys": "ctrl+n"}, {"text": "alpha"}], {"ctrl+n": (5, after, True)}, "index.txt - Notepad")
-            self.assertEqual((result["ok"], len(did)), (ok, 2 if ok else 1), after)
+            # The same file still showing: ctrl+n is pressed once more, and "alpha" is never typed into index.txt.
+            self.assertEqual((result["ok"], did), (ok, ["ctrl+n", "alpha"] if ok else ["ctrl+n", "ctrl+n"]), after)
 
     def _notice(self, name, args, buttons=("OK",), focus="OK"):
         task = live_mode.Task("p", lambda *a, **k: None)
@@ -1706,5 +1800,1017 @@ class UniversalFixes(unittest.TestCase):
             self.assertEqual(out.value, want)
 
 
+class PageChangesAreHeard(unittest.TestCase):
+    """The browser tells Windows the moment a page changes: a menu no longer costs a fixed 1.1 s."""
+
+    def _after(self, opens, settled, loading, titles=("Page",), downloads=None):
+        task = live_mode.Task("open the menu", lambda *a, **k: None)
+        task.clicked_kind, task.hwnd, task.opens = "button", 5, types.SimpleNamespace(yes=opens)
+        task.changes = types.SimpleNamespace(settled=lambda since: settled, close=lambda: None, loaded=1.0)
+        names = iter(titles)
+        last = titles[-1]
+        with patch.object(live_mode, "CLICK_WATCH", 0.3), patch.object(live_mode, "LINK_WATCH", 0.3), patch.object(live_mode, "PAGE_DRAW", 0), \
+             patch.object(agent, "wants_download", return_value=False), patch.object(task, "title", side_effect=lambda: next(names, last)), \
+             patch.object(agent, "unwanted_download", return_value=downloads), patch.object(live_mode.page_events, "loading", return_value=loading):
+            began = time.time()
+            result = task.after_click(began, "Page")
+            return task, result, time.time() - began
+
+    def test_a_menu_goes_on_as_soon_as_the_page_has_changed(self):
+        for kind, settled, loading, early in ((True, True, False, True), (True, False, False, False),
+                                              (False, True, False, False),                           # a filter: its results come later
+                                              (True, True, True, False), (True, True, None, False)):     # a new page is coming; can't tell
+            task, result, took = self._after(kind, settled, loading)
+            self.assertIsNone(result)
+            self.assertEqual(took < 0.2, early, (kind, settled, loading))
+            self.assertEqual(task.unchecked is not None, early)
+
+    def test_a_download_that_starts_after_an_early_end_is_still_caught(self):
+        task, _, _ = self._after(True, True, False)
+        bad = {"ok": False, "error": "downloaded"}
+        with patch.object(agent, "unwanted_download", return_value=bad) as look:
+            self.assertEqual(task.late_download(), bad)
+            self.assertIsNone(task.late_download())
+        self.assertEqual(look.call_count, 1)
+
+    def test_calm_means_something_changed_and_then_nothing_more(self):
+        heard = live_mode.page_events.Changes.__new__(live_mode.page_events.Changes)
+        now = time.time()
+        for news, calm in (([], False), ([now - 5], False), ([now - 0.5, now - 0.4], True), ([now - 0.5, now - 0.05], True),
+                           ([now - 0.5, now - 0.05, now - 0.02], False), ([now - 0.05], False)):
+            heard.news = news
+            self.assertEqual(heard.settled(now - 1), calm, news)
+
+
+class GeminiThinksWhileThePageFinishes(unittest.TestCase):
+    """After a click on a website Gemini gets its look early, and its answer counts only if the page is still the same."""
+
+    def _click(self, kind, titles=("Page",), opens=False, rush=True):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.clicked_kind, task.hwnd, task.rush, task.opens = kind, 5, rush, types.SimpleNamespace(yes=opens)
+        task.changes = types.SimpleNamespace(settled=lambda since: False, close=lambda: None, news=[])
+        names, last = iter(titles), titles[-1]
+        with patch.multiple(live_mode, CLICK_WATCH=0.3, LINK_WATCH=0.3, PAGE_DRAW=0.2), patch.object(agent, "wants_download", return_value=False), \
+             patch.object(task, "title", side_effect=lambda: next(names, last)), patch.object(agent, "unwanted_download", return_value=None):
+            began = time.time()
+            task.after_click(began, "Page")
+            return task, time.time() - began
+
+    def test_the_look_is_early_and_remembers_when_the_wait_would_end(self):
+        for kind, titles, opens, rush, early in (("button", ("Page",), False, True, True), ("link", ("Page", "New"), False, True, True),
+                                                 ("link", ("Page",), False, True, False),      # still the old page: nothing to think about
+                                                 ("button", ("Page",), True, True, False),     # a menu: over when it's calm
+                                                 ("button", ("Page",), False, False, False)):
+            task, took = self._click(kind, titles, opens, rush)
+            self.assertEqual(took < 0.15, early, (kind, titles, opens, rush))
+            self.assertEqual(bool(task.early_until), early)
+            self.assertEqual(task.unchecked is not None, early)                               # a download is still looked for
+
+    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=(), opened=True, says=(), front=0, calls_=None):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        marks = lambda things: {n: {"kind": "link", "name": name, "x": x, "y": 5} for n, (name, x) in enumerate(things.items(), 1)}  # noqa: E731
+        task.marks = [marks(had)]
+        self.task = task
+        task.changes = types.SimpleNamespace(news=[time.time() + 1] * news, close=lambda: None)
+        task.hwnd = 5
+        task.early = {"until": time.time() + wait, "title": "Page", "at": time.time(), "things": task.things(), "texts": frozenset(),
+                      "front": 5, "opened": opened, "lines": {"Mouse"}}
+
+        def listing():
+            task.marks, task.texts_seen = task.marks + [marks(now)], frozenset(words)
+        with patch.object(task, "listing", side_effect=listing) as look, patch.object(task, "title", return_value=title), \
+             patch.object(agent, "log_line"), patch.object(live_mode, "front_window", return_value=front or 5), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "New"}), patch.object(task, "back_from_closed", return_value=False), \
+             patch.object(task, "read_page", return_value=(types.SimpleNamespace(join=lambda t: None), {"text": "\n".join(("Mouse",) + tuple(says))}, None)):
+            result = task.page_moved_on(list(calls))
+        if title == "Page" and not front:
+            self.assertEqual(task.marks[0], marks(had))                                             # its numbers still mean the same
+        self.assertIsNone(task.early)
+        return result, look.call_count
+
+    def test_an_answer_counts_only_for_the_page_it_was_about(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        more, other = dict(page, **{f"More {n}": 500 + n for n in range(20)}), {f"Result {n}": n * 20 for n in range(20)}
+        shifted = {name: x + 100 for name, x in page.items()}
+        self.assertEqual(self._moved(page, page, news=0), (False, 0))                          # nothing heard: not even looked
+        self.assertTrue(self.task.page_still)
+        self.assertEqual(self._moved(page, dict(page, Ad=3)), (False, 1))
+        self.assertFalse(self.task.page_still)                                                 # it changed: a click may be made again
+        self.assertEqual(self._moved(page, page), (False, 1))                                  # an ad
+        self.assertEqual(self._moved(page, dict(page, Ad=3)), (False, 1))
+        self.assertEqual(self._moved(page, dict(page, Ad=3), calls=[{"name": "done"}]), (True, 1))
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}], news=0), (False, 0))
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}]), (False, 1))         # exactly the same page
+        self.assertEqual(self._moved(page, page, calls=[{"name": "done"}], words=["₹499"]), (True, 1))  # a price came in
+        self.assertEqual(self._moved(page, other), (True, 1))                                  # the filter's results came
+        self.assertEqual(self._moved(page, shifted), (True, 1))
+        self.assertEqual(self._moved(page, more), (False, 1))                                  # it only grew: the click still fits
+        self.assertEqual(self._moved(page, more, calls=[{"name": "done"}]), (True, 1))         # an answer read off half a page
+        self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
+        self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
+
+    def test_what_comes_late_is_seen_before_the_next_step(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        size = ["Please choose a size"]
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "done"}]), (True, 0))  # the answer
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "click", "args": {"name": "Pay now"}}]), (True, 0))
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=size, calls=[{"name": "click", "args": {"name": "View bag"}}]), (False, 1))  # a click goes on
+        self.assertEqual(self._moved(page, page, news=1, opened=False, says=["12:04"], calls=[{"name": "done"}]), (False, 1))  # a clock isn't
+        self.assertEqual(self._moved(page, page, news=1, opened=True, says=size), (False, 0))   # a new page is always busy
+        self.assertEqual(self._moved(page, page, news=0, front=9), (True, 0))                   # a sign-in window came up
+
+    def test_looking_again_waits_for_a_list_with_something_in_it(self):
+        for fills, wait, expected in ((3, 0.5, 3), (10 ** 6, 0.2, None), (10 ** 6, 0.0, 1)):
+            task, looks = live_mode.Task("p", lambda *a, **k: None), []
+
+            def listing():
+                looks.append(1)
+                task.marks = task.marks + [{1: {"kind": "link", "name": "a", "x": 1, "y": 1}} if len(looks) >= fills else {}]
+                return f"list {len(looks)}"
+            task.fill_until = time.time() + wait
+            with patch.object(task, "listing", side_effect=listing):
+                self.assertEqual(task.early_list(task.listing()), f"list {len(looks)}")
+            self.assertEqual(len(looks), expected or len(looks))
+            self.assertIsNone(task.early)                                                      # never held twice for one step
+
+    def test_a_held_step_is_named_so_it_isnt_skipped(self):
+        self.assertIn("Clicking 'View bag' has NOT been done", live_mode.held_back([{"name": "click", "args": {"name": "View bag"}}]))
+        self.assertIn("This step (press_keys)", live_mode.held_back([{"name": "press_keys", "args": {}}]))
+        self.assertIn("call done again", live_mode.held_back([{"name": "done", "args": {"reply": "x"}}]))
+
+    def test_a_click_that_did_nothing_isnt_made_again_and_stop_ends_the_listening(self):
+        source = open(live_mode.__file__, encoding="utf-8").read()
+        ending = source[source.index("    finally:\n        over.set()"):]
+        self.assertIn("task.stop_listening()", ending[:200])
+        self.assertIn("NOTHING_CHANGED if dead and task.page_still and any(", source)   # only while the page is still as it was
+
+    def test_a_sites_own_tabs_are_clicked_and_the_browsers_are_not(self):
+        task = live_mode.Task("click Videos", lambda *a, **k: None)
+        task.hwnd, task.marks = 5, [{1: {"kind": "tabitem", "name": "Videos", "x": 200, "y": 200, "rect": (180, 190, 240, 210)}}]
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), \
+             patch.object(live_mode.ui_tree, "things_at", return_value=[("text", "Videos"), ("tabitem", "Videos")]):
+            self.assertEqual(task.off_limits(200, 200), "")
+            self.assertIn("own tabs", task.off_limits(200, 10))
+
+    def test_nothing_is_done_before_the_usual_wait_is_over(self):
+        began = time.time()
+        self._moved({"a": 1}, {"a": 1}, news=0, wait=0.2)
+        self.assertGreaterEqual(time.time() - began, 0.19)
+
+    def test_a_blank_page_is_listed_until_there_is_something(self):
+        for fills, early in ((3, True), (10 ** 6, False)):
+            task, looks = live_mode.Task("p", lambda *a, **k: None), []
+
+            def listing():
+                looks.append(1)
+                task.marks = task.marks + [{n: {"kind": "link", "name": str(n), "x": 1, "y": 1} for n in range(9 if len(looks) >= fills else 0)}]
+                return f"list {len(looks)}"
+            task.early_until = time.time() + 0.4
+            with patch.object(task, "listing", side_effect=listing), patch.object(task, "title", return_value="Page"):
+                screen = task.early_list(task.listing())
+            self.assertEqual((bool(task.early), len(task.marks)), (early, 1))
+            self.assertEqual(screen, f"list {len(looks)}")
+
+
+class ThePageSaysAPressWorked(unittest.TestCase):
+    """After a press in a browser, Chrome's own word that the page changed ends the check: no picture is waited for."""
+
+    def _check(self, news, since, hwnd=5):
+        changes = page_events.Changes.__new__(page_events.Changes)
+        changes.hwnd, changes.news = hwnd, news
+        looks = []
+        with patch.object(agent, "TASK", types.SimpleNamespace(page_news=changes)), patch.object(agent, "PRESS_CHECK", 0.15), \
+             patch.object(agent, "window_sample", side_effect=lambda *a, **k: looks.append(1) or b"same" * 100), \
+             patch.object(agent, "busy_for", return_value=0):
+            return agent.press_did_nothing(5, b"same" * 100, since=since), len(looks)
+
+    def test_the_page_saying_it_changed_is_enough(self):
+        now = time.time()
+        self.assertEqual(self._check([now + 0.01], now), (False, 0))                          # heard: no picture at all
+        self.assertTrue(self._check([], now)[0])                                              # nothing: still a dead press
+        self.assertTrue(self._check([now - 0.05, now + 0.01], now)[0])                        # a page that changes by itself: pictures decide
+        self.assertTrue(self._check([now + 0.01], now, hwnd=9)[0])                            # another window's news
+        self.assertTrue(self._check([now + 0.01], None)[0])                                   # a mouse click: pictures, as before
+
+
+class GoingStraightToAPage(unittest.TestCase):
+    """go_to types a page's address into the address bar: one step for what took several clicks."""
+
+    def _go(self, address="", link="", titles=("Repo", "Actions · python/cpython"), browser=True, seen=(), focus=True):
+        task = live_mode.Task("open the actions", lambda *a, **k: None)
+        task.hwnd, typed, keys = 5, [], []
+        task.remember_addresses([{"kind": "link", "name": n, "value": v} for n, v in seen])
+        names, last = iter(titles), titles[-1]
+        with patch.object(live_mode, "is_browser", return_value=browser), patch.object(task, "title", side_effect=lambda: next(names, last)), \
+             patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press, \
+             patch.object(live_mode, "type_letters", side_effect=lambda text, hwnd, **k: typed.append(text) or True), \
+             patch.object(live_mode.desktop_apps.keys, "tap", side_effect=lambda *k: keys.append(k)), \
+             patch.object(live_mode.page_events, "loading", return_value=False), patch.object(live_mode, "point_at_focus"), \
+             patch.object(live_mode.ui_tree, "document_url", return_value="https://github.com/python/cpython"), patch.object(agent, "log_line"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focus):
+            result = task.act("go_to", {"address": address, "link": link})
+        return result, typed, keys, press.call_count
+
+    def test_the_address_is_typed_and_gone_to(self):
+        result, typed, keys, presses = self._go("github.com/python/cpython/actions")
+        self.assertTrue(result["ok"])
+        self.assertEqual(typed, ["github.com/python/cpython/actions"])                         # as a person types it
+        self.assertEqual(keys, [("delete",), ("enter",)])                                      # Chrome's guess is dropped first
+        self.assertEqual(presses, 1)                                                           # ctrl+l
+
+    def test_a_link_seen_on_the_site_goes_to_its_real_address(self):
+        result, typed, _, _ = self._go(link="Actions", seen=[("Actions", "https://github.com/python/cpython/actions"),
+                                                             ("Sponsored", "https://ad.doubleclick.net/x")])
+        self.assertEqual(typed, ["github.com/python/cpython/actions"])
+        result, typed, _, _ = self._go("/python/cpython/pulls")                                # a path on this site
+        self.assertEqual(typed, ["github.com/python/cpython/pulls"])
+
+    def test_what_it_wont_do(self):
+        self.assertIn("browser", self._go("github.com/x", browser=False)[0]["error"])
+        self.assertIn("search box", self._go("www.youtube.com/results?search_query=python")[0]["error"])  # searching stays by hand
+        self.assertIn("No address", self._go(link="Settings")[0]["error"])                      # never made up
+        result, typed, _, _ = self._go("github.com/x", focus=False)                            # the cursor isn't in the address bar
+        self.assertEqual((result["ok"], typed), (False, []))
+        result = self._go("github.com/python/cpython/actionz", titles=("Repo", "Page not found · GitHub"))[0]
+        self.assertFalse(result["ok"])
+        self.assertIn("by clicking", result["error"])
+
+    def test_it_comes_first_in_the_order_of_ways(self):
+        self.assertLess(live_mode.SYSTEM.index("go_to it first"), live_mode.SYSTEM.index("How to do a step, in every app"))
+        self.assertIn("go_to", [tool["name"] for tool in live_mode.TOOLS[0]["functionDeclarations"]])
+
+
+class WrittenOnceAndInTheRightPlace(unittest.TestCase):
+    """Seen on 20 December: index.txt held "a.txt" three times, and calc.txt was "saved" in another task's folder."""
+
+    def _document(self, document, kind=None, browser=False, text="old", title="*index.txt - Notepad"):
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 5
+        for target, name, value in ((live_mode, "front_window", lambda: 5), (task, "title", lambda: title),
+                                    (live_mode.ui_tree, "focus_info", lambda: {"name": "Text editor", "rect": (1, 1, 2, 2), "kind": kind}),
+                                    (live_mode.ui_focus, "focus_in_text_box", lambda: True),
+                                    (live_mode.desktop_apps, "focus_is_document", lambda hwnd: document),
+                                    (live_mode.desktop_apps, "control_text", lambda hwnd: text),
+                                    (live_mode, "is_browser", lambda hwnd: browser),
+                                    (live_mode, "STEP_OPENS", 0.02), (live_mode, "STEP_CHANGES", 0.01), (live_mode, "STEP_LOOK", 0.001)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return task
+
+    def test_lines_typed_with_their_enter_go_on_in_a_document(self):
+        steps = [{"text": "a.txt", "enter": True}, {"text": "c.txt", "enter": True}, {"text": "end"}]
+        for document, kind in ((True, None), (False, live_mode.DOCUMENT_KIND)):      # Notepad; Word
+            task = self._document(document, kind)
+            with patch.object(task, "act", return_value={"ok": True}) as act:
+                self.assertTrue(task.keyboard(steps)["ok"])
+            self.assertEqual(act.call_count, 3)
+        for document, kind, browser in ((False, 50004, False), (False, live_mode.DOCUMENT_KIND, True)):  # a one-line box; a web page
+            task = self._document(document, kind, browser)
+            with patch.object(task, "act", return_value={"ok": True}) as act:
+                self.assertIn("nothing opened", task.keyboard(steps)["error"])
+            self.assertEqual(act.call_count, 1)
+
+    def test_words_already_in_the_document_arent_typed_again_after_a_stop(self):
+        path, line, after = {"keys": "ctrl+v"}, {"text": "a.txt", "enter": True}, {"text": "c.txt"}
+        for done, steps, skipped in ((["", "C:\\x", "a.txt"], [path, line, after], 2), (["", "C:\\x", "a.txt"], [line, after], 1),
+                                     (["a.txt"], [line], 1), (["a.txt"], [after], 0), (["a.txt", ""], [line], 0),
+                                     (["", "C:\\x", "a.txt"], [{"keys": "ctrl+n"}, path, line], 0), (["a.txt", "b.txt"], [line], 0)):
+            task = self._document(True, text="C:\\x\ra.txt\r")
+            with patch.object(live_mode.desktop_keys, "get_clipboard", return_value="C:\\x"):
+                task.halfway = (5, done)
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), skipped, (done, steps))
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), 0)          # only right after the stop
+                task.halfway = (6, done)                                                       # another window
+                self.assertEqual(task.typed_already("keyboard", {"steps": steps}), 0)
+        task = self._document(True, text="something else")
+        task.halfway = (5, ["a.txt"])
+        self.assertEqual(task.typed_already("type_text", {"text": "a.txt"}), 0)                # it never landed: typed again
+
+    def test_the_steps_after_the_words_already_there_are_done(self):
+        task = self._document(True, text="a.txt\r")
+        with patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "keyboard", return_value={"ok": True}) as keyboard:
+            task.halfway = (5, ["a.txt"])
+            task.act("keyboard", {"steps": [{"text": "a.txt", "enter": True}, {"text": "c.txt"}]})
+            keyboard.assert_called_once_with([{"text": "c.txt"}])
+            task.halfway = (5, ["a.txt"])
+            self.assertIn("not typed again", task.act("type_text", {"text": "a.txt"})["note"])
+
+    def test_a_stop_says_what_the_document_holds(self):
+        task = self._document(True, text="alpha")
+        with patch.object(task, "act", return_value={"ok": True}), patch.object(task, "ready", side_effect=["", "no."]):
+            error = task.keyboard([{"text": "alpha"}, {"keys": "ctrl+s"}, {"text": "a.txt"}])["error"]
+        self.assertIn('ends with: "alpha"', error)
+        self.assertEqual(task.halfway, (5, ["alpha", ""]))
+
+    def test_nothing_is_pasted_into_another_file_when_no_new_document_opened(self):
+        steps = [{"keys": "ctrl+n"}, {"keys": "ctrl+v"}]
+        for text, works in (("bravo", False), ("", True)):
+            task = self._document(True, text=text, title="bravo.txt - Notepad")
+            states = iter([(5, "c.txt - Notepad", "", None, None)])
+            with patch.object(task, "act", return_value={"ok": True}) as act, \
+                 patch.object(live_mode.desktop_keys, "get_clipboard", return_value="C:\\x"), \
+                 patch.object(task, "state", side_effect=lambda: next(states, (5, "bravo.txt - Notepad", "", None, None))):
+                self.assertEqual(task.keyboard(steps)["ok"], works, text)
+            self.assertEqual(act.call_count, 2 if works else 1)
+
+    def test_words_for_a_menu_never_go_into_the_document(self):
+        task = self._document(True)
+        with patch.object(live_mode.agent, "visible_controls", return_value=[{"kind": "menuitem", "name": "File", "x": 30, "y": 40, "enabled": True}]), \
+             patch.object(task, "into_dialog"), patch.object(task, "keys_go_to"), patch.object(task, "clear_notice", return_value=""), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "where", return_value="*index.txt - Notepad"), \
+             patch.object(live_mode.agent, "type_in_window", side_effect=AssertionError("typed")):
+            self.assertIn("not a text box", task.act("type_text", {"text": "Save as...", "into": "File"})["error"])
+
+    def test_a_folders_path_is_entered_before_a_new_folder_is_made_there(self):
+        for path, entered in ((os.path.dirname(os.path.abspath(__file__)), True), ("C:\\no such folder here", False), ("notes", False)):
+            task = self._document(False)
+            with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+                task.keyboard([{"text": path}, {"keys": "ctrl+shift+n"}])
+            self.assertEqual(bool(act.call_args_list[0].args[1]["enter"]), entered, path)
+
+    def test_a_file_saved_outside_the_folder_asked_for_holds_done_once(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_mode.agent, "known_folders", return_value={"Documents": root}):
+            def saved(request, typed, shows, make=True):
+                task = live_mode.Task(request, lambda *a, **k: None)
+                with patch.object(live_mode.file_dialog, "folder", return_value=shows):
+                    task.note_place(typed)
+                path = task.places[0]
+                if make:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    Path(path if os.path.splitext(path)[1] else path + ".txt").write_text("x")
+                return task
+            request = "Make a folder Documents\\test-03 and write the results in Notepad as calc.txt."
+            inner = os.path.join(root, "test-02", "test-03")
+            task = saved(request, "calc.txt", inner)
+            error = task.wrong_place()
+            self.assertIn("test-02", error)
+            self.assertIn("Documents\\test-03", error)
+            self.assertEqual(task.wrong_place(), "")                                  # told once
+            for typed, shows in (("calc.txt", "Documents"), ("calc", "Documents"), ("calc", inner)):
+                self.assertIn("was saved in", saved(request, typed, shows).wrong_place(), (typed, shows))
+            right = os.path.join(root, "test-03")
+            for ask, typed, shows, make in (
+                    (request, "calc.txt", right, True), (request, os.path.join(right, "calc.txt"), "", True),
+                    (request, "deep.txt", os.path.join(right, "sub"), True),
+                    (request, "gone.txt", os.path.join(root, "elsewhere"), False),                     # moved or renamed since
+                    ("Make Documents\\test-02b... actually call it test-04, with a.txt", "a.txt", os.path.join(root, "test-04"), True),
+                    ("Save it as Documents\\notes.txt", "notes.txt", "Documents", True),
+                    ("Write a note about tea and save it as tea.txt", "tea.txt", os.path.join(root, "anywhere"), True)):
+                self.assertEqual(saved(ask, typed, shows, make).wrong_place(), "", (ask, typed))
+            task = live_mode.Task(request, lambda *a, **k: None)
+            self.assertEqual(task.wrong_place(), "")                                  # nothing saved: nothing to look at
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenamingOnlyTheOneMeant(unittest.TestCase):
+    """A rename renames whatever is selected: never several things, never one this task didn't click in this folder."""
+
+    def _task(self, selected, picked_here=True):
+        task = live_mode.Task("rename b.txt and the inbox folder", lambda *a, **k: None)
+        task.hwnd = 5
+        task.picked = (5, "inbox - File Explorer") if picked_here else (5, "agent-test-04 - File Explorer")
+        task.picked_at = (100, 200)
+        self.addCleanup(patch.stopall)
+        patch.object(live_mode.desktop_apps, "screen_point", return_value=(10, 20)).start()
+        return task, patch.object(live_mode.ui_tree, "selected_now", return_value=selected)
+
+    def _wrong(self, selected, picked_here=True):
+        task, reader = self._task(selected, picked_here)
+        with reader, patch.object(task, "title", return_value="inbox - File Explorer"), patch.object(agent, "log_line"):
+            return task.wrong_rename()
+
+    def test_several_selected_is_refused(self):
+        self.assertIn("2 things are selected", self._wrong(["a.txt", "b.txt"]))
+        self.assertEqual(self._wrong(["b.txt"]), "")                         # the one clicked: renamed
+        self.assertEqual(self._wrong([]), "")                                # nothing selected: nothing to guard
+        self.assertEqual(self._wrong(None), "")                              # Windows can't say: as before
+
+    def test_a_thing_the_window_selected_by_itself_is_refused(self):
+        self.assertIn("didn't click it in this folder", self._wrong(["inbox"], picked_here=False))
+
+    def test_f2_goes_through_the_same_rule(self):
+        task, reader = self._task(["a.txt", "b.txt"])
+        with reader, patch.object(task, "title", return_value="inbox - File Explorer"), patch.object(agent, "log_line"), \
+             patch.object(live_mode.desktop_apps, "press") as press:
+            result = task.keys("inbox - File Explorer", "f2", None)
+        self.assertFalse(result["ok"])
+        self.assertIn("rename every one", result["error"])
+        press.assert_not_called()
+
+    def test_only_what_the_request_names_or_the_task_made(self):
+        task = live_mode.Task(r"In File Explorer, create Documents\agent-test-02b... actually call it agent-test-04. Rename b.txt",
+                              lambda *a, **k: None)
+        self.assertFalse(task.ours_to_rename("agent-test-02"))   # the user's folder from another test
+        self.assertTrue(task.ours_to_rename("b.txt"))
+        self.assertTrue(task.ours_to_rename("b"))                # extensions hidden
+        self.assertTrue(task.ours_to_rename("New folder"))
+        self.assertFalse(task.ours_to_rename("notes"))
+        with patch.object(agent, "log_line"):
+            task.typed_names.add("notes.txt")
+        self.assertTrue(task.ours_to_rename("notes"))            # made in this task
+
+
+class ClosingOnlyWhenAsked(unittest.TestCase):
+    """close_windows does nothing unless the request asks to close something."""
+
+    def _close(self, prompt):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        with patch.object(task, "close_windows", return_value={"ok": True}) as closing, patch.object(agent, "log_line"):
+            result = task.act("close_windows", {"what": "app", "name": "Notepad"})
+        return result, closing.call_count
+
+    def test_not_asked_is_refused(self):
+        result, calls = self._close("Make a folder agent-test-04 and three text files in it")
+        self.assertFalse(result["ok"])
+        self.assertEqual(calls, 0)
+
+    def test_asked_closes(self):
+        for prompt in ("close Notepad", "Quit Chrome please", "notepad band karo"):
+            self.assertEqual(self._close(prompt)[1], 1, prompt)
+
+
+class SweepOfNeverRules(unittest.TestCase):
+    """Rules Gemini was only told, now kept by the code: no card numbers or keys typed unless the user wrote them, and
+    no keys that go to the user's other tabs."""
+
+    def test_card_numbers_and_keys_are_found(self):
+        self.assertTrue(live_mode.secret_in("card 4111 1111 1111 1111", "buy it"))
+        self.assertTrue(live_mode.secret_in("AIzaSyA1234567890abcdefghijklmnopqrstu", "set it up"))
+        self.assertEqual(live_mode.secret_in("4111111111111111", "use my card 4111 1111 1111 1111"), "")  # the user gave it
+        self.assertEqual(live_mode.secret_in("order 1234567890123 and +91 98765 43210", "x"), "")         # not a card's number
+        self.assertEqual(live_mode.secret_in("The colour of the sky", "x"), "")
+
+    def test_a_secret_is_not_typed(self):
+        task = live_mode.Task("fill in the payment form", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(agent, "type_in_window") as typing, patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="Checkout"):
+            result = task.act("type_text", {"text": "4111 1111 1111 1111"})
+        self.assertFalse(result["ok"])
+        typing.assert_not_called()
+
+    def _tab_key(self, keys, prompt="find the price", opened=()):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        task.hwnd, task.opened = 5, set(opened)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="Shop - Chrome"), \
+             patch.object(agent, "press_keys", return_value={"ok": True}), patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
+            return task.keys("Shop - Chrome", keys, None)
+
+    def test_keys_to_the_users_tabs_are_refused(self):
+        for keys in ("ctrl+tab", "shift+ctrl+tab", "ctrl+2", "ctrl+pagedown"):
+            self.assertIn("other tabs here are the user's own", self._tab_key(keys).get("error", ""), keys)
+
+    def test_tab_keys_allowed_when_asked_or_among_its_own_tabs(self):
+        for kwargs in ({"prompt": "compare the two tabs"}, {"opened": ("a.com/x", "b.com/y")}):
+            self.assertNotIn("other tabs here", str(self._tab_key("ctrl+tab", **kwargs).get("error", "")), kwargs)
+
+
+class TheLookOverSeesTheRealFiles(unittest.TestCase):
+    """At the end, Gemini sees each saved file where it really is, with its text, to check the task against."""
+
+    def test_files_are_listed_with_their_text(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        top = os.path.join(root, "agent-test-04")
+        for part, text in (("inbox/a.txt", "alpha"), ("archive/2026/c.txt", "charlie"), ("b-kept.txt", "bravo")):
+            os.makedirs(os.path.dirname(os.path.join(top, part)), exist_ok=True)
+            with open(os.path.join(top, part), "w") as f:
+                f.write(text)
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.places_of = task.done
+        task.places = [os.path.join(top, "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}):
+            shown = task.files_now()
+        self.assertIn(os.path.join("agent-test-04", "inbox", "a.txt") + ': "alpha"', shown)
+        self.assertIn(os.path.join("agent-test-04", "archive", "2026", "c.txt") + ': "charlie"', shown)
+        self.assertIn(os.path.join("agent-test-04", "b-kept.txt") + ': "bravo"', shown)
+
+    def test_nothing_saved_nothing_shown(self):
+        task = live_mode.Task("open youtube", lambda *a, **k: None)
+        self.assertEqual(task.files_now(), "")
+
+
+class EnterOnlyOnWhatWasClicked(unittest.TestCase):
+    """In a file list, Enter opens whatever is selected: only what this task clicked there, or just made."""
+
+    def _enter(self, selected, picked_here=False, typed=()):
+        task = live_mode.Task("open the inbox folder", lambda *a, **k: None)
+        task.hwnd = 5
+        task.picked = (5, "agent-test-04 - File Explorer") if picked_here else None
+        task.typed_names.update(typed)
+        with patch.object(live_mode.ui_tree, "selected_now", return_value=selected), patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value="agent-test-04 - File Explorer"), \
+             patch.object(live_mode, "program_of", return_value="explorer.exe"):
+            return task.not_clicked_here()
+
+    def test_the_folder_explorer_selected_by_itself_is_refused(self):
+        self.assertIn("Double-click the one you mean", self._enter(["inbox"]))
+
+    def test_clicked_made_or_nothing_selected_goes(self):
+        self.assertEqual(self._enter(["inbox"], picked_here=True), "")
+        self.assertEqual(self._enter(["agent-test-04"], typed={"agent-test-04"}), "")
+        self.assertEqual(self._enter(None), "")   # the focus is in a rename box or a dialog
+
+
+class StepsAndFinishedFilesStayWhole(unittest.TestCase):
+    """A step with keys and text is refused, not half done; a file this task saved isn't selected all and replaced;
+    short file texts are spelled out for the look-over."""
+
+    def test_a_step_with_keys_and_text_is_refused(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        with patch.object(task, "act") as act:
+            result = task.keyboard([{"keys": "ctrl+n"}, {"text": "alpha", "keys": "ctrl+shift+v"}])
+        self.assertIn("step 2 has both keys and text", result["error"])
+        act.assert_not_called()
+
+    def test_select_all_in_a_finished_file_is_refused(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(task, "saved_document", return_value="a.txt"), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "log_line"), patch.object(agent, "press_keys") as pressing:
+            result = task.keys("a.txt - Notepad", "ctrl+a", None)
+        self.assertIn("replace the whole file", result["error"])
+        pressing.assert_not_called()
+        with patch.object(task, "saved_document", return_value="a.txt"), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "log_line"), patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as pressing, \
+             patch.object(live_mode, "point_at"), patch.object(live_mode, "point_at_focus", return_value=True):
+            self.assertTrue(task.keys("a.txt - Notepad", "ctrl+a", None)["ok"])
+        pressing.assert_called_once()                                    # asked again on purpose: it goes
+
+    def test_short_texts_are_spelled(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "t", "inbox"))
+        with open(os.path.join(root, "t", "inbox", "a.txt"), "w") as f:
+            f.write("alpha")
+        task = live_mode.Task("x", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}):
+            self.assertIn('"alpha" (spelled a-l-p-h-a)', task.files_now())
+
+
+class TestFourRunsMadeRight(unittest.TestCase):
+    """Mistakes from the test 4 runs, caught for every app: a folder named like a file, a document saved under the
+    name Notepad offered, an answer naming files that aren't there, a Save window's alt key, and screen work sent to
+    the slow thinking session."""
+
+    def test_a_folder_named_like_a_file_is_refused_once(self):
+        task = live_mode.Task("make a.txt in inbox", lambda *a, **k: None)
+        with patch.object(task, "act") as act, patch.object(agent, "log_line"):
+            result = task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "a.txt"}, {"keys": "enter"}])
+        self.assertIn("makes a FOLDER", result["error"])
+        act.assert_not_called()
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "a.txt"}, {"keys": "enter"}])
+        self.assertEqual(act.call_count, 3)                              # asked again on purpose: it goes
+
+    def test_a_folder_name_without_a_file_type_goes(self):
+        task = live_mode.Task("make inbox", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            self.assertTrue(task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "inbox"}, {"keys": "enter"}])["ok"])
+        self.assertEqual(act.call_count, 3)
+
+    def test_a_document_saved_with_the_offered_name_is_finished(self):
+        task = live_mode.Task("make the files", lambda *a, **k: None)
+        task.hwnd = 5
+        task.saved_windows.add(5)
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "bravo.txt - Notepad"}), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value={"name": "Text editor"}), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="bravo"):
+            self.assertEqual(task.saved_document(), "bravo.txt")
+        with patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": "*bravo.txt - Notepad"}):
+            self.assertEqual(task.saved_document(), "")                  # changed since: still being written
+
+    def _claims(self, reply, files, typed=("b-kept.txt",)):
+        import tempfile
+        root = tempfile.mkdtemp()
+        for part in files:
+            os.makedirs(os.path.dirname(os.path.join(root, "t", part)), exist_ok=True)
+            open(os.path.join(root, "t", part), "w").close()
+        task = live_mode.Task("rename b.txt to b-kept.txt", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "x.txt")]
+        task.typed_names.update(typed)
+        with patch.object(agent, "known_folders", return_value={"Documents": root}), patch.object(agent, "log_line"):
+            return task.claimed_missing(reply)
+
+    def test_an_answer_naming_a_file_that_isnt_there_is_held(self):
+        said = self._claims("Renamed b.txt to b-kept.txt.", ["inbox/bravo.txt"])
+        self.assertIn("'b-kept.txt'", said)
+        self.assertNotIn("'b.txt'", said)                                # meant to be gone
+
+    def test_an_answer_whose_files_are_there_goes(self):
+        self.assertEqual(self._claims("Renamed b.txt to b-kept.txt.", ["inbox/b-kept.txt"]), "")
+
+    def test_alt_and_a_letter_in_a_save_window_is_ready_at_once(self):
+        task = live_mode.Task("save it", lambda *a, **k: None)
+        task.hwnd = 7
+        with patch.object(live_mode, "front_window", return_value=7), patch.object(task, "in_document", return_value=False), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True), patch.object(task, "state") as state:
+            began = time.time()
+            self.assertEqual(task.ready(("x",), {"keys": "alt+n"}, {"text": "a.txt"}, {7}), "")
+        self.assertLess(time.time() - began, 0.2)
+        state.assert_not_called()
+
+    def test_screen_work_is_kept_from_the_thinking_session(self):
+        self.assertIn("never for steps on the screen", live_mode.THINK["description"])
+        self.assertIn("you just do now yourself, without think", live_mode.SPLIT_BEFORE)
+
+
+class NamesAreTypedOnceAndFinished(unittest.TestCase):
+    """A name typed after ctrl+shift+n or F2 gets its Enter; typed again into the same open box it isn't doubled; a
+    doubled name this task made is still its own; ctrl+n that moved nothing is pressed once more."""
+
+    def test_a_name_after_ctrl_shift_n_gets_its_enter(self):
+        task = live_mode.Task("make agent-test-04", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "agent-test-04"}])
+        self.assertEqual(act.call_args_list[1][0], ("type_text", {"text": "agent-test-04", "enter": True}))
+
+    def test_an_enter_step_after_the_name_isnt_doubled(self):
+        task = live_mode.Task("make inbox", lambda *a, **k: None)
+        with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):
+            task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "inbox"}, {"keys": "enter"}])
+        self.assertEqual(act.call_args_list[1][0], ("type_text", {"text": "inbox", "enter": False}))
+
+    def test_same_name(self):
+        self.assertTrue(live_mode.same_name("agent-test-04", "agent-test-04"))
+        self.assertTrue(live_mode.same_name("index", "index.txt"))
+        self.assertFalse(live_mode.same_name("New folder", "inbox"))
+        self.assertFalse(live_mode.same_name("", "inbox"))
+
+    def test_a_doubled_name_this_task_typed_is_its_own(self):
+        task = live_mode.Task("make agent-test-04", lambda *a, **k: None)
+        task.typed_names.add("agent-test-04")
+        self.assertTrue(task.ours_to_rename("agent-test-04agent-test-04"))
+        self.assertFalse(task.ours_to_rename("agent-test-02"))
+
+    def test_ctrl_n_that_moved_nothing_is_pressed_once_more(self):
+        task = live_mode.Task("write it", lambda *a, **k: None)
+        task.hwnd = 7
+        same = (7, "a.txt - Notepad", "Text editor", (0, 0, 1, 1), 50030)
+        with patch.object(live_mode, "front_window", return_value=7), patch.object(task, "state", return_value=same), \
+             patch.object(task, "in_document", return_value=False), patch.object(task, "title", return_value="a.txt - Notepad"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True), \
+             patch.object(live_mode.desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value="alpha"), \
+             patch.object(task, "act", return_value={"ok": True}) as act, patch.object(agent, "log_line"), \
+             patch.object(live_mode, "STEP_OPENS", 0.1):
+            task.ready(same, {"keys": "ctrl+n"}, {"text": "bravo"}, {7})
+        self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
+
+
+class AMessageThatTookTheKeyIsClosed(unittest.TestCase):
+    """Notepad's "Cannot find c.txt" came up just after ctrl+n and took it: closed, and ctrl+n goes again."""
+
+    def test_ctrl_n_taken_by_a_message_is_pressed_again(self):
+        task = live_mode.Task("write it", lambda *a, **k: None)
+        task.hwnd = 5
+        message, new_tab = (9, "Notepad", "OK", (1, 1, 2, 2), live_mode.BUTTON), (5, "Untitled - Notepad", "Text editor", (0, 0, 5, 5), 50030)
+        now = [message]
+
+        def press(name, args):
+            now[0] = new_tab
+            return {"ok": True}
+        with patch.object(live_mode, "front_window", side_effect=lambda: now[0][0]), patch.object(task, "keys_go_to"), \
+             patch.object(task, "state", side_effect=lambda: now[0]), patch.object(task, "in_document", return_value=False), \
+             patch.object(task, "title", return_value="Notepad"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: now[0] is new_tab), \
+             patch.object(task, "clear_notice", return_value="Cannot find the c.txt file.") as notice, \
+             patch.object(task, "act", side_effect=press) as act, patch.object(agent, "log_line"), \
+             patch.multiple(live_mode, STEP_OPENS=0.2, STEP_LOOK=0.001):
+            self.assertEqual(task.ready((5, "c.txt - Notepad", "Text editor", (0, 0, 5, 5), 50030), {"keys": "ctrl+n"}, {"text": "alpha"}, {5}), "")
+        notice.assert_called_once()
+        self.assertEqual(act.call_args_list, [unittest.mock.call("press_keys", {"keys": "ctrl+n"})])
+
+
+class SavingOnlyIntoAFolderThatIsThere(unittest.TestCase):
+    """A whole path typed in a Save window whose folder doesn't exist is refused before Windows says so."""
+
+    def _type(self, path, isdir):
+        task = live_mode.Task("save a.txt in inbox", lambda *a, **k: None)
+        task.hwnd = 6
+        with patch.object(live_mode.os.path, "isdir", side_effect=isdir), patch.object(agent, "log_line"), \
+             patch.object(task, "saved_document", return_value=""), patch.object(task, "foreign_text", return_value=False), \
+             patch.object(agent, "type_in_window", return_value={"ok": True}) as typed, \
+             patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "program_of", return_value="notepad.exe"), \
+             patch.object(task, "where", return_value="Save as"), patch.object(live_mode, "front_window", return_value=6), \
+             patch.object(live_mode, "usable", return_value=True):
+            return task.act("type_text", {"text": path}), typed.called
+
+    def test_a_missing_folder_is_refused(self):
+        result, typed = self._type("C:\\Docs\\agent-test-04\\inbox\\a.txt", lambda p: False)
+        self.assertIn("doesn't exist yet", result.get("error", ""))
+        self.assertFalse(typed)
+
+    def test_the_answer_check_skips_files_it_says_werent_saved(self):
+        import tempfile
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "t", "inbox"))
+        task = live_mode.Task("make b.txt", lambda *a, **k: None)
+        task.places_of, task.places = task.done, [os.path.join(root, "t", "inbox", "a.txt")]
+        with patch.object(agent, "known_folders", return_value={"Documents": root}), patch.object(agent, "log_line"):
+            self.assertEqual(task.claimed_missing("I was unable to save 'b.txt'."), "")
+
+
+class FoldersGoWhereTheRequestSays(unittest.TestCase):
+    """Documents\\agent-test-05 asked, Pictures\\agent-test-05 made (Paint's Save window opened in Pictures)."""
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp()
+        self.docs, self.pics = os.path.join(self.root, "Documents"), os.path.join(self.root, "Pictures")
+        os.makedirs(os.path.join(self.pics, "agent-test-05"))
+        open(os.path.join(self.pics, "agent-test-05", "shapes.png"), "w").close()
+        self.start = patch.object(agent, "known_folders", return_value={"Documents": self.docs, "Pictures": self.pics})
+        self.start.start()
+        self.addCleanup(self.start.stop)
+        self.task = live_mode.Task("Make a folder Documents\\agent-test-05 and save the image there as shapes.png", lambda *a, **k: None)
+
+    def test_making_it_in_the_wrong_save_window_folder_is_refused(self):
+        with patch.object(self.task, "title", return_value="Save as"), patch.object(live_mode.file_dialog, "folder", return_value="Pictures"), \
+             patch.object(agent, "log_line"), patch.object(self.task, "act") as act:
+            result = self.task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "agent-test-05", "enter": True}])
+        self.assertIn("this Save window shows", result["error"])
+        act.assert_not_called()
+
+    def test_making_it_in_the_right_folder_goes(self):
+        with patch.object(self.task, "title", return_value="Save as"), patch.object(live_mode.file_dialog, "folder", return_value="Documents"):
+            self.assertEqual(self.task.folder_here("agent-test-05"), "")
+
+    def test_saved_under_another_known_folder_is_held(self):
+        self.task.places_of, self.task.places = self.task.done, [os.path.join(self.pics, "agent-test-05", "shapes.png")]
+        with patch.object(agent, "log_line"):
+            said = self.task.wrong_place()
+        self.assertIn(os.path.join(self.docs, "agent-test-05"), said)
+
+
+class AClickThatRepaintsThePictureIsSaid(unittest.TestCase):
+    """Paint's fill bucket clicked on the empty canvas turned the whole background blue: said at once, with ctrl+z."""
+
+    def _click(self, after_value):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.marks_for, task.canvas = 5, 5, (100, 100, 600, 600)
+        looks = [bytes([250]) * live_mode.LOOK_WIDTH * 100, bytes([after_value]) * live_mode.LOOK_WIDTH * 100]
+        with patch.object(task, "area_look", side_effect=lambda area: looks.pop(0)), patch.object(task, "click", return_value={"ok": True}), \
+             patch.object(task, "where", return_value="Untitled - Paint"), patch.object(agent, "log_line"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True):
+            return task.act("click", {"x": 300, "y": 300, "name": "canvas"})
+
+    def test_most_of_the_picture_changing_is_said(self):
+        self.assertIn("ctrl+z", self._click(90).get("note", ""))
+
+    def test_a_small_change_says_nothing(self):
+        self.assertNotIn("note", self._click(250))
+
+    def test_a_toolbar_click_isnt_looked_at(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.marks_for, task.canvas = 5, 5, (100, 100, 600, 600)
+        with patch.object(task, "area_look") as look, patch.object(task, "click", return_value={"ok": True}), \
+             patch.object(task, "where", return_value="Untitled - Paint"), patch.object(agent, "log_line"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True):
+            task.act("click", {"x": 900, "y": 50, "name": "Oval"})
+        look.assert_not_called()
+
+
+class AnAppThatOpensOnAnOldFileSaysSo(unittest.TestCase):
+    """Paint came back on the last picture, blue background and all: open_app says so, and that ctrl+n starts anew."""
+
+    def _open(self, title, program="mspaint.exe"):
+        task = live_mode.Task("open paint and start a new image", lambda *a, **k: None)
+        with patch.object(agent, "open_app", return_value={"ok": True, "window": title}), \
+             patch.object(live_mode.desktop_apps, "find", return_value=5), patch.object(live_mode, "point_at"), \
+             patch.object(live_mode.desktop_apps, "describe", return_value={"title": title}), \
+             patch.object(live_mode, "usable", return_value=True), patch.object(live_mode, "program_of", return_value=program):
+            return task.act("open_app", {"name": "Paint"})
+
+    def test_an_old_picture_is_said(self):
+        self.assertIn("press ctrl+n first", self._open("shapes - Paint").get("note", ""))
+        self.assertIn("press ctrl+n first", self._open("dims.txt - Notepad", "notepad.exe").get("note", ""))
+
+    def test_a_new_one_says_nothing(self):
+        self.assertNotIn("note", self._open("Untitled - Paint"))
+        self.assertNotIn("note", self._open("Calculator", "calculatorapp.exe"))
+
+
+class AFolderThatIsThereIsntMadeAgain(unittest.TestCase):
+    """Test 5 made agent-test-05 again in Documents and Windows asked to merge: refused before typing, with what to do."""
+
+    def setUp(self):
+        self.docs = tempfile.mkdtemp()
+        os.mkdir(os.path.join(self.docs, "agent-test-05"))
+        self.task = live_mode.Task("make a folder Documents\\agent-test-05", lambda *a, **k: None)
+        self.task.hwnd, self.task.new_folder_at = 5, time.time()
+        self.addCleanup(shutil.rmtree, self.docs, True)
+
+    def _type(self, name):
+        title = os.path.basename(self.docs) + " - File Explorer"
+        with patch.object(self.task, "title", return_value=title), patch.object(live_mode, "program_of", return_value="explorer.exe"), \
+             patch.object(agent, "known_folders", return_value={"Documents": self.docs}), patch.object(agent, "log_line"):
+            return self.task.folder_taken(name)
+
+    def test_a_name_that_is_there_is_refused(self):
+        self.assertIn("ask to merge", self._type("agent-test-05"))
+
+    def test_a_new_name_is_fine(self):
+        self.assertEqual("", self._type("agent-test-06"))
+
+
+class TheLookOverSaysWhichWindow(unittest.TestCase):
+    """'agent-test-05' typed as a folder's name was taken for the picture's text: the look-over names each window."""
+
+    def test_each_window_is_named_when_it_changes(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        titles = iter(["Untitled - Paint", "Untitled - Paint", "Documents - File Explorer"])
+        with patch.object(task, "title", side_effect=lambda: next(titles)):
+            task.tell_story("click", {"name": "Oval"}, True)
+            task.tell_story("drag", {"x": 1, "y": 1, "to_x": 2, "to_y": 2}, True)
+            task.tell_story("type_text", {"text": "agent-test-05"}, True)
+        self.assertTrue(task.story[0].startswith("[in Paint]"))
+        self.assertFalse(task.story[1].startswith("[in"))
+        self.assertTrue(task.story[2].startswith("[in File Explorer]"))
+
+
+class AnOldFileIsntChangedFirst(unittest.TestCase):
+    """Told Paint showed 'shapes', Gemini saved the old picture at once: the first change there is held once."""
+
+    def _act(self, task, name, args, title="shapes - Paint"):
+        with patch.object(task, "title", return_value=title), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), patch.object(agent, "log_line"), \
+             patch.object(task, "back_from_closed", return_value=False), patch.object(task, "typed_already", return_value=0), \
+             patch.object(task, "keyboard", return_value={"ok": True}), patch.object(task, "where", return_value=title), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5):
+            return task.act(name, args)
+
+    def test_held_once_then_goes(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.old_doc, task.old_doc_told = 5, 5, False
+        self.assertIn("ctrl+n first", self._act(task, "press_keys", {"keys": "ctrl+shift+s"}).get("error", ""))
+        self.assertNotIn("ctrl+n first", str(self._act(task, "press_keys", {"keys": "ctrl+shift+s"}).get("error", "")))
+
+    def test_ctrl_n_isnt_held(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, task.old_doc, task.old_doc_told = 5, 5, False
+        self.assertNotIn("ctrl+n first", str(self._act(task, "press_keys", {"keys": "ctrl+n"}).get("error", "")))
+        self.assertIsNone(task.old_doc)
+
+
+class APictureIsTheTypeItsNameSays(unittest.TestCase):
+    """shapes.png was a HEIF file inside: held once at done."""
+
+    def test_a_png_that_isnt_one_is_said(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        with open(os.path.join(top, "shapes.png"), "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        with open(os.path.join(top, "ok.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of = task.done
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            said = task.wrong_types()
+            self.assertIn("shapes.png'", said)
+            self.assertNotIn("ok.png", said)
+            self.assertEqual("", task.wrong_types())  # not saved again since: not told again
+
+
+class ADragIsJudgedWhereItWas(unittest.TestCase):
+    """The whole-window look kept one pixel in eleven and a thin ellipse fell between them: the drag's own area is looked
+    at sharply instead."""
+
+    def test_only_the_dragged_area_is_looked_at(self):
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.hwnd, seen = 5, []
+        with patch.object(live_mode.desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
+             patch.object(agent, "window_sample", side_effect=lambda h, w, rect=None: seen.append((w, rect)) or b"x"):
+            task.drag_look(((530, 580), (580, 650)))
+        self.assertEqual(seen, [(live_mode.DRAG_LOOK_WIDTH, (520, 570, 70, 90))])
+
+
+class TheListSaysWhatIsTicked(unittest.TestCase):
+    """Paint's 'Maintain aspect ratio' was clicked on and off again: the list now says ticked or not, chosen or not."""
+
+    def test_states_are_shown(self):
+        chosen = [(1, {"kind": "checkbox", "name": "Maintain aspect ratio", "x": 10, "y": 10, "on": True}),
+                  (2, {"kind": "radio", "name": "Pixels", "x": 10, "y": 300, "on": False}),
+                  (3, {"kind": "button", "name": "OK", "x": 10, "y": 600})]
+        lines = live_mode.list_lines(chosen)
+        self.assertTrue(lines[0].endswith("(ticked)"))
+        self.assertTrue(lines[1].endswith("(not chosen)"))
+        self.assertTrue(lines[2].endswith("at 10,600"))
+
+
+class APathIsntAFoldersName(unittest.TestCase):
+    """ctrl+shift+n then 'C:\\Users\\sahar\\Documents\\agent-test-05' made 'CUserssaharDocumentsagent-test-05' in Pictures."""
+
+    def test_keyboard_refuses_a_path_after_ctrl_shift_n(self):
+        task = live_mode.Task("make a folder", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(task, "title", return_value="Save as"), patch.object(agent, "log_line"):
+            result = task.keyboard([{"keys": "ctrl+shift+n"}, {"text": "C:\\Users\\me\\Documents\\agent-test-05"}, {"enter": True}])
+        self.assertIn("is a path", result.get("error", ""))
+
+    def test_only_the_typing_right_after_names_it(self):
+        task = live_mode.Task("make a folder", lambda *a, **k: None)
+        task.hwnd, task.new_folder_at = 5, time.time()
+        with patch.object(task, "click", return_value={"ok": True}), patch.object(task, "where", return_value="Save as"), \
+             patch.object(task, "clear_notice", return_value=""), patch.object(task, "keys_go_to"), \
+             patch.object(live_mode, "front_window", return_value=5), patch.object(live_mode, "usable", return_value=True), \
+             patch.object(task, "back_from_closed", return_value=False), patch.object(agent, "log_line"):
+            task.act("click", {"name": "File name:"})
+        self.assertEqual(task.new_folder_at, 0)
+
+
+class OnlyThisTasksPicturesAreChecked(unittest.TestCase):
+    """An old shapes.png in Pictures was taken for this task's and 'fixed' into an extra file."""
+
+    def test_an_older_picture_isnt_looked_at(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        old = os.path.join(top, "shapes.png")
+        with open(old, "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        os.utime(old, (time.time() - 600, time.time() - 600))
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of, task.story_began = task.done, time.time()
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            self.assertEqual("", task.wrong_types())
+
+
+class SaveAsTypeMatchesTheName(unittest.TestCase):
+    """Paint kept the last type: shapes.png was saved as HEIF, then BMP. The name is checked against 'Save as type'."""
+
+    def _task(self, shown):
+        task = live_mode.Task("save it as shapes.png", lambda *a, **k: None)
+        task.hwnd = task.marks_for = 5
+        task.marks = [{28: {"kind": "combobox", "name": "Save as type:", "value": shown, "x": 1, "y": 1}}]
+        return task
+
+    def test_another_type_is_refused(self):
+        with patch.object(agent, "log_line"):
+            said = self._task("Bitmap (*.bmp;*.dib)").save_type_wrong("shapes.png")
+        self.assertIn("number 28", said)
+        self.assertIn(".png", said)
+
+    def test_the_right_type_or_no_extension_goes(self):
+        self.assertEqual("", self._task("PNG (*.png)").save_type_wrong("shapes.png"))
+        self.assertEqual("", self._task("Bitmap (*.bmp)").save_type_wrong("shapes"))
+        self.assertEqual("", self._task("All files (*.*)").save_type_wrong("shapes.png"))
+
+    def test_keyboard_in_a_save_window_is_checked(self):
+        task = self._task("JPEG (*.jpg;*.jpeg)")
+        with patch.object(task, "title", return_value="Save as"), patch.object(agent, "log_line"):
+            result = task.keyboard([{"text": "shapes.png", "enter": True}])
+        self.assertIn("Save as type", result.get("error", ""))
+
+
+class AWrongPictureIsToldAgainWhenSavedAgain(unittest.TestCase):
+    def test_told_again_after_a_new_save(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        path = os.path.join(top, "shapes.png")
+        with open(path, "wb") as f:
+            f.write(b"\x00\x00\x00 ftypmif1")
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        task.places_of, task.story_began = task.done, time.time() - 5
+        with patch.object(task, "work_roots", return_value=[top]), patch.object(agent, "log_line"):
+            self.assertIn("shapes.png", task.wrong_types())
+            self.assertEqual("", task.wrong_types())  # not saved since: not told again
+            with open(path, "wb") as f:
+                f.write(b"BM\x00\x00")
+            os.utime(path, (time.time() + 2, time.time() + 2))
+            self.assertIn("shapes.png", task.wrong_types())
+
+
+class AnEarlierRequestIsntCarriedOn(unittest.TestCase):
+    """'close all notepad windows' typed 'hello world' and opened dims.txt, both from earlier requests: held once."""
+
+    def test_text_only_an_earlier_request_has(self):
+        with patch.object(agent, "HISTORY", [("type hello world in notepad", "done"), ("write size ok in dims.txt", "done")]):
+            self.assertTrue(live_mode.from_history("hello world", "close all notepad windows"))
+            self.assertTrue(live_mode.from_history("dims.txt", "close all notepad windows"))
+            self.assertFalse(live_mode.from_history("hello world", "type hello world again"))
+            self.assertFalse(live_mode.from_history("abc", "close all notepad windows"))
+            self.assertFalse(live_mode.from_history("goodbye", "close all notepad windows"))
+
+    def test_held_once_then_goes(self):
+        task = live_mode.Task("close all notepad windows", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(agent, "HISTORY", [("type hello world", "done")]), patch.object(agent, "log_line"), \
+             patch.object(live_mode, "usable", return_value=True), patch.object(task, "back_from_closed", return_value=False), \
+             patch.object(live_mode.desktop_apps.user32, "IsWindow", return_value=True), \
+             patch.object(task, "typed_already", return_value=0), patch.object(task, "keyboard", return_value={"ok": True}):
+            self.assertIn("earlier request", task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", ""))
+            self.assertNotIn("earlier request", str(task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", "")))

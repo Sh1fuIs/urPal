@@ -1,0 +1,517 @@
+"""A box that holds a draft never gets new text stuck on its end; urPal never says it wrote what it didn't; the agents' own
+findings count, not an earlier answer; and the agents' bubbles open smoothly with their words."""
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: E402,F401
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agent  # noqa: E402
+import agents  # noqa: E402
+import chrome_agents  # noqa: E402
+import cursors  # noqa: E402
+import desktop_apps  # noqa: E402
+import live_mode  # noqa: E402
+import ui_focus  # noqa: E402
+from test_agents import FakeLayer, PARTS  # noqa: E402
+from test_fast_mode import FakeLive, FastSetup, call, control, quiet  # noqa: E402
+
+
+class Box(FastSetup):
+    """A text box that really holds its text; only Windows' and Chrome's part is faked."""
+
+    def setUp(self):
+        super().setUp()
+        self.held, self.rect, self.name = "", (0, 0, 400, 200), "Type a message"
+        self.program = "chrome.exe"
+        self.start(patch.object(live_mode, "program_of", side_effect=lambda hwnd: self.program))
+        self.start(patch.object(live_mode, "is_browser", side_effect=lambda hwnd: self.program == "chrome.exe"))
+        self.start(patch.object(desktop_apps, "describe", side_effect=lambda hwnd: {"title": self.title, "app": self.program}))
+        self.title = "Chat - Google Chrome"
+        self.document = self.start(patch.object(desktop_apps, "focus_is_document", return_value=False))
+        self.start(patch.object(desktop_apps, "control_text", return_value=None))
+        self.start(patch.object(live_mode.ui_tree, "focus_info", side_effect=lambda: {"kind": 50004, "name": self.name, "rect": self.rect, "text": True}))
+        self.start(patch.object(live_mode.ui_tree, "focused_box", side_effect=lambda: {"kind": "textbox", "name": self.name}))
+        self.start(patch.object(agent, "type_in_window", side_effect=self.type_in))
+        self.task = live_mode.Task("tell them I'm late", quiet)
+        self.task.hwnd = 7
+
+    def type_in(self, where, text, new, emit, prompt, at=None, decide=None):
+        choice = decide(self.held, None) if self.held.strip() else None
+        if isinstance(choice, dict):
+            return choice
+        self.held = text if choice == "replace" else self.held + text
+        agent.TASK.typed = [text]
+        return {"ok": True}
+
+    def type(self, text, **more):
+        return self.task.act("type_text", {"text": text, **more})
+
+    def test_a_draft_is_told_once_and_then_becomes_one_message(self):
+        self.held = "see you at 5\nbring the keys"
+        first = self.type("I'm late")
+        self.assertFalse(first["ok"])
+        self.assertIn("see you at 5", first["error"])
+        self.assertEqual(self.held, "see you at 5\nbring the keys")  # nothing typed yet
+        self.assertTrue(self.type("I'm late, so see you at 6 instead of 5")["ok"])
+        self.assertEqual(self.held, "I'm late, so see you at 6 instead of 5")
+
+    def test_the_same_text_again_after_being_told_is_no_repeat(self):
+        self.held, text = "old\ndraft", "I'm running about twenty minutes late today, sorry about that"
+        self.type(text)
+        self.assertTrue(self.type(text)["ok"])
+        self.assertEqual(self.held, text)
+
+    def test_what_has_to_stay_is_kept_and_the_card_shows_all_of_it(self):
+        self.held = "-- Saharsh"
+        self.type("Hi ")
+        self.type("Hi ", over="keep")
+        self.assertEqual(self.held, "-- SaharshHi ")
+        self.assertIn("-- Saharsh Hi", live_mode.send_words({"name": self.name}))
+
+    def test_a_short_draft_just_goes(self):
+        self.held = "see you at 5"
+        self.assertTrue(self.type("I'm late")["ok"])
+        self.assertEqual(self.held, "I'm late")
+
+    def test_who_a_reply_is_to_stays(self):
+        self.held = "@Sam Lee "
+        self.type("thanks!")
+        self.assertEqual(self.held, "@Sam Lee thanks!")
+
+    def test_a_new_search_never_goes_after_the_old_one(self):
+        for keys in ("alt+left", "enter", "f5"):  # real: a page back, then "AirPods ProApple AirPods Pro"
+            self.held, self.name, self.rect = "AirPods Pro", "Search Amazon.in", (0, 0, 400, 30)
+            agent.TASK.typed, self.task.typed_all = ["AirPods Pro"], ["AirPods Pro"]
+            self.task.last_tool, self.task.last_keys = "press_keys", keys
+            self.type("Apple AirPods Pro")
+            self.assertEqual(self.held, "Apple AirPods Pro", keys)
+            self.task.typed_last = None
+
+    def test_a_cursor_put_at_the_end_with_a_key_adds(self):
+        self.held, self.name, self.rect = "AirPods", "Search", (0, 0, 400, 30)
+        self.task.last_tool, self.task.last_keys = "press_keys", "end"
+        self.type(" Pro")
+        self.assertEqual(self.held, "AirPods Pro")
+
+    def test_a_one_line_field_just_gets_the_new_text(self):
+        self.held, self.name, self.rect = "1", "Quantity", (0, 0, 80, 30)
+        self.assertTrue(self.type("3")["ok"])
+        self.assertEqual(self.held, "3")
+
+    def test_its_own_first_version_is_replaced_not_doubled(self):
+        self.type("Running late")
+        self.type("Sorry, 10 minutes late")
+        self.assertEqual(self.held, "Sorry, 10 minutes late")
+
+    def test_lines_typed_with_keys_between_go_on_after_each_other(self):
+        self.type("one")
+        self.task.last_tool, self.task.last_keys = "press_keys", "shift+enter"
+        self.type(" two")
+        self.assertEqual(self.held, "one two")
+
+    def test_several_texts_in_one_keyboard_call_go_on_after_each_other(self):
+        with patch.object(self.task, "ready", return_value=""):
+            self.task.act("keyboard", {"steps": [{"text": "one"}, {"text": " two"}]})
+        self.assertEqual(self.held, "one two")
+        self.assertFalse(self.task.chained)
+
+    def test_documents_names_and_long_texts_are_left_as_they_are(self):
+        for change in ({"program": "explorer.exe", "title": "Documents"}, {"program": "code.exe", "title": "main.cs - Visual Studio Code"},
+                       {"held": "word " * 900}):
+            self.program, self.title, self.held = "chrome.exe", "Chat - Google Chrome", "old"
+            for key, value in change.items():
+                setattr(self, key, value)
+            decide = self.task.held_text("x", None, "click", {})
+            self.assertIsNone(decide(self.held), change)
+            self.program, self.title = "chrome.exe", "Chat - Google Chrome"
+        self.document.return_value = True
+        self.assertIsNone(self.task.held_text("x", None, "click", {})("old"))
+
+    def test_grey_words_of_an_empty_box_are_no_draft(self):
+        self.assertIsNone(self.task.held_text("x", None, "click", {})("Type a message"))
+
+
+class IntoTheBox(unittest.TestCase):
+    def type_into(self, answers, choice):
+        asked, typed = [], []
+
+        def type_in(hwnd, text, replace=False, look=False):
+            typed.append((replace, look))
+            return answers[len(typed) - 1]
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps.keys, "title", return_value="Shop"), \
+             patch.object(ui_focus, "focus_in_text_box", return_value=True), patch.object(ui_focus, "focus_is_password", return_value=False), \
+             patch.object(chrome_agents, "type_in", side_effect=type_in):
+            result = desktop_apps.type_into(5, "new", decide=lambda held, one: asked.append((held, one)) or choice)
+        return result, asked, typed
+
+    def test_an_empty_box_costs_no_second_message(self):
+        result, asked, typed = self.type_into([{"ok": True, "verified": True}], None)
+        self.assertTrue(result["ok"])
+        self.assertEqual((asked, typed), ([], [(False, True)]))
+
+    def test_the_draft_is_asked_about_and_replaced(self):
+        result, asked, typed = self.type_into([{"held": "old", "one_line": False}, {"ok": True, "verified": True}], "replace")
+        self.assertTrue(result["ok"])
+        self.assertEqual((asked, typed), ([("old", False)], [(False, True), (True, False)]))
+
+    def test_nothing_is_typed_while_gemini_is_told(self):
+        result, _, typed = self.type_into([{"held": "old", "one_line": False}], {"ok": False, "draft": True})
+        self.assertTrue(result["draft"])
+        self.assertEqual(len(typed), 1)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_page_says_what_the_box_holds(self):
+        source = (Path(__file__).resolve().parents[2] / "extension/agents.js").read_text(encoding="utf-8")
+        body = source[source.index("async function pageType("):]
+        body = body[:body.index("\n}\n") + 3]
+        script = body + """
+const run = async (text, value, look, replace, start = value.length, more = {}) => {
+  const steps = []
+  const el = { tagName: 'INPUT', type: 'text', value, isConnected: true, selectionStart: start, selectionEnd: value.length,
+    select() { this.selectionStart = 0; this.selectionEnd = this.value.length }, ...more.el }
+  globalThis.document = { hidden: !!more.hidden, activeElement: el, body: {}, execCommand: (a, b, t) => {
+    const box = document.activeElement
+    steps.push(t || 'delete')
+    box.value = box.value.slice(0, box.selectionStart) + t + box.value.slice(box.selectionEnd)
+    box.selectionStart = box.selectionEnd = box.selectionStart + t.length
+    if (more.after) more.after(box, steps)
+    return true } }
+  const began = performance.now()
+  const got = await pageType(text, replace, look)
+  return { got, value: document.activeElement.value, steps, took: performance.now() - began }
+}
+const swap = (box, steps) => { if (steps.length === 2) document.activeElement = { ...box } }
+const garble = (box, steps) => { if (steps.length === 2) box.value = 'zz' }
+;(async () => console.log(JSON.stringify([await run('new', '', true, false), await run('new', 'old', true, false), await run('new', 'old', false, true),
+  await run('new', 'old', true, false, 0), await run('x'.repeat(300), '', true, false), await run('y'.repeat(3000), '', true, false),
+  await run('new', '', true, false, 0, { hidden: true }), await run('airpods', '', true, false, 0, { after: swap }),
+  await run('airpods', '', true, false, 0, { after: garble }), await run(' more', 'old', false, false)])))()
+"""
+        out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        values = [o["value"] for o in out]
+        self.assertEqual(values[:4], ["new", "old", "new", "new"])
+        self.assertEqual(out[1]["got"], {"ok": False, "held": "old", "one_line": True})
+        self.assertEqual(out[2]["steps"], ["delete", "n", "e", "w"])  # the old text goes first, then letter by letter
+        self.assertEqual((values[4], values[5]), ("x" * 300, "y" * 3000))
+        self.assertTrue(10 < len(out[4]["steps"]) < 60 and out[4]["took"] < 900, out[4]["took"])  # 300 letters: several at once
+        self.assertEqual((len(out[5]["steps"]), out[6]["steps"]), (1, ["new"]))  # a long text, a page nobody sees: at once
+        self.assertEqual((values[7], values[8], values[9]), ("airpods", "airpods", "old more"))  # another box in its place; a changed text
+        self.assertTrue(all(o["got"].get("verified") for i, o in enumerate(out) if i != 1))
+
+
+class LetterByLetter(unittest.TestCase):
+    def test_what_goes_in_letter_by_letter(self):
+        for document, program, text, wanted in ((False, "chrome.exe", "lofi beats", True), (False, "slack.exe", "one\ntwo", False),
+                                                (False, "slack.exe", "hi @Sam", False), (False, "x.exe", "C:\\a.txt", False),
+                                                (True, "notepad.exe", "Prices\n\nFlipkart: 19,990 (1 year)", True),
+                                                (True, "notepad.exe", "- milk\n- eggs", False), (True, "code.exe", "hello", False),
+                                                (False, "chrome.exe", "a" * 1001, False)):
+            with patch.object(desktop_apps, "focus_is_document", return_value=document), patch.object(desktop_apps.keys, "program", return_value=program):
+                self.assertEqual(desktop_apps.by_letters(5, text), wanted, (program, text[:30]))
+
+    def go(self, text, box="", replace=False, spoil=False, leaves=99):
+        """A box that takes keys: (the result, what it holds, the most letters sent at once)"""
+        state, sizes = {"box": box, "sel": False}, []
+
+        def letters(words):
+            sizes.append(len(words))
+            state["box"] = ("" if state["sel"] else state["box"]) + (words.upper().replace("O", "0") if spoil and len(sizes) < 4 else words)
+            state["sel"] = False
+
+        def tap(*combo):
+            if combo == ("ctrl", "a"):
+                state["sel"] = True
+            elif combo == ("backspace",) and state["sel"]:
+                state.update(box="", sel=False)
+            elif combo == ("ctrl", "v"):
+                letters(text)
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps.keys, "title", return_value="App"), \
+             patch.object(ui_focus, "focus_in_text_box", return_value=True), patch.object(ui_focus, "focus_is_password", return_value=False), \
+             patch.object(desktop_apps, "control_text", side_effect=lambda h: state["box"]), patch.object(desktop_apps.keys, "tap", side_effect=tap), \
+             patch.object(desktop_apps.keys, "send_letters", side_effect=letters), patch.object(desktop_apps.keys, "set_clipboard"), \
+             patch.object(desktop_apps.keys, "get_clipboard", return_value=""), patch.object(desktop_apps, "PASTE_WAIT", 0.05), \
+             patch.object(desktop_apps.keys, "focused_text", return_value=None), patch.object(chrome_agents, "type_in", return_value=None), \
+             patch.object(desktop_apps.user32, "GetForegroundWindow", side_effect=lambda: 5 if len(sizes) < leaves else 6):
+            return desktop_apps.type_into(5, text, replace=replace), state["box"], sizes
+
+    def test_it_goes_in_whole_and_the_old_text_goes_first(self):
+        result, box, sizes = self.go("lofi beats", "old", replace=True)
+        self.assertTrue(result["verified"])
+        self.assertEqual((box, sizes[0]), ("lofi beats", 1))
+
+    def test_a_box_that_changes_the_letters_gets_the_text_pasted(self):
+        result, box, _ = self.go("lofi beats", spoil=True)
+        self.assertEqual((result["ok"], box), (True, "lofi beats"))
+
+    def test_it_stops_when_the_user_goes_elsewhere(self):
+        result, box, sizes = self.go("lofi beats", leaves=3)
+        self.assertFalse(result["ok"])
+        self.assertLess(len(box), 10)
+
+    def test_letters_are_sent_as_themselves(self):
+        sent = []
+        with patch.object(desktop_apps.keys.user32, "SendInput", side_effect=lambda n, p, size: sent.append(n) or n), \
+             patch.object(desktop_apps.keys, "tap") as tap:
+            desktop_apps.keys.send_letters("\u20b91\n\U0001F600")
+        self.assertEqual((sent, tap.call_args.args), ([4, 4], ("enter",)))  # an emoji is two halves, each pressed and let go
+
+
+class SaysWhatItDid(FastSetup):
+    def test_writing_that_never_happened_is_sent_back_once(self):
+        live = self.fast("put it in Notepad", [call("done", reply="I wrote it.", wrote_in="Notepad"), call("done", reply="It isn't written.")])
+        self.assertIn("nothing was typed or pasted", str(live.answers[0]))
+        self.assertEqual(self.finished, ["It isn't written."])
+
+    def test_writing_that_did_happen_goes_through(self):
+        for name, args in (("type_text", {"text": "x"}), ("keyboard", {"steps": [{"keys": "ctrl+n"}, {"text": "x"}]}), ("press_keys", {"keys": "ctrl + v"})):
+            task = live_mode.Task("p", quiet)
+            task.note_work(name, args)
+            self.assertEqual(task.unwritten({"wrote_in": "Notepad"}), "", name)
+        task = live_mode.Task("p", quiet)
+        task.note_work("press_keys", {"keys": "enter"})
+        self.assertIn("Notepad", task.unwritten({"wrote_in": "Notepad"}))
+        self.assertEqual(task.unwritten({"wrote_in": "Notepad"}), "")  # once: never round in circles
+
+    def test_the_step_after_the_agents_must_have_begun(self):
+        task = live_mode.Task("p", quiet)
+        task.carry = "write it (in Notepad)"
+        task.note_work("open_app", {"name": "Notepad"})  # Real: opened, nothing typed, "written to a new Notepad file"
+        self.assertIn("write it (in Notepad)", task.unwritten({}))
+        task.carry = "write it (in Notepad)"
+        task.note_work("type_text", {"text": "x"})
+        self.assertEqual(task.unwritten({}), "")
+
+
+class OnlyWhatTheyFound(unittest.TestCase):
+    def test_an_earlier_answer_is_no_part_of_what_comes_after(self):
+        old = [("find the price of the AirPods", "I found the price and warranty: 16,900 rupees with a one year warranty.")]
+        with patch.object(agent, "HISTORY", old), patch.object(agent, "log_line"):
+            self.assertEqual(agents.after_of({"after_in": "Notepad", "after": "Write both prices in Notepad. I found the price and warranty: "
+                                              "16,900 rupees with a one year warranty."}), "Write both prices in Notepad.")
+            self.assertEqual(agents.after_of({"after_in": "Notepad", "after": "I found the price and warranty: 16,900 rupees."}),
+                             "Write the answer there (in Notepad)")
+            self.assertEqual(agents.after_of({"after_in": "Notepad", "after": "Save it as plan2026.txt."}), "Save it as plan2026.txt. (in Notepad)")
+
+    def test_a_report_about_another_thing_is_sent_back_once_and_then_says_so(self):
+        with patch.object(agents, "areas", return_value=[(0, 0, 960, 1040), (960, 0, 960, 1040)]), patch.object(agent, "log_line"):
+            member = agents.Crew("p", quiet, PARTS).members[0]
+            self.assertEqual(member.wrong_thing({"reply": "x"}), "")
+            member.part = dict(member.part, task="price of AirPods Pro")
+            self.assertEqual(member.wrong_thing({"asked_for": "AirPods Pro", "found_on": "AirPods Pro 3"}), "")
+            other = {"asked_for": "AirPods Pro", "found_on": "AirPods 5"}
+            self.assertIn("AirPods 5", member.wrong_thing(other))
+            self.assertEqual((member.wrong_thing(other), member.other), ("", "AirPods 5"))
+            member.wrong_thing({"found_on": ""})
+            self.assertEqual(member.other, "")
+
+
+class RightThing(unittest.TestCase):
+    def setUp(self):
+        for fake in (patch.object(agents, "areas", return_value=[(0, 0, 960, 1040), (960, 0, 960, 1040)]), patch.object(agent, "log_line")):
+            fake.start()
+            self.addCleanup(fake.stop)
+
+    def held(self, task, asked, found, title=""):
+        member = agents.Crew("p", quiet, [dict(PARTS[0], task=task), PARTS[1]]).members[0]
+        return member.wrong_thing({"asked_for": asked, "found_on": found}, title)
+
+    def test_the_names_are_compared_whatever_the_agent_says(self):
+        pro = "Search for AirPods Pro and report the price"
+        self.assertIn("'pro' of 'AirPods Pro' isn't in the name", self.held(pro, "AirPods Pro", "Apple AirPods 5 Wireless Earbuds"))
+        # called right in its report, but the page it's on is another model's
+        self.assertIn("isn't in the name", self.held(pro, "AirPods Pro", "Apple AirPods Pro", "Apple AirPods 5 Wireless Earbuds : Amazon.in"))
+        self.assertIn("isn't in the name", self.held("price of the Galaxy S24", "Galaxy S24", "Samsung Galaxy S23 5G"))
+
+    def test_the_right_one_goes_through_at_once(self):
+        pro = "Search for AirPods Pro and report the price"
+        for asked, found, title in (("AirPods Pro", "Apple AirPods Pro (2nd generation) with MagSafe Case", "Apple AirPods Pro : Amazon.in"),
+                                    ("AirPods Pro", "Apple Air Pods Pro 2", "Online Shopping"), ("", "Logitech M185", "Mice"),
+                                    ("AirPods Pro", "", "Amazon.in"), ("AirPods Pro Max Ultra", "AirPods Pro", "AirPods Pro")):
+            self.assertEqual(self.held(pro, asked, found, title), "", (asked, found, title))
+
+    def test_it_is_sent_back_only_once(self):
+        member = agents.Crew("p", quiet, [dict(PARTS[0], task="price of AirPods Pro"), PARTS[1]]).members[0]
+        report = {"asked_for": "AirPods Pro", "found_on": "AirPods 5"}
+        self.assertTrue(member.wrong_thing(report))
+        self.assertEqual(member.wrong_thing(report), "")
+
+
+class StaysOnItsSite(unittest.TestCase):
+    def setUp(self):
+        self.page, self.at = "Results: Apple AirPods Pro 2", "https://www.amazon.in/s?k=airpods"
+        for fake in (patch.object(agents, "areas", return_value=[(0, 0, 960, 1040), (960, 0, 960, 1040)]), patch.object(agent, "log_line"),
+                     patch.object(live_mode.ui_tree, "document_text", side_effect=lambda *a: self.page),
+                     patch.object(live_mode.ui_tree, "document_url", side_effect=lambda *a: self.at)):
+            fake.start()
+            self.addCleanup(fake.stop)
+
+    def refused(self, url, open_="amazon.in", task="Find the price of AirPods Pro", prompt="compare them", name="go_to"):
+        member = agents.Crew(prompt, quiet, [{"open": open_, "task": task}, PARTS[1]]).members[0]
+        args = {"go_to": {"address": url}, "open_url": {"url": url}, "keyboard": {"steps": [{"keys": "ctrl+l"}, {"text": url, "enter": True}]}}[name]
+        return member.astray(live_mode.Task("p", quiet), name, args)
+
+    def test_another_site_is_not_opened(self):
+        for name in ("go_to", "open_url", "keyboard"):
+            self.assertIn("your part is on amazon.in", self.refused("https://www.google.com/search?q=airpods+site%3Aamazon.in", name=name), name)
+        self.assertIn("your part is on amazon.in", self.refused("https://www.apple.com/in/airpods-pro/"))
+        self.assertIn("your part is on a.co.uk", self.refused("b.co.uk", open_="a.co.uk"))
+
+    def test_a_made_up_product_address_is_not_opened(self):
+        for url in ("https://www.amazon.in/AirPods-Generation/dp/B0D54CHX9H/r", "https://www.amazon.in/Apple-AirPods-Pro-2nd-Generation/dp/B0DHHMBK2D"):
+            self.assertIn("made up", self.refused(url))
+
+    def test_what_it_can_know_goes_through(self):
+        self.assertEqual(self.refused("https://www.amazon.in/gp/bestsellers"), "")
+        self.assertEqual(self.refused("docs.example.com/windows11/setup", open_="example.com"), "")  # a part of the same site
+        self.assertEqual(self.refused("reddit.com/r/python", prompt="read about it on Reddit too"), "")  # the user named it
+        self.page = "Results: shop.example B0D54CHX9H"
+        self.assertEqual(self.refused("https://shop.example/x", open_="google.com"), "")  # written on the page it's on
+        self.assertEqual(self.refused("https://www.amazon.in/dp/B0D54CHX9H"), "")
+        self.assertEqual(self.refused("https://anything.example", open_="this window"), "")
+
+    def test_an_agent_is_not_offered_apps(self):
+        tools = agents.Member.with_options(live_mode.TOOLS[0]["functionDeclarations"])
+        self.assertNotIn("open_app", [t["name"] for t in tools])
+        self.assertIn("open_url", [t["name"] for t in tools])
+
+
+class NoTimeLost(FastSetup):
+    def test_the_users_old_note_gets_a_new_page_by_itself(self):
+        held = {7: "my own note"}
+        front = [7]
+
+        def press(hwnd, combos):
+            self.assertEqual(combos, [("ctrl", "n")])
+            front[0], held[8] = 8, ""
+            return {"ok": True}
+        self.start(patch.object(live_mode, "program_of", return_value="notepad.exe"))
+        self.start(patch.object(live_mode, "front_window", side_effect=lambda: front[0]))
+        self.start(patch.object(desktop_apps, "control_text", side_effect=lambda hwnd: held[hwnd]))
+        self.start(patch.object(desktop_apps, "focus_is_document", return_value=True))
+        self.start(patch.object(desktop_apps, "describe", return_value={"title": "*my own note - Notepad", "app": "notepad"}))
+        pressed = self.start(patch.object(desktop_apps, "press", side_effect=press))
+        typed = self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        task = live_mode.Task("note it down", quiet)
+        task.hwnd = 7
+        self.assertTrue(task.act("type_text", {"text": "the answer"})["ok"])
+        self.assertEqual((task.hwnd, pressed.call_count, typed.call_count, held[7]), (8, 1, 1, "my own note"))
+
+    def test_no_new_page_when_none_comes_or_the_request_names_the_file(self):
+        self.start(patch.object(live_mode, "NEW_PAGE_WAIT", 0.05))
+        self.start(patch.object(live_mode, "program_of", return_value="notepad.exe"))
+        self.start(patch.object(desktop_apps, "control_text", return_value="my own list"))
+        self.start(patch.object(desktop_apps, "focus_is_document", return_value=True))
+        pressed = self.start(patch.object(desktop_apps, "press", return_value={"ok": True}))
+        typed = self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        self.start(patch.object(desktop_apps, "describe", return_value={"title": "groceries.txt - Notepad", "app": "notepad"}))
+        for prompt, presses in (("add milk to groceries", 0), ("note it down", 1)):
+            task = live_mode.Task(prompt, quiet)
+            task.hwnd = 7
+            self.assertEqual(task.act("type_text", {"text": "milk"})["error"], live_mode.NOT_YOURS_DOC)
+            self.assertEqual(pressed.call_count, presses)
+        typed.assert_not_called()
+
+    def test_scrolling_past_the_end_is_told_and_then_refused(self):
+        task = live_mode.Task("p", quiet)
+        task.hwnd = 7
+        with patch.object(agent, "scroll_window", return_value={"ok": True, "at_the_end": True, "check": "top"}) as scrolled:
+            self.assertEqual(live_mode.tell(task.act("scroll", {"direction": "up"}), None)["check"], "top")
+            self.assertIn("very top already", task.act("scroll", {"direction": "up"})["error"])
+            self.assertTrue(task.act("scroll", {"direction": "down"})["ok"])
+        self.assertEqual(scrolled.call_count, 2)
+
+    def scrolled(self, place):
+        with patch.object(agent, "target_window", return_value=(7, None)), patch.object(desktop_apps, "screen_point", return_value=(1, 1)), \
+             patch.object(agent.ui_tree, "scroll_at", return_value=place), patch.object(agent, "window_sample", return_value=b"x"), \
+             patch.object(agent, "screen_moved", return_value=True), patch.object(desktop_apps, "scroll", return_value={"ok": True}), \
+             patch.object(agent, "with_screenshot", side_effect=lambda hwnd, result, wait: result), patch.object(agent, "SCROLL_SETTLE", 0), \
+             patch.object(agent, "show_buddy"), patch.object(agent.desktop_keys, "title", return_value="Shop"):
+            return agent.scroll_window("Shop", "up", 5, None, None, quiet)
+
+    def test_only_the_pages_real_position_says_its_the_end(self):
+        self.assertIn("very top already", self.scrolled("end")["check"])  # also with a banner that moves by itself
+        self.assertNotIn("at_the_end", self.scrolled(False))  # Windows didn't say: nothing is claimed
+        for percent, up, end in ((23.11, False, False), (23.11, True, False), (0, True, True), (0, False, False), (100, False, True), (-1, True, False)):
+            self.assertEqual(live_mode.ui_tree.at_the_end(percent, up), end, (percent, up))
+
+    def test_writing_down_what_the_agents_found_starts_no_thinking(self):
+        words = "AirPods Pro comparison: Amazon has none; Flipkart sells them for 19,990 rupees with a warranty of one whole year."
+        self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        self.start(patch.object(live_mode, "agents_wanted", return_value=True))
+        self.start(patch.object(agents.Crew, "run", return_value=("Flipkart has them.", "reports")))
+        first = FakeLive([call("split", parts=PARTS, after_in="Notepad", after="write it in Notepad", notes=False)])
+        second = FakeLive([call("type_text", text=words), call("done", reply="It's in Notepad.", wrote_in="Notepad")])
+        with patch.object(agents, "areas", return_value=[(0, 0, 960, 1040), (960, 0, 960, 1040)]), \
+             patch.object(live_mode, "Live", side_effect=[first, second]) as made:
+            live_mode.run("compare them and note it down", quiet)
+        self.assertEqual((made.call_count, self.finished), (2, ["It's in Notepad."]))
+
+    def test_a_files_path_is_no_text_and_a_file_that_isnt_there_isnt_saved(self):
+        path = r"C:\nowhere-at-all\AirPods Comparison.txt"
+        self.start(patch.object(desktop_apps, "focus_is_document", return_value=True))
+        self.start(patch.object(desktop_apps, "control_text", return_value=""))
+        typed = self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        task = live_mode.Task("note it down", quiet)
+        task.hwnd = 7
+        self.assertIn("no Save window is open", task.act("type_text", {"text": path})["error"])
+        typed.assert_not_called()
+        said = {"reply": "It's in AirPods Comparison.txt."}
+        self.assertIn("no such file", task.unwritten(said))
+        self.assertIn("no such file", task.unwritten(said))
+        self.assertEqual(task.unwritten(said), "")
+        self.assertIn("isn't saved there", said["reply"])  # never a false "saved"
+        with patch.object(live_mode.os.path, "exists", return_value=True):
+            self.assertEqual(task.unwritten({"reply": "It's in AirPods Comparison.txt."}), "")
+
+    def test_one_key_sent_as_a_keyboard_call_is_pressed(self):
+        task = live_mode.Task("p", quiet)
+        with patch.object(task, "keyboard", return_value={"ok": True}) as keyboard:
+            task.hwnd = 7
+            task.act("keyboard", {"keys": "ctrl+s"})
+        keyboard.assert_called_once_with([{"keys": "ctrl+s"}])
+
+
+class SmoothBubble(unittest.TestCase):
+    def setUp(self):
+        cursors.drawing()
+        self.now = 1000.0
+        for target, name, value in ((cursors, "Layer", FakeLayer), (cursors.time, "time", lambda: self.now)):
+            fake = patch.object(target, name, value)
+            fake.start()
+            self.addCleanup(fake.stop)
+        self.words = cursors.Bubble(FakeLayer(False), (0, 0, 900, 900), 1.0, 0xFFE06020)
+
+    def sizes(self, seconds):
+        out = []
+        for _ in range(round(seconds / 0.012)):
+            self.now += 0.012
+            self.words.tick()
+            out.append((self.words.wide, self.words.high))
+        return out
+
+    def test_the_box_opens_with_its_words_line_by_line_without_a_jump(self):
+        self.words.say("Finding the price and the warranty of the headphones on the product's own page, then the delivery date for it")
+        sizes = self.sizes(2)
+        self.assertEqual(len(self.words.lines), 3)
+        self.assertAlmostEqual(sizes[-1][0], max(self.words.widths), delta=1)
+        self.assertAlmostEqual(sizes[-1][1], 3 * cursors.LETTER * cursors.LINE_STEP, delta=1)
+        self.assertLess(max(abs(b[1] - a[1]) for a, b in zip(sizes, sizes[1:])), 6)  # a line is 23 high
+        self.assertEqual(len({p.size for p, *_ in self.words.layer.shown}), 1)  # the picture keeps its size: nothing shakes
+
+    def test_the_next_update_goes_on_from_the_size_it_has(self):
+        self.words.say("Finding the price and the warranty of the headphones on the product's own page")
+        self.sizes(1.8)
+        before = self.words.wide, self.words.high
+        self.words.say("Opening the page of the shop with the lowest price for these headphones today")
+        first = self.sizes(0.012)[0]
+        self.assertLess(abs(first[0] - before[0]) + abs(first[1] - before[1]), 12)
+
+
+if __name__ == "__main__":
+    unittest.main()

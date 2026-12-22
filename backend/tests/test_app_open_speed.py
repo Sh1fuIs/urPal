@@ -1,0 +1,107 @@
+"""Opening an app waits for nothing it doesn't need: the installed-apps list is read in the background (PowerShell took
+about a second before every app opened after two quiet minutes), and the app's window is looked for often, so it's
+found as soon as it shows."""
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent
+import desktop_apps
+
+NOTEPAD = [{"Name": "Notepad", "AppID": "n"}]
+
+
+class InstalledAppsList(unittest.TestCase):
+    def setUp(self):
+        agent._apps_cache[:] = [0.0, []]
+        warm = patch.object(agent, "WARM_APPS", True)
+        warm.start()
+        self.addCleanup(warm.stop)
+        self.addCleanup(lambda: agent._apps_cache.__setitem__(slice(None), [0.0, []]))
+
+    def wait_for_reads(self):
+        with agent._apps_reading:  # the background read has finished
+            pass
+
+    def test_an_old_list_is_used_at_once_and_read_again_in_the_background(self):
+        agent._apps_cache[:] = [time.time() - agent.APPS_FRESH - 5, NOTEPAD]
+        newer = [{"Name": "Notepad", "AppID": "n"}, {"Name": "Paint", "AppID": "p"}]
+        gate = threading.Event()
+        with patch.object(agent, "_read_start_apps", side_effect=lambda: gate.wait(5) and newer) as read:
+            began = time.time()
+            self.assertEqual(agent.start_apps(), NOTEPAD)  # didn't wait for PowerShell
+            self.assertLess(time.time() - began, 0.5)
+            gate.set()
+            self.wait_for_reads()
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(agent.start_apps(), newer)  # the next app opened gets the new list
+
+    def test_a_fresh_list_isnt_read_again(self):
+        agent._apps_cache[:] = [time.time(), NOTEPAD]
+        with patch.object(agent, "_read_start_apps") as read:
+            agent.warm_start_apps()
+            agent.start_apps()
+        read.assert_not_called()
+
+    def test_the_task_starting_reads_it_once_and_open_app_waits_for_that_read(self):
+        gate = threading.Event()
+        with patch.object(agent, "_read_start_apps", side_effect=lambda: gate.wait(5) and NOTEPAD) as read:
+            agent.warm_start_apps()
+            agent.warm_start_apps()  # already under way: not read twice
+            threading.Timer(0.1, gate.set).start()
+            self.assertEqual(agent.start_apps(), NOTEPAD)
+        self.assertEqual(read.call_count, 1)
+
+    def test_an_app_missing_from_the_list_still_reads_it_again(self):
+        agent._apps_cache[:] = [time.time() - 30, NOTEPAD]
+        with patch.object(agent, "_read_start_apps", return_value=NOTEPAD + [{"Name": "Paint", "AppID": "p"}]) as read, \
+             patch.object(agent.subprocess, "Popen") as popen, patch.object(agent, "wait_for_window", return_value=None), \
+             patch.object(agent.answer_memory, "record_action"), patch.object(agent, "opened"):
+            result = agent.open_app("Paint", lambda *a, **k: None, "open paint")
+        self.assertTrue(result["ok"])
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(popen.call_args.args[0], ["explorer.exe", "shell:AppsFolder\\p"])
+
+    def test_a_failed_background_read_leaves_open_app_to_read_it_itself(self):
+        with patch.object(agent, "_read_start_apps", side_effect=OSError("no PowerShell")):
+            agent.warm_start_apps()
+            self.wait_for_reads()
+        with patch.object(agent, "_read_start_apps", return_value=NOTEPAD):
+            self.assertEqual(agent.start_apps(), NOTEPAD)
+
+
+class LookingForTheWindow(unittest.TestCase):
+    def test_an_apps_window_is_looked_for_often(self):
+        waits = []
+        seen = iter([None, None, 7])
+        with patch.object(agent.desktop_apps, "find", side_effect=lambda q: next(seen, 7)), \
+             patch.object(agent.desktop_apps, "describe", return_value={"title": "Untitled - Notepad", "app": "notepad"}), \
+             patch.object(agent, "stopping", return_value=None), patch.object(agent.time, "sleep", side_effect=waits.append):
+            self.assertEqual(agent.wait_for_window("Notepad")["hwnd"], 7)
+        self.assertTrue(waits)
+        self.assertLessEqual(max(waits), 0.05)  # it was 0.5
+
+    def test_a_short_look_for_a_window_ends_on_time(self):
+        with patch.object(desktop_apps, "find", return_value=None):
+            began = time.time()
+            self.assertIsNone(desktop_apps.wait_for("Nothing like this", 0.5))
+            took = time.time() - began
+        self.assertGreaterEqual(took, 0.45)
+        self.assertLess(took, 0.7)  # it was 0.8: the renamed-window check after it waited longer than asked
+
+    def test_a_window_that_shows_is_found_soon_after(self):
+        shows_at = time.time() + 0.12
+        with patch.object(desktop_apps, "find", side_effect=lambda q: 5 if time.time() >= shows_at else None):
+            self.assertEqual(desktop_apps.wait_for("Notepad", 8), 5)
+            self.assertLess(time.time() - shows_at, 0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

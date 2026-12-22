@@ -18,7 +18,7 @@ NOTHING = lambda *a, **k: None
 
 class AttachFile(unittest.TestCase):
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp())
+        self.home = Path(tempfile.mkdtemp()).resolve()  # the long folder name (runneradmin, not RUNNER~1), as urPal resolves paths
         (self.home / "Videos").mkdir()
         self.video = self.home / "Videos" / "demo.mp4"
         self.video.write_bytes(b"x" * 3_000_000)
