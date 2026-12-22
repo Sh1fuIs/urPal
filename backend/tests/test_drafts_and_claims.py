@@ -847,8 +847,58 @@ class PalTalks(FastSetup):
         self.assertEqual(self.task.look_elsewhere({"missing": True}), "")  # it opened one
 
     def test_a_search_asks_how_to_see_what_google_cant_know(self):
-        for text in (live_mode.SYSTEM, live_mode.SEARCH_NOW, live_mode.NOT_LOADING):
+        for text in (live_mode.SEARCH_NOW, live_mode.NOT_LOADING):
             self.assertIn(live_mode.SEARCH_WHAT, text)
+        self.assertIn("missing true at once: your support agent", live_mode.SYSTEM)
+
+    PAGES = [("https://counter.example/tool", "Type the owner and name, read Total."), ("https://other.example/count", "")]
+
+    def test_the_support_agent_finds_the_page_the_main_one_didnt(self):
+        # Real, four times: the main pages read again and again, one search by the app's own name, "isn't publicly displayed".
+        opened, asked = [], []
+        script = [call("open_url", url="https://github.com/a/b"), call("done", reply="Not there.", missing=True, seen="nothing"),
+                  call("done", reply="It doesn't work.", missing=True, seen="nothing"), call("done", reply="Couldn't find it.", missing=True, seen="nothing")]
+        with patch.object(agent, "open_in_browser", side_effect=lambda url, *a, **k: (opened.append(url), {"ok": True})[1]), \
+             patch.object(live_mode.Task, "browser_after_open", return_value=None), \
+             patch.object(agents, "support", side_effect=lambda notes: asked.append(notes) or list(self.PAGES)):
+            live = self.fast("whats the total downloads of our app", script)
+        self.assertEqual(opened, ["https://github.com/a/b"] + [url for url, _ in self.PAGES])  # opened by urPal itself, the second when the first fails
+        self.assertEqual(len(asked), 1)
+        self.assertIn("The user asked: whats the total downloads of our app\nLooked at: https://github.com/a/b\nThe main agent says: Not there.", asked[0])
+        helped = [r for answer in live.answers for r in answer if "support agent" in str(r["response"].get("check"))]
+        self.assertEqual([r["name"] for r in helped], ["done", "done"])  # the answer to its own call
+        self.assertIn("Type the owner and name, read Total.", helped[0]["response"]["check"])
+        self.assertEqual(self.finished, ["Couldn't find it."])
+
+    def test_when_the_support_agent_cant_help_its_as_before(self):
+        self.task.done.append('open_url {"url": "https://github.com/a/b"}')
+        missing = {"reply": "No.", "missing": True}
+        self.assertEqual(self.task.how_to_look(), live_mode.ASK_SUPPORT)
+        with patch.object(agents, "support", side_effect=ConnectionError("no answer")) as asked:
+            self.assertEqual([self.task.support(missing), self.task.support(missing)], [None, None])
+        asked.assert_called_once()
+        self.assertEqual(self.task.how_to_look(), live_mode.SEARCH_NOW)
+        self.task.helped = None
+        with patch.object(agents, "support", side_effect=AssertionError("not asked")):
+            self.assertIsNone(self.task.support({"reply": "It's 5.", "missing": False}))
+            self.task.done.append('type_text {"text": "a line"}')
+            self.assertIsNone(self.task.support(missing))  # it was writing something, not looking for it
+
+    def test_the_support_agent_only_gives_pages_the_search_found(self):
+        results = [{"title": "Ad", "url": "https://duckduckgo.com/y.js?ad", "snippet": ""}, {"title": "How to", "url": "https://blog.example/how", "snippet": "a guide"},
+                   {"title": "Counter", "url": "https://counter.example/tool", "snippet": "every number"}]
+        for picked, pages in (({"page": 2, "then": "Type a/b.", "second": 1}, [("https://counter.example/tool", "Type a/b."), ("https://blog.example/how", "")]),
+                              ({"page": 0, "then": "", "second": 0}, []), ({"page": 9, "then": "x", "second": 2}, [("https://counter.example/tool", "x")]),
+                              ({"page": 1, "then": "x", "second": 1}, [("https://blog.example/how", "x")]), ({}, [])):
+            with patch.object(agents, "ask", side_effect=[{"search": "how to see it"}, picked]) as ask, patch.object(agent, "web_results", return_value=results):
+                self.assertEqual(agents.support("The user asked: x"), pages, picked)
+            self.assertNotIn("duckduckgo", ask.call_args[0][2])
+        with patch.object(agents, "ask", return_value={"search": ""}), patch.object(agent, "web_results", side_effect=AssertionError("nothing to search")):
+            self.assertEqual(agents.support("only about this page"), [])
+        with patch.object(agents, "ask", return_value={"search": "x"}), patch.object(agent, "web_results", side_effect=OSError("no net")):
+            self.assertEqual(agents.support("x"), [])
+
+    def test_the_honest_words_are_in_every_not_found(self):
         for text in (live_mode.LISTED_ONLY, live_mode.STOP_LOOKING, live_mode.NOT_FOUND_YET.format(how="", honest=live_mode.HONEST)):
             self.assertIn("never that it isn't public", text)
 
