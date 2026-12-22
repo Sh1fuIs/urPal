@@ -656,7 +656,7 @@ export function JarvisIsland() {
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       at === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} fast={fastUi} visible={(!fastUi || (fastOk && !chromeAsk && !fastLoading && !hovered)) && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} look={fastUi ? fastLook : undefined} visible={(!fastUi || (fastOk && !chromeAsk && !fastLoading && !hovered)) && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
       <div ref={mover} className={cn('relative flex', at === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
@@ -664,9 +664,9 @@ export function JarvisIsland() {
           data-fast={fastUi || undefined} style={fastCard || (fastApp && chromeAsk) ? { borderRadius: 26 } : undefined} data-farewell={farewell || undefined} data-away={away || undefined}
           onPointerDown={handleDragStart} onPointerMove={handleDragMove} onPointerUp={handleDragEnd} onPointerCancel={handleDragEnd}>
           {fastCard ? (
-            <FastConsent onCancel={() => setFastAsk(false)} onContinue={enterFast} />
+            <FastConsent look={fastLook} onCancel={() => setFastAsk(false)} onContinue={enterFast} />
           ) : fastApp && fastOk && chromeAsk && status === 'idle' ? (
-            <ChromeConnect onSkip={skipChrome} onDone={() => setChromeAsk(false)} frame={mover} />
+            <ChromeConnect look={fastLook} onSkip={skipChrome} onDone={() => setChromeAsk(false)} frame={mover} />
           ) : fastApp && !fastOk ? (
             // Cancel was pressed: only the orb is left, and it does nothing but bring the card back.
             <div role="button" tabIndex={0} aria-label="Turn on Fast urPal" title="Turn on Fast urPal" className="cursor-pointer rounded-[24px] outline-none focus-visible:ring-2 focus-visible:ring-white"

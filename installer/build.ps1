@@ -47,10 +47,10 @@ $common = @('-nologo', '-target:winexe', '-platform:anycpu', '-optimize+',
             '-r:System.Windows.Forms.dll', '-r:System.Drawing.dll', '-r:System.IO.Compression.dll',
             '-r:System.IO.Compression.FileSystem.dll', '-r:System.Core.dll')
 if ($Fast) { $common += '-define:FAST' }
-& $csc @common "-out:$work\uninstall.exe" "$here\Installer.cs" "$here\SetupUi.cs" "$here\FastSetupUi.cs"
+& $csc @common "-out:$work\uninstall.exe" "$here\Installer.cs" "$here\SetupUi.cs" "$here\FastSetupUi.cs" "$here\KoiWater.cs"
 if ($LASTEXITCODE) { throw 'uninstall.exe failed to build' }
 $setup = Join-Path $Out $(if ($Fast) { 'FastUrPal-Setup.exe' } else { 'urPal-Setup.exe' })
-& $csc @common "-resource:$payload,payload.zip" "-resource:$work\uninstall.exe,uninstall.exe" "-out:$setup" "$here\Installer.cs" "$here\SetupUi.cs" "$here\FastSetupUi.cs"
+& $csc @common "-resource:$payload,payload.zip" "-resource:$work\uninstall.exe,uninstall.exe" "-out:$setup" "$here\Installer.cs" "$here\SetupUi.cs" "$here\FastSetupUi.cs" "$here\KoiWater.cs"
 if ($LASTEXITCODE) { throw 'Setup failed to build' }
 Remove-Item $work -Recurse -Force
 Get-Item $setup

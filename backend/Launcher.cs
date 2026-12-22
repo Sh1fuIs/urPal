@@ -34,6 +34,8 @@ class Jarvis {
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")]
+    static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    [DllImport("user32.dll")]
     static extern bool IsWindowVisible(IntPtr window);
     [DllImport("shell32.dll")]
     static extern int SHQueryUserNotificationState(out int state);
@@ -225,6 +227,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 tray.ContextMenuStrip.Items.Add("Report a problem", null, delegate {
                     if (view.CoreWebView2 != null) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-report'))");
                 });
+                // While a task runs, the island isn't in any picture of the screen: Gemini sees the whole page under it, and the
+                // moving water isn't taken for a page that still changes. For a screen recording of urPal it can be left in.
+                bool unseen = false;
+                var recorded = new ToolStripMenuItem("Show in screen recordings");
+                recorded.CheckOnClick = true;
+                Action pictures = delegate { SetWindowDisplayAffinity(window.Handle, unseen && !recorded.Checked ? 0x11u : 0u); };  // WDA_EXCLUDEFROMCAPTURE
+                recorded.CheckedChanged += delegate { pictures(); };
+                if (fastApp) tray.ContextMenuStrip.Items.Add(recorded);
                 tray.ContextMenuStrip.Items.Add("Quit " + appName, null, delegate { quitting = true; window.Close(); });
                 // Only the tray's Quit and the red close button quit urPal: Alt+F4 meant for another app
                 // (WhatsApp, say) must not close the island. Windows shutting down still closes it.
@@ -323,6 +333,10 @@ document.addEventListener('DOMContentLoaded', function () {
                                     string got = ApprovalKeys.Message(text);
                                     view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-keys',{detail:'" + got + "'}))");
                                 }
+                                return;
+                            }
+                            if (text.StartsWith("pictures ")) {
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) { unseen = text == "pictures without island"; pictures(); }
                                 return;
                             }
                             if (text == "quit") {

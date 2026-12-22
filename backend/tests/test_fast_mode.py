@@ -1477,6 +1477,16 @@ class VoiceMode(FastSetup):
         self.assertIn(("said", {"text": "Settings is open."}), events)
         self.assertEqual(kept, [("open settings", "Settings is open.")])  # the history keeps the words
 
+    def test_the_island_writes_done_only_when_something_was_done(self):
+        def answers(*script):
+            return [fields for kind, fields in self.voice([*script, self.CLOSED])[1] if kind == "said"][:-1]  # the last one: voice is off
+        press = [said("press 1"), call("press", keys="1")]
+        self.assertEqual(answers(*press, call("done", reply="Pressed.")), [{"text": "Pressed.", "done": True}])
+        self.assertEqual(answers(*press, call("done", reply="I couldn't press it.")), [{"text": "I couldn't press it."}])
+        self.assertEqual(answers(*press, call("done", reply="Which one do you mean?")), [{"text": "Which one do you mean?"}])
+        self.assertEqual(answers(*press, call("done", reply="Pressed."), None, None, said("what is two plus two"), call("done", reply="Four.")),
+                         [{"text": "Pressed.", "done": True}, {"text": "Four."}])  # a task's own: not the one before's
+
     def test_it_keeps_listening_for_the_next_task_until_the_session_ends(self):
         live, events, kept = self.voice([said("open settings"), call("done", reply="Settings is open."),
                                          None, None, said("now open bluetooth"), call("done", reply="Bluetooth is open."),

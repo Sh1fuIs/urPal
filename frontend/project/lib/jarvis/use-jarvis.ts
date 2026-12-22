@@ -31,7 +31,7 @@ export function useJarvis() {
   const [activity, setActivity] = useState('')
   const [messages, setMessages] = useState<JarvisMessage[]>([])
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
-  const [voice, setVoice] = useState<{ heard: string; said: string } | null>(null)
+  const [voice, setVoice] = useState<{ heard: string; said: string; done?: boolean } | null>(null)
   const voiceTurn = useRef(0)
   const answerUp = useRef(false)  // voice mode: the bubble may still show the last answer
   // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
@@ -116,7 +116,7 @@ export function useJarvis() {
             continue
           }
           if (event.type === 'level') {
-            // Straight to the sound bars (voice-view.tsx): up to 10 a second, too many to redraw the island for.
+            // Straight to the water (koi-pond.ts): up to 10 a second, too many to redraw the island for.
             window.dispatchEvent(new CustomEvent('urpal-voice-level', { detail: event.value }))
             continue
           }
@@ -126,7 +126,7 @@ export function useJarvis() {
             appendMessage('jarvis', words)
             say(words)
             answerUp.current = true
-            setVoice(current => ({ heard: current?.heard ?? '', said: words }))
+            setVoice(current => ({ heard: current?.heard ?? '', said: words, done: event.done }))
             continue
           }
           if (event.type === 'talk') {

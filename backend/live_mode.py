@@ -2530,6 +2530,7 @@ class Task:
                 "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done",
                 **({"check": "It stopped changing: go on, don't wait again for nothing."} if took < limit and not what else {})}
 
+    did_it = False  # voice mode: the last answer is of a task that was done, as far as can be told
     waits, reloaded = 0, ()  # waits one after another, with nothing done between; the pages loaded again already
 
     def after_wait(self, result):
@@ -5926,7 +5927,8 @@ def run(prompt, emit, voice=False, part=""):
         streak_on, streak = "", 0  # the named thing clicked last, and how many times in a row
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
-                emit("said", text=reply)
+                emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
+                task.did_it = False
                 agent.remember(task.prompt, reply)
                 agent.log_line(f"FAST voice task {turn}: {task.prompt[:120]} -> {reply[:120]}")
                 if not waiting_pieces and agents_wanted() != wants_agents:  # a session knows about agents from its start
@@ -6461,6 +6463,8 @@ def run(prompt, emit, voice=False, part=""):
                     task.late_download()  # noted, so the end of the task moves it to the Recycle Bin
                     task.stop_listening()
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
+                    task.did_it = any(not step.startswith("wait ") for step in task.done) and task.unsure is not task.done \
+                        and args.get("missing") is not True and not getattr(task, "failed_last", None) and not SAYS_NOT.search(reply)
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
                     if args.get("missing") is True:

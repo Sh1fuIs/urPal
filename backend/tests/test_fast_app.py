@@ -78,8 +78,8 @@ class FastApp(unittest.TestCase):
         for ui in (text("installer/SetupUi.cs"), text("installer/FastSetupUi.cs")):
             for button in ('"How?"', '"Continue"', "https://aistudio.google.com/apikey"):
                 self.assertIn(button, ui)
-        fast = text("installer/FastSetupUi.cs")  # the approved Sunset card
-        for part in ('"Install Fast urPal"', '"Cancel"', '"Install"', "0xFF, 0x8A, 0x4C"):
+        fast = text("installer/FastSetupUi.cs")
+        for part in ('"Install Fast urPal"', '"Cancel"', '"Install"'):
             self.assertIn(part, fast)
         self.assertIn("new FastSetupForm()", text("installer/Installer.cs"))
         self.assertIn("FastSetupUi.cs", text("installer/build.ps1"))
@@ -87,6 +87,37 @@ class FastApp(unittest.TestCase):
         self.assertIn('Name = "Fast urPal"', setup)
         self.assertIn('Exe = "Fast urPal.exe"', setup)
         self.assertIn("!Directory.Exists(OtherInstallDir)", setup)  # uninstalling one keeps the other's key
+
+    def test_the_installer_is_a_card_of_koi_water_with_nothing_behind_it(self):
+        fast, build = text("installer/FastSetupUi.cs"), text("installer/build.ps1")
+        for part in ("p.ExStyle |= 0x80000", "UpdateLayeredWindow(Handle", "RoundCorners();", "water.Paint("):  # only what's painted is there
+            self.assertIn(part, fast)
+        self.assertEqual(build.count("KoiWater.cs"), build.count("FastSetupUi.cs"))  # the setup and its uninstaller
+        self.assertIn("Koi", text("installer/KoiWater.cs"))
+        for part in ("KoiWater", "UpdateLayeredWindow"):
+            self.assertNotIn(part, text("installer/SetupUi.cs"))  # classic's stays as it is
+
+    def test_every_card_of_the_fast_app_has_koi_water_and_classics_stay(self):
+        page = text("frontend/project/components/jarvis/jarvis-island.tsx")
+        for part in ("<FastConsent look={fastLook}", "<ChromeConnect look={fastLook}", "look={fastUi ? fastLook : undefined}"):
+            self.assertIn(part, page)
+        for card in ("fast-mode", "chrome-connect", "update-popup"):
+            self.assertIn("<PondCard", text(f"frontend/project/components/jarvis/{card}.tsx"), card)
+        # The window is cut out along the dialog's own round edge: a square one showed dark corners round the card.
+        self.assertIn("rounded-[26px]", text("frontend/project/components/jarvis/update-popup.tsx"))
+
+    def test_urpals_own_moving_water_is_not_in_the_pictures_it_takes(self):
+        # A page under a pond that never stands still never "finished loading", and the pond hid what's under it.
+        launcher, fast = text("backend/Launcher.cs"), text("frontend/project/components/jarvis/fast-mode.tsx")
+        self.assertIn("postToLauncher(`pictures ${working ? 'without' : 'with'} island`)", fast)
+        self.assertIn("SetWindowDisplayAffinity(window.Handle, unseen && !recorded.Checked ? 0x11u : 0u)", launcher)
+        told = launcher[launcher.index('text.StartsWith("pictures ")'):]
+        self.assertLess(told.index("message.Source.StartsWith(address"), told.index("unseen = text =="))  # only urPal's own page may say so
+
+    def test_the_send_button_and_the_dots_stay_where_they_are_when_the_words_need_more_lines(self):
+        fast = text("frontend/project/components/jarvis/fast-mode.tsx")
+        self.assertIn('className="flex min-h-[48px] items-start', fast)
+        self.assertNotIn('className="flex min-h-[48px] items-end', fast)
 
     def test_build_refuses_a_key_in_the_shipped_app(self):
         build = text("installer/build.ps1")

@@ -65,10 +65,10 @@ export type JarvisEvent =
   /** Voice mode: what urPal has heard of the current spoken task (turn counts the tasks). caption: only what was said
    *  last, for the live subtitles (a follow-up starts a new one). */
   | { type: 'heard'; text: string; turn?: number; caption?: string; faint?: boolean }
-  /** Voice mode: how loud the microphone is, 0.0 to 4.0, for the sound bars (voice-view.tsx). */
+  /** Voice mode: how loud the microphone is, 0.0 to 4.0, for the water (koi-pond.ts). */
   | { type: 'level'; value: number }
-  /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. */
-  | { type: 'said'; text: string }
+  /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. done: the task was done, as far as urPal could check. */
+  | { type: 'said'; text: string; done?: boolean }
   /** Pal says something in the middle of a task (a slow connection, one agent instead of two), in its answer's bubble. */
   | { type: 'talk'; text: string }
   /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. */

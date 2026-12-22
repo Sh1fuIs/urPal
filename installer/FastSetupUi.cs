@@ -1,12 +1,15 @@
-// Fast urPal's setup window (csc -define:FAST): one flat Sunset card, as approved. A header with Pal's eyes and
-// "Install Fast urPal", three short privacy lines, a progress bar, and pill buttons (Cancel, Install). The Gemini
-// key page (Get a free key, How?, Continue) and the How? guide use the same card. Everything is painted here.
+// Fast urPal's setup window (csc -define:FAST): one card of koi water floating on the desktop, like the app's own cards
+// (pond-card.tsx), with nothing behind it. "Install Fast urPal", three short privacy lines, a progress bar, and pill buttons
+// (Cancel, Install). The Gemini key page (Get a free key, How?, Continue) and the How? guide use the same card.
+// The window is a picture with see-through parts (UpdateLayeredWindow), and Windows shows no controls on such a window: the
+// buttons and the key box are real ones, for the mouse, the keyboard and screen readers, but what's seen of them is painted here.
 // Built with the C# 5 compiler that comes with Windows, so no newer language features.
 #if FAST
 using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -14,11 +17,9 @@ using System.Threading;
 using System.Windows.Forms;
 
 static class Sunset {
-    public static readonly Color Bg = Color.FromArgb(0xFF, 0x8A, 0x4C);                  // the card
-    public static readonly Color Ink = Color.FromArgb(0x3A, 0x14, 0x06);                 // text, the eyes' face, filled pills
-    public static readonly Color Acc = Color.FromArgb(0xFF, 0xB3, 0x8A);                 // Pal's eyes, text on filled pills
-    public static readonly Color Soft = Color.FromArgb(255, 179, 139);                   // white at 35% on the card: bar track, key box
-    public static readonly Color Faded = Color.FromArgb(0x8A, 0x3A, 0x1E);               // the ink at 80% on the card
+    public static readonly Color Ink = Color.FromArgb(0x34, 0x11, 0x0A);                 // words and filled pills
+    public static readonly Color On = Color.FromArgb(0xFF, 0xD9, 0xB8);                  // on filled pills
+    public static readonly Color Veil = Color.FromArgb(34, 70, 20, 0);                   // the other pills, the key box, the bar's track
     static string icons;
     /// Windows' own icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10).
     public static string IconFace {
@@ -34,58 +35,69 @@ static class Sunset {
     }
 }
 
-/// A pill: filled (ink with peach text) or outlined in ink.
+/// A pill: filled (ink with peach text) or a soft veil. The window paints it (DrawOn).
 class SunsetPill : Control {
     readonly bool filled;
     bool hover;
 
     public SunsetPill(string text, bool filled) {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-        BackColor = Sunset.Bg;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Selectable, true);
         this.filled = filled;
         Text = text;
+        AccessibleRole = AccessibleRole.PushButton;
         Font = Ui.Semi(10f);
         Cursor = Cursors.Hand;
-        Size = new Size(TextRenderer.MeasureText(text, Font).Width + Ui.S(36), Ui.S(38));
+        Size = new Size(TextRenderer.MeasureText(text, Font).Width + Ui.S(36), Ui.S(40));
     }
 
-    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+    void Changed() { if (Parent != null) Parent.Invalidate(); }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Changed(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Changed(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Changed(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Changed(); base.OnLostFocus(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Changed(); base.OnEnabledChanged(e); }
+    protected override bool IsInputKey(Keys key) { return key == Keys.Enter || base.IsInputKey(key); }
+    protected override void OnKeyDown(KeyEventArgs e) {
+        if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { e.Handled = true; OnClick(EventArgs.Empty); } else base.OnKeyDown(e);
+    }
+    protected override void OnPaintBackground(PaintEventArgs e) { }
 
-    protected override void OnPaint(PaintEventArgs e) {
-        var g = e.Graphics;
-        g.Clear(Sunset.Bg);
-        Ui.Smooth(g);
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using (var path = Ui.Round(r, r.Height / 2)) {
-            Color text;
-            if (filled) {
-                Color fill = !Enabled ? Color.FromArgb(0xB0, 0x5C, 0x34) : hover ? Color.FromArgb(0x5A, 0x24, 0x10) : Sunset.Ink;
-                using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
-                text = Sunset.Acc;
-            } else {
-                if (hover) using (var brush = new SolidBrush(Sunset.Soft)) g.FillPath(brush, path);
-                using (var pen = new Pen(Sunset.Ink, Math.Max(1f, Ui.K))) g.DrawPath(pen, path);
-                text = Sunset.Ink;
-            }
-            TextRenderer.DrawText(g, Text, Font, Rectangle.Round(r), text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    /// keys: the keyboard is in use, so the pill it's on shows a line round it.
+    public void DrawOn(Graphics g, StringFormat middle, bool keys) {
+        var r = new RectangleF(Left + .5f, Top + .5f, Width - 1, Height - 1);
+        using (var path = Ui.Round(r, r.Height / 2))
+        using (var fill = new SolidBrush(!filled ? Color.FromArgb(hover ? 62 : 34, 70, 20, 0) : !Enabled ? Color.FromArgb(120, Sunset.Ink) : hover ? Color.FromArgb(0x54, 0x21, 0x0F) : Sunset.Ink))
+        using (var ink = new SolidBrush(filled ? Sunset.On : Enabled ? Sunset.Ink : Color.FromArgb(130, Sunset.Ink))) {
+            g.FillPath(fill, path);
+            g.DrawString(Text, Font, ink, r, middle);
+            if (!keys || !Focused) return;
+            r.Inflate(Ui.S(3), Ui.S(3));
+            using (var ring = Ui.Round(r, r.Height / 2)) using (var pen = new Pen(Sunset.Ink, Ui.K * 1.5f)) g.DrawPath(pen, ring);
         }
     }
 }
 
 class FastSetupForm : Form {
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, string lParam);
 
-    const int W = 470, H = 330, Pad = 26;   // logical px
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr screen, IntPtr to, ref Size size, IntPtr picture, ref Point from, int key, ref Blend blend, int how);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapHeader header, int usage, out IntPtr bits, IntPtr section, int offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr thing);
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapHeader { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, X, Y, Used, Important; }
+
+    const int W = 470, H = 366, Pad = 26, Edge = 22;   // logical px; Edge: see-through room round the card, for its shadow
+    const int StripTop = 22, StripLow = 54, Words = 78;   // the koi swim by between the first two; the words begin at the third
+    const int RestAfter = 30000;                          // ms with nothing pressed or moved: the water stands still, until there is
     readonly bool haveKey = File.Exists(Setup.KeyFile) && File.ReadAllText(Setup.KeyFile).Trim().Length > 0;
     readonly TextBox keyBox = new TextBox();
     readonly Font title, subtitle, body, small, icon;
+    readonly StringFormat line = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoClip };
+    readonly StringFormat middle = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
     enum Page { Welcome, Key, How, Installing, Done, Problem }
     Page page = Page.Welcome;
@@ -93,7 +105,20 @@ class FastSetupForm : Form {
     string[] lines = new string[0], glyphs = new string[0];
     string progress;
     int percent = -1;
-    bool busy;
+    bool busy, keys;
+
+    // The picture of the window: memory Windows takes it from (canvas), and its parts.
+    Bitmap canvas, words, ground;                     // ground: the water in full size
+    IntPtr canvasDc, canvasBits;
+    int[] shadow;                                     // the pixels under the card's round corners
+    readonly KoiWater water = new KoiWater(W, H);
+    readonly Koi[] koi = { new Koi(69, Color.White, Color.FromArgb(0xEA, 0x4A, 0x1F), 0), new Koi(58, Color.FromArgb(0xFF, 0xF4, 0xE4), Color.FromArgb(0xFF, 0xB0, 0x3A), 1),
+                           new Koi(62, Color.FromArgb(0xFF, 0xF4, 0xE4), Color.FromArgb(0xD9, 0x2F, 0x1C), 2), new Koi(50, Color.FromArgb(0xFF, 0xD9, 0xA6), Color.FromArgb(0xEA, 0x4A, 0x1F), 3) };
+    readonly Koi guide = new Koi(34, Color.White, Color.FromArgb(0xEA, 0x4A, 0x1F), 4);   // swims ahead of the progress bar
+    readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer { Interval = 30 };
+    readonly Stopwatch time = Stopwatch.StartNew();
+    double last, watered = -1, touched, round = .6, filled;
+    bool caret, stale = true;
 
     public FastSetupForm() {
         using (var g = CreateGraphics()) Ui.K = g.DpiX / 96f;
@@ -101,41 +126,48 @@ class FastSetupForm : Form {
         Icon = Setup.Logo();
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Sunset.Bg;
-        ForeColor = Sunset.Ink;
-        DoubleBuffered = true;
-        ClientSize = new Size(Ui.S(W), Ui.S(H));
-        title = Ui.Semi(13.5f);
+        ClientSize = new Size(Ui.S(W + 2 * Edge), Ui.S(H + 2 * Edge));
+        title = Ui.Title(16f);
         subtitle = Ui.Body(10f);
         body = Ui.Body(10f);
         small = Ui.Body(9f);
         icon = Sunset.IconFace != "" ? new Font(Sunset.IconFace, 11f) : null;
 
         keyBox.BorderStyle = BorderStyle.None;
-        keyBox.BackColor = Sunset.Soft;
-        keyBox.ForeColor = Sunset.Ink;
         keyBox.Font = Ui.Body(11f);
         keyBox.UseSystemPasswordChar = true;
 
         MouseDown += Drag;
+        MouseMove += delegate { Wake(); };
         KeyPreview = true;
-        KeyDown += (sender, e) => { if (e.KeyCode == Keys.Escape && !busy) Close(); };
+        KeyDown += (sender, e) => {
+            if (e.KeyCode == Keys.Tab) { keys = true; Invalidate(); }
+            Wake();
+            if (e.KeyCode == Keys.Escape && !busy) Close();
+        };
+        keyBox.KeyUp += delegate { Invalidate(); };           // the caret moved, or some of it was selected
+        keyBox.MouseUp += delegate { Invalidate(); };
+        clock.Tick += delegate { Draw(); };
+        FormClosed += delegate { clock.Stop(); };
         ShowWelcome();
     }
 
     protected override CreateParams CreateParams {
-        get { var p = base.CreateParams; p.ClassStyle |= 0x20000; return p; }  // CS_DROPSHADOW
+        get { var p = base.CreateParams; p.ExStyle |= 0x80000; return p; }  // WS_EX_LAYERED: only what's painted is there
     }
 
-    protected override void OnHandleCreated(EventArgs e) {
-        base.OnHandleCreated(e);
-        int round = 2;                                                   // Windows 11 rounded corners
-        if (DwmSetWindowAttribute(Handle, 33, ref round, 4) != 0)
-            Region = new Region(Ui.Round(new RectangleF(0, 0, Width, Height), Ui.S(18)));
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Wake(); }
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+    protected override void OnInvalidated(InvalidateEventArgs e) { base.OnInvalidated(e); stale = true; Wake(); }
+
+    void Wake() {
+        touched = time.ElapsedMilliseconds;
+        if (Visible) clock.Start();
     }
 
     void Drag(object sender, MouseEventArgs e) {
         if (e.Button != MouseButtons.Left) return;
+        foreach (Control control in Controls) if (control.Bounds.Contains(e.Location)) { control.Select(); return; }  // a control's own place is never the handle
         ReleaseCapture();
         SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);          // WM_NCLBUTTONDOWN on the caption
     }
@@ -159,16 +191,16 @@ class FastSetupForm : Form {
 
     /// Pills along the bottom: `left` from the left edge, `right` from the right edge (the last is the main one).
     void Buttons(SunsetPill[] left, SunsetPill[] right) {
-        int y = ClientSize.Height - Ui.S(Pad) - Ui.S(38), x = Ui.S(Pad);
+        int y = Ui.S(Edge + H - Pad) - Ui.S(40), x = Ui.S(Edge + Pad);
         foreach (var pill in left) { pill.Location = new Point(x, y); Controls.Add(pill); x += pill.Width + Ui.S(8); }
-        x = ClientSize.Width - Ui.S(Pad);
+        x = Ui.S(Edge + W - Pad);
         for (int i = right.Length - 1; i >= 0; i--) {
             x -= right[i].Width;
             right[i].Location = new Point(x, y);
             Controls.Add(right[i]);
             x -= Ui.S(8);
         }
-        if (right.Length > 0) AcceptButton = null;
+        AccessibleDescription = heading + ". " + sub + ". " + string.Join(". ", lines);
         Invalidate();
     }
 
@@ -188,11 +220,10 @@ class FastSetupForm : Form {
 
     void ShowKey() {
         Reset(Page.Key, "Add your free Gemini key", "Fast urPal thinks with Google's Gemini");
-        int y = Ui.S(Pad + 40 + 26);
-        keyBox.Location = new Point(Ui.S(Pad + 14), y + Ui.S(11));
-        keyBox.Width = ClientSize.Width - Ui.S(2 * Pad + 28);
+        keyBox.Location = new Point(Ui.S(Edge + Pad + 14), Ui.S(Edge + Words + 66 + 11));
+        keyBox.Width = Ui.S(W - 2 * Pad - 28);
+        keyBox.AccessibleName = "Your Gemini key";
         Controls.Add(keyBox);
-        SendMessage(keyBox.Handle, 0x1501, new IntPtr(1), "Paste your key here");   // EM_SETCUEBANNER, shown even while focused
         var get = new SunsetPill("Get a free key  ↗", false);
         get.Click += delegate { Process.Start("https://aistudio.google.com/apikey"); };
         var how = new SunsetPill("How?", false);
@@ -288,70 +319,166 @@ class FastSetupForm : Form {
 
     // ---------- painting ----------
 
-    protected override void OnPaint(PaintEventArgs e) {
-        var g = e.Graphics;
-        Ui.Smooth(g);
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        int x = Ui.S(Pad), y = Ui.S(Pad), right = ClientSize.Width - Ui.S(Pad);
+    static float P(float value) { return value * Ui.K; }
 
-        // Pal's eyes: a dark circle with two peach bars, as on the app's orb.
-        int d = Ui.S(44);
-        using (var face = new SolidBrush(Sunset.Ink)) g.FillEllipse(face, x, y, d, d);
-        float ew = Ui.S(7.5f), eh = Ui.S(12), gap = Ui.S(6.5f);
-        float ex = x + (d - 2 * ew - gap) / 2f, ey = y + (d - eh) / 2f;
-        using (var eye = new SolidBrush(Sunset.Acc))
-        for (int i = 0; i < 2; i++)
-            using (var path = Ui.Round(new RectangleF(ex + i * (ew + gap), ey, ew, eh), ew / 2)) g.FillPath(eye, path);
+    /// The next picture of the window.
+    void Draw() {
+        double now = time.ElapsedMilliseconds, seconds = Math.Min(.1, (now - last) / 1000);
+        last = now;
+        if (canvas == null) Prepare();
+        bool blink = keyBox.Focused && (now - touched) % 1060 < 530;
+        if (blink != caret) { caret = blink; stale |= page == Page.Key; }
+        bool all = stale || now - watered > 100;          // the whole card, or only where the koi swim
+        if (stale) PaintWords();
+        stale = false;
+        if (now - watered > 100) { water.Paint(20 + now / 1000 * .6, new RectangleF(Pad, Words, W - 2 * Pad, H - Words - Pad)); watered = now; PaintGround(); }
 
-        int tx = x + d + Ui.S(14);
-        TextRenderer.DrawText(g, heading, title, new Point(tx, y + Ui.S(1)), Sunset.Ink, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, sub, subtitle, new Point(tx, y + Ui.S(25)), Sunset.Faded, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-
-        int top = y + d + Ui.S(20);
-        if (page == Page.Key) {
-            // The key box: a soft rounded field holding the text box, and a hint under it.
-            var field = new RectangleF(x, top - Ui.S(2), right - x, Ui.S(40));
-            using (var path = Ui.Round(field, Ui.S(12)))
-            using (var brush = new SolidBrush(Sunset.Soft)) g.FillPath(brush, path);
-            string hint = haveKey ? "A key is already saved on this PC. Leave this empty to keep it."
-                                  : "It starts with AIza or AQ. It's saved only on this PC.";
-            TextRenderer.DrawText(g, hint, small, new Rectangle(x + Ui.S(4), top + Ui.S(48), right - x, Ui.S(40)), Sunset.Faded,
-                                  TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak);
-        }
-
-        // The short lines, each with its icon (or a step number in a small circle).
-        int line = top;
-        for (int i = 0; i < lines.Length; i++) {
-            string glyph = i < glyphs.Length ? glyphs[i] : "";
-            bool number = glyph.Length == 1 && char.IsDigit(glyph[0]);
-            if (number) {
-                int c = Ui.S(20);
-                using (var dot = new SolidBrush(Sunset.Ink)) g.FillEllipse(dot, x, line, c, c);
-                TextRenderer.DrawText(g, glyph, small, new Rectangle(x, line, c, c), Sunset.Acc,
-                                      TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            } else if (icon != null && glyph != "") {
-                TextRenderer.DrawText(g, glyph, icon, new Rectangle(x, line, Ui.S(20), Ui.S(20)), Sunset.Ink,
-                                      TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        using (var g = Graphics.FromImage(canvas)) {
+            var card = new Rectangle(Ui.S(Edge), Ui.S(Edge), Ui.S(W), Ui.S(H));
+            g.SetClip(all ? card : new Rectangle(card.X, card.Y, card.Width, Ui.S(Words)));
+            if (!all && percent >= 0) g.SetClip(new Rectangle(card.X, card.Y + Ui.S(H - Pad - 40 - 40), card.Width, Ui.S(36)), CombineMode.Union);
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(ground, card, 0, 0, card.Width, card.Height, GraphicsUnit.Pixel);
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TranslateTransform(card.X, card.Y);
+            g.ScaleTransform(Ui.K, Ui.K);
+            // The same round as the app's koi: to the right above, back to the left below, each at its own place on it.
+            round += seconds * .2;
+            for (int i = 0; i < koi.Length; i++) {
+                double a = round + i * Math.PI * 2 / koi.Length + .22 * Math.Sin(now / 4100 + i * 2), sway = Math.Sin(now / 700 + i * 2) * 1.6;
+                koi[i].Swim(W * (.5 - .72 * Math.Cos(a)), (StripTop + StripLow) / 2.0 - (StripLow - StripTop) / 2.0 * Math.Max(-1, Math.Min(1, Math.Sin(a) * 1.5)) + sway, seconds);
+                koi[i].Draw(g);
             }
-            var box = new Rectangle(x + Ui.S(30), line + Ui.S(1), right - x - Ui.S(30), Ui.S(44));
-            var size = TextRenderer.MeasureText(g, lines[i], body, box.Size, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, lines[i], body, box, Sunset.Ink, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            line += Math.Max(Ui.S(30), size.Height + Ui.S(10));
-        }
-
-        // The progress bar: a soft track with an ink fill.
-        if (percent >= 0) {
-            int by = ClientSize.Height - Ui.S(Pad) - Ui.S(38) - Ui.S(26);
-            TextRenderer.DrawText(g, progress, small, new Point(x, by - Ui.S(22)), Sunset.Ink, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            var track = new RectangleF(x, by, right - x, Ui.S(8));
-            using (var path = Ui.Round(track, track.Height / 2))
-            using (var brush = new SolidBrush(Sunset.Soft)) g.FillPath(brush, path);
-            if (percent > 0) {
-                var fill = new RectangleF(x, by, Math.Max(track.Height, track.Width * Math.Min(100, percent) / 100f), track.Height);
-                using (var path = Ui.Round(fill, fill.Height / 2))
-                using (var brush = new SolidBrush(Sunset.Ink)) g.FillPath(brush, path);
+            if (percent >= 0) {                       // the bar fills behind a small koi
+                float bar = H - Pad - 40 - 26, wide = W - 2 * Pad;
+                filled += (percent / 100.0 - filled) * (1 - Math.Exp(-seconds * 5));
+                float nose = (float)Math.Max(8, wide * filled);
+                using (var path = Ui.Round(new RectangleF(Pad, bar, nose, 8), 4)) using (var ink = new SolidBrush(Sunset.Ink)) g.FillPath(ink, path);
+                if (busy) { guide.Swim(Pad + nose + 26, bar + 4 + Math.Sin(now / 260) * 1.2, seconds); guide.Draw(g); }
             }
+            g.ResetTransform();
+            g.DrawImage(words, new Rectangle(0, 0, words.Width, words.Height), 0, 0, words.Width, words.Height, GraphicsUnit.Pixel);
         }
+        RoundCorners();
+        Put((byte)(255 * Math.Min(1, now / 220)));
+        if (now - touched > RestAfter && !busy) clock.Stop();
+    }
+
+    /// The water's small picture, drawn larger.
+    void PaintGround() {
+        using (var g = Graphics.FromImage(ground)) using (var smooth = new ImageAttributes()) {
+            smooth.SetWrapMode(WrapMode.TileFlipXY);
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(water.Picture, new Rectangle(0, 0, ground.Width, ground.Height), 0, 0, (float)W / KoiWater.Step, (float)H / KoiWater.Step, GraphicsUnit.Pixel, smooth);
+        }
+    }
+
+    /// Memory for the picture, with the card's soft shadow in it.
+    void Prepare() {
+        var header = new BitmapHeader { Size = 40, Width = ClientSize.Width, Height = -ClientSize.Height, Planes = 1, Bits = 32 };
+        canvasDc = CreateCompatibleDC(IntPtr.Zero);
+        SelectObject(canvasDc, CreateDIBSection(canvasDc, ref header, 0, out canvasBits, IntPtr.Zero, 0));
+        canvas = new Bitmap(header.Width, -header.Height, header.Width * 4, PixelFormat.Format32bppPArgb, canvasBits);
+        words = new Bitmap(canvas.Width, canvas.Height, PixelFormat.Format32bppPArgb);
+        ground = new Bitmap(Ui.S(W), Ui.S(H), PixelFormat.Format32bppPArgb);
+        canvas.SetResolution(96 * Ui.K, 96 * Ui.K);
+        words.SetResolution(96 * Ui.K, 96 * Ui.K);
+        using (var g = Graphics.FromImage(canvas)) {
+            Ui.Smooth(g);
+            for (int i = 16; i > 0; i--) using (var path = Ui.Round(new RectangleF(P(Edge - i), P(Edge - i + 5), P(W + 2 * i), P(H + 2 * i)), P(28 + i)))
+                using (var dark = new SolidBrush(Color.FromArgb(3 + (16 - i) / 5, 60, 15, 0))) g.FillPath(dark, path);
+        }
+        shadow = new int[canvas.Width * canvas.Height];
+        Marshal.Copy(canvasBits, shadow, 0, shadow.Length);
+    }
+
+    /// The card's four corners: outside the round edge only the shadow is left.
+    void RoundCorners() {
+        int left = Ui.S(Edge), top = left, right = left + Ui.S(W), low = top + Ui.S(H), r = Ui.S(28);
+        var row = new int[r];
+        for (int y = 0; y < r; y++) foreach (int py in new[] { top + y, low - 1 - y }) foreach (bool far in new[] { false, true }) {
+            int start = py * canvas.Width + (far ? right - r : left);
+            var at = new IntPtr(canvasBits.ToInt64() + start * 4L);
+            Marshal.Copy(at, row, 0, r);
+            for (int x = 0; x < r; x++) {
+                double dx = r - .5 - (far ? r - 1 - x : x), dy = r - .5 - y, inside = Math.Max(0, Math.Min(1, r - Math.Sqrt(dx * dx + dy * dy) + .5));
+                if (inside < 1) row[x] = Mix(shadow[start + x], row[x], inside);
+            }
+            Marshal.Copy(row, 0, at, r);
+        }
+    }
+    static int Mix(int a, int b, double much) {
+        int mixed = 0;
+        for (int shift = 0; shift < 32; shift += 8) mixed |= (int)(((a >> shift) & 255) * (1 - much) + ((b >> shift) & 255) * much + .5) << shift;
+        return mixed;
+    }
+
+    /// Onto the screen.
+    void Put(byte alpha) {
+        var size = canvas.Size;
+        var from = new Point(0, 0);
+        var blend = new Blend { Alpha = alpha, Format = 1 };  // AC_SRC_ALPHA
+        IntPtr screen = GetDC(IntPtr.Zero);
+        UpdateLayeredWindow(Handle, screen, IntPtr.Zero, ref size, canvasDc, ref from, 0, ref blend, 2);  // ULW_ALPHA
+        ReleaseDC(IntPtr.Zero, screen);
+    }
+
+    /// Everything on the water that only changes with a page, a press or a letter.
+    void PaintWords() {
+        using (var g = Graphics.FromImage(words))
+        using (var ink = new SolidBrush(Sunset.Ink)) using (var on = new SolidBrush(Sunset.On)) using (var veil = new SolidBrush(Sunset.Veil)) {
+            g.Clear(Color.Transparent);
+            Ui.Smooth(g);
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float x = P(Edge + Pad), wide = P(W - 2 * Pad), top = P(Edge + Words);
+            using (var rim = Ui.Round(new RectangleF(P(Edge) + 1, P(Edge) + 1, Ui.S(W) - 2, Ui.S(H) - 2), P(27)))
+            using (var cream = new Pen(Color.FromArgb(190, 255, 238, 220), P(1.5f))) g.DrawPath(cream, rim);
+            g.DrawString(heading, title, ink, x, top, line);
+            g.DrawString(sub, subtitle, ink, x, top + P(31), line);
+
+            top += P(66);
+            if (page == Page.Key) {
+                // The key box: a soft rounded field; what's typed shows as dots, and a hint is under it.
+                using (var path = Ui.Round(new RectangleF(x, top, wide, P(42)), P(14))) g.FillPath(veil, path);
+                PaintKey(g, x + P(14), top, wide - P(28), ink);
+                string hint = haveKey ? "A key is already saved on this PC. Leave this empty to keep it."
+                                      : "It starts with AIza or AQ. It's saved only on this PC.";
+                g.DrawString(hint, small, ink, new RectangleF(x + P(4), top + P(51), wide - P(8), P(40)), line);
+            }
+
+            // The short lines, each with its icon (or a step number in a small circle).
+            for (int i = 0; i < lines.Length; i++) {
+                string glyph = i < glyphs.Length ? glyphs[i] : "";
+                var mark = new RectangleF(x, top, P(20), P(20));
+                if (glyph.Length == 1 && char.IsDigit(glyph[0])) {
+                    g.FillEllipse(ink, mark);
+                    g.DrawString(glyph, small, on, mark, middle);
+                } else if (icon != null && glyph != "") g.DrawString(glyph, icon, ink, mark, middle);
+                var box = new RectangleF(x + P(30), top + P(1), wide - P(30), P(74));
+                g.DrawString(lines[i], body, ink, box, line);
+                top += Math.Max(P(30), g.MeasureString(lines[i], body, box.Size, line).Height + P(12));
+            }
+
+            if (percent >= 0) {
+                float bar = P(Edge + H - Pad - 40 - 26);
+                g.DrawString(progress, small, ink, x, bar - P(23), line);
+                using (var path = Ui.Round(new RectangleF(x, bar, wide, P(8)), P(4))) g.FillPath(veil, path);
+            }
+            foreach (Control control in Controls) { var pill = control as SunsetPill; if (pill != null) pill.DrawOn(g, middle, keys); }
+        }
+    }
+
+    /// The key box's inside: a dot for each letter, what's selected, and the caret.
+    void PaintKey(Graphics g, float x, float top, float wide, Brush ink) {
+        int many = keyBox.TextLength;
+        float step = many == 0 ? 0 : Math.Min(P(9), wide / many), dot = Math.Min(P(5.5f), step * .7f), mid = top + P(21);
+        if (many == 0) using (var pale = new SolidBrush(Color.FromArgb(190, Sunset.Ink))) g.DrawString("Paste your key here", body, pale, x + P(3), top + P(12), line);
+        if (keyBox.SelectionLength > 0) using (var marked = new SolidBrush(Color.FromArgb(70, Sunset.Ink))) g.FillRectangle(marked, x + keyBox.SelectionStart * step, mid - P(10), keyBox.SelectionLength * step, P(20));
+        for (int i = 0; i < many; i++) g.FillEllipse(ink, x + i * step + (step - dot) / 2, mid - dot / 2, dot, dot);
+        if (caret && keyBox.SelectionLength == 0) g.FillRectangle(ink, x + keyBox.SelectionStart * step - P(.5f), mid - P(9), P(1.4f), P(18));
     }
 }
 #endif
