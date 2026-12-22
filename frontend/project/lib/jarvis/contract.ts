@@ -64,7 +64,7 @@ export type JarvisEvent =
   | { type: 'step'; tool: string; target?: string }
   /** Voice mode: what urPal has heard of the current spoken task (turn counts the tasks). caption: only what was said
    *  last, for the live subtitles (a follow-up starts a new one). */
-  | { type: 'heard'; text: string; turn?: number; caption?: string }
+  | { type: 'heard'; text: string; turn?: number; caption?: string; faint?: boolean }
   /** Voice mode: how loud the microphone is, 0 to 4, for the bars next to "Listening". */
   | { type: 'level'; value: number }
   /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. */

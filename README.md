@@ -150,6 +150,13 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 
 ## What's new in 0.1.10
 
+**The microphone got a lot better**
+- **Small sounds are no longer you talking.** Breaths, keys, coughs, a door or a fan used to stop urPal in the middle of a step. Now it listens for a voice, not for loudness.
+- **A TV or people in the room don't get in the way.** Your voice goes first. Theirs waits, and urPal is told it most likely isn't you.
+- **It keeps listening.** Voice mode used to turn off after about ten minutes. Now it reconnects by itself and carries on, also when a headset is unplugged.
+- **The bubble steps aside when you talk,** and an update no longer wipes an answer you're still reading.
+- **Two agents by voice, more often.** "Which is cheaper, Amazon or Flipkart?" now goes to both agents when you say it, like when you type it.
+
 **It finds the answer**
 - **It finds out where to look.** When the answer isn't on the pages it opened, urPal searches in the background for a site that shows it, opens that site and reads the answer there. It starts by itself.
 - **Your two agents can do it too,** both at the same time and each in its own window. An agent checking one shop's price stays on that shop.

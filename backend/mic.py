@@ -6,6 +6,7 @@ import array
 import collections
 import ctypes
 import ctypes.wintypes as w
+import operator
 import queue
 import threading
 import time
@@ -85,6 +86,31 @@ def loudness(sound):
     return sum(top >= step for step in (400, 1200, 3500, 9000))
 
 
+VOICE = 0.6  # pitch() of a voice: 86% of the pieces of all test voices had it; no breath, key, cough, door or fan did (0.52 at most)
+
+
+def pitch(sound):
+    """How much a piece of sound repeats itself the way a voice does, 70 to 400 times a second: 0 to 1. A breath, a key or a fan has no pitch,
+    however loud it is. 0.6 ms for 100 ms of sound. Looked for in three overlapping parts, each side of a part held against its own loudness: in
+    a short deep "stop" or "yes" the voice begins and ends within one piece, and they weren't heard."""
+    samples = array.array("h", sound[:len(sound) // 2 * 2])
+    slow = [sum(samples[i:i + 4]) for i in range(0, len(samples) - 3, 4)]  # 4,000 a second is enough for a voice's pitch
+    middle, size, best = sum(slow) / max(1, len(slow)), len(slow) // 4, 0.0
+    slow = [value - middle for value in slow]
+    for part in (slow[:2 * size], slow[size:3 * size], slow[2 * size:]):
+        power, dipped = [value * value for value in part], False
+        before = after = sum(power)
+        for lag in range(1, min(58, len(part) - 20)):
+            before, after = before - power[-lag], after - power[lag - 1]
+            if lag < 6 or before <= 0 or after <= 0:
+                continue
+            alike = sum(map(operator.mul, part, part[lag:])) / (before * after) ** 0.5
+            dipped = dipped or alike < 0.25
+            if dipped and lag >= 10 and alike > best:
+                best = alike
+    return best
+
+
 class Feed:
     """What the microphone hears, on its way to Gemini. Nothing is lost: sound from before the session is ready waits
     here (the mic used to open 1.3 s after the button, and the first words were gone), and a slow connection
@@ -130,47 +156,65 @@ class Pieces:
     Gemini's own listening waits for the end: "open YouTube ... and search for cats" began 2 s after the last word.
     The first piece ends at a short pause (FIRST). What's said while Gemini decides on it waits here, because a new
     piece makes Gemini drop the step it was deciding; the rest then goes as one piece, ended by a longer pause (REST).
-    It goes by how loud the sound is against the room, never by words."""
+    It goes by how loud the sound is against the room and against this user's own voice, and by its pitch, never by words. Loudness against
+    the room alone took a breath, a key or a mouse click for the user: each held back every step for 4 s and cut off what Gemini was deciding."""
     FIRST, REST = 3, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it
     STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
-    BEFORE = 4              # pieces kept from before that, so the first word is whole
+    VOICED = 2              # of the last pieces, how many need a voice's pitch
+    WHISPER = 10            # or this many loud ones in a row without it, so somebody who whispers is heard too
+    BEFORE = 6              # pieces kept from before that, so the first word is whole
     LONGEST = 100           # 10 s without a pause: a video or a fan, not a person; it's ended so Gemini can answer
     HOLD = 1.8              # seconds the next piece waits for Gemini's answer to the last, at most
     OVER = 1.6              # seconds of quiet that end a request: a breath in the middle of one is shorter
-    UNHEARD = 4.0           # seconds a piece without words holds back what Gemini does
+    UNHEARD = 1.2           # seconds a piece without words holds back what Gemini does; its words come 0.3 s after it, measured
     QUIETEST = 60          # average loudness that's never speech
+    SHARE = 40              # the user's own voice, from pieces that had words, is at most this many times louder than what still counts
+    SOFTER = 3              # speech whose loudest piece is this many times softer than the user's voice may be a TV or somebody else in the room:
+    LATER = 50              # while a task is under way it waits for its end, or this many pieces, so it can't cut off a step; the user's voice goes at once
+    DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on
 
-    def __init__(self, send, mark, on_start=None, busy=lambda: False):
+    def __init__(self, send, mark, on_start=None, busy=lambda: False, working=lambda: False):
         self.send, self.mark, self.on_start, self.busy = send, mark, on_start, busy
-        self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=self.BEFORE), collections.deque()
+        self.working, self.later = working, False  # whether a task is under way; whether soft speech waits for its end
+        self.on_soft = None  # called before the end of a piece that's much softer than the user's voice
+        self.joined = False  # what waited goes as one piece with what comes right after it: the user's words don't wait for the answer to a TV's
+        self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=max(self.BEFORE, self.WHISPER)), collections.deque()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
+        self.voice = self.top = self.level = 0  # how loud the user's voice is, once Gemini wrote down words of theirs; the loudest of this piece
+        self.sung = 0  # how many of this piece's 100 ms had a voice's pitch
+        self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
+        self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST]
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
         self.ended = 0     # when the last one ended
-        self.resting = False
+        self.resting = self.broken = False  # broken: the session ended while it was listening
         self.meanwhile = None  # who gets the sound while no session listens (agents.Ears)
-        self.missed = collections.deque(maxlen=30)  # 3 s: what's said while the next session opens
+        self.missed = collections.deque(maxlen=60)  # 6 s: what's said while the next session opens
+        self.saying = []  # the piece being said now: all of it goes to the next session when this one ends in the middle
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
 
     def loud(self, sound):
         """Louder than the room: its level follows the quietest moments at once and noise that stays slowly."""
         samples = array.array("h", sound[:len(sound) // 2 * 2])
         level = sum(map(abs, samples)) // len(samples) if samples else 0
-        self.level, is_loud = level, level > max(self.QUIETEST, 3 * self.room)
+        self.level, is_loud = level, level > max(self.QUIETEST, 3 * self.room, self.voice / self.SHARE)
         self.room = level if level < self.room else self.room * 1.01 + 1
         return is_loud
 
     def rest(self):
         """The agents work and no session listens: the sound goes to `meanwhile`."""
-        self.missed.clear()
+        if not self.broken:
+            self.missed.clear()
         self.resting = True
 
     def resume(self, send, mark):
         """A new session listens, with nothing left over from before."""
         self.send, self.mark = send, mark
+        begun = self.saying + [piece[0] for piece in self.waiting] if self.broken else []
         self.recent.clear()
         self.waiting.clear()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
-        self.waiting.extend((sound, self.loud(sound)) for sound in list(self.missed))  # begun before it was ready
+        self.saying, self.broken, self.later, self.joined = [], False, False, False
+        self.waiting.extend(self.weigh(sound) for sound in begun + list(self.missed))  # begun before it was ready
         self.known, self.deciding, self.resting = self.count, 0, False
 
     def __call__(self, sound):
@@ -179,48 +223,82 @@ class Pieces:
             return listener(sound) if listener else self.missed.append(sound)
         try:
             self._hear(sound)
-        except OSError:
-            if not self.resting:  # else: its session was closed for the agents just now
-                raise
+        except OSError:  # its session is gone. This ended the microphone's thread, so nothing was heard any more after a fresh one began
+            if not self.resting:  # else: it was closed for the agents just now
+                self.broken = self.resting = True
+                self.missed.clear()
 
     def _hear(self, sound):
-        loud = self.loud(sound)
-        self.quiet = 0 if loud else self.quiet + 1
-        self.waiting.append((sound, loud))
+        self.waiting.append(self.weigh(sound))
+        self.quiet = 0 if self.speaking else self.quiet + 1
         if self.deciding and (self.busy() or time.time() - self.deciding < self.HOLD):
             return
         self.deciding = 0
         while self.waiting and not self.deciding:
+            waited, self.later = self.later, not self.speaking and self.softly()
+            if self.later:
+                return
+            self.joined = self.joined or waited
             self._pass_on(*self.waiting.popleft())
+        self.joined = self.joined and bool(self.waiting)
         if not self.speaking and not self.deciding and self.quiet >= self.REST:
             self.first = True  # what comes next is a new request
 
-    def _pass_on(self, sound, loud):
+    def softly(self):
+        """Whether what begins now is speech much softer than the user's, in the middle of a task."""
+        return bool(self.voice and len(self.waiting) < self.LATER and self.speech([*self.recent, self.waiting[0]]) and self.working()
+                    and max(level for _, _, _, level in [*self.recent, *self.waiting]) * self.SOFTER < self.voice)
+
+    def weigh(self, sound):
+        """(the sound, whether it's loud, whether it has a voice's pitch, how loud)."""
+        loud = self.loud(sound)
+        return sound, loud, loud and pitch(sound) >= VOICE, self.level
+
+    def speech(self, pieces):
+        """Whether these last pieces are somebody speaking."""
+        loud = [was for _, was, _, _ in pieces]
+        if sum(loud[-3:]) < self.STARTS:
+            return False
+        return sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:]) >= self.VOICED or sum(loud[-self.WHISPER:]) >= self.WHISPER
+
+    def _pass_on(self, sound, loud, voiced, level):
         if not self.speaking:
-            self.recent.append((sound, loud))
-            if sum(was for _, was in list(self.recent)[-3:]) < self.STARTS:
+            self.recent.append((sound, loud, voiced, level))
+            if not self.speech(list(self.recent)):
+                last = [was for _, was, _, _ in self.recent][-3:]
+                self.noisy, was = sum(last) >= self.STARTS or self.noisy and any(last), self.noisy
+                self.sounds += was and not self.noisy
                 return
-            self.speaking, self.gap, self.length = True, 0, 0
+            self.speaking, self.noisy, self.gap, self.length, self.sung = True, False, 0, 0, 0
+            self.top = max(was for _, _, _, was in self.recent)
             self.count += 1
             self.mark("activityStart")
             if self.on_start:
                 self.on_start()
-            for earlier, _ in self.recent:
-                self.send(earlier)
+            self.saying = [piece[0] for piece in list(self.recent)[-(self.BEFORE if voiced else self.WHISPER):]]
             self.recent.clear()
+            for earlier in self.saying:
+                self.send(earlier)
             return
+        self.saying.append(sound)
         self.send(sound)
-        self.gap, self.length = 0 if loud else self.gap + 1, self.length + 1
-        if self.length >= self.LONGEST:
-            self.room = max(self.room, self.level / 2)  # it's the room that is this loud, until a quieter moment
-        if self.gap >= (self.FIRST if self.first else self.REST) or self.length >= self.LONGEST:
+        self.top = max(self.top, level)
+        self.gap, self.length, self.sung = 0 if loud and level * self.DIP > self.top else self.gap + 1, self.length + 1, self.sung + voiced
+        if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
+            self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
+        if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST:
             self.speaking, self.first, self.deciding = False, False, time.time()
             self.ended = self.deciding
+            self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST])
+            if self.on_soft and self.faint():
+                self.on_soft()
             self.mark("activityEnd")
+            self.saying = []
 
     def talking(self):
         """The user is speaking now, or has said something Gemini hasn't been given yet."""
-        return self.speaking or sum(loud for _, loud in list(self.waiting)) >= self.STARTS
+        waiting = list(self.waiting)
+        return self.speaking or not self.later and any(self.speech(waiting[max(0, n - self.WHISPER):n]) for n in range(2, len(waiting) + 1))
 
     def finished(self):
         """True once the user has been quiet for OVER seconds since their last piece; False as soon as they say more.
@@ -236,8 +314,27 @@ class Pieces:
         return bool(self.deciding) and time.time() - self.deciding < self.HOLD
 
     def words_came(self):
-        """Gemini wrote down what it heard. While a piece is still being said, those are the words of the one before."""
+        """Gemini wrote down what it heard. While a piece is still being said, those are the words of the one before. How loud that one was is
+        how loud this user speaks; a softer one (a TV, somebody further away) brings that down only a little at a time."""
         self.known = max(self.known, self.count - bool(self.speaking))
+        for piece in self.story:
+            if piece[3] is None and piece[0] <= self.known:
+                piece[3], self.worded = time.time() - piece[2], self.worded + 1
+                self.voice = max(piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
+
+    def wordy(self):
+        """Whether Gemini wrote down words for the last piece."""
+        return self.known >= self.count and bool(self.story) and self.story[-1][3] is not None
+
+    def faint(self):
+        """Whether the last piece was much softer than the user's voice: a TV, most likely."""
+        return bool(self.story) and self.story[-1][1] * self.SOFTER < self.voice
+
+    def summary(self):
+        """For the log: what voice mode took for speech and what not, in numbers only."""
+        took = [piece[3] for piece in self.story if piece[3] is not None]
+        return (f"{self.count} pieces of speech, {self.count - bool(self.speaking) - self.worded} without words; {self.sounds} other sounds left out; "
+                f"room {self.room:.0f}, voice {self.voice:.0f}" + (f"; words after {sum(took) / len(took):.1f} s, {max(took):.1f} s at most" if took else ""))
 
     def unheard(self):
         """Gemini hasn't written down the last piece yet, so whatever it does now was decided without it. Not for
@@ -357,15 +454,24 @@ class WithoutThePC:
 
 class Mic:
     """Calls on_sound(bytes) with each 100 ms of sound from the default microphone until stop()."""
+    GONE = 2.5  # seconds without a piece: the microphone was unplugged, or Windows moved to another one
 
     def __init__(self, on_sound):
         self.on_sound = on_sound
         self.over = threading.Event()
         self.thread = self.without_pc = None
+        self.again = 0  # how many times it was opened again
+        self.nothing = 0  # pieces in a row without any sound at all: a microphone that works always hears a little
 
     def start(self):
         """Opens the microphone. OSError if there's none, or Windows' privacy settings keep apps from it."""
         self.lib = _winmm()
+        self._open()
+        self.without_pc = WithoutThePC(self.on_sound)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _open(self):
         fmt = WAVEFORMATEX(WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0)
         self.handle = ctypes.c_void_p()
         failed = self.lib.waveInOpen(ctypes.byref(self.handle), WAVE_MAPPER, ctypes.byref(fmt), 0, 0, 0)
@@ -378,22 +484,35 @@ class Mic:
             self.lib.waveInPrepareHeader(self.handle, ctypes.byref(header), size)
             self.lib.waveInAddBuffer(self.handle, ctypes.byref(header), size)
         self.lib.waveInStart(self.handle)
-        self.without_pc = WithoutThePC(self.on_sound)
-        self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
+
+    def _shut(self):
+        self.lib.waveInReset(self.handle)
+        size = ctypes.sizeof(WAVEHDR)
+        for header in self.headers:
+            self.lib.waveInUnprepareHeader(self.handle, ctypes.byref(header), size)
+        self.lib.waveInClose(self.handle)
 
     def _read(self):
-        size, at = ctypes.sizeof(WAVEHDR), 0
+        size, at, last = ctypes.sizeof(WAVEHDR), 0, time.time()
         while not self.over.is_set():
             header = self.headers[at]
             if not header.dwFlags & WHDR_DONE:
+                if time.time() - last > self.GONE:  # a headset pulled out: voice mode went on "listening" to nothing
+                    last, at, self.again = time.time(), 0, self.again + 1
+                    try:
+                        self._shut()
+                        self._open()
+                    except OSError:
+                        pass  # none now: tried again in a moment
                 self.over.wait(0.02)
                 continue
+            last = time.time()
             sound = ctypes.string_at(self.memory[at], header.dwBytesRecorded)
             header.dwFlags &= ~WHDR_DONE
             if not self.over.is_set():
                 self.lib.waveInAddBuffer(self.handle, ctypes.byref(header), size)
             at = (at + 1) % BUFFERS
+            self.nothing = 0 if any(sound) else self.nothing + 1
             if sound:
                 try:
                     self.without_pc.plain(sound)
@@ -406,9 +525,5 @@ class Mic:
             return
         self.thread.join(1)
         self.without_pc.stop()
-        self.lib.waveInReset(self.handle)
-        size = ctypes.sizeof(WAVEHDR)
-        for header in self.headers:
-            self.lib.waveInUnprepareHeader(self.handle, ctypes.byref(header), size)
-        self.lib.waveInClose(self.handle)
+        self._shut()
         self.thread = None

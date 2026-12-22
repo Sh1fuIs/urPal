@@ -130,6 +130,7 @@ static class Buddy {
     // ---- Fast urPal's bubble: what urPal says, typed in a little below the middle of the screen, for as long as it takes to read ----
     static Layer bubble;
     static string said = "";
+    static string next = null;                  // something to know that came while an answer was up: said after it
     static bool answer;                         // the bubble holds an answer, not an update: it outlives the task
     static string[] lines = new string[0];      // what it says, line by line
     static bool cut;                            // there's more than fits
@@ -207,7 +208,12 @@ static class Buddy {
         return (float)(1 + 2.7 * back * back * back + 1.7 * back * back);
     }
 
-    static void Hush() { sayUntil = DateTime.MinValue; answer = false; }
+    static void Hush() { sayUntil = DateTime.MinValue; answer = false; next = null; }
+
+    // What the user has to know in the middle of a task (a slow connection): it never wipes an answer that's still being read.
+    static void Note(string text) {
+        if (answer && DateTime.Now < sayUntil) next = text; else Say(text, true);
+    }
 
     // Right under the island, whatever its size is now (the window is cut to the island's shape: Launcher.cs).
     static int UnderIsland(Rectangle area) {
@@ -221,6 +227,7 @@ static class Buddy {
         DateTime now = DateTime.Now;
         double dt = Math.Min(0.05, (now - bubbleTick).TotalSeconds);
         bubbleTick = now;
+        if (now >= sayUntil && next != null) { string waited = next; next = null; Say(waited, true); }
         bool on = now < sayUntil;
         if (!on && bubbleSeen <= 0) { if (bubble.Visible) bubble.Hide(); return; }
         float was = bubbleSeen;
@@ -510,8 +517,8 @@ static class Buddy {
     }
 
     // Messages from the page: "buddy work", "buddy idle", "buddy point X Y label" (X Y are screen pixels, or "- -"
-    // when only the label changes), and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS",
-    // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up).
+    // when only the label changes), and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS", "buddy say note WORDS",
+    // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up, or the user is talking).
     public static void Message(string text) {
         string[] part = text.Split(new[] { ' ' }, 5);
         if (part.Length < 2 || ghost == null) return;
@@ -523,7 +530,10 @@ static class Buddy {
             // It comes back where urPal next acts itself (a step after the agents, or one agent after all).
             if (highNext) shown = false;
         }
-        else if (part[1] == "say" && part.Length >= 4) { if (fast) Say(part[3] + (part.Length > 4 ? " " + part[4] : ""), part[2] == "answer"); }
+        else if (part[1] == "say" && part.Length >= 4) {
+            string words = part[3] + (part.Length > 4 ? " " + part[4] : "");
+            if (fast && part[2] == "note") Note(words); else if (fast) Say(words, part[2] == "answer");
+        }
         else if (part[1] == "hush") Hush();
         else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; if (part.Length > 3) Theme(part[3]); drawnLabel = null; }
         else if (part[1] == "idle") { working = false; shown = false; if (!answer) Hush(); }

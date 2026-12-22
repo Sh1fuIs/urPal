@@ -1409,7 +1409,7 @@ class FakeMic:
     def start(self):
         if self.broken:
             raise OSError("the microphone didn't open (waveIn error 2)")
-        for piece in [b"\0\x10" * 160] * 4 + [b"\0\0" * 160] * 3:  # a few words, then a short pause
+        for piece in [_isolate.VOICE] * 4 + [bytes(3200)] * 3:  # a few words, then a short pause
             self.on_sound(piece)
 
     def stop(self):
@@ -1419,6 +1419,10 @@ class FakeMic:
 class VoiceMode(FastSetup):
     """Voice mode: one Live session that listens, task after task, until it's turned off or Gemini closes it."""
     CLOSED = {"_closed": "1000 session over"}
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "REOPENS", 0))  # these end when their script does; coming back has its own tests (test_voice.py)
 
     def voice(self, script, broken=False, stop_after=None):
         FakeMic.opened = []
@@ -1457,10 +1461,11 @@ class VoiceMode(FastSetup):
     def test_what_is_said_is_the_task_and_is_shown_as_it_is_heard(self):
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(live.texts, [])  # nothing typed: Gemini heard it
-        live, events, kept = self.voice([said("press 1"), call("press", keys="1"),
-                                         {"serverContent": {"turnComplete": True}}, None, None,
-                                         call("done", reply="Pressed."), self.CLOSED])
-        self.assertEqual(live.texts, [live_mode.CARRY_ON])  # asked to go on once, and no nudge on top of it
+        for line in ("", "Carry on."):  # 3.8 goes on by itself, 3.1 has to be asked
+            with patch.object(live_mode, "CARRY_ON", line):
+                live, events, kept = self.voice([said("press 1"), call("press", keys="1"), *([{"serverContent": {"turnComplete": True}}] if line else []),
+                                                 None, None, call("done", reply="Pressed."), self.CLOSED])
+            self.assertEqual(live.texts, [line] * bool(line))  # asked to go on once, and no nudge on top of it
         live, events, kept = self.voice([said("open"), said(" settings"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertTrue(live.sound)
         self.assertIn(("heard", {"text": "open settings", "turn": 1, "caption": "open settings"}), events)
@@ -1533,7 +1538,7 @@ class VoiceMode(FastSetup):
         self.assertEqual(kept, [("compare a and b Then: Open Claude", "A is cheaper, and Claude is open.")])
 
     def test_the_microphone_rests_while_the_agents_work(self):
-        loud, quiet, heard = b"\x00\x20" * 1600, bytes(3200), []
+        loud, quiet, heard = _isolate.VOICE, bytes(3200), []
         pieces = live_mode.mic.Pieces(lambda sound: heard.append("old"), lambda what: None)
         pieces.rest()
         for _ in range(5):
@@ -1545,7 +1550,7 @@ class VoiceMode(FastSetup):
         self.assertEqual(set(heard), {"new"})
 
     def test_what_is_said_while_the_next_session_opens_is_kept(self):
-        loud, sent = b"\x00\x20" * 1600, []
+        loud, sent = _isolate.VOICE, []
         pieces = live_mode.mic.Pieces(lambda sound: None, lambda what: None)
         pieces.rest()
         for sound in (bytes(3200), loud, loud, loud):
@@ -1698,7 +1703,7 @@ class VoiceMode(FastSetup):
 
     def test_nothing_is_clicked_on_half_a_sentence(self):
         # "Click the first one ... no, the second": Gemini decided on the first while the user was still talking.
-        talking = iter([True, False])
+        talking = iter([True] * 4)
         with patch.object(live_mode.mic.Pieces, "talking", side_effect=lambda: next(talking, False)):
             live, events, kept = self.voice([said("press the first"), call("press", keys="1"), said(" no, the second"),
                                              call("press", keys="2"), call("done", reply="Pressed 2."), self.CLOSED])
@@ -1792,7 +1797,7 @@ class VoiceMode(FastSetup):
 
     def test_the_microphone_opens_before_the_session_is_ready_and_nothing_is_lost(self):
         order = []
-        loud = [b"\0\x10" * 160, b"\0\x11" * 160, b"\0\x12" * 160]
+        loud = [_isolate.voice(loudness) for loudness in (6000, 6100, 6200)]
 
         class Early(FakeMic):
             def start(self):

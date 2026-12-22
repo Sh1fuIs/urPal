@@ -22,8 +22,8 @@ const SAID_MAX = 600  // letters sent to the bubble: more than it ever shows
 
 /** Into Fast urPal's bubble (Buddy.cs): its answers, and what the user has to know meanwhile ('talk'). Ordinary steps aren't said
  *  there; only agents show their own updates. */
-function say(text: string) {
-  postToLauncher(`buddy say answer ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
+function say(text: string, kind: 'answer' | 'note' = 'answer') {
+  postToLauncher(`buddy say ${kind} ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
 }
 
 export function useJarvis() {
@@ -33,6 +33,7 @@ export function useJarvis() {
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
   const [voice, setVoice] = useState<{ heard: string; said: string } | null>(null)
   const voiceTurn = useRef(0)
+  const answerUp = useRef(false)  // voice mode: the bubble may still show the last answer
   // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
   const [agents, setAgents] = useState(0)
   // The subtitles go away after a moment; any new word starts the wait again.
@@ -99,6 +100,10 @@ export function useJarvis() {
             const words = event.text
             const turn = event.turn ?? 1
             setVoice({ heard: event.caption ?? words, said: '' })
+            if (answerUp.current && !event.faint) {
+              answerUp.current = false
+              postToLauncher('buddy hush')  // they're talking: the last answer is out of the way
+            }
             if (turn !== voiceTurn.current) {
               voiceTurn.current = turn
               appendMessage('user', words)
@@ -120,12 +125,13 @@ export function useJarvis() {
             setAgents(0)
             appendMessage('jarvis', words)
             say(words)
+            answerUp.current = true
             setVoice(current => ({ heard: current?.heard ?? '', said: words }))
             continue
           }
           if (event.type === 'talk') {
             appendMessage('jarvis', event.text, undefined, { progress: 'note' })
-            say(event.text)
+            say(event.text, 'note')
             continue
           }
           if (event.type === 'pointer') {

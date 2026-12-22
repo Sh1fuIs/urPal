@@ -1536,10 +1536,9 @@ class UniversalFixes(unittest.TestCase):
             with patch.object(live_mode, "program_of", return_value="notepad.exe"):
                 self.assertTrue(task.foreign_text())  # the user's own document is still protected
 
-    def pieces(self, pattern, answer_at=(), **kw):
+    def pieces(self, pattern, answer_at=(), tone=_isolate.VOICE, **kw):
         """Plays loud (#) and quiet (.) 100 ms pieces; gives what went to Gemini: < start, > end, # and . sound."""
-        out, now = [], [100.0]
-        tone, hush = struct.pack("<h", 3000) * 1600, struct.pack("<h", 5) * 1600
+        out, now, hush = [], [100.0], struct.pack("<h", 5) * 1600
         p = live_mode.mic.Pieces(lambda s: out.append("#" if s == tone else "."),
                                  lambda what: out.append("<" if what == "activityStart" else ">"), **kw)
         talking = []
@@ -1554,7 +1553,7 @@ class UniversalFixes(unittest.TestCase):
 
     def test_the_first_piece_of_a_sentence_goes_at_a_short_pause(self):
         sent, talking, p = self.pieces("....#####......")
-        self.assertEqual(sent, "<..#####...>")  # the moment before the first word is kept, and it ends after 0.3 s
+        self.assertEqual(sent, "<....#####...>")  # the moment before the first word is kept, and it ends after 0.3 s
         self.assertFalse(talking[-1])
 
     def test_words_said_while_gemini_decides_wait_and_then_go_as_one_piece(self):
@@ -1586,7 +1585,7 @@ class UniversalFixes(unittest.TestCase):
 
     def test_a_click_or_a_steady_noise_is_not_speech_for_long(self):
         self.assertEqual(self.pieces("....#.......#......")[0], "")
-        sent, talking, p = self.pieces("...." + "#" * 260)
+        sent, talking, p = self.pieces("...." + "#" * 260, tone=struct.pack("<h", 3000) * 1600)
         self.assertEqual(sent.count("<"), 1)  # a fan: ended after 10 s, and from then on it's the room
         self.assertFalse(talking[-1])
 

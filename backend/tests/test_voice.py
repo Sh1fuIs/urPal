@@ -1,0 +1,436 @@
+"""Voice mode against what's in a real room: breaths, keys, coughs, a TV, corrections, sessions that end, microphones that go away.
+Run: python -m unittest discover -s tests"""
+import array
+import random
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import agent  # noqa: E402
+import live_mode  # noqa: E402
+import test_fast_mode as fast  # noqa: E402
+
+mic, call, said, voice = live_mode.mic, fast.call, fast.said, _isolate.voice
+QUIET = bytes(3200)
+
+
+def noise(loudness, seed=1, share=1.0):
+    """100 ms of a sound without a pitch. share: how much of it there is (a key press is over in 30 ms)."""
+    luck = random.Random(seed)
+    return array.array("h", [int(luck.gauss(0, loudness * 1.25)) if n < 1600 * share else 0 for n in range(1600)]).tobytes()
+
+
+class WhatCountsAsSpeech(unittest.TestCase):
+    def pieces(self, sounds, voice_known=0):
+        marks = []
+        pieces = mic.Pieces(lambda sound: None, marks.append)
+        pieces.voice = voice_known
+        for sound in sounds:
+            pieces(sound)
+            pieces.answered()
+        return pieces, marks.count("activityStart")
+
+    def test_a_voice_has_a_pitch_and_noises_have_none(self):
+        for high in (90, 120, 180, 260, 340):  # deep to high voices
+            self.assertGreaterEqual(mic.pitch(voice(4000, high)), mic.VOICE, high)
+        for seed in range(12):
+            for share in (1.0, 0.3):
+                self.assertLess(mic.pitch(noise(3000, seed, share)), mic.VOICE)
+        self.assertEqual(mic.pitch(QUIET), 0)
+        self.assertEqual(mic.pitch(b""), 0)
+
+    def test_a_voice_that_begins_or_ends_inside_a_piece_still_has_its_pitch(self):
+        # "Stop" and "yes" in a deep voice: 0.3 s of voice, swelling and fading, and not heard at all.
+        whole = array.array("h", voice(5000, 95))
+        for shape in (lambda n: n / 1600, lambda n: 1 - n / 1600, lambda n: float(n > 700)):
+            self.assertGreaterEqual(mic.pitch(array.array("h", [int(v * shape(n)) for n, v in enumerate(whole)]).tobytes()), mic.VOICE)
+
+    def test_breaths_keys_and_a_fan_are_never_the_user(self):
+        # Each of them held back every step for 4 s and cut off what Gemini was deciding: with a breath every 3 s, 90% of the time.
+        breaths = ([QUIET] * 10 + [noise(400, n) for n in range(5)]) * 6
+        keys = ([noise(2500, n, 0.3) for n in range(3)] + [QUIET] * 4) * 8
+        fan = [QUIET] * 5 + [noise(300 + n % 3, n) for n in range(60)]
+        for name, sounds in (("breaths", breaths), ("keys", keys)):
+            pieces, started = self.pieces(sounds)
+            self.assertEqual(started, 0, name)
+            self.assertGreater(pieces.sounds, 3, name)  # counted, for the log
+        self.assertLessEqual(self.pieces(fan)[1], 1)  # it goes on for ever, so it's the room after its first second
+
+    def test_somebody_who_whispers_is_heard(self):
+        self.assertEqual(self.pieces([QUIET] * 10 + [noise(900, n) for n in range(14)] + [QUIET] * 6)[1], 1)
+
+    def test_one_short_word_is_heard_with_what_came_before_it(self):
+        sent, marks = [], []
+        pieces = mic.Pieces(sent.append, marks.append)
+        soft, word = noise(300, 3), voice(5000)
+        for sound in [QUIET] * 8 + [soft, word, word] + [QUIET] * 5:
+            pieces(sound)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])
+        self.assertEqual((sent.count(soft), sent.count(word)), (1, 2))  # "stop": its first letter has no pitch yet
+
+    def test_a_softer_voice_far_away_is_not_the_user_but_the_user_may_speak_softly(self):
+        far, softly = voice(200), voice(1100)
+        self.assertEqual(self.pieces([QUIET] * 8 + [far] * 6 + [QUIET] * 6, voice_known=4500)[1], 0)
+        self.assertEqual(self.pieces([QUIET] * 8 + [softly] * 6 + [QUIET] * 6, voice_known=4500)[1], 1)
+        self.assertEqual(self.pieces([QUIET] * 8 + [far] * 6 + [QUIET] * 6)[1], 1)  # nobody spoke yet: this may be them
+
+    def test_the_users_loudness_is_learned_from_what_had_words(self):
+        pieces, _ = self.pieces([QUIET] * 8 + [voice(6000)] * 5 + [QUIET] * 6)
+        self.assertEqual(pieces.voice, 0)  # no words came
+        pieces.words_came()
+        loud = pieces.voice
+        self.assertGreater(loud, 1000)
+        for sound in [voice(900)] * 5 + [QUIET] * 6:
+            pieces(sound)
+        pieces.words_came()
+        self.assertEqual(pieces.voice, loud * 0.95)  # a TV is never soon as loud as the user
+        self.assertIn("2 pieces of speech, 0 without words", pieces.summary())
+
+    def test_a_tv_doesnt_cut_off_a_step_and_the_user_always_does(self):
+        # Real Gemini with people talking in the room: 8 steps cut off, each because somebody said something right then.
+        marks, working = [], [True]
+        pieces = mic.Pieces(lambda sound: None, marks.append, working=lambda: working[0])
+        pieces.voice = 4500
+        tv, user = [voice(1500)] * 6 + [QUIET] * 6, [voice(6000)] * 4 + [QUIET] * 6
+        for sound in [QUIET] * 8 + tv:
+            pieces(sound)
+        self.assertEqual((marks, pieces.talking()), ([], False))  # nothing is held or cut off
+        for sound in user:
+            pieces(sound)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])  # the user: at once, with all that was said before
+        pieces.answered()
+        marks.clear()
+        for sound in tv:
+            pieces(sound)
+        self.assertEqual(marks, [])
+        working[0] = False  # the task is done: whatever was said goes to Gemini now, it may have been the user after all
+        pieces(QUIET)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])
+
+    def test_gemini_is_told_when_words_were_much_softer_than_the_users(self):
+        # "And now the weather", said on TV, opened Google.
+        sent = []
+        pieces = mic.Pieces(lambda sound: None, sent.append)
+        pieces.on_soft = lambda: sent.append("soft")
+        for loudness in (1500, 6000, 1500):  # the first: nobody's voice is known yet
+            for sound in [QUIET] * 8 + [voice(loudness)] * 6 + [QUIET] * 6:
+                pieces(sound)
+                pieces.answered()
+            pieces.words_came()
+            self.assertEqual(pieces.faint(), len(sent) > 5)  # the page keeps the last answer up while only a TV talks
+        self.assertEqual(sent, ["activityStart", "activityEnd"] * 2 + ["activityStart", "soft", "activityEnd"])
+
+    def test_somebody_soft_is_never_kept_waiting_for_long(self):
+        marks = []
+        pieces = mic.Pieces(lambda sound: None, marks.append, working=lambda: True)
+        pieces.voice = 4500
+        for sound in [QUIET] * 8 + [voice(1500)] * 6 + [QUIET] * (mic.Pieces.LATER - 5):
+            pieces(sound)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])
+
+    def test_a_sentence_ends_with_a_tv_on(self):
+        ends, pieces = [], None
+        pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
+        for at, sound in enumerate([QUIET] * 8 + [voice(6000)] * 6 + [voice(400, 200)] * 12):
+            pieces(sound)
+        self.assertLessEqual(ends[0] - 13, 4)  # the TV went on, and the sentence only ended after 10 s
+
+    def test_a_sound_without_words_holds_a_step_for_a_moment_only(self):
+        pieces, _ = self.pieces([QUIET] * 8 + [voice(5000)] * 4 + [QUIET] * 6)
+        self.assertTrue(pieces.unheard())
+        pieces.ended -= pieces.UNHEARD
+        self.assertFalse(pieces.unheard())
+        self.assertLessEqual(pieces.UNHEARD, 1.5)
+
+    def test_the_next_request_begins_quickly_also_with_noise_between(self):
+        ends = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
+        sounds = [QUIET] * 8 + [voice(5000)] * 5 + [QUIET] * 4 + [noise(500, n) for n in range(3)] + [QUIET] * 4 + [voice(5000)] * 5 + [QUIET] * 6
+        for at, sound in enumerate(sounds):
+            pieces(sound)
+            pieces.answered()
+        self.assertEqual(ends[1] - (len(sounds) - 7), pieces.FIRST)  # 0.3 s after its last word, not 0.5
+
+
+class WhenTheSessionEnds(unittest.TestCase):
+    def test_what_was_being_said_goes_whole_to_the_next_session(self):
+        # The thread that sends the sound ended with the session: after that voice mode "listened" and heard nothing.
+        words, sent, marks = [voice(5000 + n) for n in range(8)], [], []
+
+        def gone(sound):
+            if sound == words[4]:
+                raise ConnectionResetError("closed")
+        pieces = mic.Pieces(gone, lambda what: None)
+        feed = mic.Feed()
+        feed.send_to(pieces)
+        for sound in [QUIET] * 8 + words[:6]:
+            feed(sound)
+        until = time.time() + 2
+        while len(pieces.missed) < 1 and time.time() < until:
+            time.sleep(0.01)
+        pieces.rest()
+        pieces.resume(sent.append, marks.append)
+        for sound in words[6:] + [QUIET] * 6:
+            feed(sound)
+        while marks.count("activityEnd") < 1 and time.time() < until:
+            time.sleep(0.01)
+        feed.over = True
+        self.assertEqual([sound for sound in sent if sound in words], words)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])
+
+    def test_nothing_from_before_the_agents_is_said_again(self):
+        sent = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        for sound in [QUIET] * 8 + [voice(5000)] * 5 + [QUIET] * 6:
+            pieces(sound)
+        pieces.rest()
+        pieces.resume(sent.append, lambda what: None)
+        pieces(QUIET)
+        self.assertEqual(sent, [])
+
+
+class Spoken(fast.FastSetup):
+    CLOSED = {"_closed": "1000 session over"}
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "REOPENS", 0))
+        self.start(patch.object(mic.Pieces, "UNHEARD", 0.05))
+
+    def run_voice(self, *scripts, acted=None, stop_after=None):
+        """Voice mode with one pretend session after another. (the sessions, what was said to the user, the steps done)."""
+        lives, events, steps = [fast.FakeLive(script) if isinstance(script, list) else script for script in scripts], [], []
+        waiting = list(lives)
+
+        def connect(*a, **k):
+            live = waiting.pop(0) if waiting else OSError("offline")
+            if isinstance(live, Exception):
+                raise live
+            return live
+
+        def act(task, name, args):
+            steps.append((name, args))
+            return acted(name, args) if acted else {"ok": True}
+        checks = [0]
+
+        def check():
+            checks[0] += 1
+            if stop_after and checks[0] > stop_after:
+                raise agent.Stopped()
+        with patch.object(live_mode, "Live", side_effect=connect), patch.object(mic, "Mic", side_effect=lambda on_sound: fast.FakeMic(on_sound)), \
+             patch.object(agent, "remember"), patch.object(live_mode.Task, "act", act), patch.object(agent, "check_stop", side_effect=check):
+            live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: events.append((kind, k)), voice=True)
+        return lives, events, steps
+
+    def said(self, events):
+        return [k["text"] for kind, k in events if kind == "said"]
+
+
+class StepsAndSounds(Spoken):
+    def test_a_step_waits_for_a_sound_and_is_then_done(self):
+        # A cough: "the user is still talking" went back to Gemini, which then waited for words that never came.
+        busy = iter([True] * 6)
+        with patch.object(mic.Pieces, "talking", side_effect=lambda: next(busy, False)):
+            (live,), events, steps = self.run_voice([said("press the first"), call("press", keys="1")] + [None] * 8 + [call("done", reply="Pressed."), self.CLOSED])
+        self.assertEqual(steps, [("press", {"keys": "1"})])
+        self.assertNotIn("held", str(live.answers[0]))
+        self.assertIn("Pressed.", self.said(events))
+
+    def test_a_step_goes_back_when_the_user_said_more(self):
+        busy = iter([True] * 4)
+        with patch.object(mic.Pieces, "talking", side_effect=lambda: next(busy, False)):
+            (live,), events, steps = self.run_voice([said("press the first"), call("press", keys="1"), said(" no, the second"), call("press", keys="2"),
+                                                     call("done", reply="Pressed 2."), self.CLOSED])
+        self.assertEqual(steps, [("press", {"keys": "2"})])
+        self.assertIn("still talking", live.answers[0][0]["response"]["held"])
+
+    def test_the_same_step_again_is_done_with_a_tv_always_talking(self):
+        with patch.object(mic.Pieces, "talking", return_value=True), patch.object(live_mode, "MORE_WORDS", 0.05):
+            (live,), events, steps = self.run_voice([said("press the first"), call("press", keys="1"), said(" and now the weather"), call("press", keys="1"),
+                                                     self.CLOSED])
+        self.assertEqual(steps, [("press", {"keys": "1"})])  # once held, then done; it was held for ever
+
+    def test_an_answer_comes_with_a_tv_always_talking(self):
+        # Real Gemini with a TV on: "the second video is playing" was held three times, each time in other words, and never shown.
+        with patch.object(mic.Pieces, "talking", return_value=True), patch.object(live_mode, "MORE_WORDS", 0.05):
+            (live,), events, steps = self.run_voice([said("press the first"), call("press", keys="1"), call("press", keys="1"), call("done", reply="It's pressed."),
+                                                     said(" and now the weather"), call("done", reply="I pressed the first one."), self.CLOSED])
+        self.assertEqual(len(steps), 1)
+        self.assertIn("I pressed the first one.", self.said(events))
+
+    def test_a_step_gemini_took_back_is_not_done(self):
+        with patch.object(mic.Pieces, "talking", return_value=True):
+            (live,), events, steps = self.run_voice([said("press the first"), call("press", keys="1"), {"toolCallCancellation": {"ids": ["press1"]}}, self.CLOSED])
+        self.assertEqual(steps, [])
+
+    def test_a_step_done_already_is_not_done_twice_when_gemini_took_it_back(self):
+        # Pause, a cough right then, and Gemini asked for Pause again: the video went on.
+        again = {"toolCall": {"functionCalls": [{"id": "click2", "name": "click", "args": {"name": "Pause"}}]}}
+        with patch.object(live_mode, "REPEAT_GAP", 0):
+            (live,), events, steps = self.run_voice([said("pause it"), call("click", name="Pause"), {"toolCallCancellation": {"ids": ["click1"]}}, again,
+                                                     call("done", reply="Paused."), self.CLOSED])
+            self.assertEqual(len(steps), 1)
+            self.assertIn("exactly the action just done", live.answers[1][0]["response"]["held"])
+            (live,), events, steps = self.run_voice([said("next"), call("click", name="Next"), said("next"), dict(again), self.CLOSED])
+        self.assertEqual(len(steps), 2)
+
+    def test_an_answer_to_nothing_is_not_shown(self):
+        # A noise was taken for a request, and "Nothing further was requested" came up in the bubble.
+        (live,), events, steps = self.run_voice([call("done", reply="Nothing further was requested."), said("open settings"), call("press", keys="win+i"),
+                                                 call("done", reply="Settings is open."), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(self.said(events)[:-1], ["Settings is open."])  # and not a second time when a nudge crossed it
+
+    def test_a_cough_after_the_request_doesnt_stop_the_two_agents(self):
+        import agents
+        parts = [{"task": "price on Amazon", "open": "https://www.amazon.in"}, {"task": "price on Flipkart", "open": "https://www.flipkart.com"}]
+        for more, split in ((None, 1), (said(" and on Croma"), 0)):
+            busy, crew = iter([True] * 5), SimpleNamespace(run=lambda: ("Amazon is cheaper.", ""), later=[], said=[], stopped=threading.Event(), cooled=False)
+            with patch.object(mic.Pieces, "talking", side_effect=lambda: next(busy, False)), patch.object(mic.Pieces, "OVER", 0.01), \
+                 patch.object(live_mode, "agents_wanted", return_value=True), patch.object(live_mode, "agents_offer", return_value="auto"), \
+                 patch.object(agents, "parts_of", return_value=parts), patch.object(agents, "Crew", return_value=crew) as made:
+                lives, events, steps = self.run_voice([said("which is cheaper on Amazon and Flipkart"), call("split", parts=parts)] + ([more] if more else [None] * 8) + [self.CLOSED],
+                                                      [self.CLOSED])
+            self.assertEqual(made.call_count, split, more)
+        self.assertIn("still talking", str(lives[0].answers[0]))
+
+    ALOUD = staticmethod(lambda words, **end: {"serverContent": {"outputTranscription": {"text": words}, **end}})
+
+    def test_a_promise_out_loud_is_not_the_end(self):
+        # "Sure, opening YouTube" came up as the answer and nothing was opened.
+        (live,), events, steps = self.run_voice([said("open youtube"), self.ALOUD("Sure, opening YouTube for you.", generationComplete=True), call("open_app", name="YouTube"),
+                                                 call("done", reply="YouTube is open."), self.CLOSED])
+        self.assertEqual((self.said(events)[0], len(steps)), ("YouTube is open.", 1))
+        self.assertIn("said that out loud", " ".join(live.texts))
+
+    def test_an_answer_out_loud_doesnt_wait_until_it_would_have_been_spoken(self):
+        # The end of its turn came 3 to 9 s later; its words are all there with generationComplete.
+        (live,), events, steps = self.run_voice([said("what is the capital of france"), self.ALOUD("It's Paris.", generationComplete=True),
+                                                 self.ALOUD("The capital of France is Paris.", generationComplete=True), self.CLOSED])
+        self.assertEqual(self.said(events)[0], "The capital of France is Paris.")
+
+    def test_three_dots_are_not_an_answer(self):
+        # What Gemini "said" about a TV's words: it stood in the bubble as the answer.
+        (live,), events, steps = self.run_voice([said("tomorrow will be sunny"), self.ALOUD("...", generationComplete=True), said("open settings"),
+                                                 call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(self.said(events)[0], "Settings is open.")
+        self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "open settings")  # a request of its own
+
+    def test_urpals_own_notes_and_silence_written_out_are_not_answers(self):
+        # Real, in the bubble as the answer to "can you install it on my PC and look for" and to a noise.
+        for aloud in (live_mode.STILL_TALKING, "The user is still talking. Call nothing more and say nothing", "... (Waiting for user input) ...", "[silence]", "*waits*"):
+            self.assertTrue(live_mode.says_nothing(aloud), aloud)
+        for answer in ("Okay.", "Hello! How can I help?", "It's 4 (four).", "The user is Sam.", "7", "नमस्ते"):
+            self.assertFalse(live_mode.says_nothing(answer), answer)
+        (live,), events, steps = self.run_voice([said("press the first and"), call("press", keys="1"), self.ALOUD(live_mode.STILL_TALKING, generationComplete=True),
+                                                 call("press", keys="2"), call("done", reply="Both are pressed."), self.CLOSED])
+        self.assertEqual((self.said(events)[0], len(steps)), ("Both are pressed.", 2))
+
+    def test_names_nobody_says_are_not_listened_for(self):
+        shown = [{"title": "(152) whatsapp", "app": "msedgewebview2.exe"}, {"title": "inbox", "app": "msedgewebview2.exe"}, {"title": "Bank - Google Chrome", "app": "chrome.exe"}]
+        with patch.object(live_mode.desktop_apps, "list_open_windows", return_value=shown), patch.object(agent, "_apps_cache", [1, [{"Name": "WhatsApp"}]]):
+            self.assertEqual(live_mode.open_names(), ["WhatsApp", "Google Chrome"])
+
+
+class SessionsThatEnd(Spoken):
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "REOPENS", 3))
+        self.start(patch.object(live_mode.threading.Event, "wait", lambda event, timeout=None, real=threading.Event.wait: real(event, min(timeout or 0.02, 0.02))))
+
+    def test_voice_goes_on_when_gemini_ends_the_session(self):
+        # It turned off after about ten minutes, in the middle of a conversation.
+        lives, events, steps = self.run_voice([said("open settings"), call("press", keys="win+i"), call("done", reply="Open."), self.CLOSED],
+                                              [said("now sound"), call("click", name="Sound"), call("done", reply="Sound is open.")], stop_after=60)
+        self.assertEqual(self.said(events), ["Open.", "Sound is open."])
+        self.assertEqual(len(steps), 2)
+
+    def test_a_task_goes_on_where_it_was(self):
+        lives, events, steps = self.run_voice([said("open settings and sound"), call("press", keys="win+i"), self.CLOSED],
+                                              [call("click", name="Sound"), call("done", reply="Both are open.")], stop_after=60)
+        self.assertEqual(self.said(events), ["Both are open."])
+        self.assertIn("open settings and sound", lives[1].texts[0])
+        self.assertIn("win+i", lives[1].texts[0])  # what was done already
+
+    def test_it_changes_over_between_two_tasks_when_gemini_says_it_will_close(self):
+        lives, events, steps = self.run_voice([said("open settings"), call("press", keys="win+i"), {"goAway": {"timeLeft": "50s"}}, call("done", reply="Open."), {"serverContent": {}}],
+                                              [said("now sound"), call("done", reply="Sound is open.")], stop_after=60)
+        self.assertEqual(self.said(events), ["Open.", "Sound is open."])
+        self.assertTrue(lives[0].closed)
+
+    def test_it_says_so_when_it_cant_come_back(self):
+        lives, events, steps = self.run_voice([self.CLOSED])
+        self.assertIn("Turn voice on again", self.said(events)[-1])
+        lives, events, steps = self.run_voice([{"_closed": "1011 You exceeded your current quota"}], [said("hi")])
+        self.assertIn(live_mode.COOL_DOWN, self.said(events)[-1])  # no use trying again at once
+
+    def test_a_connection_that_is_back_at_the_second_try(self):
+        lives, events, steps = self.run_voice([self.CLOSED], OSError("offline"), [said("open settings"), call("press", keys="win+i"), call("done", reply="Open.")], stop_after=80)
+        self.assertEqual(self.said(events), ["Open."])
+
+
+class TheMicrophone(unittest.TestCase):
+    class Winmm:
+        """Windows' microphone: gives `alive` pieces of sound, then nothing, as when a headset is pulled out."""
+
+        def __init__(self, alive):
+            self.alive, self.opened, self.sound = alive, 0, b"\1\0" * 1600
+
+        def waveInOpen(self, *a):
+            self.opened += 1
+            self.left = self.alive.pop(0) if self.alive else 0
+            return 0
+
+        def waveInAddBuffer(self, handle, header, size):
+            head = header._obj
+            if self.left > 0:
+                self.left -= 1
+                mic.ctypes.memmove(head.lpData, self.sound, len(self.sound))
+                head.dwBytesRecorded, head.dwFlags = len(self.sound), mic.WHDR_DONE
+
+        def __getattr__(self, name):
+            return lambda *a: 0
+
+    def listen(self, winmm, seconds):
+        heard = []
+        plain = SimpleNamespace(plain=heard.append, stop=lambda: None)
+        with patch.object(mic, "_winmm", return_value=winmm), patch.object(mic, "WithoutThePC", return_value=plain), patch.object(mic.Mic, "GONE", 0.1):
+            it = mic.Mic(None)
+            it.start()
+            time.sleep(seconds)
+            it.stop()
+        return it, heard
+
+    def test_it_is_opened_again_when_a_headset_is_pulled_out(self):
+        winmm = self.Winmm([8, 8])
+        it, heard = self.listen(winmm, 0.5)
+        self.assertGreaterEqual(winmm.opened, 2)
+        self.assertEqual(len(heard), 16)
+
+    def test_no_sound_at_all_is_noticed(self):
+        winmm = self.Winmm([12])
+        winmm.sound = QUIET
+        self.assertEqual(self.listen(winmm, 0.08)[0].nothing, 12)
+        self.assertEqual(self.listen(self.Winmm([12]), 0.08)[0].nothing, 0)
+
+
+class TheBubble(unittest.TestCase):
+    def test_it_steps_aside_when_the_user_talks_and_an_update_never_wipes_an_answer(self):
+        root = Path(__file__).resolve().parents[2]
+        page, buddy = (root / "frontend/project/lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8"), (root / "backend/Buddy.cs").read_text(encoding="utf-8")
+        heard = page[page.index("if (event.type === 'heard')"):page.index("if (event.type === 'level')")]
+        self.assertIn("postToLauncher('buddy hush')", heard)
+        self.assertIn("answerUp.current && !event.faint", heard)
+        self.assertIn("say(event.text, 'note')", page[page.index("if (event.type === 'talk')"):page.index("if (event.type === 'pointer')")])
+        self.assertIn("if (answer && DateTime.Now < sayUntil) next = text; else Say(text, true);", buddy)
+
+
+if __name__ == "__main__":
+    unittest.main()

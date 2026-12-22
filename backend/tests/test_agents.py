@@ -429,7 +429,7 @@ class Together(FastSetup):
             while not pieces.meanwhile:
                 time.sleep(0.01)
             time.sleep(when)
-            for sound in [bytes(3200)] + [b"\x00\x20" * 1600] * 4 + [bytes(3200)] * 9:
+            for sound in [bytes(3200)] + [_isolate.VOICE] * 4 + [bytes(3200)] * 9:
                 if pieces.meanwhile:
                     pieces(sound)
         threading.Thread(target=speak, daemon=True).start()
@@ -487,7 +487,7 @@ class Together(FastSetup):
         with patch.object(agents, "understand", side_effect=understand), patch.object(agents.Crew, "situation", return_value=""):
             ears = agents.Ears(crew, pieces)
             for loud in sounds:
-                pieces.meanwhile(b"\x00\x20" * 1600 if loud else bytes(3200))
+                pieces.meanwhile(_isolate.VOICE if loud else bytes(3200))
                 time.sleep(0.005)
             ears.settle()
             ears.close()

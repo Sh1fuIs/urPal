@@ -26,6 +26,17 @@ import mic  # noqa: E402
 mic.real_muted = mic.muted
 mic.muted = lambda: False
 
+
+def voice(loudness=6000, high=150):
+    """100 ms that sound like somebody speaking: a tone with overtones. A flat, loud sound has no pitch and isn't taken for speech."""
+    import array
+    import math
+    return array.array("h", [int(loudness * (math.sin(at) + 0.5 * math.sin(2 * at) + 0.3 * math.sin(3 * at)) / 1.8)
+                             for at in (2 * math.pi * high * n / mic.RATE for n in range(mic.PIECE // 2))]).tobytes()
+
+
+VOICE = voice()
+
 # Nor press real keys or move and click the real mouse: a test whose key press got further than it meant to sent a
 # real ctrl+tab to the window in front. Every way urPal sends input goes through these, so here they go nowhere.
 # A test that checks what would be sent patches the function above them, as before.

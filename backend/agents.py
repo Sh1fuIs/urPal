@@ -320,7 +320,7 @@ class Ears:
     def __init__(self, crew, pieces):
         self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
         self.cut = mic.Pieces(self.sound.append, self.mark)
-        self.cut.room, self.cut.FIRST, self.cut.REST = pieces.room, self.PAUSE, self.PAUSE
+        self.cut.room, self.cut.voice, self.cut.FIRST, self.cut.REST = pieces.room, pieces.voice, self.PAUSE, self.PAUSE
         self.pieces, self.early, self.tries = pieces, None, 0
         threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
         pieces.meanwhile = self.hear
