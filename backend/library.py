@@ -334,8 +334,10 @@ def weather():
 
 # Update check: only asks GitHub which version is newest. Nothing is downloaded or run, and the link to the
 # Releases page is fixed here, never taken from GitHub's answer.
-RELEASES_API = "https://api.github.com/repos/Sh1fuIs/urPal/releases/latest"
-RELEASES_PAGE = "https://github.com/Sh1fuIs/urPal/releases/latest"
+# Fast urPal and classic urPal have releases of their own on the same page (fast-v0.1.9, v0.9.7), so "the latest" may be the
+# other app's: each looks through the list for its own.
+RELEASES_API = "https://api.github.com/repos/Sh1fuIs/urPal/releases?per_page=100"
+RELEASES_PAGE = "https://github.com/Sh1fuIs/urPal/releases"
 UPDATE_TTL = 6 * 60 * 60
 update_cache = {"at": 0.0, "latest": None, "setup": None}
 update_lock = threading.Lock()
@@ -346,11 +348,28 @@ def parse_version(text):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
+def fast_app():
+    """Whether this is the Fast urPal app: its installer puts its own version next to classic urPal's (installer/build.ps1)."""
+    return (agent.ROOT / "backend" / "fast-version.txt").exists()
+
+
 def app_version():
     try:
-        return parse_version((agent.ROOT / "backend" / "version.txt").read_text(encoding="utf-8")) or (0, 0, 0)
+        name = "fast-version.txt" if fast_app() else "version.txt"
+        return parse_version((agent.ROOT / "backend" / name).read_text(encoding="utf-8-sig")) or (0, 0, 0)
     except OSError:
         return (0, 0, 0)
+
+
+def own_release(releases):
+    """(version, release) of this app's newest release in GitHub's list; (None, None) without one."""
+    start, best = "fast-" if fast_app() else "", (None, None)
+    for release in releases if isinstance(releases, list) else []:
+        tag = str(release.get("tag_name") or "")
+        version = parse_version(tag[len(start):]) if tag.startswith(start) else None
+        if version and not release.get("draft") and not release.get("prerelease") and (best[0] is None or version > best[0]):
+            best = version, release
+    return best
 
 
 def update_check(force=False):
@@ -367,9 +386,8 @@ def update_check(force=False):
                 request = Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
                                                          "User-Agent": "urPal-update-check"})
                 with urlopen(request, timeout=6) as response:
-                    release = json.loads(response.read(1_000_000))
-                update_cache["latest"] = parse_version(release["tag_name"])
-                update_cache["setup"] = setup_asset(release)
+                    update_cache["latest"], release = own_release(json.loads(response.read(8_000_000)))
+                update_cache["setup"] = setup_asset(release or {})
             except Exception:  # offline, rate-limited or an unexpected answer: just no popup this time
                 update_cache["latest"] = update_cache["setup"] = None
         latest = update_cache["latest"]
@@ -385,10 +403,14 @@ SETUP_MAX = 200 * 1024 * 1024
 NO_SELF_UPDATE = Path(__file__).resolve().parent / "no-self-update.txt"
 
 
+def setup_name():
+    return "FastUrPal-Setup" if fast_app() else "urPal-Setup"
+
+
 def setup_asset(release):
-    """The release's urPal-Setup.exe, only from urPal's own GitHub releases and only with GitHub's SHA-256."""
+    """The release's Setup of this app, only from urPal's own GitHub releases and only with GitHub's SHA-256."""
     for asset in release.get("assets") or []:
-        if not isinstance(asset, dict) or asset.get("name") != "urPal-Setup.exe":
+        if not isinstance(asset, dict) or asset.get("name") != setup_name() + ".exe":
             continue
         url, digest, size = asset.get("browser_download_url"), asset.get("digest"), asset.get("size")
         if (isinstance(url, str) and url.startswith(SETUP_FROM) and "/../" not in url and isinstance(digest, str)
@@ -398,7 +420,7 @@ def setup_asset(release):
 
 
 def update_now():
-    """Downloads the newest urPal-Setup.exe, checks it against GitHub's SHA-256, then runs it with /S. Setup closes
+    """Downloads this app's newest Setup, checks it against GitHub's SHA-256, then runs it with /S. Setup closes
     urPal, updates it (key, history and settings are kept) and starts it again."""
     if NO_SELF_UPDATE.exists():
         return 409, {"message": "This copy of urPal is updated by hand. Download the new version from GitHub."}
@@ -410,12 +432,12 @@ def update_now():
         return 502, {"message": "urPal couldn't find the new Setup on GitHub. Try again later, or download it from GitHub."}
     folder = agent.DATA / "updates"
     folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob("urPal-Setup-*.exe"):
+    for old in folder.glob(setup_name() + "-*.exe"):
         try:
             old.unlink()
         except OSError:
             pass
-    target = folder / f"urPal-Setup-{info['latest']}.exe"
+    target = folder / f"{setup_name()}-{info['latest']}.exe"
     digest, size = hashlib.sha256(), 0
     try:
         with urlopen(Request(setup["url"], headers={"User-Agent": "urPal-update"}), timeout=60) as response, \
@@ -520,7 +542,7 @@ def task_log(task=None):
 def report_problem(what, log):
     from urllib.parse import urlencode
     fields = {"template": "bug.yml", "title": ("Problem: " + what.strip().splitlines()[0])[:80] if what.strip() else "",
-              "expected": what.strip()[:1500], "version": ".".join(map(str, app_version())),
+              "expected": what.strip()[:1500], "version": ("Fast urPal " if fast_app() else "") + ".".join(map(str, app_version())),
               "windows": "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows 10",
               "log": log.strip()[:REPORT_LOG_LIMIT + 40]}
     webbrowser.open(ISSUE_NEW + "?" + urlencode({k: v for k, v in fields.items() if v}))

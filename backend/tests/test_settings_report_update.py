@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import tempfile
 import os
 import sys
 import unittest
@@ -108,7 +109,7 @@ class UpdateNow(unittest.TestCase):
     def run_update(self, release, download=BODY):
         def fake_urlopen(request, timeout=0):
             url = request.full_url
-            return io.BytesIO(json.dumps(release).encode() if url == library.RELEASES_API else download)
+            return io.BytesIO(json.dumps(release if isinstance(release, list) else [release]).encode() if url == library.RELEASES_API else download)
         with patch.object(library, "urlopen", side_effect=fake_urlopen), \
              patch.object(library.subprocess, "Popen") as started:
             code, result = library.update_now()
@@ -137,6 +138,27 @@ class UpdateNow(unittest.TestCase):
             code, _, started = self.run_update(self.release())
         self.assertEqual(code, 409)
         started.assert_not_called()
+
+    def test_each_app_finds_its_own_newest_release(self):
+        def listed(tag, name, **more):
+            return {**self.release(url=library.SETUP_FROM + tag + "/" + name), "tag_name": tag, **more} | {"assets": [
+                dict(self.release()["assets"][0], name=name, browser_download_url=library.SETUP_FROM + tag + "/" + name)]}
+        page = [listed("fast-v0.1.9", "FastUrPal-Setup.exe"), listed("fast-v0.1.10", "FastUrPal-Setup.exe"),
+                listed("fast-v0.2.0", "FastUrPal-Setup.exe", prerelease=True), listed("v0.9.8", "urPal-Setup.exe")]
+        for fast, version, latest, setup in ((True, (0, 1, 9), "0.1.10", "FastUrPal-Setup"), (False, (0, 9, 7), "0.9.8", "urPal-Setup")):
+            with patch.object(library, "fast_app", return_value=fast), patch.object(library, "app_version", return_value=version):
+                code, result, started = self.run_update(page)
+            self.assertEqual((code, result["version"]), (200, latest))
+            self.assertEqual(Path(started.call_args[0][0][0]).name, f"{setup}-{latest}.exe")
+
+    def test_fast_urpal_goes_by_its_own_version(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "backend").mkdir()
+        (root / "backend" / "version.txt").write_text("0.9.7")
+        with patch.object(agent, "ROOT", root):
+            self.assertEqual((library.fast_app(), library.app_version()), (False, (0, 9, 7)))
+            (root / "backend" / "fast-version.txt").write_text("0.1.9")
+            self.assertEqual((library.fast_app(), library.app_version()), (True, (0, 1, 9)))
 
     def test_nothing_happens_when_up_to_date(self):
         release = self.release()
