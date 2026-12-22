@@ -58,6 +58,7 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 PENDING = {}
 HISTORY = []
+TOLD_AT = 0.0  # when the last answer was given: what's said soon after may be about it
 LOCK = threading.Lock()
 # Per task (each request runs on its own thread): which kinds of approval the user has turned down.
 TASK = threading.local()
@@ -4361,7 +4362,9 @@ def unsaved_contact(tool_name, args, result):
 
 
 def remember(prompt, reply):
+    global TOLD_AT
     with LOCK:
+        TOLD_AT = time.time()
         HISTORY.append((prompt, reply))
         del HISTORY[:-8]
 

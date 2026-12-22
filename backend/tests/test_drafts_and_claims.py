@@ -784,6 +784,35 @@ class PalTalks(FastSetup):
         first = self.fast("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal", [call("done", reply="Done.")]).texts[0]
         self.assertTrue(first.startswith("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal\n\n" + live_mode.FACT_OR_TASK + "\n\non_screen:"))
 
+    def test_not_found_on_one_page_is_looked_for_elsewhere_once(self):
+        live = self.fast("how many total views", [call("done", reply="They aren't shown publicly.", missing=True),
+                                                  call("done", reply="1,014 views.", missing=False)])
+        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET)
+        self.assertEqual(self.finished, ["1,014 views."])
+        self.finished.clear()
+        self.fast("how many total views", [call("done", reply="Not there.", missing=True), call("done", reply="Not on Insights either.", missing=True)])
+        self.assertEqual(self.finished, ["Not on Insights either."])  # sent on once, never round and round
+        self.finished.clear()
+        self.assertEqual(self.fast("hi there", [call("done", reply="Hello.", missing=False)]).answers, [])
+
+    def test_a_follow_up_comes_with_what_was_just_said(self):
+        past = [("whats our app got for stars rn", "18 stars."), ("how mnany total views", "They aren't displayed publicly.")]
+        with patch.object(agent, "HISTORY", past), patch.object(agent, "TOLD_AT", live_mode.time.time()):
+            text = live_mode.with_last("its my repo u can search for it")
+            self.assertTrue(text.startswith('Just before this, the user asked: "how mnany total views" and you answered: "They aren\'t displayed publicly."'))
+            self.assertIn('Now the user says: "its my repo u can search for it"', text)
+        with patch.object(agent, "HISTORY", past), patch.object(agent, "TOLD_AT", live_mode.time.time() - live_mode.FOLLOWS - 5):
+            self.assertEqual(live_mode.with_last("open yt"), "open yt\n\n" + live_mode.FACT_OR_TASK)  # long ago: not about that
+        with patch.object(agent, "HISTORY", []), patch.object(agent, "TOLD_AT", live_mode.time.time()):
+            self.assertEqual(live_mode.with_last("open yt"), "open yt\n\n" + live_mode.FACT_OR_TASK)
+
+    def test_the_last_answer_is_there_whole(self):
+        ideas = "\n".join(f"{n}. An idea with its details, long enough to be cut off" for n in range(1, 12))
+        with patch.object(agent, "HISTORY", [("first", "a" * 500), ("give me ideas", ideas)]), patch.object(live_mode, "remembered", return_value=""):
+            told = live_mode.recent_context()
+        self.assertIn(ideas, told)  # "write that down" wrote only its first sentence
+        self.assertNotIn("a" * 201, told)
+
     def test_forgetting_drops_the_one_that_is_meant(self):
         kept = [{"id": 1, "note": "I'm vegetarian"}, {"id": 2, "note": "My exam is on 14 January"}]
         with patch.object(agent.answer_memory, "memories", return_value=kept), patch.object(agent.answer_memory, "forget_memory") as forget:

@@ -361,6 +361,7 @@ class Member:
         self.windows, self.seen, self.reply, self.took, self.waited = [], 0, "", 0.0, 0.0
         self.pulled, self.beaten, self.borrowed = set(), set(), {}
         self.working_in, self.failed, self.waiting = None, "", False
+        self.anywhere = False  # its site doesn't have it: it may look on others
         self.held = 0  # reports that went back for options it hadn't looked at
         self.other, self.other_told = "", False  # the thing it reports on, when that isn't the one its part names
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
@@ -613,6 +614,8 @@ class Member:
             return ""
         host, words = host_of(url), f"{self.part['task']} {self.crew.request()}".casefold()
         elsewhere = site_of(host) != site_of(host_of(home))
+        if elsewhere and self.anywhere:
+            return ""
         code = next((c for c in re.findall(r"[a-z0-9]{8,}", live_mode.urlsplit(url).path.casefold() + " " + live_mode.urlsplit(url).query.casefold())
                      if re.search(r"\d", c.rstrip("0123456789")) or c.isdigit()), "")
         if not elsewhere and not code or elsewhere and (host in words or site_of(host).split(".")[0] in words_of(words)):
@@ -839,7 +842,9 @@ FINISH = {"name": "answer", "description": "The one answer for the user.", "para
     "reply": {"type": "STRING", "description": "Then the answer, decided from all of them."}}, "required": ["each", "reply"]}}
 FINISHER = ("You are the main agent. Your agents finished their parts of the user's request and report to you. Check the reports against "
             "the request and each other (do the sums again, limits, contradictions, parts not done), then call answer once with the one answer for the "
-            "user: the result itself with the numbers that matter, in one to three short sentences. Say plainly what wasn't done. The reports are all you know: "
+            "user: the result itself with the numbers that matter. A fact, a price or a choice takes one to three short sentences. Ideas, a list, "
+            "steps, a comparison or a text they asked for is given whole: every item of the reports with its details, the same one only once, one per "
+            "line, never cut down to a sentence that only names them. Say plainly what wasn't done. The reports are all you know: "
             "what one couldn't find, or found only for something else, is missing, and the answer says so. Never fill it in from memory. "
             "Not found is said as not found (\"I didn't find it in Amazon's search results\"), never as not available or not sold there.")
 

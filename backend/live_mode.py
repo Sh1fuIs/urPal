@@ -374,14 +374,15 @@ LOSES_ASKED = ("Not done: that throws away unsaved work, and only the user decid
 FACT_OR_TASK = ("(Before your first step: does the message above ask for anything to be done? If it only tells you a fact, even one with an "
                 "address or a name in it, call remember and open, click and type nothing. If it asks for something, start on that right away.)")
 SPLIT_FIRST = (
-    "YOUR FIRST PRIORITY IS GIVING THE WORK TO YOUR AGENTS. You have two. They work at the same time, each in its own browser "
+    "WORK FOR TWO GOES TO YOUR AGENTS FIRST. You have two. They work at the same time, each in its own browser "
     "window on its half of the screen, with the same skills as you, on websites only. Read the whole request, work out what it really asks "
-    "for, and before anything else, before think and before opening anything, turn it into two parts for them, however small it is. "
-    "Split whenever one of these fits:\n"
+    "for, and before anything else, before think and before opening anything, decide: is there work for two in it? Then it always goes to "
+    "them, in two parts. Would one page, or one look, answer it? Then you do it yourself: that's quicker, and two agents would only read the same thing. "
+    "There's work for two when one of these fits:\n"
     "1. Two or more sites, pages, places, people or things to open, find, check, compare or fill in on the web: share them out evenly, so "
     "the agents finish together.\n"
-    "2. One thing to find out, choose or look into on the web, without one site named for it (the best headphones, a hotel, a fact, news, "
-    "how to do something): each agent looks in a different good place, or takes a different side of it (prices, reviews), and their "
+    "2. One thing to choose or look into on the web that takes several sources to answer well, without one site named for it (the best headphones, "
+    "a hotel, ideas, news, what people think, how to do something): each agent looks in a different good place, or takes a different side of it (prices, reviews), and their "
     "answers are checked against each other.\n"
     "3. Many of the same thing in one place (pages of one site, a long list): share out the list, each agent in its own window of that place.\n"
     "4. One part needs something from another: split all the same. Say in both what is shared, and let the waiting one do everything "
@@ -392,7 +393,8 @@ SPLIT_FIRST = (
     "once, at the same time, in parallel): split as they say, one part each, even when a part is only opening or setting up a site; an app "
     "that has a website (Discord, WhatsApp, Slack, Spotify) is opened on its website for this. This comes before the cases below where "
     "you do it yourself.\n"
-    "Do it yourself when the user asks for one agent or one window for this request. Otherwise only when there are no two such parts: playing or opening one thing; something to do in one named site or in the "
+    "Do it yourself when the user asks for one agent or one window for this request. Otherwise when there are no two such parts: one fact, number, price, date or status that one place can tell (how many stars something has, its "
+    "downloads, the weather, when a shop opens), also after a request that did need your agents; playing or opening one thing; something to do in one named site or in the "
     "window in front; work only in apps or files (Paint, Notepad, File Explorer, Settings), which only one can use at a time; a "
     "chain where one agent would only wait for the other; chat you can answer in words; a fact they tell you, to keep with remember. Sending, posting, buying, booking and changing "
     "something are never shared: one of you does it, once.\n"
@@ -475,7 +477,7 @@ CRAFT = (
     "Before done, read what you made on screen once as a demanding reader would, and fix what's wrong, missing or untidy. "
     "A plan or notes also end with what to watch out for or get ready, from those facts. "
     "The reply gives the result itself, not only that it's done: the answer, the numbers that matter and what they should "
-    "know, in one to three short sentences. "
+    "know, in one to three short sentences (ideas, a list, steps or a text they asked for: the whole of it, one item per line). "
     "The extra goes into the quality of what they asked for, never into extra actions: nothing sent, bought, deleted, "
     "opened or changed that they didn't ask for; offer it in the reply instead. Words they gave you go in exactly as given, "
     "and a message in their name is as short and plain as they'd write it. Keep the steps themselves quick.")
@@ -607,7 +609,9 @@ TOOLS = [{"functionDeclarations": [
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "done", "description": "The task is finished, or it can't be done: what to tell the user.",
      "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING"}, "wrote_in": {"type": "STRING", "description":
-         "Only when the reply says you wrote something: the app it's in."}}, "required": ["reply"]}},
+         "Only when the reply says you wrote something: the app it's in."}, "missing": {"type": "BOOLEAN", "description":
+         "true when something they asked to know or find isn't in your reply, because you didn't find it or a page doesn't show it. Else false."}},
+         "required": ["reply", "missing"]}},
 ]}]
 
 
@@ -1171,6 +1175,7 @@ def words_in(message):
     return "".join(out)
 
 
+LAST_ANSWER = 3000  # characters of the last answer it gets
 RECENT = 4  # earlier tasks Fast urPal is told about, so a follow-up continues them
 
 
@@ -1197,10 +1202,31 @@ def recent_context():
         past = [(p, r) for p, r in list(agent.HISTORY)[-RECENT:] if p and p != VOICE_PROMPT]
     if not past:
         return kept
-    lines = "\n".join(f"- The user asked: {p[:200]} / You answered: {' '.join(str(r).split())[:200]}" for p, r in past)
+    # The last answer whole: "write that down" got the first 200 letters of it, and the ideas after that were gone.
+    lines = "\n".join(f"- The user asked: {p[:200]} / You answered: "
+                      + (str(r).strip()[:LAST_ANSWER] if n == len(past) else " ".join(str(r).split())[:200]) for n, (p, r) in enumerate(past, 1))
     return (kept + "\n\nRecent conversation, oldest first, for reference only. Do only what the NEW request asks: never redo or "
-            "carry on an earlier request unless the new one plainly points back to it (again, that file, it). A request to "
+            "carry on an earlier request unless the new one points back to it (again, that file, it) or answers, corrects or helps with it: "
+            "then carry on with that one. A request to "
             "do something is done now, on screen, even when the same was asked and done before.\n" + lines)
+
+
+FOLLOWS = 600  # seconds after an answer in which the next message may be about it
+FOLLOW_UP = ("(Before your first step, which is it? 1. It helps with what they just asked, or says your answer wasn't enough (a hint, a permission, where "
+             "to look, which one they meant): they still want that answer, so go and get it now with what they said, on the screen; a thank-you or a "
+             "promise is no answer. 2. It only tells you a new fact, even one with an address or a name in it: call remember and open, click and type "
+             "nothing. 3. It asks for something: start on that right away.)")
+
+
+def with_last(prompt):
+    """The request as Gemini gets it, right after what was just said. "how many total views", "aren't shown publicly", "its my repo u can
+    search for it": that got a "Got it, I'll keep that in mind", with the question before it far above in the instructions."""
+    with agent.LOCK:
+        last = next(((p, r) for p, r in reversed(agent.HISTORY) if p and p != VOICE_PROMPT), None)
+    if not last or time.time() - agent.TOLD_AT > FOLLOWS:
+        return f"{prompt}\n\n{FACT_OR_TASK}"
+    asked, told = (" ".join(str(x).split())[:300] for x in last)
+    return f'Just before this, the user asked: "{asked}" and you answered: "{told}"\nNow the user says: "{prompt}"\n\n{FOLLOW_UP}'
 
 
 def from_history(text, prompt):
@@ -1901,6 +1927,19 @@ class Task:
             self.story.append(said)
         elif name == "keyboard" and "already done" in str(error):
             self.story.append(f"{in_short(name, args)} (stopped partway)")
+
+    sought = None  # the task that was sent to look somewhere else already
+
+    def look_elsewhere(self, args):
+        """What it was asked for wasn't found: sent once to where it could be; "" when it was found. Real: a project's views ("not shown
+        publicly") are on its Insights page, and its downloads were given up on after the two pages that don't have them."""
+        if args.get("missing") is not True or self.sought is self.done:
+            return ""
+        self.sought = self.done
+        if mine():
+            mine().anywhere = True
+        agent.log_line("FAST done held: not found yet, looking in another place")
+        return NOT_FOUND_YET + (NOT_FOUND_AGENT if mine() else "")
 
     def review(self):
         """For a long task, once, when Gemini says it's done: its actions next to the request, so a part it skipped
@@ -4452,6 +4491,12 @@ ASKED_FILES = ("Not finished: the task names {names}, and nothing you did made o
                "that's left, in order, then save it. If the task doesn't ask you to make it, call done again.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
+NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. Work out where it is kept or "
+                 "counted, and read it there now, in one or two such places: another page of that site (its statistics, insights, account or settings "
+                 "pages, also ones only an owner sees: the user may be signed in), another site that shows or counts it, or a search for where to see it. "
+                 "Did they ask only about this one page, window or shop, or have you looked in such places already? Then call done again, and say "
+                 "where you looked.")
+NOT_FOUND_AGENT = " For this you may leave the site your part names. A shop's own price or stock counts only on that shop's site: search there once more, in other words."
 LOOK_BACK = ("Before you finish: the task was \"{task}\" What you really did: {did}. Is every part of what they wanted there? Something to look up "
              "was read on real pages, not only seen in a list of results; a text they wanted is written out whole; what you found is in the "
              "reply by name. Something missing? Do it now. All there? Call done again straight away with the whole result in the reply, and "
@@ -5162,8 +5207,7 @@ def run(prompt, emit, voice=False, part=""):
         else:
             last_screen = task.listing()
             read = page_text() if part else ""  # an agent reads its page whole from the start: no scrolling in half a screen
-            ask = "" if part else f"\n\n{FACT_OR_TASK}"
-            live.text(f"{task.job()}{ask}\n\non_screen:\n{last_screen}{read}")
+            live.text(f"{task.job() if part else with_last(task.job())}\n\non_screen:\n{last_screen}{read}")
             emit("status", label="Looking at your screen")
             if task.hwnd:
                 point_at(emit, task.hwnd, "Looking at your screen")
@@ -5542,7 +5586,7 @@ def run(prompt, emit, voice=False, part=""):
                 if moving:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
-                missed = (task.wrong_types() if name == "done" and not part else "") or (task.review() if name == "done" else "")
+                missed = (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") or (task.review() if name == "done" else "")
                 if name == "done" and not part:
                     missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing()
                 if missed:

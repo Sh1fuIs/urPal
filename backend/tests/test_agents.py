@@ -324,7 +324,7 @@ class Split(FastSetup):
         names = [[t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in sent]
         words = [s["systemInstruction"]["parts"][0]["text"] for s in sent]
         self.assertEqual([n[0] == "split" for n in names], [True, False, False, False, False])
-        self.assertEqual([w.startswith("YOUR FIRST PRIORITY IS GIVING THE WORK") for w in words], [True, False, False, False, False])
+        self.assertEqual([w.startswith("WORK FOR TWO GOES TO YOUR AGENTS FIRST") for w in words], [True, False, False, False, False])
         self.assertTrue(words[4].startswith("FIRST PRIORITY: THE WORK IS SPLIT") and "You are agent Pink" in words[4])
         self.assertTrue({"share", "wait_for_note", "click", "keyboard"} <= set(names[4]) and not {"think", "split"} & set(names[4]))
         self.assertIn("never you: fill in the form", words[4])
@@ -648,6 +648,17 @@ class Together(FastSetup):
         self.crew([FakeLive([None, None, call("done", reply="A: 900")])], [refused, FakeLive([call("done", reply="B: 950")])])
         self.assertIn("B: 950", self.asked[0])
         self.assertNotIn("quota", self.asked[0])
+
+    def test_an_agent_may_leave_its_site_once_nothing_is_found_there(self):
+        lost = FakeLive([call("done", reply="Not shown.", missing=True), call("done", reply="B: 950", missing=False)])
+        self.crew([FakeLive([call("done", reply="A: 900", missing=False)])], [lost])
+        self.assertIn("you may leave the site", lost.answers[0][0]["response"]["error"])
+        orange, pink = self.made.members
+        self.assertEqual((orange.anywhere, pink.anywhere), (False, True))
+        self.assertIn("B: 950", self.asked[0])
+
+    def test_ideas_and_lists_are_given_whole(self):
+        self.assertIn("is given whole", agents.FINISHER)
 
     def test_the_keys_limit_is_said_once_and_kindly(self):
         def refused():
