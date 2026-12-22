@@ -787,7 +787,7 @@ class PalTalks(FastSetup):
     def test_not_found_on_one_page_is_looked_for_elsewhere_once(self):
         live = self.fast("how many total views", [call("done", reply="They aren't shown publicly.", missing=True),
                                                   call("done", reply="1,014 views.", missing=False)])
-        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET.format(how=live_mode.SEARCH_NOW))
+        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET.format(how=live_mode.SEARCH_NOW, honest=live_mode.HONEST))
         self.assertEqual(self.finished, ["1,014 views."])
         self.finished.clear()
         self.fast("how many total views", [call("done", reply="Not there.", missing=True), call("done", reply="Not on Insights either.", missing=True)])
@@ -834,6 +834,23 @@ class PalTalks(FastSetup):
         self.task.sought_steps = live_mode.SOUGHT_STEPS * 2
         self.assertIn(live_mode.STOP_LOOKING, self.task.enough("click", {"name": "x"}))
         self.assertEqual(self.task.enough("done", {}), "")
+
+    def test_a_list_of_results_is_not_the_end_of_looking(self):
+        google = "https://www.google.com/search?q=how+to+see+it"
+        self.assertTrue(self.task.look_elsewhere({"missing": True}))
+        self.assertEqual(self.task.look_elsewhere({"missing": True}), "")  # nothing searched: they asked only about that page
+        self.go("https://github.com/a/b", google)
+        self.assertEqual(self.task.look_elsewhere({"missing": True}), live_mode.LISTED_ONLY)
+        self.assertEqual(self.task.look_elsewhere({"missing": True}), "")  # once
+        self.task.listed_only = None
+        self.go("https://stats.example/a")
+        self.assertEqual(self.task.look_elsewhere({"missing": True}), "")  # it opened one
+
+    def test_a_search_asks_how_to_see_what_google_cant_know(self):
+        for text in (live_mode.SYSTEM, live_mode.SEARCH_NOW, live_mode.NOT_LOADING):
+            self.assertIn(live_mode.SEARCH_WHAT, text)
+        for text in (live_mode.LISTED_ONLY, live_mode.STOP_LOOKING, live_mode.NOT_FOUND_YET.format(how="", honest=live_mode.HONEST)):
+            self.assertIn("never that it isn't public", text)
 
     def test_a_second_empty_wait_costs_nothing(self):
         with patch.object(self.task, "look", return_value="same"), patch.object(live_mode, "screen_moved", return_value=False):
