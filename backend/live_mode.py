@@ -369,6 +369,10 @@ UNSAVED_ASKED = re.compile(r"(?i)without saving|\b(do(es)?n['\u2019]?t|do not|no
 LOSES = {"dont save", "don't save", "don\u2019t save", "discard", "discard changes", "close without saving", "exit without saving"}
 LOSES_ASKED = ("Not done: that throws away unsaved work, and only the user decides that. Leave the question open, call done, and say which app is "
                "waiting for their answer.")
+# Right under the request. "Our app is urPal, on GitHub: github.com/..." opened that page before it was kept, about one time in six:
+# the same rule in the instructions, far from the request, wasn't enough.
+FACT_OR_TASK = ("(Before your first step: does the message above ask for anything to be done? If it only tells you a fact, even one with an "
+                "address or a name in it, call remember and open, click and type nothing. If it asks for something, start on that right away.)")
 SPLIT_FIRST = (
     "YOUR FIRST PRIORITY IS GIVING THE WORK TO YOUR AGENTS. You have two. They work at the same time, each in its own browser "
     "window on its half of the screen, with the same skills as you, on websites only. Read the whole request, work out what it really asks "
@@ -5129,7 +5133,8 @@ def run(prompt, emit, voice=False, part=""):
         else:
             last_screen = task.listing()
             read = page_text() if part else ""  # an agent reads its page whole from the start: no scrolling in half a screen
-            live.text(f"{task.job()}\n\non_screen:\n{last_screen}{read}")
+            ask = "" if part else f"\n\n{FACT_OR_TASK}"
+            live.text(f"{task.job()}{ask}\n\non_screen:\n{last_screen}{read}")
             emit("status", label="Looking at your screen")
             if task.hwnd:
                 point_at(emit, task.hwnd, "Looking at your screen")

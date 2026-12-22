@@ -753,6 +753,10 @@ class PalTalks(FastSetup):
             self.assertTrue(live_mode.keep_fact("The user is vegetarian.", False, "btw im vegetarian")["ok"])
             self.assertTrue(live_mode.keep_fact("mi hermana se llama Ana", False, "mi hermana se llama Ana")["ok"])
 
+    def test_fact_or_task_is_asked_right_under_the_request(self):
+        first = self.fast("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal", [call("done", reply="Done.")]).texts[0]
+        self.assertTrue(first.startswith("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal\n\n" + live_mode.FACT_OR_TASK + "\n\non_screen:"))
+
     def test_forgetting_drops_the_one_that_is_meant(self):
         kept = [{"id": 1, "note": "I'm vegetarian"}, {"id": 2, "note": "My exam is on 14 January"}]
         with patch.object(agent.answer_memory, "memories", return_value=kept), patch.object(agent.answer_memory, "forget_memory") as forget:
