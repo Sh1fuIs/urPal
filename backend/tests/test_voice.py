@@ -319,10 +319,44 @@ class StepsAndSounds(Spoken):
 
     def test_three_dots_are_not_an_answer(self):
         # What Gemini "said" about a TV's words: it stood in the bubble as the answer.
-        (live,), events, steps = self.run_voice([said("tomorrow will be sunny"), self.ALOUD("...", generationComplete=True), said("open settings"),
-                                                 call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        with patch.object(mic.Pieces, "faint", return_value=True):
+            (live,), events, steps = self.run_voice([said("tomorrow will be sunny"), self.ALOUD("...", generationComplete=True), said("open settings"),
+                                                     call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertFalse([t for t in live.texts if "finished" in t])
         self.assertEqual(self.said(events)[0], "Settings is open.")
         self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "open settings")  # a request of its own
+
+    def test_the_opposite_with_the_same_key_is_a_new_step(self):
+        # Real: "exit full screen" was f again, held as sent twice, and "I've exited full screen mode for you" came up with nothing done.
+        (live,), events, steps = self.run_voice([said("full screen"), call("press", keys="f"), call("done", reply="It's full screen."), said("exit full screen"),
+                                                 call("press", keys="f"), call("done", reply="Full screen is off."), self.CLOSED])
+        self.assertEqual((len(steps), self.said(events)[:2]), (2, ["It's full screen.", "Full screen is off."]))
+
+    def test_the_same_step_sent_twice_in_one_task_is_still_held(self):
+        (live,), events, steps = self.run_voice([said("full screen"), call("press", keys="f"), call("press", keys="f"), call("done", reply="It's full screen."), self.CLOSED])
+        self.assertEqual(len(steps), 1)
+
+    def test_an_old_answer_doesnt_come_back(self):
+        # Real: "All right." was answered with "I've clicked on the CORE video for you", the answer to the request before it.
+        script = [said("click the video"), call("press", keys="1"), call("done", reply="I've clicked the video."), said("All right."), call("done", reply="I've clicked the video.")]
+        (live,), events, steps = self.run_voice([*script, call("done", reply="Great!"), self.CLOSED])
+        self.assertEqual(self.said(events)[:2], ["I've clicked the video.", "Great!"])
+        (live,), events, steps = self.run_voice([*script, call("done", reply="I've clicked the video."), self.CLOSED])  # it means it: "did you click it?"
+        self.assertEqual(self.said(events)[:2], ["I've clicked the video."] * 2)
+        (live,), events, steps = self.run_voice([said("what's 2 and 2"), call("done", reply="It's four."), said("what's 2 and 2"), call("done", reply="It's four."), self.CLOSED])
+        self.assertEqual((self.said(events)[:2], str(live.answers).count("Not shown")), (["It's four."] * 2, 0))  # a question asked twice has the same answer
+
+    def test_half_a_sentence_is_asked_about_and_the_rest_belongs_to_it(self):
+        # Real: "Can you open", twice. Gemini said "..." to it, and the user saw nothing at all.
+        dots = self.ALOUD("...", generationComplete=True)
+        with patch.object(live_mode, "HALF_WAIT", 0.02), patch.object(mic.Pieces, "HOLD", 0.02), patch.object(mic.Pieces, "UNHEARD", 0.02):
+            (live,), events, steps = self.run_voice([said("can you open"), dots] + [None] * 20 + [call("done", reply="Open what?"), self.CLOSED])
+            self.assertEqual((live.texts.count(live_mode.HALF_NOTE), self.said(events)[0]), (1, "Open what?"))
+            (live,), events, steps = self.run_voice([said("can you open"), dots] + [None] * 20 + [dots] + [None] * 20 + [said("open settings"), call("press", keys="win+i"),
+                                                     call("done", reply="Settings is open."), self.CLOSED])  # no request after all: asked about once, and then it's over
+            self.assertEqual((live.texts.count(live_mode.HALF_NOTE), [k["text"] for kind, k in events if kind == "heard"][-1]), (1, "open settings"))
+        (live,), events, steps = self.run_voice([said("can you open"), dots, said(" the settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual((live.texts.count(live_mode.HALF_NOTE), [k["text"] for kind, k in events if kind == "heard"][-1]), (0, "can you open the settings"))
 
     def test_urpals_own_notes_and_silence_written_out_are_not_answers(self):
         # Real, in the bubble as the answer to "can you install it on my PC and look for" and to a noise.

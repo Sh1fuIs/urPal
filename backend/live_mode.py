@@ -125,6 +125,12 @@ VOICE_NOTE = (" Voice mode: the user talks to you out loud and you hear them liv
 # a user who steps back from the microphone wouldn't be heard any more.
 SOFT_NOTE = ("(urPal: these words were much softer than the user's own voice, so they're most likely from a TV or from somebody else in the room. Only if they're "
              "clearly an instruction to you, for this computer, do it. Otherwise call no tool and say nothing.)")
+# Real: "Can you open", twice, and Gemini said "..." to each. Nothing came up, so it looked as if the microphone hadn't worked.
+HALF_WAIT = 1.5  # seconds without a word after that, before Gemini is asked about it
+HALF_NOTE = ("(urPal: the user has stopped speaking and nothing more came. Is their sentence unfinished (\"can you open\")? Then call done with a short question about "
+             "the missing part as the reply (\"Open what?\"). Was it a whole request to you? Do it now. Was it no request to you? Call no tool and say nothing.)")
+OLD_ANSWER = ("Not shown: that's your last answer again, word for word, and nothing was done since. Answer what they said just now. If that needs no answer (\"okay\", "
+              "\"all right\"), call done with one or two friendly words.")
 # Voice mode listening: urPal says where the user's words start and end (mic.Pieces), so Gemini can begin on the first
 # part of a sentence while the rest is being said.
 LISTENING = {"automaticActivityDetection": {"disabled": True}}
@@ -750,7 +756,7 @@ def says_nothing(said):
     input) ..." and "The user is still talking. Call nothing more and say nothing: end your turn now."."""
     plain = lambda text: re.sub(r"\W+", " ", text.casefold()).strip()  # noqa: E731
     words = plain(re.sub(r"\([^()]*\)|\[[^\[\]]*\]|\*[^*]*\*", " ", said))
-    return not words or len(words) > 11 and any(words[:60] in plain(note) for note in (STILL_TALKING, SOFT_NOTE, SAID_ALOUD, PIECES_NOTE))
+    return not words or len(words) > 11 and any(words[:60] in plain(note) for note in (STILL_TALKING, SOFT_NOTE, SAID_ALOUD, PIECES_NOTE, HALF_NOTE))
 
 
 def open_names(browsers=True):
@@ -5791,6 +5797,8 @@ def run(prompt, emit, voice=False, part=""):
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
+    half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one it was asked about
+    old_answer = ""  # the last spoken task's answer, when steps were done for it
     answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
     reopened, opened, leaving = 0, time.time(), False  # fresh sessions in a row, when this one began, whether Gemini said it will close it
 
@@ -5882,6 +5890,7 @@ def run(prompt, emit, voice=False, part=""):
                         reply = None
                         break
                 may_split, urged, plan, thoughts, split_again = bool(agents_offer()), False, "", 0, False
+                old_answer = " ".join(reply.casefold().split()) if task.done else ""
                 reply, heard, said, acted, quiet, task.done = None, "", "", False, 0, []
                 task.attempts, task.failures = 0, 0
                 task.start_over()
@@ -5921,6 +5930,11 @@ def run(prompt, emit, voice=False, part=""):
                                                 else GO_ON), True
                         thoughts = THINK_TURNS  # it doesn't go back to one that doesn't answer
                     asked, quiet, turn_over = time.time(), 0, False
+                    continue
+                if pieces and not acted and half_told != turn and not pieces.faint() and (half == turn and silent > HALF_WAIT or turn_over and silent > 2 * HALF_WAIT):
+                    half_told, asked = turn, time.time()
+                    agent.log_line(f"FAST voice: nothing done and nothing more said, so asked about it: {task.prompt[:120]}")
+                    send("text", HALF_NOTE)
                     continue
                 if spoken_answer and not acted and silent > SPOKEN_WAIT:
                     reply = spoken_answer  # asked to write it out, and quiet: what it said is the answer, as it was before
@@ -6029,6 +6043,7 @@ def run(prompt, emit, voice=False, part=""):
                 undone.clear()
                 if task.idle:  # a new spoken task begins, in the window that's in front now
                     task.idle, heard, said, acted, task.done = False, "", "", False, []
+                    last_call, held = None, None  # "exit full screen" is the same key as "full screen" before it: held as sent twice, and "I've exited" came up
                     turn, turn_began = turn + 1, time.time()
                     task.hwnd = front_window() or task.hwnd
                     caption = ""
@@ -6064,7 +6079,10 @@ def run(prompt, emit, voice=False, part=""):
                     agent.log_line(f"FAST voice: said nothing real ({' '.join(said.split())[:60]}) for: {task.prompt[:120]}")
                     said = ""
                     if not acted:
-                        heard, task.idle = "", True
+                        if half_told != turn and not pieces.faint():
+                            half, asked = turn, time.time()  # the rest may still come, and belongs to it
+                        else:
+                            heard, task.idle = "", True
                         emit("status", label="Listening")
                     continue
                 if (content.get("turnComplete") or content.get("generationComplete")) and said.strip() and not acted and not task.idle \
@@ -6286,6 +6304,11 @@ def run(prompt, emit, voice=False, part=""):
                 wrong = mine().wrong_thing(args, task.title()) if part and name == "done" else ""
                 if wrong:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": wrong}})
+                    continue
+                if name == "done" and old_answer and not task.attempts and " ".join(str(args.get("reply") or "").casefold().split()) == old_answer:
+                    old_answer = ""  # once: the same again is what it means
+                    agent.log_line(f"FAST voice: the last answer again, asked for a new one: {task.prompt[:80]}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": OLD_ANSWER}})
                     continue
                 if name == "done" and not part and not task.done and not getattr(task, "idle_told", False) \
                         and asked_before(task.prompt):
