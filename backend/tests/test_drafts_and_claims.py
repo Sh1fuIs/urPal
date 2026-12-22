@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -342,6 +343,65 @@ class CursorGoesAlong(unittest.TestCase):
                     self.assertTrue(box[0] <= x <= box[2] and box[1] <= y <= box[3], (text[:5], box, x, y))
         first, last = live_mode.text_ends((0, 0, 800, 600), "one\ntwo")
         self.assertGreater(last[1], first[1])
+
+
+class FastWaysFirst(FastSetup):
+    """From tests 3 to 6 of 22 December, on 3.8 Live."""
+
+    def task(self, prompt="p", program="explorer.exe", title="inbox - File Explorer"):
+        task = live_mode.Task(prompt, quiet)
+        task.hwnd, task.story = 5, []
+        self.start(patch.object(live_mode, "program_of", return_value=program))
+        self.start(patch.object(task, "title", return_value=title))
+        return task
+
+    def test_calculator_buttons_go_in_as_keys(self):
+        self.assertEqual(live_mode.pad_keys(["B", "E", "E", "F"]), "b, e, e, f")
+        self.assertEqual(live_mode.pad_keys(["Seven", "Multiply by", "Two", "Equals"]), "7, *, 2, =")
+        self.assertEqual(live_mode.pad_keys(["B", "Open Navigation"]), "")
+        task = self.task(program="calculatorapp.exe", title="Calculator")
+        task.marks = [{n: {"name": name, "kind": "button", "x": 100 * n, "y": 500} for n, name in enumerate("BEF", 1)}]
+        with patch.object(task, "keys", return_value={"ok": True}) as keys, patch.object(task, "click") as click:
+            result = task.click_several("Calculator", [{"name": "B", "mark": 1}, {"name": "E", "mark": 2}, {"name": "E", "mark": 2}, {"name": "F", "mark": 3}])
+        self.assertEqual((result["ok"], keys.call_args.args[1]), (True, "b, e, e, f"))
+        click.assert_not_called()
+
+    def test_a_click_with_more_to_come_waits_only_a_moment(self):
+        with patch.object(agent, "window_sample", return_value=b"same"), patch.object(agent, "screen_moved", return_value=False), \
+             patch.object(agent, "busy_for", return_value=0), patch.object(agent, "page_answered", return_value=False):
+            took = []
+            for series in (True, False):
+                began, agent.TASK.series = time.time(), series
+                self.assertTrue(agent.press_did_nothing(5, b"same"))
+                took.append(time.time() - began)
+        self.assertLess(took[0], 0.45)
+        self.assertGreater(took[1], 0.7)
+
+    def test_the_new_menu_is_turned_into_keys_once(self):
+        task, item = self.task(), {"name": "New", "kind": "button"}
+        self.assertIn("ctrl+shift+n", task.by_shortcut("inbox", item)["error"])
+        self.assertIsNone(task.by_shortcut("inbox", item))
+
+    def test_scrolling_up_and_down_ends(self):
+        task, refused = self.task(program="chrome.exe", title="List - Google Chrome"), []
+        for way in ("down", "down", "down", "down", "up", "down", "up", "down"):
+            refused.append(task.scrolls_in_circles(way))
+        self.assertEqual(refused, [False] * 6 + [True, False])  # turning round a third time; on the way it was going is fine
+        task.story.append("find on page 'Gold'")
+        self.assertFalse(task.scrolls_in_circles("up"))
+        self.assertTrue(task.scrolls_in_circles("down"))
+        task.story.append("click 'Gold'")
+        self.assertFalse(task.scrolls_in_circles("up"))
+
+    def test_a_file_the_request_names_and_nobody_made_is_asked_about_once(self):
+        task = self.task("Find gold. Save everything in Notepad as Documents\\agent-test-06\\elements.txt")
+        self.assertIn("elements.txt", task.asked_file_missing())
+        self.assertEqual(task.asked_file_missing(), "")
+        for prompt, typed, story in (("Save it as elements.txt", {"elements.txt"}, []), ("Open meeting-notes.txt and make a list", set(), ["click 'meeting-notes' (double)"]),
+                                     ("What does notes.txt say?", set(), []), ("Write a poem", set(), [])):
+            task = self.task(prompt)
+            task.typed_names, task.story = typed, story
+            self.assertEqual(task.asked_file_missing(), "", prompt)
 
 
 class SaysWhatItDid(FastSetup):

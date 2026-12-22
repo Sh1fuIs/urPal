@@ -2103,12 +2103,16 @@ def spot_changed(before, after):
     return moved * 3 > places
 
 
+SERIES_CHECK = 0.2  # seconds a click with more to come in the same call gets to show something
+
+
 def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
     """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
     change, so a press that works costs one look. In a browser that's being listened to (page_events), its own word that
     the page changed after the press (`since`) is enough: it comes within about 0.01 s, the picture only once it shows. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
-    end = time.time() + PRESS_CHECK
+    # In a run of clicks the next one follows: a short look. BEEF on a number pad took 4.3 s, a second of waiting a letter.
+    end = time.time() + (SERIES_CHECK if getattr(TASK, "series", False) else PRESS_CHECK)
     waited = False
     while True:
         if page_answered(hwnd, since):

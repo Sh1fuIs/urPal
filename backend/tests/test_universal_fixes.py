@@ -2430,6 +2430,11 @@ class NamesAreTypedOnceAndFinished(unittest.TestCase):
     """A name typed after ctrl+shift+n or F2 gets its Enter; typed again into the same open box it isn't doubled; a
     doubled name this task made is still its own; ctrl+n that moved nothing is pressed once more."""
 
+    def setUp(self):  # not the window really in front: Documents was open there, with an agent-test-04 in it
+        front = patch.object(live_mode.Task, "folder_taken", return_value="")
+        front.start()
+        self.addCleanup(front.stop)
+
     def test_a_name_after_ctrl_shift_n_gets_its_enter(self):
         task = live_mode.Task("make agent-test-04", lambda *a, **k: None)
         with patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""):

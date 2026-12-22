@@ -60,7 +60,7 @@ THINK_QUIET = 8.0  # seconds without an action from a thinking session. It decid
 SETUP_WAIT = 10
 LOOK_FIRST = 0.3  # after the first frame, before the task is sent
 POLL = 0.25  # how often the loop looks for Gemini's next message
-MAX_ACTIONS = 60  # a nested task (look things up, work out a sum, make a folder and a file) takes 30 or more
+MAX_ACTIONS = 90  # a nested task takes 30 or more; at 60 two were stopped with all their work done (MAX_SECONDS ends one that's stuck)
 MAX_SECONDS = 300
 NEAR = 120  # 0-1000 grid: how far Windows' place for a named thing may be from where Gemini sees it
 SHORT_NAME = 12  # a name cut short is only matched by its start from this many letters: shorter ones are too common
@@ -1258,6 +1258,21 @@ def continuing(prompt, done):
 KEY_BUTTONS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven",
                "8": "eight", "9": "nine", "+": "plus", "-": "minus", "*": "multiply by", "/": "divide by",
                "=": "equals", "enter": "equals", ".": "decimal separator", "%": "percent"}
+CALCULATOR = {"calculatorapp.exe", "calculator.exe", "win32calc.exe"}
+
+
+def is_calculator(hwnd):
+    """Windows' Calculator: its buttons are keys as well."""
+    return str(program_of(hwnd)).casefold() in CALCULATOR
+
+
+def pad_keys(names):
+    """The keys for these Calculator buttons ("B", "Seven", "Plus"), for press_keys; "" when one of them has none."""
+    key_of = {button: key for key, button in KEY_BUTTONS.items() if key != "enter"} | {letter: letter for letter in "abcdef"}
+    keys = [key_of.get(" ".join(str(name).split()).casefold()) for name in names]
+    return ", ".join(keys) if all(keys) else ""
+
+
 CURSOR_HOP = 0.09  # seconds between the cursor's stops on the buttons a run of keys presses: a smooth glide, not a jump
 
 
@@ -3488,6 +3503,8 @@ class Task:
                     agent.log_line(f"FAST typing refused: the document holds text this task didn't write | {where[:60]}")
                     return {"ok": False, "error": NOT_YOURS_DOC}
                 where = self.where()
+            if program_of(self.hwnd) != "explorer.exe" and not agent.is_save_dialog(self.title()):
+                self.new_folder_at = 0  # somewhere else by now: "Hex BEEF: 48879" in Notepad was refused as a folder's name
             if not into and time.time() - getattr(self, "new_folder_at", 0) < NEW_FOLDER_FOR and PATH_CHARS.search(
                     first_line(text).strip().strip('"')):
                 agent.log_line(f"FAST typing refused: a path as a new folder's name | {first_line(text)[:60]}")
@@ -3582,6 +3599,9 @@ class Task:
             if spot == getattr(self, "scrolled_out", None) and tool_before == "scroll":
                 agent.log_line(f"FAST scroll refused: at the end already | {direction}")
                 return {"ok": False, "error": AT_THE_END.format(end="top" if direction == "up" else "bottom")}
+            if self.scrolls_in_circles(direction):
+                agent.log_line("FAST scroll refused: up and down on the same page")
+                return {"ok": False, "error": IN_CIRCLES}
             result = agent.scroll_window(where, direction, 5, grid(args.get("x")), grid(args.get("y")), self.emit)
             self.scrolled_out = spot if result.get("at_the_end") else None
             if result.get("ok"):  # the cursor goes the way the page went
@@ -3590,6 +3610,36 @@ class Task:
         if name == "drag":
             return self.drag(where, args)
         return {"ok": False, "error": f"Unknown tool {name}."}
+
+    def scrolls_in_circles(self, direction):
+        """Up and down the same page again and again: 30 scrolls in test 6, and nothing was found. Turning round a third time is
+        refused until something else is done; a new find_on_page gives one more look round."""
+        did = [re.sub(r"^\[in .*?\] ", "", str(what)) for what in getattr(self, "story", None) or []]
+        finds = sum(what.startswith("find on page") for what in did)
+        here = (self.hwnd, self.title(), sum(not what.startswith(("scroll", "find on page")) for what in did))
+        last = getattr(self, "scroll_turns", None)
+        if not last or last[0] != here:
+            self.scroll_turns = (here, direction, 0, finds)
+            return False
+        _, way, turns, found = last
+        turns = max(0, turns - (finds > found)) + (way != direction)
+        self.scroll_turns = (here, direction if turns < SCROLL_TURNS else way, min(turns, SCROLL_TURNS - 1), finds)
+        return turns >= SCROLL_TURNS
+
+    def asked_file_missing(self):
+        """The files the request names that this task never typed the name of and that aren't in any place it worked in: "Save
+        everything as elements.txt", and it was finished with one fact and no file. Told once."""
+        if getattr(self, "asked_told", None) is self.done or not SAVES.search(self.prompt):
+            return ""
+        named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.job()) if FILE_EXTENSION.search(m.group(0))}
+        typed = {n for t in self.typed_names for n in (t, t.rsplit("/", 1)[-1])}
+        missing = sorted(n for n in named if n not in typed and FILE_EXTENSION.sub("", n) not in typed
+                         and not any(FILE_EXTENSION.sub("", n) in str(what).casefold() for what in getattr(self, "story", None) or []))
+        if not missing:
+            return ""
+        self.asked_told = self.done
+        agent.log_line(f"FAST done held: the request names {', '.join(missing)[:80]}, never made or used")
+        return ASKED_FILES.format(names=", ".join(f"'{n}'" for n in missing[:4]))
 
     def typing_ends(self, text):
         """text_ends for the box that has the keyboard; None when there's none, or Windows can't say."""
@@ -3834,6 +3884,12 @@ class Task:
         long ones (Save and New folder clicked, one call each). None: click it. Only where the shortcut surely does
         what the button does; clicked again straight after, the button itself is pressed."""
         name = re.sub(r"\s*\([^()]*\)$", "", agent._plain(item.get("name"))).lstrip("&")  # "Save (Ctrl+S)", "&Save"
+        if name == "new" and item.get("kind") in ("button", "splitbutton", "menuitem") and not getattr(self, "new_told", False) \
+                and program_of(self.hwnd) == "explorer.exe":
+            # New, Folder, the name: three turns a folder, and test 4 has four of them.
+            self.new_told = True
+            agent.log_line("FAST New not clicked: a folder is made with ctrl+shift+n")
+            return {"ok": False, "error": NEW_BY_KEYS}
         if item.get("kind") not in ("button", "splitbutton", "menuitem") or name not in KEYS_FOR:
             return None
         before, self.swapped = getattr(self, "swapped", None), None
@@ -3964,6 +4020,11 @@ class Task:
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
             items.append(item)
+        pad = pad_keys([i["name"] for i in items]) if len(items) > 1 and is_calculator(self.hwnd) else ""
+        if pad:
+            agent.log_line(f"FAST {pad} pressed for {len(items)} clicks on Calculator's buttons")
+            result = self.keys(where, pad, None)
+            return dict(result, clicked="; ".join(i["name"][:60] for i in items)) if result.get("ok") else result
         unsure = []  # nothing on screen changed after these
         did, before, agent.TASK.series_from = [], (front_window(), self.title()), time.time()
         try:
@@ -4061,7 +4122,7 @@ class Task:
                     return {"ok": False, "error": wrong}
             pressed = None if double or args.get("also") else self.by_shortcut(where, item)
             if pressed:
-                return dict(pressed, clicked=f"number {number}: '{item['name'][:80]}'")
+                return dict(pressed, clicked=f"number {number}: '{item['name'][:80]}'") if pressed.get("ok") else pressed
             row = item.get("kind") in agent.ROWS and not double
             # A second file clicked straight after the first, without also: the first is no longer selected, and the
             # copy that followed took one file instead of two.
@@ -4098,7 +4159,7 @@ class Task:
                 return {"ok": False, "error": blocked}
             result = (None if double else self.by_shortcut(where, item)) or agent.click_in_window(
                 where, item["x"], item["y"], label, double, self.emit, self.prompt)
-            return dict(result, clicked="by name")
+            return dict(result, clicked="by name") if result.get("ok") else result
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
                     "and y on the 0-1000 grid for where you see it." + self.alike(label)}
@@ -4304,11 +4365,22 @@ SAVE_TYPE = ("Not typed: 'Save as type' is set to '{shown}', so the file would b
 TYPES_TOLD = 3  # times a wrongly typed picture is told, each after it was saved again
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
+NEW_BY_KEYS = ("Not clicked: make a folder with the keyboard, all in one keyboard call: keys ctrl+shift+n, then text its name with enter. "
+               "More folders in the same place go in the same call. To go into one, open it before the next. Only for something "
+               "that isn't a folder, click New again.")
+SCROLL_TURNS = 3  # times the direction may turn round on one page before scrolling is refused
+IN_CIRCLES = ("Not scrolled: you're going up and down the same page. Do it another way now: find_on_page with a word that's only in the "
+              "part you need (a name, not a number), with match for a later place; or click the link you need by its name; or go_to its "
+              "page's address if you know it (a Wikipedia article).")
+SAVES = re.compile(r"(?i)\b(save|write|create|make|put)\b")
+ASKED_FILES = ("Not finished: the task names {names}, and nothing you did made or used it. Go through the task again and do every part "
+               "that's left, in order, then save it. If the task doesn't ask you to make it, call done again.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it, in the window it belongs in: text meant for a picture or a document is done only if it was typed in that app, not as a file's or folder's name. A part with no action isn't done: do it now. Then read each file's text above "
           "against the task and the folders as they are now: a list of files names exactly the files that are there now, and "
-          "something written before what it describes was made or moved is out of date: fix it. If nothing is missing, call "
+          "something written before what it describes was made or moved is out of date: fix it. What is done and saved stays as "
+          "it is: never start it over or make it a second time. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
 # The files as they are on disk at the end, for the look-over: where each one is and what it says. Gemini judged "any
 # file whose text contains h" from memory three times and left a.txt ('alpha') behind each time.
@@ -5231,8 +5303,8 @@ def run(prompt, emit, voice=False, part=""):
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
                 missed = (task.wrong_types() if name == "done" and not part else "") or (task.review() if name == "done" else "")
-                if not missed and name == "done" and not part:
-                    missed = task.claimed_missing(args.get("reply"))
+                if name == "done" and not part:
+                    missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing()
                 if missed:
                     agent.log_line(f"FAST done held: looking over {len(task.done)} actions once")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": missed}})
