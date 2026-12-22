@@ -890,12 +890,14 @@ LOOK_UP = {"name": "look_up", "description": "Searches the web.", "parameters": 
     "asked_about": {"type": "STRING", "enum": [HERE, "ANYTHING_ELSE"], "description": f"{HERE}: only what the very page, window or file in front of them says or "
                     "looks like (\"does this page say...\", \"in this file\"). ANYTHING_ELSE: every other question, also a number or fact about their own app, "
                     "channel, account or project: other sites count and list those too."},
+    "service": {"type": "STRING", "description": "The site or service their thing is on, by the addresses the main agent looked at (their channel's page is on "
+                "youtube.com: YouTube). The addresses say what kind of thing it is: go by them, not by the word the user has for it. Empty when they show none."},
     "own_names": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Every name in the notes that belongs to the user or is little known: their app, "
                   "channel, account, project, also as it's written in the addresses. They're left out of the search: nobody has written about them. "
                   "Not the service it's on, nor names the whole world knows."},
     "search": {"type": "STRING", "description": "How or where this KIND of thing can be seen, for anyone's: a tool, site or public list that shows it. Name the "
                "service it's on and what is wanted, with none of own_names. Something the whole world knows (a price, a famous person)? Then the thing itself."}},
-    "required": ["asked_about", "own_names", "search"]}}
+    "required": ["asked_about", "service", "own_names", "search"]}}
 GO_THERE = {"name": "go_there", "description": "Tells the main agent which page to open.", "parameters": {"type": "OBJECT", "properties": {
     "tools": {"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "The numbers of the results that show it themselves for any name: a tool, list or "
               "statistics page where you give the name and read the answer. Best first, two at most, on different sites: free, no sign-in, nothing to install or to "
@@ -928,6 +930,9 @@ def support(notes):
     began, found = time.time(), []
     got = ask(SUPPORT, LOOK_UP, notes, "low", wait=SUPPORT_WAIT)
     search = "" if got.get("asked_about") == HERE else without_names(str(got.get("search") or ""), got.get("own_names"))
+    service = " ".join(str(got.get("service") or "").split())[:40]
+    if search and service and without_names(f"{service} x", got.get("own_names")) and service.casefold().split(".")[0] not in search.casefold():
+        search = f"{service} {search}"  # "app downloads" alone found the app stores, for a project on GitHub
     if not search:
         agent.log_line(f"SUPPORT no search: {'only about the page in front' if got.get('asked_about') == HERE else 'no words for it'} ({time.time() - began:.1f}s)")
         return []

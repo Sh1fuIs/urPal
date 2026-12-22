@@ -863,12 +863,33 @@ class PalTalks(FastSetup):
              patch.object(agents, "support", side_effect=lambda notes: asked.append(notes) or list(self.PAGES)):
             live = self.fast("whats the total downloads of our app", script)
         self.assertEqual(opened, ["https://github.com/a/b"] + [url for url, _ in self.PAGES])  # opened by urPal itself, the second when the first fails
-        self.assertEqual(len(asked), 1)
-        self.assertIn("The user asked: whats the total downloads of our app\nLooked at: https://github.com/a/b\nThe main agent says: Not there.", asked[0])
+        self.assertEqual(len(asked), 2)  # its pages didn't show it: asked once more, and it had nothing new
+        self.assertIn("The user asked: whats the total downloads of our app\nWhere the main agent looked (it isn't there): https://github.com/a/b\n", asked[0])
+        self.assertIn("The main agent says: Not there.", asked[0])
+        self.assertIn("isn't there either: https://counter.example/tool, https://other.example/count", asked[1])
         helped = [r for answer in live.answers for r in answer if "support agent" in str(r["response"].get("check"))]
         self.assertEqual([r["name"] for r in helped], ["done", "done"])  # the answer to its own call
         self.assertIn("Type the owner and name, read Total.", helped[0]["response"]["check"])
         self.assertEqual(self.finished, ["Couldn't find it."])
+
+    def test_the_support_agent_hears_of_pages_that_were_clicked_to(self):
+        # Real: one address typed, the rest clicked. It was told of the one, and looked in Google's and Apple's stores.
+        self.task.done += ['open_url {"url": "https://github.com/A/b"}', 'click {"mark": 89, "name": "Releases"}']
+        self.go("https://github.com/A/b", "https://github.com/A/b/releases", "https://github.com/A/b/releases/tag/v1")
+        with patch.object(self.task, "title", return_value="Release v1"):
+            notes = self.task.support_notes("I can't see it.")
+        self.assertIn("(it isn't there): https://github.com/A/b, github.com/a/b/releases, github.com/a/b/releases/tag/v1\n", notes)
+        self.assertEqual(self.task.where_looked(), " (I looked on github.com. It may still be somewhere else.)")
+        self.task.done.append('type_text {"text": "a line"}')
+        self.assertEqual(self.task.where_looked(), "")
+
+    def test_the_search_names_the_service_its_on(self):
+        for service, search, sent in (("GitHub", "see total app downloads", "GitHub see total app downloads"), ("GitHub", "github release download counter", None),
+                                      ("youtube.com", "YouTube subscriber history", None), ("", "weather in Pune", None), ("urPal", "see total downloads", None)):
+            with patch.object(agents, "ask", return_value={"service": service, "search": search, "own_names": ["urPal"]}), \
+                 patch.object(agent, "web_results", return_value=[]) as looked:
+                agents.support("x")
+            self.assertEqual(looked.call_args[0][0], sent or search)
 
     def test_when_the_support_agent_cant_help_its_as_before(self):
         self.task.done.append('open_url {"url": "https://github.com/a/b"}')
