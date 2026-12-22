@@ -196,7 +196,8 @@ SYSTEM = (
     "for it. Only for something not in the list, give its name and where you "
     "see it as x and y: you then get a sharp close-up of that area with a red cross on your guess, and you click again "
     "with closeup_x and closeup_y on the exact spot in the close-up. After each action a fresh frame arrives: check the action worked, then do the next. "
-    "When the task is finished, call done with a short reply for the user (one or two sentences). If the user only "
+    "When the task is finished, call done with a short reply for the user (one or two sentences; when they asked for a list or a text, "
+    "the whole list or text). If the user only "
     "asked a question about what's on screen, answer it with done. If the frame shows no useful window, open the app "
     "you need with open_app. Making a folder, a text file or a note by hand (File Explorer's New folder, Notepad and "
     "its Save as) is clicking and typing in apps: do it yourself, never hand it over. So is saving a file from a page "
@@ -253,8 +254,13 @@ SYSTEM = (
     "and title_now that the result is really there (the video is open, the text is in the box, the page changed). "
     "If it isn't, try another way, or say plainly that it didn't work. After a click, check title_now and the frame "
     "show what you meant to open; if not, go back (alt+left in a browser) and pick again. "
-    "Act only on what you clearly understood. If a word is unclear or the request doesn't make sense, don't guess "
-    "and don't click around to find out: say in words what you understood and ask. "
+    "Users write as they talk: no capitals, typos, words left out, several wishes in one breath. That's clear enough to act on. Work out "
+    "what they'd be glad to have at the end, make the parts of it yourself, and do them all. Choose what they left open (which site, how many, "
+    "the wording: about five for \"some\") and never ask for it. \"We\", \"our app\", \"my channel\" are the user's own things: find out which "
+    "in what they asked you to remember, the recent conversation, the window in front or their own signed-in page; still not "
+    "sure, take the likeliest and say in the reply which one you took. To research something is to open and read several real pages, "
+    "never only the list of results, and to give what they say, by name. Ask only when the words make no sense even so, or when a wrong guess would do "
+    "something that can't be undone: then don't click around, say in words what you understood and ask. "
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. If Windows says the folder doesn't exist, "
     "make it first. Only Save and Open windows: in File Explorer itself, never type a path, double-click the folder. "
@@ -361,7 +367,7 @@ SPLIT_FIRST = (
     "answers are checked against each other.\n"
     "3. Many of the same thing in one place (pages of one site, a long list): share out the list, each agent in its own window of that place.\n"
     "4. One part needs something from another: split all the same. Say in both what is shared, and let the waiting one do everything "
-    "else first.\n"
+    "else first: one that writes about something starts by reading that thing's own page, so it has work from the start.\n"
     "5. Web work and then something in an app, a document, a form or a message: the web work is split, and the rest goes in after, done once "
     "both have reported.\n"
     "6. The user asks for the work to be shared out or done side by side, in any words or language (two agents, one for each, both at "
@@ -393,6 +399,10 @@ AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{report
                 "later. Do only this, with that answer: {left}\nWhat they found is the only truth, also where the line above or an earlier "
                 "answer says something else. What they couldn't find is written as not found. Then call done with the "
                 "answer and what you did with it.")
+SPLIT_AGAIN = ("Not yet: the user wants two agents, and one of these would only wait. Call split again now, with work for both from the start: "
+               "the one that writes about something reads that thing's own page first (a GitHub project's page) and writes the text from it, "
+               "without the other's result. Agents never pass files: what one finds reaches the other by itself with notes true. What needs both "
+               "(matching them up, posting) goes in after, or is left out when they only want to see it. only_waits is false for both.")
 NOT_SPLIT = ("Not split: do the whole task yourself, every part of it, by your other rules, as if split didn't exist. Is it one to work out, "
              "compare, choose or write? Then call think now, before any other action.")
 THINK = {"name": "think", "description": "Take time to think, for a task where the user leaves it to you to write, plan, choose, "
@@ -1151,16 +1161,26 @@ def mine():
     return getattr(agent.TASK, "crew", None)
 
 
+def remembered():
+    """What the user asked urPal to remember: "our github app" meant nothing in Fast mode, which never got these."""
+    try:
+        notes = [" ".join(str(m["note"]).split())[:300] for m in agent.answer_memory.memories()][:50]
+    except Exception:  # noqa: BLE001 - it only helps
+        return ""
+    return "\n\nThings the user asked you to remember (facts about them, no tasks to do now):\n" + "\n".join("- " + n for n in notes) if notes else ""
+
+
 def recent_context():
     """The last few tasks and their answers (both modes share agent.HISTORY), for the session's instructions."""
     if mine():
         return ""  # an agent has its own part, with the whole request next to it
+    kept = remembered()
     with agent.LOCK:
         past = [(p, r) for p, r in list(agent.HISTORY)[-RECENT:] if p and p != VOICE_PROMPT]
     if not past:
-        return ""
+        return kept
     lines = "\n".join(f"- The user asked: {p[:200]} / You answered: {' '.join(str(r).split())[:200]}" for p, r in past)
-    return ("\n\nRecent conversation, oldest first, for reference only. Do only what the NEW request asks: never redo or "
+    return (kept + "\n\nRecent conversation, oldest first, for reference only. Do only what the NEW request asks: never redo or "
             "carry on an earlier request unless the new one plainly points back to it (again, that file, it). A request to "
             "do something is done now, on screen, even when the same was asked and done before.\n" + lines)
 
@@ -1620,6 +1640,7 @@ class Task:
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
         self.talked, self.slow = set(), False  # what Pal told the user about already (talk); whether the connection was slow
+        self.planned = False  # worked out by the thinking session first: more than a few clicks, so it's looked over sooner (review)
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
@@ -1866,8 +1887,11 @@ class Task:
     def review(self):
         """For a long task, once, when Gemini says it's done: its actions next to the request, so a part it skipped
         shows. "Renamed b.txt to b-kept.txt", it said, and never had. "" when there's nothing to look over."""
-        if len(self.done) < REVIEW_FROM or self.reviewed is self.done:
+        if self.reviewed is self.done or len(self.done) < (PLANNED_FROM if self.planned else REVIEW_FROM):
             return ""
+        if len(self.done) < REVIEW_FROM:
+            self.reviewed = self.done
+            return LOOK_BACK.format(task=" ".join(self.job().split())[:2000], did="; ".join(self.story)[-REVIEW_LENGTH:])
         self.reviewed = self.done
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
         return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now())
@@ -4407,6 +4431,11 @@ SAVES = re.compile(r"(?i)\b(save|write|create|make|put)\b")
 ASKED_FILES = ("Not finished: the task names {names}, and nothing you did made or used it. Go through the task again and do every part "
                "that's left, in order, then save it. If the task doesn't ask you to make it, call done again.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
+PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
+LOOK_BACK = ("Before you finish: the task was \"{task}\" What you really did: {did}. Is every part of what they wanted there? Something to look up "
+             "was read on real pages, not only seen in a list of results; a text they wanted is written out whole; what you found is in the "
+             "reply by name. Something missing? Do it now. All there? Call done again straight away with the whole result in the reply, and "
+             "only what these actions really showed.")
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it, in the window it belongs in: text meant for a picture or a document is done only if it was typed in that app, not as a file's or folder's name. A part with no action isn't done: do it now. Then read each file's text above "
           "against the task and the folders as they are now: a list of files names exactly the files that are there now, and "
@@ -4827,6 +4856,7 @@ def run(prompt, emit, voice=False, part=""):
     agent.warm_start_apps()  # the installed-apps list is read while the session connects, not when an app is opened
     offer = "" if part else agents_offer()
     may_split, wants_agents = bool(offer), offer == "auto"
+    split_again = False  # told once to give both agents work from the start
     urged = False  # told once to look for two parts before it thinks
     emit("status", label="Starting voice mode" if voice else "Starting Fast urPal")
     started = time.time()
@@ -5077,7 +5107,7 @@ def run(prompt, emit, voice=False, part=""):
                         ended = "Voice mode couldn't reconnect. Turn voice on again to keep talking."
                         reply = None
                         break
-                may_split, urged, plan, thoughts = bool(agents_offer()), False, "", 0
+                may_split, urged, plan, thoughts, split_again = bool(agents_offer()), False, "", 0, False
                 reply, heard, said, acted, quiet, task.done = None, "", "", False, 0, []
                 task.attempts, task.failures = 0, 0
                 agent.TASK.declined = set()  # their no was for that task: the next one may ask again
@@ -5235,6 +5265,15 @@ def run(prompt, emit, voice=False, part=""):
                 import agents  # here, not at the top: agents imports live_mode
                 began_it = [d for d in task.done if not d.startswith("wait ")]  # waiting for a page to show isn't a start
                 parts = agents.parts_of(divided.get("args") or {}, task.hwnd) if may_split and not began_it and not thoughts else []
+                asked_parts = (divided.get("args") or {}).get("parts")
+                one_waits = ASKS_AGENTS.search(task.prompt) and any(isinstance(p, dict) and p.get("only_waits") is True
+                                                                    for p in (asked_parts if isinstance(asked_parts, list) else []))
+                if one_waits and may_split and not parts and not began_it and not thoughts and not split_again:
+                    split_again = True  # they asked for two: "research, and one to draft" was done by one, as the second only waited
+                    agent.log_line("AGENT asked to split again, with work for both from the start")
+                    live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": SPLIT_AGAIN}} for c in calls])
+                    asked, quiet, said, turn_over = time.time(), 0, "", False
+                    continue
                 may_split = False
                 if parts:
                     over.set()
@@ -5280,9 +5319,7 @@ def run(prompt, emit, voice=False, part=""):
                         threading.Thread(target=stream, args=(over,), daemon=True).start()
                     acted = True
                 else:
-                    asked_parts = (divided.get("args") or {}).get("parts")
-                    if ASKS_AGENTS.search(task.prompt) and any(isinstance(p, dict) and p.get("only_waits") is True
-                                                               for p in (asked_parts if isinstance(asked_parts, list) else [])):
+                    if one_waits:
                         talk(task, "agents", WAITS_WORDS)  # they asked for two and saw one, with no word why
                     live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": NOT_SPLIT}} for c in calls])
                 asked, quiet, said, turn_over = time.time(), 0, "", False
@@ -5318,6 +5355,7 @@ def run(prompt, emit, voice=False, part=""):
                 steps = "\n".join(task.done[steps_before:]) + f"\nWhat was written: {wrote[:1500]}"
                 start = " ".join(str(planned.get("start") or "").split())[:60]
                 elsewhere = "" if IN_FRONT.search(start) or task.done else start
+                task.planned = True
                 live = hand_back(live, (WRITTEN.format(steps=steps) if wrote else "") + PLANNED.format(
                     steps=planned.get("steps"), watch=planned.get("watch")))
                 asked, acted, quiet, said, turn_over = time.time(), True, 0, "", False

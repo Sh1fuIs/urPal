@@ -720,6 +720,19 @@ class PalTalks(FastSetup):
             self.assertTrue(self.task.act("type_text", {"text": text})["ok"])
         self.assertEqual(typed.call_count, 2)
 
+    def test_what_urpal_was_asked_to_remember_reaches_fast_mode(self):
+        with patch.object(agent.answer_memory, "memories", return_value=[{"note": "Our app is urPal,\n on GitHub"}]):
+            self.assertIn("- Our app is urPal, on GitHub", live_mode.recent_context())
+        with patch.object(agent.answer_memory, "memories", side_effect=OSError):
+            self.assertNotIn("remember", live_mode.remembered())
+
+    def test_a_planned_task_is_looked_over_after_a_few_actions(self):
+        self.task.done, self.task.story = [f"step {n}" for n in range(live_mode.PLANNED_FROM)], ["searched Google"]
+        self.assertEqual(self.task.review(), "")
+        self.task.planned = True
+        self.assertIn("every part of what they wanted", self.task.review())
+        self.assertEqual(self.task.review(), "")  # once
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -165,6 +165,8 @@ class Bubble(unittest.TestCase):
 
 class Split(FastSetup):
     """The quick session decides on the split, as its first step."""
+    asks = "compare a and b"
+
 
     def setUp(self):
         super().setUp()
@@ -187,7 +189,7 @@ class Split(FastSetup):
             made.append(split in (True, "auto"))
             return waiting.pop(0)
         with patch.object(live_mode, "Live", side_effect=connect), patch.object(agents, "Crew", Crew):
-            live_mode.run("compare a and b", quiet)
+            live_mode.run(self.asks, quiet)
         return made
 
     def test_a_request_with_two_parts_goes_to_the_agents(self):
@@ -220,6 +222,22 @@ class Split(FastSetup):
             self.task(FakeLive([call("split", parts=PARTS, after_in=where, after=after, notes=True)]))
             self.assertEqual((self.told, self.finished), (("", True), ["Both done."]))
         self.assertEqual(agents.after_of({"after_in": "c.example/form", "after": "type its name"}), "type its name (in c.example/form)")
+
+    def test_who_asks_for_two_agents_gets_two_with_work_from_the_start(self):
+        # "let 1 agent do that and 1 agent to draft": the second only waited, so one agent did it all, and no draft came.
+        self.asks = "research a and let 1 agent draft something about b"
+        live = FakeLive([call("split", parts=[PARTS[0], dict(PARTS[1], only_waits=True)]), call("split", parts=PARTS)])
+        self.task(live)
+        self.assertEqual(live.answers[0][0]["response"]["next"], live_mode.SPLIT_AGAIN)
+        self.assertEqual((len(self.crews), self.finished), (1, ["Both done."]))
+
+    def test_asked_again_only_once(self):
+        self.controls, self.asks = [control("button", "Go", 100, 100)], "do it with 2 agents"
+        waits = [PARTS[0], dict(PARTS[1], only_waits=True)]
+        live = FakeLive([call("split", parts=waits), call("split", parts=waits), call("click", name="Go", x=100, y=100), call("done", reply="Done.")])
+        self.task(live)
+        self.assertEqual([x[0]["response"].get("next") for x in live.answers[:2]], [live_mode.SPLIT_AGAIN, live_mode.NOT_SPLIT])
+        self.assertEqual((self.crews, self.finished), ([], ["Done."]))
 
     def test_a_part_that_only_waits_is_no_split(self):
         self.controls = [control("button", "Go", 100, 100)]
