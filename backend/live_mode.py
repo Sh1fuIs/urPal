@@ -110,7 +110,11 @@ STILL_TO_DO = "{step} has NOT been done, and the task still needs it, also when 
 PAGE_DRAW = 0.7  # then for it to show, before Gemini looks
 SAME_WINDOW_WAIT = 0.8  # the browser was already in front: at most this long for its new tab to show
 VOICE_PROMPT = "(spoken)"  # what the page sends to start voice mode; the words heard replace it, task by task
-IDLE_GAP = 3.0  # voice mode, waiting for the user to speak: seconds between frames (fewer, to spare the quota)
+IDLE_GAP = 20.0  # voice mode, waiting for the user to speak: seconds between frames. When they begin to speak it gets a fresh one anyway, and every
+# one it holds makes it slower: with one every 3 s, a step took 0.7 s of deciding in the first minute and 1.7 s in the seventh.
+FULL = 30  # frames a voice session holds before a fresh one takes over between two tasks: 40 took a step's deciding from 0.6 s to 1.2 s, measured
+CALM = 1.0  # seconds after an answer before that: they may go straight on
+SAME_LOOK = 3  # of window_sample's 2,300 places, how many must differ for a new frame: a blinking cursor is one or two
 VOICE_NOTE = (" Voice mode: the user talks to you out loud and you hear them live, one task after another. Do what "
               "they say on the window in the video, then call done. They may talk again while you work (\"no, the "
               "other one\"): follow what they said last. If what you hear isn't meant for you (talking to someone "
@@ -861,6 +865,7 @@ def one_at_a_time(model, tools):
 
 class Live:
     """One Gemini Live session: setup sent, messages read on a thread into an inbox."""
+    pictures = 0  # frames it has been given; it keeps them all, and gets slower with each
     hints = "all"  # voice mode tells Gemini the languages and names to expect; "language" once it refused the names, "" once it refused both
 
     def forget(self):
@@ -932,6 +937,7 @@ class Live:
         self.ws.send({"realtimeInput": {what: {}}})
 
     def frame(self, png):
+        self.pictures += 1
         self.ws.send({"realtimeInput": {"video": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}})
 
     def answer(self, responses):
@@ -1182,6 +1188,11 @@ TEXT_NOT_THERE = ("Not finished: your reply says you wrote a text, but it isn't 
                   "see it. Write it now and call done with the whole text in your reply, after a colon. Name only results you really "
                   "saw on screen, and say what you didn't do.")
 SAYS_SENT = re.compile(r"(?i)\b(?:i(?:'ve| have)?|has been|have been|was|were|is)\s+(?:\w+\s+){0,3}(?:sent|posted|submitted)\b")
+NOT_DONE = ("Not finished: the last thing you tried did not work: {step} -> {error}\nYour answer doesn't say so. Tell the user what was done and what wasn't, "
+            "or do it another way first. If the answer is right as it is, call done again.")
+# An answer that says something didn't work, or asks: it needs no reminder.
+SAYS_NOT = re.compile(r"(?i)\b(?:not|no|never|only|but|cannot|can't|couldn't|could not|didn't|wasn't|weren't|isn't|aren't|don't|doesn't|won't|haven't|hasn't|unable|"
+                      r"failed|refused|cancell?ed|declined|trouble|problem|error|still|waiting|already|unfortunately|sorry|instead)\b|\?\s*$")
 NOT_SENT = ("Not finished: you say something was sent, but nothing was sent in this task: the user approved no send. Tell them what "
             "really happened. If you're only reporting something that was sent before, call done again as it is.")
 NOT_WRITTEN = ("Not finished: you say you wrote something in {where}, but nothing was typed or pasted in this task. Do it now, then check on "
@@ -1246,6 +1257,7 @@ def words_in(message):
 
 
 LAST_ANSWER = 3000  # characters of the last answer it gets
+RECENT_LONG = 10  # and a session that takes over in the middle of a conversation
 RECENT = 4  # earlier tasks Fast urPal is told about, so a follow-up continues them
 
 
@@ -1263,13 +1275,13 @@ def remembered():
     return "\n\nThings the user asked you to remember (facts about them, no tasks to do now):\n" + "\n".join("- " + n for n in notes) if notes else ""
 
 
-def recent_context():
+def recent_context(many=RECENT):
     """The last few tasks and their answers (both modes share agent.HISTORY), for the session's instructions."""
     if mine():
         return ""  # an agent has its own part, with the whole request next to it
     kept = remembered()
     with agent.LOCK:
-        past = [(p, r) for p, r in list(agent.HISTORY)[-RECENT:] if p and p != VOICE_PROMPT]
+        past = [(p, r) for p, r in list(agent.HISTORY)[-many:] if p and p != VOICE_PROMPT]
     if not past:
         return kept
     # The last answer whole: "write that down" got the first 200 letters of it, and the ideas after that were gone.
@@ -1841,7 +1853,7 @@ class Task:
         self.sending = threading.Lock()  # a live frame is sent, or an action begins: never both at once
 
     TOLD_ONCE = ("unsaved_told", "idle_told", "claims_told", "text_told", "unwritten_told", "keep_told", "wipe_told", "folder_told", "path_told",
-                 "history_told", "new_told")
+                 "history_told", "new_told", "failed_last", "failed_told")
 
     def start_over(self):
         """Voice mode: the next spoken task. What Gemini is told once in a task may be told again: after the first one, unsaved work and a "done" with
@@ -5625,6 +5637,8 @@ def run(prompt, emit, voice=False, part=""):
                    + (f" | voice, hearing {','.join(languages()) or 'any language'}"
                       + ("" if Live.hints == "all" else " without app names" if Live.hints else " without hints") if voice else ""))
     over = threading.Event()
+    in_frame = [None]  # how the window looked in the last frame this session got
+    spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
     thinking, thoughts = False, 0  # whether a session that thinks has the task now; how many times one had it
     resting, owed = None, []  # the quick session meanwhile, and its calls that get their answer when it goes on
@@ -5664,17 +5678,40 @@ def run(prompt, emit, voice=False, part=""):
         brief(new)
         return new
 
-    def listen_again():
-        """Voice mode after the agents: a fresh session that hears, and the microphone goes to it."""
+    def listening_session(context, offer):
+        """A fresh session that hears, ready to go."""
+        new = Live(api_key, voice=True, context=context, split=offer)
+        first = new.next(SETUP_WAIT)
+        if not first or "setupComplete" not in first:
+            new.ws.close()
+            raise ConnectionError((first or {}).get("_closed", "no answer"))
+        return new
+
+    def prepare(number, context, offer):
+        """Voice mode between two tasks: opens the session that takes over from a full one, on a thread of its own, so nothing waits for it."""
+        try:
+            new = listening_session(context, offer)
+        except Exception as error:  # noqa: BLE001 - the one that listens now goes on
+            agent.log_line(f"FAST voice: no fresh session, the old one goes on ({type(error).__name__}: {str(error)[:80]})")
+            new = None
+        spare.append((number, new))
+        if all_over.is_set():
+            drop_spare()
+
+    def drop_spare():
+        while spare:
+            _, new = spare.pop()
+            if new:
+                new.ws.close()
+
+    def listen_again(new=None):
+        """Voice mode after the agents, or when a session is full: a fresh one that hears, and the microphone goes to it."""
         nonlocal live, pieces, waiting_pieces, piece_heard, over, wants_agents, opened, leaving
         over.set()
         live.ws.close()
         wants_agents = agents_wanted()  # it may have been changed meanwhile, with the pill or in words
-        live = Live(api_key, voice=True, context=recent_context(), split=agents_offer())
-        first = live.next(SETUP_WAIT)
-        if not first or "setupComplete" not in first:
-            raise ConnectionError((first or {}).get("_closed", "no answer"))
-        pieces, waiting_pieces = waiting_pieces, None
+        live = new or listening_session(recent_context(), agents_offer())
+        pieces, waiting_pieces, in_frame[0] = waiting_pieces, None, None
         kept.clear()
         opened, leaving = time.time(), False
         pieces.resume(live.audio, live.mark)
@@ -5693,7 +5730,7 @@ def run(prompt, emit, voice=False, part=""):
     def brief(new):
         """The window, what's done so far and the task, for a session that takes over."""
         nonlocal read
-        png = task.picture()
+        png, in_frame[0] = task.picture(), None
         if png:
             new.frame(png)
         read, here, before = page_text() if thoughts or part else "", task.title(), ""
@@ -5762,8 +5799,9 @@ def run(prompt, emit, voice=False, part=""):
 
     def stream(over):
         while not over.is_set():
-            began = time.time()
-            if not task.busy and not task.hold:
+            began, idle, look = time.time(), task.idle, looks()
+            same = look and in_frame[0] and len(look) == len(in_frame[0]) and agent.pixels_moved(in_frame[0], look)[0] < SAME_LOOK
+            if not task.busy and not task.hold and not same:
                 png = task.picture()
                 # Taking it takes a moment (the numbers are read first): an action may have begun meanwhile, and
                 # Gemini must never get a frame from before an action as if it were after.
@@ -5771,13 +5809,20 @@ def run(prompt, emit, voice=False, part=""):
                     if png and not task.busy and not task.hold:
                         try:
                             live.frame(png)
+                            in_frame[0] = look
                         except OSError:
                             pass  # this session just ended: the frames go on to the one that takes over
-            over.wait(max(0.005, (IDLE_GAP if task.idle else FRAME_GAP) - (time.time() - began)))
+            until = began + (IDLE_GAP if idle else FRAME_GAP)
+            while not over.wait(max(0.005, min(0.2, until - time.time()))) and time.time() < until and not (idle and not task.idle):
+                pass  # a task that begins doesn't wait for the end of an idle moment
+
+    def looks():
+        """How the window looks now, to tell whether a frame of it says anything new. b"" while nobody asks for anything, or it can't be seen."""
+        return agent.window_sample(task.hwnd) if task.hwnd and not task.idle else b""
 
     def get_ready():
         """The user began to speak after a pause: Gemini gets the window as it is now, with its numbers, while they
-        talk. The frames between tasks are up to 3 s old, and its first click had no numbers to go by."""
+        talk. The frames between tasks are up to 20 s old, and its first click had no numbers to go by."""
         if not task.idle:
             return
         task.hwnd = front_window() or task.hwnd
@@ -5791,6 +5836,7 @@ def run(prompt, emit, voice=False, part=""):
 
     threading.Thread(target=stream, args=(over,), daemon=True).start()
     told_on = 0  # voice mode: when Gemini was last asked to carry on after a result
+    calm_since, preparing = time.time(), None  # voice mode: when the last task ended, and the task after which a fresh session is being opened
     waiting_pieces = None  # voice mode: the microphone rests while the agents work
     pieces, piece_heard = None, 0  # voice mode: the user's words on their way to Gemini, and the piece heard last
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
@@ -5905,7 +5951,7 @@ def run(prompt, emit, voice=False, part=""):
                 agent.TASK.declined = set()  # their no was for that task: the next one may ask again
                 allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False
                 task.idle = True
-                kept_back, answered_at = None, pieces.count if pieces else 0
+                kept_back, answered_at, calm_since = None, pieces.count if pieces else 0, time.time()
                 emit("status", label="Listening")
             agent.check_stop()
             if not task.idle and (time.time() - turn_began > MAX_SECONDS or task.attempts >= MAX_ACTIONS):
@@ -5921,6 +5967,21 @@ def run(prompt, emit, voice=False, part=""):
                         if is_muted != was:
                             agent.log_line(f"FAST voice: microphone {is_muted or 'works again'}")
                             emit("status", label=is_muted or "Listening")
+                    if pieces and preparing is None and turn and getattr(live, "pictures", 0) >= FULL and time.time() - calm_since > CALM \
+                            and time.time() - opened > LASTED:
+                        preparing = turn
+                        threading.Thread(target=prepare, args=(turn, recent_context(RECENT_LONG), agents_offer()), daemon=True, name="urPal fresh session").start()
+                    if spare:
+                        (number, new), preparing = spare.pop(), None
+                        if new and (number != turn or not pieces or pieces.talking() or pieces.unheard()):
+                            new.ws.close()  # they've said more since: it doesn't know about that. The next quiet moment gets another one
+                        elif new:
+                            agent.log_line(f"FAST voice: a fresh session takes over, the last one held {live.pictures} pictures")
+                            pieces.move()
+                            pieces, waiting_pieces = None, pieces
+                            listen_again(new)
+                        else:
+                            opened = time.time()  # not again at once
                     continue
                 if pieces and (pieces.talking() or pieces.awaited() or pieces.unheard()):
                     asked = time.time()  # they're still speaking, or Gemini is on their last words: not a quiet session
@@ -6382,6 +6443,13 @@ def run(prompt, emit, voice=False, part=""):
                 if unwritten:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": unwritten}})
                     continue
+                failed = getattr(task, "failed_last", None) if name == "done" and not part and args.get("missing") is not True else None
+                if failed and not getattr(task, "failed_told", False) and not SAYS_NOT.search(str(args.get("reply") or "")):
+                    # "I've closed the windows you asked", when closing them had just been refused.
+                    task.failed_told = True
+                    agent.log_line(f"FAST done held: its last step didn't work, and it doesn't say so | {failed[0][:80]}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NOT_DONE.format(step=failed[0], error=str(failed[1])[:300])}})
+                    continue
                 if name == "done" and not part and not told_unsent and getattr(agent.TASK, "allowed", 0) == allowed \
                         and SAYS_SENT.search(str(args.get("reply") or "")):
                     # "The draft has been sent", after the user had pressed Cancel.
@@ -6458,6 +6526,7 @@ def run(prompt, emit, voice=False, part=""):
                 agent.log_line(f"FAST {what} -> {outcome} "
                                f"({time.time() - began:.1f}s, waited {began - asked:.1f}s)")
                 task.attempts += 1
+                task.failed_last = None if outcome == "close-up sent" or worked else (what, outcome)
                 task.tell_story(name, args, worked, (result or {}).get("error") if isinstance(result, dict) else "")
                 if worked and thinking:
                     wrote = own_text(name, args, task.prompt) or wrote
@@ -6561,6 +6630,8 @@ def run(prompt, emit, voice=False, part=""):
             task.hold = closeup is not None
             with timed("sending"), slow_net(task, SLOW_SEND):
                 if png:
+                    if closeup is None:
+                        in_frame[0] = looks()
                     send("frame", png)
                 send("answer", responses)
             if pieces and pieces.talking():
@@ -6580,6 +6651,8 @@ def run(prompt, emit, voice=False, part=""):
         agent.log_line("FAST voice mode turned off")
     finally:
         over.set()
+        all_over.set()
+        drop_spare()
         task.stop_listening()  # Stop pressed while Gemini was thinking: nothing listens on
         if task.chrome_windows:  # the page stays for the user to see; the orange group, edge and name chip go
             chrome_agents.finish(close=False, only=task.chrome_windows)

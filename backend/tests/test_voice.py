@@ -233,6 +233,19 @@ class WhenTheSessionEnds(unittest.TestCase):
         self.assertEqual([sound for sound in sent if sound in words], words)
         self.assertEqual(marks, ["activityStart", "activityEnd"])
 
+    def test_a_word_that_begins_as_the_session_changes_is_whole(self):
+        old, new, marks, words = [], [], [], [voice(5000 + n) for n in range(6)]
+        pieces = mic.Pieces(old.append, lambda what: None)
+        for sound in [QUIET] * 8 + words[:1]:  # one loud piece: not speech yet
+            pieces(sound)
+        pieces.move()
+        pieces(words[1])
+        pieces.resume(new.append, marks.append)
+        for sound in words[2:] + [QUIET] * 6:
+            pieces(sound)
+        self.assertEqual((old, marks), ([], ["activityStart", "activityEnd"]))
+        self.assertEqual([sound for sound in new if sound in words], words)
+
     def test_nothing_from_before_the_agents_is_said_again(self):
         sent = []
         pieces = mic.Pieces(lambda sound: None, lambda what: None)
@@ -508,6 +521,99 @@ class SessionsThatEnd(Spoken):
     def test_a_connection_that_is_back_at_the_second_try(self):
         lives, events, steps = self.run_voice([self.CLOSED], OSError("offline"), [said("open settings"), call("press", keys="win+i"), call("done", reply="Open.")], stop_after=80)
         self.assertEqual(self.said(events), ["Open."])
+
+
+class PicturesMakeItSlow(Spoken):
+    """Real Gemini: 0.6 s to decide on a step, 1.2 s once it held 40 pictures of the screen, 2.1 s with 80. In a session of 7 minutes it had got about 250."""
+    SETTINGS = [said("open settings"), call("press", keys="win+i"), call("done", reply="Open.")]
+
+    def voice(self, *scripts, held, stop_after=200, talks_after=False, **kw):
+        lives = [fast.FakeLive(script) if isinstance(script, list) else script for script in scripts]
+        for live, pictures in zip(lives, held):
+            if not isinstance(live, Exception):
+                live.pictures = pictures
+        self.start(patch.object(live_mode, "LASTED", 0))
+        self.start(patch.object(live_mode, "CALM", 0))
+        self.start(patch.object(live_mode, "POLL", 0.005))
+        if talks_after:  # from the moment the first task is over
+            self.start(patch.object(mic.Pieces, "talking", side_effect=lambda *a: not lives[0].script))
+        return self.run_voice(*lives, stop_after=stop_after, **kw)
+
+    def test_a_full_session_is_replaced_between_two_tasks(self):
+        lives, events, steps = self.voice(self.SETTINGS, [None] * 3 + [said("now sound"), call("press", keys="1"), call("done", reply="Sound is open.")],
+                                          held=(live_mode.FULL, 0))
+        self.assertEqual(self.said(events), ["Open.", "Sound is open."])
+        self.assertTrue(lives[0].closed)
+        self.assertNotIn("Reconnecting", str(events))  # the user sees nothing of it
+
+    def test_not_before_it_is_full(self):
+        lives, events, steps = self.voice(self.SETTINGS, [None], held=(live_mode.FULL - 1, 0), stop_after=60)
+        self.assertEqual(len(lives[1].script), 2)  # never asked for
+
+    def test_the_old_one_goes_on_when_no_fresh_one_comes(self):
+        # With a slow connection it must never cost the user their voice mode.
+        lives, events, steps = self.voice(self.SETTINGS + [None] * 40 + [said("now sound"), call("press", keys="1"), call("done", reply="Sound is open.")],
+                                          OSError("offline"), held=(live_mode.FULL, 0))
+        self.assertEqual(self.said(events), ["Open.", "Sound is open."])
+
+    def test_a_fresh_one_that_comes_while_they_speak_is_not_used(self):
+        # It doesn't know what they're saying to the one before.
+        lives, events, steps = self.voice(self.SETTINGS + [None], [None] * 5, held=(live_mode.FULL, 0), talks_after=True, stop_after=60)
+        self.assertEqual((lives[0].closed, lives[1].closed), (True, True))  # the first at the end only
+        self.assertEqual(self.said(events)[0], "Open.")
+
+    def frames(self, looks, idle=False, seconds=0.25):
+        """How many pictures go to Gemini while the window looks like this, one look after the other."""
+        looks = iter(looks)
+        last = [b""]
+
+        def look(*a, **k):
+            last[0] = next(looks, last[0])
+            return last[0]
+        self.start(patch.object(live_mode, "FRAME_GAP", 0.01))
+        self.start(patch.object(agent, "window_sample", side_effect=look))
+        script = [None] * 30 if idle else [said("open settings"), call("press", keys="win+i"), *[None] * 30, call("done", reply="Open.")]
+        with patch.object(live_mode, "NUDGE_SILENT", 9), patch.object(live_mode, "POLL", 0.01):
+            (live,), events, steps = self.run_voice([*script, self.CLOSED])
+        return len(live.frames)
+
+    def test_a_window_that_looks_the_same_is_sent_once(self):
+        same, moving = bytes(6900), [bytes([n % 2 * 200]) * 6900 for n in range(300)]
+        still = self.frames([same] * 300)
+        self.assertLessEqual(still, 4)
+        self.assertGreater(self.frames(moving), still + 5)
+        blinking = [bytes(6899) + bytes([n % 2 * 255]) for n in range(300)]  # the cursor in a text box
+        self.assertLessEqual(self.frames(blinking), 4)
+
+    def test_nothing_is_streamed_while_nobody_asks_for_anything(self):
+        self.assertLessEqual(self.frames([bytes([n % 2 * 200]) * 6900 for n in range(300)], idle=True), 3)
+
+
+class TheAnswerIsTrue(Spoken):
+    """"I've closed the windows you asked", and closing them had been refused right before."""
+    def after(self, *more, error="Not closed: the user didn't ask to close anything."):
+        (live,), events, steps = self.run_voice([said("press don't save"), call("press", keys="1"), call("close_windows", what="everything"), *more, self.CLOSED],
+                                                acted=lambda name, args: {"ok": True} if name == "press" else {"ok": False, "error": error})
+        return live, self.said(events)[0], steps
+
+    def test_an_answer_that_leaves_out_what_didnt_work_goes_back_once(self):
+        live, answer, steps = self.after(call("done", reply="I've closed the windows."), call("done", reply="Pressed. The windows are open."))
+        self.assertEqual(answer, "Pressed. The windows are open.")
+        self.assertIn("did not work", str(live.answers[-2]))
+        self.assertIn("close_windows", str(live.answers[-2]))
+
+    def test_the_second_time_it_goes_through(self):
+        self.assertEqual(self.after(call("done", reply="All closed."), call("done", reply="All closed."))[1], "All closed.")
+
+    def test_an_answer_that_says_so_goes_at_once(self):
+        live, answer, steps = self.after(call("done", reply="I pressed it, but the windows couldn't be closed."))
+        self.assertIn("couldn't be closed", answer)
+        self.assertNotIn("did not work", str(live.answers))
+
+    def test_a_step_that_worked_after_it_makes_it_fine(self):
+        live, answer, steps = self.after(call("press", keys="2"), call("done", reply="Pressed both."))
+        self.assertEqual(answer, "Pressed both.")
+        self.assertNotIn("did not work", str(live.answers))
 
 
 class WordsWhileTheAgentsWork(unittest.TestCase):

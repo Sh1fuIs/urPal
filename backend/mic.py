@@ -215,6 +215,12 @@ class Pieces:
             self.missed.clear()
         self.resting = True
 
+    def move(self):
+        """Between two tasks, to a fresh session: the last moments go along, they may be the beginning of a word."""
+        self.missed.clear()
+        self.missed.extend([piece[0] for piece in self.recent][-self.BEFORE:])
+        self.resting = True
+
     def resume(self, send, mark):
         """A new session listens, with nothing left over from before."""
         self.send, self.mark = send, mark

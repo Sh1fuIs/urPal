@@ -1435,7 +1435,12 @@ class VoiceMode(FastSetup):
             if stop_after is not None and checks[0] > stop_after:
                 raise agent.Stopped()
 
-        with patch.object(live_mode, "Live", return_value=live), \
+        real = live_mode.Task.act
+
+        def act(task, name, args):  # "press": a pretend step that works
+            return {"ok": True} if name == "press" else real(task, name, args)
+
+        with patch.object(live_mode, "Live", return_value=live), patch.object(live_mode.Task, "act", act), \
              patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, broken)), \
              patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))), \
              patch.object(agent, "check_stop", side_effect=check_stop):
