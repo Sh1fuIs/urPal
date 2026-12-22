@@ -183,6 +183,26 @@ def words_of(text):
     return set(re.findall(r"\w+", str(text).casefold()))
 
 
+def shortens(short, name):
+    """Whether short ("ps5", "gta6") is letters and a number for this name: its number is there as a word, and its letters begin the name's words
+    (Grand Theft Auto 6) or are in one of them in order, from its first letter (PlayStation 5)."""
+    got = re.fullmatch(r"([^\W\d_]{2,4})(\d+)", short)
+    words = words_in_order(name)
+    if not got or got[2] not in words:
+        return False
+    starts = "".join(word[0] for word in words if not word[0].isdigit())
+    return got[1] in starts or any(word[0] == got[1][0] and re.search(".*?".join(got[1]), word) for word in words if len(word) > len(got[1]))
+
+
+def other_way(word, asked, name):
+    """Whether the name has this word of what was asked for in another way: 2 as "2nd", PS5 as PlayStation 5 and the other way round. Real: the right
+    page went back once more, and its report got "maybe not exactly what was asked for"."""
+    if word.isdigit() and re.search(rf"\b{word}(st|nd|rd|th)\b", str(name).casefold()):
+        return True
+    return shortens(word, name) or any(shortens(short, " ".join(asked)) and (word.isdigit() and short.endswith(word) or word[0] == short[0] and not word.isdigit()
+                                       and re.search(".*?".join(short.rstrip("0123456789")), word)) for short in words_of(name))
+
+
 class Board:
     """The notes the agents share. Reading one costs no Gemini call: it goes along with an action's result."""
 
@@ -534,7 +554,7 @@ class Member:
 
         def missing(name):
             words, whole = words_of(name), "".join(words_in_order(name))
-            return [word for word in asked if word not in words and not (len(word) > 2 and word in whole)]
+            return [word for word in asked if word not in words and not (len(word) > 2 and word in whole) and not other_way(word, asked, name)]
         found, on_page = missing(args.get("found_on") or ""), missing(title)
         if found and str(args.get("found_on") or "").strip():
             return found
@@ -656,7 +676,7 @@ class Member:
                 return {"ok": False, "error": f"'{str(args.get('url'))[:60]}' isn't a website's address. To click something in the "
                         "window, use click with its name."}
             if not task.done and self.part.get("open") and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
-                return {"ok": True, "note": "That's the page your window shows already. Go on in it."}
+                return {"ok": True, "check": "That's the page your window shows already. Go on in it."}
             if task.hwnd in self.windows and chrome_agents.new_tab(task.hwnd, url):
                 # Chrome opens the tab in the agent's group and the address is typed in. The page gets until it has loaded.
                 asked = time.time() - 0.05

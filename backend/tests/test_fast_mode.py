@@ -71,7 +71,7 @@ class FastSetup(unittest.TestCase):
     """A Fast task with Gemini, the window and the clicks faked."""
 
     def setUp(self):
-        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "NUDGE_TURN": 0.01, "FIRST_WAIT": 0.3, "FRAME_GAP": 0.005}
+        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "NUDGE_TURN": 0.01, "FIRST_WAIT": 0.3, "SPOKEN_WAIT": 0.1, "FRAME_GAP": 0.005}
         for name, value in fast.items():
             self.start(patch.object(live_mode, name, value))
         self.start(patch.object(agent, "read_key", return_value="test-key"))
@@ -396,8 +396,18 @@ class FastTask(FastSetup):
 
     def test_a_question_about_the_screen_is_answered_in_words(self):
         said = {"serverContent": {"outputTranscription": {"text": "It's your Documents folder."}, "turnComplete": True}}
-        self.fast("what is this window", [said])
+        live = self.fast("what is this window", [said])  # asked for it written out; quiet, so the words are the answer
         self.assertEqual(self.finished, ["It's your Documents folder."])
+        self.assertTrue(live.texts[1].startswith("You said that out loud"))
+        self.finished.clear()
+        self.fast("what is this window", [said, call("done", reply="Your Documents folder, 12 files.")])
+        self.assertEqual(self.finished, ["Your Documents folder, 12 files."])
+
+    def test_a_promise_is_no_answer(self):
+        said = {"serverContent": {"outputTranscription": {"text": "Sure, opening YouTube for you."}, "generationComplete": True, "turnComplete": True}}
+        live = self.fast("press play", [said, call("click", name="Play", x=420, y=610), call("done", reply="It's playing.")])
+        self.assertEqual(self.finished, ["It's playing."])
+        self.assertEqual(len(live.answers), 1)
 
     def test_an_answer_said_instead_of_done_is_asked_for_at_once_and_then_taken(self):
         said = {"serverContent": {"outputTranscription": {"text": "Playing now."}, "generationComplete": True}}
@@ -1696,6 +1706,17 @@ class VoiceMode(FastSetup):
         self.assertIn("still talking", first["held"])
         self.assertNotIn("held", second)
         self.assertEqual(kept, [("press the first no, the second", "Pressed 2.")])
+
+    def test_each_spoken_task_starts_over(self):
+        # "Next video", "next", "next": the third was refused as the same click twice in a row.
+        script = []
+        for _ in range(3):
+            script += [said("next video"), call("click", name="Next", x=420, y=610), call("done", reply="Next one.")]
+        with patch.object(live_mode.Task, "start_over", autospec=True, side_effect=live_mode.Task.start_over) as over:
+            live, events, kept = self.voice(script + [self.CLOSED])
+        self.assertEqual([reply for _, reply in kept], ["Next one."] * 3)
+        self.assertFalse([r for a in live.answers for r in a if "Not clicked" in str(r["response"].get("error"))])
+        self.assertEqual(over.call_count, 3)
 
     def test_the_list_of_the_window_is_never_the_answer(self):
         listed = {"serverContent": {"outputTranscription": {"text": "on_screen: [1: notes.txt]"}, "turnComplete": True}}

@@ -114,8 +114,8 @@ def _guarded(work, emit):
 
 
 def run_prompt(prompt, emit):
-    """A task sent from a paired phone (see remote.py)."""
-    guarded(lambda: agent.run(prompt, emit), emit)
+    """A task sent from a paired phone or Chrome's side panel (see remote.py). In Fast urPal it's a Fast task, as from the island."""
+    guarded(lambda: agent.run(prompt, emit, fast=library.fast_app()), emit)
 
 
 def destination(step):
