@@ -241,6 +241,54 @@ def type_letters(hwnd, text, seconds):
     return True
 
 
+def flow_into(hwnd, box, text, seconds):
+    """type_letters for a document box (Notepad's), without key presses: Notepad fell behind them and made "99999999" of a whole
+    burst. Each piece is put at the cursor by the box itself (EM_REPLACESEL), which answers once it's in. False when hwnd stops
+    being in front or the box doesn't answer."""
+    began, sent = time.time(), 0
+    while sent < len(text):
+        if user32.GetForegroundWindow() != hwnd:
+            return False
+        due = min(len(text), max(sent + 1, int((time.time() - began) / max(seconds, 0.001) * len(text)) + 1))
+        piece = ctypes.create_unicode_buffer(text[sent:due].replace("\n", "\r\n"))
+        if not user32.SendMessageTimeoutW(box, 0x00C2, 1, piece, 2, 1000, ctypes.byref(ctypes.c_size_t())):
+            return False
+        sent = due
+        if sent < len(text):
+            time.sleep(0.01)
+    return True
+
+
+def box_holds(hwnd):
+    """What the box with the cursor holds now; None when Windows can't say."""
+    have = control_text(hwnd)
+    return ui_tree.focused_value() if have is None else have
+
+
+def empty_box(hwnd):
+    """Empties the box with the cursor and makes sure of it: an app that is behind can miss the first ctrl+a and backspace. False
+    when it still holds what it did."""
+    first = box_holds(hwnd)
+    for _ in range(3):
+        keys.tap("ctrl", "a")
+        keys.tap("backspace")
+        end = time.time() + 0.3
+        while True:
+            have = box_holds(hwnd)
+            if have is None or not have.strip():
+                return True
+            if time.time() >= end:
+                break
+            time.sleep(PASTE_LOOK)
+    return have != first  # a hint shown in the empty box
+
+
+def same_as(box, text):
+    """The box holds the text and nothing else, however it writes it."""
+    bare = [re.sub(r"[\W_]", "", s or "").casefold() for s in (box, text)]
+    return bare[0] == bare[1]
+
+
 def by_letters(hwnd, text):
     """The text can go in letter by letter: not a long one, and nothing in it an editor would turn into something else. Of the
     documents only Notepad's: Word and code editors change what is typed into them. A new line elsewhere would send the message."""
@@ -251,17 +299,25 @@ def by_letters(hwnd, text):
     return not SPECIAL.search(text)
 
 
+NOT_EMPTIED = "The box still holds other text that couldn't be removed, so nothing more was typed. Look at the window before going on."
+
+
 def letters_into(hwnd, text, name, replace, held):
     """type_into's letter by letter way, with the cursor in the box: its result, or None when the box was empty and holds something
     else than the text afterwards."""
     if user32.GetForegroundWindow() != hwnd:
         return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
-    if replace:
+    document = text_box(hwnd) if focus_is_document(hwnd) else None
+    if replace and document:
+        if not empty_box(hwnd):
+            return {"ok": False, "error": NOT_EMPTIED}
+    elif replace:
         keys.tap("ctrl", "a")
         keys.tap("backspace")
     plain = control_text(hwnd)
     before = plain if plain is not None else "" if replace else held
-    if not type_letters(hwnd, text, min(TYPE_TIME, TYPE_GAP * len(text))):
+    seconds = min(TYPE_TIME, TYPE_GAP * len(text))
+    if not (flow_into(hwnd, document, text, seconds) if document else type_letters(hwnd, text, seconds)):
         return {"ok": False, "error": f"'{name}' lost the keyboard while typing, so only a part may be in the box. Look at it, then type the "
                 "whole text again with over 'replace'."}
     end, seen = time.time() + PASTE_WAIT, None
@@ -270,6 +326,8 @@ def letters_into(hwnd, text, name, replace, held):
         if seen is None or holds(seen, text) or time.time() >= end:
             break
         time.sleep(PASTE_LOOK)
+    if document and seen is not None and not same_as(seen, text):
+        return None  # it was empty: anything more than the text is garbage
     if seen is None:  # a box Windows can't read out: select all and copy, as after a paste
         seen = keys.focused_text()
         keys.tap("ctrl", "end")
@@ -334,11 +392,18 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         if isinstance(choice, dict):
             return choice
         replace = choice == "replace"
-    if in_box and not new_document and by_letters(hwnd, text):
+    # In a document only when it's empty: after ctrl+n that means the new page is there, never the user's own. Otherwise pasted.
+    fresh = not focus_is_document(hwnd) or replace or not (control_text(hwnd) or "").strip()
+    cleaned = False
+    if in_box and not new_document and fresh and by_letters(hwnd, text):
         typed = letters_into(hwnd, text, name, replace, held)
         if typed is not None:
             return typed
-        replace = True  # the box made something else of it: that goes, and the text is pasted
+        if not empty_box(hwnd):
+            return {"ok": False, "verified": False, "window": name, "error": NOT_EMPTIED}
+        replace = cleaned = True  # the box made something else of it: that went, and the text is pasted
+        import agent
+        agent.log_line(f"TYPING letter by letter came out wrong in {name[:40]}: pasted instead")
     try:
         keys.set_clipboard(text)
         time.sleep(settle)
@@ -370,6 +435,9 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
             "Pasted, but this app doesn't let urPal read its text back. Check the attached screenshot "
             "before telling the user it worked." if not blank else
             "Pasted, but this app hides its content, so it couldn't be checked. Tell the user to check it."))
+    elif cleaned and control_text(hwnd) is not None and not same_as(seen, text):
+        result.update(ok=False, verified=False, error="The box holds more than the text: part of it came out wrong. Look at it, then type "
+                                                      "the whole text again with over 'replace'.")
     elif holds(seen, text):
         result.update(ok=True, verified=True)
     else:

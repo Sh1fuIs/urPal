@@ -1,5 +1,6 @@
 """A box that holds a draft never gets new text stuck on its end; urPal never says it wrote what it didn't; the agents' own
 findings count, not an earlier answer; and the agents' bubbles open smoothly with their words."""
+import ctypes
 import json
 import shutil
 import subprocess
@@ -253,6 +254,69 @@ class LetterByLetter(unittest.TestCase):
         result, box, sizes = self.go("lofi beats", leaves=3)
         self.assertFalse(result["ok"])
         self.assertLess(len(box), 10)
+
+    def test_a_garbled_note_is_emptied_before_the_text_is_pasted(self):
+        """12:42: Notepad made "99999999" of the letters and missed the ctrl+a after them; the note kept the garbage."""
+        for deaf, clean in ((0, True), (2, True), (99, False)):  # how many times ctrl+a is missed
+            state = {"box": "", "sel": False, "deaf": deaf}
+
+            def tap(*combo):
+                if combo == ("ctrl", "a"):
+                    state["sel"], state["deaf"] = state["deaf"] <= 0, state["deaf"] - 1
+                elif combo == ("backspace",) and state["sel"]:
+                    state.update(box="", sel=False)
+                elif combo == ("ctrl", "v"):
+                    state["box"] += "the price is 19,990"
+            with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps.keys, "title", return_value="Notepad"), \
+                 patch.object(ui_focus, "focus_in_text_box", return_value=True), patch.object(ui_focus, "focus_is_password", return_value=False), \
+                 patch.object(desktop_apps, "control_text", side_effect=lambda h: state["box"]), patch.object(desktop_apps.keys, "tap", side_effect=tap), \
+                 patch.object(desktop_apps, "focus_is_document", return_value=True), patch.object(desktop_apps, "text_box", return_value=7), \
+                 patch.object(desktop_apps.keys, "program", return_value="notepad.exe"), patch.object(desktop_apps.keys, "set_clipboard"), \
+                 patch.object(desktop_apps, "flow_into", side_effect=lambda h, b, t, s: state.update(box="999999" + t) or True), \
+                 patch.object(desktop_apps.keys, "get_clipboard", return_value=""), patch.object(desktop_apps, "PASTE_WAIT", 0.05), \
+                 patch.object(chrome_agents, "type_in", return_value=None), patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5):
+                result = desktop_apps.type_into(5, "the price is 19,990")
+            self.assertEqual((result["ok"], state["box"] == "the price is 19,990"), (clean, clean), deaf)
+
+    def test_a_page_with_writing_on_it_is_never_flowed_into(self):
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps.keys, "title", return_value="api_key.txt"), \
+             patch.object(ui_focus, "focus_in_text_box", return_value=True), patch.object(ui_focus, "focus_is_password", return_value=False), \
+             patch.object(desktop_apps, "control_text", return_value="the user's own"), patch.object(desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(desktop_apps.keys, "program", return_value="notepad.exe"), patch.object(desktop_apps.keys, "tap") as tap, \
+             patch.object(desktop_apps.keys, "set_clipboard"), patch.object(desktop_apps.keys, "get_clipboard", return_value=""), \
+             patch.object(desktop_apps, "PASTE_WAIT", 0.01), patch.object(desktop_apps.keys, "focused_text", return_value=None), \
+             patch.object(chrome_agents, "type_in", return_value=None), patch.object(desktop_apps, "flow_into") as flow, \
+             patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5):
+            desktop_apps.type_into(5, "the price")
+        flow.assert_not_called()
+        self.assertNotIn(unittest.mock.call("backspace"), tap.call_args_list)
+
+    def test_a_slow_document_in_another_program_gets_every_letter(self):
+        """Real text boxes in a program of their own, never shown, that answer late: nothing is lost, doubled or out of order."""
+        program = """
+import ctypes, sys, time
+from ctypes import wintypes as w
+u = ctypes.windll.user32; ctypes.windll.kernel32.LoadLibraryW("msftedit.dll"); u.CreateWindowExW.restype = w.HWND
+boxes = [u.CreateWindowExW(0, kind, None, 0x80000000 | 0x4, 0, 0, 300, 200, None, None, None, None) for kind in ("RICHEDIT50W", "EDIT")]
+print(*boxes, flush=True)
+m, end = w.MSG(), time.time() + 20
+while time.time() < end:
+    while u.PeekMessageW(ctypes.byref(m), None, 0, 0, 1): u.DispatchMessageW(ctypes.byref(m))
+    time.sleep(0.06)
+"""
+        text = "On Flipkart, AirPods Pro is \u20b919,990; \U0001F600 fine.\n\n" + "Flipkart is the better deal. " * 9
+        child = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True)
+        try:
+            for box in map(int, child.stdout.readline().split()):
+                with patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5):
+                    self.assertTrue(desktop_apps.flow_into(5, box, text, 0.35))
+                has = ctypes.create_unicode_buffer(2000)  # (control_text is switched off in tests)
+                desktop_apps.user32.SendMessageTimeoutW(box, 0x000D, 2000, has, 2, 1000, ctypes.byref(ctypes.c_size_t()))
+                self.assertEqual(has.value.split(), text.split())
+        finally:
+            child.kill()
+            child.stdout.close()
+            child.wait()
 
     def test_letters_are_sent_as_themselves(self):
         sent = []
