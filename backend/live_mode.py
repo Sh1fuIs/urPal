@@ -168,6 +168,7 @@ ACCENT_NOTE = (" The user speaks Indian English, with an Indian accent, and may 
 CUT_OFF = 0.6  # seconds after CARRY_ON in which a turn ending is the one it cut off
 MORE_WORDS = 8  # voice mode: seconds a step is kept in hand at most while the user goes on talking
 LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, when none were heard
+SECOND_WORDS = 2.5  # and this much longer while a second listener writes them down: "I didn't catch that" was said just before they came
 WRITTEN_DOWN = 12  # voice mode: times a minute a second listener is asked for words Gemini Live didn't write down
 SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
 NOTHING_SAID = ("Not done: the user said nothing. That was only a sound in the room. Call no tool and say nothing now; wait until they speak.")
@@ -5641,7 +5642,7 @@ def run(prompt, emit, voice=False, part=""):
                       + ("" if Live.hints == "all" else " without app names" if Live.hints else " without hints") if voice else ""))
     over = threading.Event()
     in_frame = [None]  # how the window looked in the last frame this session got
-    asked_for = []  # voice mode: when a second listener was asked for words
+    asked_for, writing = [], []  # voice mode: when a second listener was asked for words, and the pieces it's writing down now
     spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
     thinking, thoughts = False, 0  # whether a session that thinks has the task now; how many times one had it
@@ -5900,14 +5901,17 @@ def run(prompt, emit, voice=False, part=""):
         asked_for.append(time.time())
         import agents  # here, not at the top: agents imports live_mode
         began, listener = time.time(), pieces
+        writing.append(number)
         try:
             words = agents.write_down(sound)
+            if words and listener is pieces and listener.known < number:
+                live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True})
         except (OSError, ConnectionError, ValueError) as error:
             return agent.log_line(f"FAST voice: no words, and the second listener didn't answer ({type(error).__name__}: {str(error)[:80]})")
+        finally:
+            writing.remove(number)
         waiting = listener is not None and listener is pieces and listener.known < number
         agent.log_line(f"FAST voice: words from the second listener after {time.time() - began:.1f}s{'' if waiting else ', not needed any more'}: {len(words)} letters")
-        if words and waiting:
-            live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True})
 
     def send(what, content):
         """Sends Gemini a text, a frame or an answer. A connection that broke right then ended the whole task; now it's taken like any other ending, and a
@@ -6204,9 +6208,10 @@ def run(prompt, emit, voice=False, part=""):
             if pieces and task.idle:
                 # Nothing was heard since the last answer. Real Gemini: a knock on the desk, without a word, and it opened apps, typed a folder's address
                 # and wanted to close Chrome's windows, 16 steps. The words come before the step nearly always; when they don't, they get a moment.
-                came, until, piece = [], time.time() + LATE_WORDS, pieces.count  # once they speak again, the words are about something else
-                while pieces.count == piece and time.time() < until and not any(heard_in(m) or "_closed" in m for m in came):
+                came, until, piece, coming = [], time.time() + LATE_WORDS, pieces.count, True  # once they speak again, the words are about something else
+                while pieces.count == piece and (time.time() < until or coming and time.time() < until + SECOND_WORDS) and not any(heard_in(m) or "_closed" in m for m in came):
                     agent.check_stop()
+                    coming = bool(writing)  # before the look: words that came just as the second listener was done are seen by one more
                     came += [m for m in [live.next(0.05)] if m]
                 late = pieces.count == piece and any(heard_in(m) for m in came)
                 kept.extendleft(reversed(came))

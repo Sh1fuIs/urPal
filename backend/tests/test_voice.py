@@ -1,6 +1,7 @@
 """Voice mode against what's in a real room: breaths, keys, coughs, a TV, corrections, sessions that end, microphones that go away.
 Run: python -m unittest discover -s tests"""
 import array
+import queue
 import random
 import sys
 import threading
@@ -554,6 +555,27 @@ class SlowAnswers(Spoken):
         (live,), events, steps = self.run_voice([call("click", name="Skip"), None, second, call("click", name="Skip"), call("done", reply="Skipped."), self.CLOSED])
         self.assertEqual((steps, self.said(events)[0]), ([("click", {"name": "Skip"})], "Skipped."))
         self.assertIn("call it again", str(live.answers[0]))
+
+    def test_a_step_waits_for_the_second_listener(self):
+        # Real Gemini: "I didn't catch that. Please say it again." a moment before the words came, and then it was done.
+        made = mic.Pieces.__init__
+
+        def slow(sound, *_):
+            time.sleep(0.25)
+            return {"speech": True, "heard": "skip that"}
+
+        def begin(pieces, *a, **k):
+            made(pieces, *a, **k)
+            pieces.count, pieces.sung = 1, 20
+            threading.Timer(0.02, lambda: pieces.on_wordless(1, b"sound")).start()
+        import agents
+        with patch.object(live_mode, "LATE_WORDS", 0.1), patch.object(mic.Pieces, "__init__", begin), patch.object(agents, "understand", side_effect=slow), \
+             patch.object(mic.Pieces, "talking", return_value=False), patch.object(mic.Pieces, "unheard", return_value=False):
+            session = fast.FakeLive([call("click", name="Skip")] + [None] * 12 + [call("click", name="Skip"), call("done", reply="Skipped."), self.CLOSED])
+            session.inbox, scripted = queue.Queue(), session.next
+            session.next = lambda timeout: session.inbox.get() if not session.inbox.empty() else scripted(timeout)
+            (live,), events, steps = self.run_voice(session)
+        self.assertEqual((steps, self.said(events)[0]), ([("click", {"name": "Skip"})], "Skipped."))
 
     def test_an_answer_that_came_before_its_words_is_kept(self):
         second = {**said("what game is this"), "second": True}
