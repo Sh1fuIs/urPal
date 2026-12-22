@@ -76,7 +76,11 @@ def guarded(work, emit):
     except sqlite3.Error:
         emit("error", message="urPal could not access the local answer database. Check disk space and folder access.")
     except HTTPError as error:
-        detail = {503: "Google is temporarily unavailable. Try again shortly.", 429: "Check your Gemini quota or retry later.", 403: "Check API key permissions.", 400: "Check your Gemini API key.", 404: "The requested model is unavailable."}.get(error.code, "Please try again.")
+        if error.code == 429:  # every model and key said so: the minute's limit, or the day's
+            emit("error", message="Phew, that was a lot at once! Gemini needs to cool down. Please try again in 60 seconds. If that doesn't "
+                                  "help, today's free limit is probably used up, and it starts again every day.")
+            return
+        detail = {503: "Google is temporarily unavailable. Try again shortly.", 403: "Check API key permissions.", 400: "Check your Gemini API key.", 404: "The requested model is unavailable."}.get(error.code, "Please try again.")
         emit("error", message=f"Gemini returned HTTP {error.code}. {detail}")
     except URLError as error:
         if isinstance(error.reason, socket.gaierror):

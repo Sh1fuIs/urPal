@@ -223,6 +223,16 @@ class Split(FastSetup):
             self.assertEqual((self.told, self.finished), (("", True), ["Both done."]))
         self.assertEqual(agents.after_of({"after_in": "c.example/form", "after": "type its name"}), "type its name (in c.example/form)")
 
+    def test_what_the_agents_found_is_kept_when_the_limit_stops_the_rest(self):
+        # It crashed here, with nothing said at all.
+        refused = [FakeLive([]) for _ in range(live_mode.RESTART_TRIES)]
+        for live in refused:
+            live.script = [{"_closed": "1011 You exceeded your current quota, please check your plan and billing details."}]
+        with patch.object(live_mode, "RESTART_GAP", 0):
+            self.task(FakeLive([call("split", parts=PARTS, after_in="Notepad", after="write it in Notepad", notes=False)]), *refused,
+                      answer=("A is cheaper.", "Orange: A 900. Pink: B 950"))
+        self.assertEqual(self.finished, ["A is cheaper. I haven't done the rest yet. " + live_mode.COOL_DOWN])
+
     def test_who_asks_for_two_agents_gets_two_with_work_from_the_start(self):
         # "let 1 agent do that and 1 agent to draft": the second only waited, so one agent did it all, and no draft came.
         self.asks = "research a and let 1 agent draft something about b"
@@ -638,6 +648,18 @@ class Together(FastSetup):
         self.crew([FakeLive([None, None, call("done", reply="A: 900")])], [refused, FakeLive([call("done", reply="B: 950")])])
         self.assertIn("B: 950", self.asked[0])
         self.assertNotIn("quota", self.asked[0])
+
+    def test_the_keys_limit_is_said_once_and_kindly(self):
+        def refused():
+            live = FakeLive([])
+            live.script = [{"_closed": "1011 You exceeded your current quota, please check your plan and billing details."}]
+            return live
+        reply = self.crew([refused(), refused()], [refused(), refused()])[0]
+        self.assertEqual((reply, self.made.cooled, self.asked), (live_mode.COOL_DOWN, True, []))  # nothing more is asked of Gemini
+        reports = self.crew([FakeLive([call("done", reply="A: 900")])], [refused(), refused()])[1]
+        self.assertIn("A: 900", reports)
+        self.assertNotIn("quota", reports)
+        self.assertNotIn("billing", reports)
 
     def test_no_session_for_the_one_answer_gives_the_reports(self):
         with patch.object(agents, "ask", side_effect=ConnectionError("refused")):

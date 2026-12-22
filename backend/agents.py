@@ -899,6 +899,7 @@ class Crew:
         self.after, self.notes = after, notes
         self.board, self.members, self.times, self.cursors, self.in_pictures = Board(), [], {}, None, False
         self.in_chrome = set()  # the agents' windows Chrome opened through the extension: only these lose their colours at the end
+        self.cooled = False  # none could start, for the key's limit
         self.keep = False  # the user wants their pages left open (setting up sites to use): the next request doesn't close them either
         self.tell = emit
         for n, part in enumerate(parts):
@@ -1044,6 +1045,10 @@ class Crew:
             agent.log_line(f"AGENT {member.name} starts again on its own")
             self.side_by_side([member], stop)
         self.times["work"], ending = time.time() - working, time.time()
+        if all(m.failed and live_mode.cooling(m.failed) for m in self.members):  # nothing to put together, and asking for it is one more try too many
+            agent.log_line("AGENT none could start: the key's limit")
+            self.cooled = True
+            return live_mode.cool_down(), "Nothing: Gemini's limit was reached before they could start."
         self.emit("status", label="Putting it together", joined=True)  # the pill under the island makes room for the answer
         reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
         try:

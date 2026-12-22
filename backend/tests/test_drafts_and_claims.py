@@ -689,6 +689,33 @@ class PalTalks(FastSetup):
         self.assertIn("Nothing was done yet", live_mode.stopped_words("Gemini Live refused the session (key)", []))
         self.assertNotIn("{", live_mode.stopped_words("x", ["odd {not json"]))
 
+    def test_the_keys_limit_is_no_scary_message(self):
+        why = "Gemini Live refused the session (1011 You exceeded your current quota, please check your plan and billing details.)"
+        with patch.dict(live_mode.COOLING, since=0.0):
+            self.assertEqual(live_mode.stopped_words(why, []), live_mode.COOL_DOWN)
+            self.assertEqual(live_mode.stopped_words(why, ['open_app {"name": "Calculator"}', 'click {"name": "Miles"}']),
+                             live_mode.COOL_DOWN + " I'd done 2 steps already, the last one was clicking 'Miles'.")
+            live_mode.COOLING["since"] -= 80  # a minute was waited, and it's still refused: 60 seconds isn't promised again
+            self.assertEqual(live_mode.stopped_words(why, []), live_mode.STILL_COOLING)
+            live_mode.COOLING["since"] -= 1000  # that was another time
+            self.assertEqual(live_mode.stopped_words(why, []), live_mode.COOL_DOWN)
+        for other in ("Gemini Live refused the session (API key not valid)", "Gemini Live stopped answering", "no answer", None):
+            self.assertFalse(live_mode.cooling(other))
+        for words in (live_mode.COOL_DOWN, live_mode.STILL_COOLING):
+            self.assertNotRegex(words.casefold(), "quota|billing|plan|exceeded|1011")
+
+    def test_normal_mode_says_the_limit_kindly_too(self):
+        import server
+        from urllib.error import HTTPError
+        said = []
+
+        def refuse():
+            raise HTTPError("https://x.example", 429, "quota", {}, None)
+        server.guarded(refuse, lambda kind, **f: said.append((kind, f["message"])))
+        self.assertEqual(said[0][0], "error")
+        self.assertIn("cool down", said[0][1])
+        self.assertNotIn("429", said[0][1])
+
     def test_a_text_it_says_it_wrote_has_to_be_there(self):
         self.task.done = ['open_app {"name": "Chrome"}', 'type_text {"text": "Discord servers to promote GitHub app", "enter": true}']
         claim = {"reply": "I've researched servers. I've also drafted a promotional message highlighting the app's benefits."}

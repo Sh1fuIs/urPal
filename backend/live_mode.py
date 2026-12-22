@@ -4767,8 +4767,34 @@ def in_words(step):
     return "" if not doing else f"{doing} '{' '.join(what.split())[:40]}'" if what else doing
 
 
+# "You exceeded your current quota, please check your plan and billing details" was shown as it came: it reads like a bill, and it's only
+# the most a key can use in one minute.
+LIMIT = re.compile(r"(?i)quota|resource.?exhausted|rate.?limit|too many requests")
+COOL_DOWN = "Phew, that was a lot at once! Gemini needs to cool down for a minute. Please try again in 60 seconds."
+STILL_COOLING = ("Gemini is still cooling down. If waiting doesn't help, your key may have reached a longer limit: Google AI Studio shows "
+                 "which one, and when it starts again.")
+COOLING = {"since": 0.0}  # when the limit was first met, until a session starts again
+
+
+def cooling(why):
+    """Whether Gemini stopped for the key's limit, by its own words."""
+    return bool(LIMIT.search(str(why or "")))
+
+
+def cool_down():
+    """What to say about the limit. A minute didn't help: it may be another limit, so "60 seconds" isn't promised again."""
+    now = time.time()
+    if not COOLING["since"] or now - COOLING["since"] > 900:
+        COOLING["since"] = now
+    return STILL_COOLING if now - COOLING["since"] > 75 else COOL_DOWN
+
+
 def stopped_words(why, done):
     """What the user hears when a task stops halfway: the tools' own names and numbers used to be in it."""
+    if cooling(why):
+        words, last = cool_down(), in_words(done[-1]) if done else ""
+        return words if not done else (f"{words} I'd done {len(done)} step{'s' if len(done) != 1 else ''} already"
+                                       + (f", the last one was {last}." if last else "."))
     plain = ("Gemini stopped answering" if "stopped answering" in why else "it was taking too long" if "too long" in why
              else "the connection to Gemini dropped" if "session ended" in why else why)
     if not done:
@@ -4785,6 +4811,8 @@ def to_normal(prompt, emit, why, done, failure=True):
     if mine():
         agent.log_line(f"AGENT {mine().name} stopped: {why}")
         mine().failed = "" if done else why  # nothing done yet: its part is started again once the other agent is ready
+        if cooling(why):
+            why = "Gemini needs to cool down for a minute first"
         return f"Not finished: {why}." + (f" Done before that: {'; '.join(done)}." if done else "")
     if failure:
         agent.log_line(f"FAST stopped (no fallback): {why}")
@@ -4936,8 +4964,9 @@ def run(prompt, emit, voice=False, part=""):
         why = (first or {}).get("_closed", "no answer")
         if voice:
             microphone.stop()
-            return voice_over(emit, f"Voice mode couldn't start: Gemini Live refused the session ({why}).")
+            return voice_over(emit, cool_down() if cooling(why) else f"Voice mode couldn't start: Gemini Live refused the session ({why}).")
         return to_normal(prompt, emit, f"Gemini Live refused the session ({why})", [])
+    COOLING["since"] = 0.0
     agent.log_line(f"FAST session {MODEL} ready in {time.time() - started:.1f}s | window: "
                    + (desktop_apps.describe(task.hwnd)["title"][:60] if task.hwnd else "none")
                    + (f" | voice, hearing {','.join(languages()) or 'any language'}"
@@ -4956,7 +4985,7 @@ def run(prompt, emit, voice=False, part=""):
         much slower and works differently, so it's only the last resort."""
         agent.log_line(f"FAST Live {why} (it last sent: {' '.join(seen[-12:]) or 'nothing'}); starting a fresh session")
         emit("status", label="Reconnecting")
-        if why.startswith("closed ("):
+        if why.startswith("closed (") and not cooling(why):
             talk(task, "connection", DROPPED_WORDS)
         try:
             old.ws.close()
@@ -5240,7 +5269,7 @@ def run(prompt, emit, voice=False, part=""):
                 continue
             if "_closed" in message:
                 if voice:
-                    ended = "Gemini ended the voice session. Turn voice on again to keep talking."
+                    ended = cool_down() if cooling(message["_closed"]) else "Gemini ended the voice session. Turn voice on again to keep talking."
                     agent.log_line(f"FAST voice session closed: {message['_closed'][:80]}")
                     break
                 if restarts < RESTARTS:
@@ -5340,7 +5369,9 @@ def run(prompt, emit, voice=False, part=""):
                     crew = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True, waiting_pieces)
                     crew.keep = divided["args"].get("keep") is True  # set up for the user to use: the agents' windows stay open
                     reply, reports = crew.run() or (None, "")
-                    left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) if reply else ""
+                    found = reply
+                    left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) \
+                        if reply and not getattr(crew, "cooled", False) else ""
                     if crew.later:  # said while they worked: part of what the user asked for
                         task.prompt += " Then: " + " Then: ".join(crew.later)
                     if reply and not left:
@@ -5364,11 +5395,19 @@ def run(prompt, emit, voice=False, part=""):
                             brief(live)
                         except (OSError, ConnectionError, ValueError) as error:
                             agent.log_line(f"FAST voice didn't come back after the agents ({error})")
-                            ended = "Voice mode couldn't reconnect. Turn voice on again to keep talking."
+                            ended = cool_down() if cooling(error) else "Voice mode couldn't reconnect. Turn voice on again to keep talking."
                             break
                     else:
                         over = threading.Event()
-                        live = restart(live, "closed for the agents")
+                        try:
+                            live = restart(live, "closed for the agents")
+                        except (OSError, ConnectionError, ValueError) as error:  # it was a crash, and what the agents found was lost
+                            if not found:
+                                handover = f"Gemini Live didn't start again after the agents ({error})"
+                                break
+                            agent.log_line(f"FAST the rest isn't done, no session after the agents ({error})")
+                            reply = f"{found} I haven't done the rest yet. " + (cool_down() if cooling(error) else "The connection to Gemini dropped. Please ask me again.")
+                            break
                         threading.Thread(target=stream, args=(over,), daemon=True).start()
                     acted = True
                 else:
