@@ -787,13 +787,61 @@ class PalTalks(FastSetup):
     def test_not_found_on_one_page_is_looked_for_elsewhere_once(self):
         live = self.fast("how many total views", [call("done", reply="They aren't shown publicly.", missing=True),
                                                   call("done", reply="1,014 views.", missing=False)])
-        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET)
+        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET.format(how=live_mode.SEARCH_NOW))
         self.assertEqual(self.finished, ["1,014 views."])
         self.finished.clear()
         self.fast("how many total views", [call("done", reply="Not there.", missing=True), call("done", reply="Not on Insights either.", missing=True)])
         self.assertEqual(self.finished, ["Not on Insights either."])  # sent on once, never round and round
         self.finished.clear()
         self.assertEqual(self.fast("hi there", [call("done", reply="Hello.", missing=False)]).answers, [])
+
+    def go(self, *pages):
+        """What it's told on each page it comes to, one after another."""
+        told = []
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.ui_tree, "document_url") as at:
+            for page in pages:
+                at.return_value = page
+                told.append(self.task.been_there("go_to", ""))
+        return told
+
+    def test_going_round_in_circles_is_told_and_then_stopped(self):
+        main, releases = "https://github.com/a/b", "https://github.com/a/b/releases"
+        told = self.go(main, releases, main, releases, main + "/")
+        self.assertEqual(told[:3], ["", "", live_mode.BEEN_THERE])
+        self.assertIn("round in circles", told[3])
+        self.assertIn("google.com/search", told[3])
+        self.assertIn("Not opened", self.task.enough("go_to", {"address": "github.com/a/b/releases"}))
+        self.assertEqual(self.task.enough("open_url", {"url": "https://www.google.com/search?q=b+downloads"}), "")  # somewhere new is fine
+        self.assertEqual(self.go("https://www.google.com/search?q=b+downloads"), [""])
+        self.assertEqual(self.task.enough("go_to", {"address": "github.com/a/b/releases"}), "")  # it got somewhere: no longer a circle
+        self.assertEqual(self.task.how_to_look(), live_mode.SEARCHED)
+
+    def test_going_back_to_a_list_for_the_next_one_is_no_circle(self):
+        shop = "https://shop.example/s?k=mouse"
+        told = self.go(shop, "https://shop.example/1", shop, "https://shop.example/2", shop, "https://shop.example/3", shop)
+        self.assertFalse([t for t in told if "circles" in t])
+        self.assertEqual(self.task.enough("open_url", {"url": shop}), "")
+
+    def test_back_and_forth_while_writing_is_its_work(self):
+        self.task.done.append('type_text {"text": "a line in a form"}')
+        one, two = "https://a.example/1", "https://a.example/2"
+        self.assertEqual(self.go(one, two, one, two, one, two), [""] * 6)
+        self.assertEqual(self.task.enough("open_url", {"url": one}), "")
+
+    def test_looking_ends_after_a_while(self):
+        self.assertTrue(self.task.look_elsewhere({"missing": True}))
+        self.assertEqual(self.task.enough("click", {"name": "x"}), "")
+        self.task.sought_steps = live_mode.SOUGHT_STEPS * 2
+        self.assertIn(live_mode.STOP_LOOKING, self.task.enough("click", {"name": "x"}))
+        self.assertEqual(self.task.enough("done", {}), "")
+
+    def test_a_second_empty_wait_costs_nothing(self):
+        with patch.object(self.task, "look", return_value="same"), patch.object(live_mode, "screen_moved", return_value=False):
+            self.assertIn("don't wait again", self.task.wait(None)["next"])
+            began = live_mode.time.time()
+            self.assertEqual(self.task.wait(None)["screen"], live_mode.ALREADY_STILL)
+            self.assertLess(live_mode.time.time() - began, 0.1)
+            self.assertNotEqual(self.task.wait(None, "speed test results")["waited_seconds"], 0)  # for something: waited as always
 
     def test_a_follow_up_comes_with_what_was_just_said(self):
         past = [("whats our app got for stars rn", "18 stars."), ("how mnany total views", "They aren't displayed publicly.")]

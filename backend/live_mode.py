@@ -217,6 +217,9 @@ SYSTEM = (
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
     "front (the window title says which), not on Google, unless the user names another site. "
+    "Something they want to know: look in the one or two places where it most likely is, each once. Not there? "
+    "Search Google once (open_url https://www.google.com/search?q= with what you need and what it's about) and read the result that fits best. Never "
+    "go back to a page that didn't have it, and never open a Settings page, or another project or account, to look something up. "
     "To get to a page in the browser whose address you know (a link seen on this site, or how the site builds its "
     "addresses: a GitHub project's Issues, Pull requests or Actions, a Wikipedia article, a site's docs or settings page), "
     "go_to it first, before anything else, also when there's a link on the way to it: one step instead of several clicks. "
@@ -1933,13 +1936,57 @@ class Task:
     def look_elsewhere(self, args):
         """What it was asked for wasn't found: sent once to where it could be; "" when it was found. Real: a project's views ("not shown
         publicly") are on its Insights page, and its downloads were given up on after the two pages that don't have them."""
-        if args.get("missing") is not True or self.sought is self.done:
+        if args.get("missing") is not True or self.sought is self.done or mine() and mine().anywhere:
             return ""
         self.sought = self.done
         if mine():
             mine().anywhere = True
+        self.sought_steps = 0
         agent.log_line("FAST done held: not found yet, looking in another place")
-        return NOT_FOUND_YET + (NOT_FOUND_AGENT if mine() else "")
+        return NOT_FOUND_YET.format(how=self.how_to_look()) + (NOT_FOUND_AGENT if mine() else "")
+
+    trail_of, been, here, fresh_page, circles, sought_steps = None, {}, "", True, 0, 0
+
+    def how_to_look(self):
+        return SEARCHED if self.trail_of is self.done and any(SEARCH_PAGES.match(page) for page in self.been) else SEARCH_NOW
+
+    def only_looking(self):
+        """Nothing was written in this task: going back and forth isn't part of making something."""
+        return not any(is_writing(step) for step in self.done)
+
+    def been_there(self, name, title_before):
+        """What to tell Gemini about the page it came to: "" for a new one. Real: 101 s for one number, a project's main page opened 6
+        times and its releases 4 times, and neither has it. Only looked at when the page changed (a few ms)."""
+        if name not in ("open_url", "go_to") and self.title() == title_before or not is_browser(self.hwnd):
+            return ""
+        page = site_page(ui_tree.document_url(self.hwnd) or "").casefold()
+        if self.trail_of is not self.done:
+            self.trail_of, self.been, self.here, self.fresh_page, self.circles = self.done, {}, "", True, 0
+        if not page or page == self.here:
+            return ""
+        self.here, self.been[page] = page, self.been.get(page, 0) + 1
+        if self.been[page] == 1:
+            self.fresh_page, self.circles = True, 0
+            return ""
+        self.circles, self.fresh_page = (1 if self.fresh_page else self.circles + 1), False
+        if not self.only_looking():
+            return ""
+        if self.circles < 2:
+            return BEEN_THERE
+        agent.log_line(f"FAST going round in circles: {page[:80]}, {self.been[page]} times")
+        return IN_CIRCLES.format(how=self.how_to_look())
+
+    def enough(self, name, args):
+        """Why this step isn't done any more; "" to go ahead: an address read already, again and again, or looking on and on."""
+        if name in ("done", "remember") or not self.only_looking():
+            return ""
+        if self.sought is self.done and self.sought_steps >= SOUGHT_STEPS * 1.5:
+            return "Not done. " + STOP_LOOKING
+        if self.trail_of is self.done and self.circles >= CIRCLES and name in ("open_url", "go_to"):
+            page = site_page(str(args.get("url") or args.get("address") or "")).casefold()
+            if self.been.get(page):
+                return f"Not opened: you've been there {self.been[page]} times. " + IN_CIRCLES.format(how=self.how_to_look())
+        return ""
 
     def review(self):
         """For a long task, once, when Gemini says it's done: its actions next to the request, so a part it skipped
@@ -2220,6 +2267,8 @@ class Task:
         LOOK_WIDTH across, so even a thin upload bar's progress shows. A few ms."""
         return agent.window_sample(self.hwnd, LOOK_WIDTH) if usable(self.hwnd) else b""
 
+    calm = None  # the window as the last wait left it, when it had stopped changing and nothing was done since
+
     def wait(self, seconds, what=""):
         """Waits while the window keeps changing (an upload's progress, a page loading), up to WAIT_MAX seconds;
         returns once it has been still for WAIT_STILL seconds. Stop still works."""
@@ -2229,6 +2278,8 @@ class Task:
             limit = WAIT_DEFAULT  # no time given: a short wait (Reddit's page never went still, and 30 s were lost)
         self.emit("status", label=("Waiting for " + what)[:60] if what else "Waiting")
         began, last, still_since = time.time(), self.look(), time.time()
+        if self.calm is not None and not seconds and not what and not screen_moved(self.calm, last):
+            return {"ok": True, "waited_seconds": 0, "screen": ALREADY_STILL}  # three in a row on a page that was there: 6 s
         switch = agent.stopping()
         while time.time() - began < limit:
             if switch is not None and switch.wait(WAIT_STEP):
@@ -2241,8 +2292,10 @@ class Task:
             elif time.time() - still_since >= WAIT_STILL:
                 break
         took = time.time() - began
+        self.calm = last if took < limit else None
         return {"ok": True, "waited_seconds": round(took, 1),
-                "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done"}
+                "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done",
+                **({"next": "Go on: don't wait again for nothing."} if took < limit and not what else {})}
 
     def keys_go_to(self):
         """Works in the window that really has the keyboard when the one worked in is only a list it opened (the address
@@ -3456,6 +3509,7 @@ class Task:
             return {"ok": False, "error": LOSES_ASKED}
         if name == "wait":
             return self.wait(args.get("seconds"), str(args.get("for") or ""))
+        self.calm = None
         if not self.hwnd:
             return {"ok": False, "error": "No window is open to work in. Open an app with open_app."}
         self.back_from_closed()
@@ -4491,11 +4545,20 @@ ASKED_FILES = ("Not finished: the task names {names}, and nothing you did made o
                "that's left, in order, then save it. If the task doesn't ask you to make it, call done again.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
-NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. Work out where it is kept or "
-                 "counted, and read it there now, in one or two such places: another page of that site (its statistics, insights, account or settings "
-                 "pages, also ones only an owner sees: the user may be signed in), another site that shows or counts it, or a search for where to see it. "
-                 "Did they ask only about this one page, window or shop, or have you looked in such places already? Then call done again, and say "
-                 "where you looked.")
+NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. {how} Only what they asked "
+                 "about: never open a Settings page, or another project or account, to look for it. Did they ask only about this one page, window "
+                 "or shop? Then call done again, and say where you looked.")
+SEARCH_NOW = ("Search Google for it now, once: open_url https://www.google.com/search?q= with what you need and what or whose it is. A number one site "
+              "keeps is often shown by another. Open the result that fits best and read it there.")
+SEARCHED = "You searched already: open one more result that could show or count it, or that site's own statistics page, and read it there."
+SEARCH_PAGES = re.compile(r"(?i)^(google\.[a-z.]+/search|bing\.com/search|duckduckgo\.com/|search\.brave\.com/search)")
+BEEN_THERE = ("You were on this page before in this task: what wasn't on it then isn't on it now. Going on from here to something new is fine.")
+IN_CIRCLES = ("You're going round in circles: only pages you've read already. If you're looking for something, it isn't on them. {how} Still not there? "
+              "Call done, with missing true, and say where you looked.")
+ALREADY_STILL = "it had stopped changing already: there's nothing to wait for. Read what's there, or go on."
+CIRCLES = 3  # returns to pages it had read, with no new page between, before their addresses aren't opened again
+SOUGHT_STEPS = 10  # steps to look somewhere else after it wasn't found; half as many again and it has to say so
+STOP_LOOKING = "That's enough looking: call done now. Say plainly what you didn't find, and where you looked."
 NOT_FOUND_AGENT = " For this you may leave the site your part names. A shop's own price or stock counts only on that shop's site: search there once more, in other words."
 LOOK_BACK = ("Before you finish: the task was \"{task}\" What you really did: {did}. Is every part of what they wanted there? Something to look up "
              "was read on real pages, not only seen in a list of results; a text they wanted is written out whole; what you found is in the "
@@ -5586,7 +5649,8 @@ def run(prompt, emit, voice=False, part=""):
                 if moving:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
-                missed = (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") or (task.review() if name == "done" else "")
+                missed = (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") \
+                    or (task.review() if name == "done" and not (args.get("missing") is True and task.only_looking()) else "")
                 if name == "done" and not part:
                     missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing()
                 if missed:
@@ -5630,7 +5694,8 @@ def run(prompt, emit, voice=False, part=""):
                         result = task.late_download()
                         if not result:
                             task.listen(name, args)
-                            result = mine().act(task, name, args) if part else task.act(name, args)
+                            enough = "" if part else task.enough(name, args)
+                            result = {"ok": False, "error": enough} if enough else mine().act(task, name, args) if part else task.act(name, args)
                     if isinstance(result, dict) and result.get("closeup"):
                         closeup, moved = result["closeup"], None
                     else:
@@ -5676,6 +5741,14 @@ def run(prompt, emit, voice=False, part=""):
                               title_before if name == "type_text" and args.get("enter") else "")
                 if part:
                     mine().told(answer, result)
+                elif worked:
+                    before_here = task.been_there(name, title_before)
+                    if before_here:
+                        answer["seen_before"] = before_here
+                if task.sought is task.done:
+                    task.sought_steps += 1
+                    if task.sought_steps >= SOUGHT_STEPS and task.only_looking():
+                        answer["next"] = STOP_LOOKING
                 if worked and args.get("double") and task.hwnd != worked_in and name == "click":
                     other = wrong_document(args.get("name"), task.title())
                     if other:
