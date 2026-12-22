@@ -62,14 +62,15 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
 - 🔒 **Private by design.** Only the window it works in is shared, and only during a task. Your key, your PC.
-- 🎨 **A tiny island.** A small orb with Pal's eyes at the top of your screen. Four looks, one tap to switch.
+- 🐟 **A tiny koi pond.** A small orb with Pal's eyes at the top of your screen. Talk to it and it opens into moving water, with your words and its steps on it. Four looks, behind the three dots.
+- 🌊 **Never in the way.** When urPal has to click something under the pond, it dives away and comes up somewhere else.
 
 ## See it work
 
 <table>
 <tr>
-<td width="50%"><img src="docs/media/fast-island.png" alt="The Fast urPal island with its ask box"><br><sub>The island: hover it and ask.</sub></td>
-<td width="50%"><img src="docs/media/fast-voice.png" alt="Voice mode listening to a task"><br><sub>Voice mode: just say the task.</sub></td>
+<td width="50%"><img src="docs/media/fast-island.png" alt="The Fast urPal island: one line to type in, three dots, the mic, the four looks and Report, on koi water"><br><sub>The island: hover it and ask.</sub></td>
+<td width="50%"><img src="docs/media/fast-voice.png" alt="Voice mode: koi swim round the request and the step urPal is on"><br><sub>Voice mode: just say the task.</sub></td>
 </tr>
 <tr>
 <td><img src="docs/media/fast-maps.png" alt="Fast urPal adding stops on a map"><br><sub>Adding stops on a map.</sub></td>
@@ -77,7 +78,14 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 </tr>
 </table>
 
-<sub>Stills from the concept animation above.</sub>
+<sub>The top two are the real island in 0.1.10. The bottom two are stills from the concept animation above.</sub>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-dive.png">
+  <img src="docs/media/fast-dive.webp" width="100%" alt="The koi pond covers a search box, dives away with a splash and comes up at the side while the words are typed">
+</picture>
+
+<sub>In the way of a click? It dives. (The real animation, over a drawn page.)</sub>
 
 ## How it clicks fast and hits the right button
 
@@ -149,6 +157,20 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
 
 ## What's new in 0.1.10
+
+**A new look: the koi pond**
+- **The island is a koi pond.** Press the mic and its button turns into a fish that swims into the water. What you say drops onto the pond letter by letter, and the water moves with your voice.
+- **You see every step on the water:** what you asked, what urPal is doing now, and a big "Done" when it worked.
+- **One line to type in.** Pal's eyes, your words, three dots and the mic. The dots hold your quota, the four looks and Report. Long messages make the box grow downwards, and the buttons stay where they are.
+- **Every card is on the water too:** the OK cards, connecting Chrome, updates and the first start.
+- **A new installer:** a small see-through pond, right on your desktop.
+- **Light on your PC.** With the small orb only the eyes and a thin light move. The water runs when you point at it, talk or send something, and stays still if Windows' animations are off.
+
+**Clicks that land**
+- **The island is never in the way of a click.** When urPal needs a spot under it, the click goes straight through. Then the island dives away with a splash and comes up in a free place.
+- **Your own mouse is safe.** It only swims away from urPal's clicks, so you can always reach the stop button.
+- **Typing lands.** If something takes the cursor out of a box right after the click, urPal puts it back and types.
+- **urPal sees your screen without its own island on it,** so it reads what's underneath. Screen recordings don't show the island while it works either. Want it in your video? Right-click Pal in the taskbar and choose **Show in screen recordings**.
 
 **The microphone got a lot better**
 - **Small sounds are no longer you talking.** Breaths, keys, coughs, a door or a fan used to stop urPal in the middle of a step. Now it listens for a voice, not for loudness.
