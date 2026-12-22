@@ -38,6 +38,9 @@ REPLAY_WINDOW = 300      # seconds: an older (or repeated) message from a phone 
 KEEPALIVE = 30           # seconds between pings while the link is quiet
 TASKS_KEPT = 4           # recent tasks a phone sees when it opens
 EVENTS_KEPT = 80         # events kept per task
+PICTURE_AFTER = 4        # seconds a card of a task started on the PC waits before its picture goes to a phone: it's mostly answered there by then
+IDLE_SENDER = 30         # seconds the thread that sends to a phone waits for something new before it ends
+GOODBYE = 2              # seconds a phone that's being removed gets to be told so
 AWAY_AFTER = 20          # seconds an approval from a task started on the PC waits before the phone is notified
 SHOT_LIMIT = 600_000     # bytes: a bigger screenshot is made smaller (the relay passes at most 1 MiB)
 TEXT_LIMIT = 4000
@@ -317,18 +320,69 @@ class Socket:
             self._frame(0x8, b"")
         except OSError:
             pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        self.drop()
+
+    def drop(self):
+        """Hangs up without a goodbye, also while another thread is stuck sending."""
+        for hang_up in (lambda: self.sock.shutdown(socket.SHUT_RDWR), self.sock.close):
+            try:
+                hang_up()
+            except OSError:
+                pass
 
 
 # ---------- one phone's link through the relay ----------
+
+class Outbox:
+    """What goes to one phone, sent on a thread of its own, so a task never waits for the phone's connection. The task sent it itself:
+    a picture stuck on a slow line held a click back 43 s after the user's Yes, and an Enter 82 s. A picture lets everything else go
+    first, and isn't sent any more once its card is answered."""
+    MOST = 200               # messages that wait at most: with a dead connection the oldest go, and a phone that opens gets the newest state
+
+    def __init__(self, send):
+        self.send, self.ready = send, threading.Condition()
+        self.waiting, self.pictures, self.sending, self.running = deque(maxlen=self.MOST), deque(maxlen=2), False, False
+
+    def put(self, message, wanted=None):
+        """message: bytes or text ready to go. wanted: for a picture, whether it's still of use."""
+        with self.ready:
+            if wanted:
+                self.pictures.append((message, wanted))
+            else:
+                self.waiting.append(message)
+            if not self.running:
+                self.running = True
+                threading.Thread(target=self._run, daemon=True, name="urPal phone sender").start()
+            self.ready.notify_all()
+
+    def _run(self):
+        while True:
+            with self.ready:
+                self.sending = False
+                self.ready.notify_all()
+                if not self.waiting and not self.pictures and not self.ready.wait(IDLE_SENDER):
+                    if not self.waiting and not self.pictures:
+                        self.running = False
+                        return
+                message, wanted = (self.waiting.popleft(), None) if self.waiting else self.pictures.popleft() if self.pictures else (None, None)
+                self.sending = message is not None
+            try:
+                if message is not None and (wanted is None or wanted()):
+                    self.send(message)
+            except Exception:  # noqa: BLE001 - one message lost, the next ones still go
+                pass
+
+    def empty(self, longest):
+        """Waits until everything is sent, `longest` seconds at most. Whether it is."""
+        with self.ready:
+            return self.ready.wait_for(lambda: not (self.waiting or self.pictures or self.sending), longest)
+
 
 class Link:
     def __init__(self, key, phone=None):
         self.key, self.phone = key, phone      # phone: its saved entry, or None while waiting to be paired
         self.socket = None
+        self.outbox = Outbox(self._send_now)
         self.online = False                    # a phone page is connected right now
         self.stopped = threading.Event()
         self.started = time.time()
@@ -391,27 +445,32 @@ class Link:
                 if fresh(message):
                     threading.Thread(target=handle_message, args=(self, message), daemon=True).start()
 
-    def send(self, message):
+    def send(self, message, wanted=None):
+        """Puts it in the outbox and is done: never waits for the connection."""
+        if self.socket:
+            self.outbox.put(json.dumps({"t": "msg", "d": seal(self.key, message)}), wanted)
+        return bool(self.socket)
+
+    def _send_now(self, text):
+        line = self.socket
         try:
-            if self.socket:
-                self.socket.send(json.dumps({"t": "msg", "d": seal(self.key, message)}))
-                return True
-        except OSError:
-            pass
-        return False
+            if line:
+                line.send(text)
+        except OSError:  # half a message may have gone, so nothing after it would be understood: a fresh connection
+            line.drop()
 
     def notify(self, title, body):
         """Wakes the phone with a notification, if its page is closed (the relay decides)."""
-        try:
-            if self.socket:
-                self.socket.send(json.dumps({"t": "push", "d": seal(self.key, {"title": title[:80], "body": body[:200]})}))
-        except OSError:
-            pass
+        if self.socket:
+            self.outbox.put(json.dumps({"t": "push", "d": seal(self.key, {"title": title[:80], "body": body[:200]})}))
 
     def stop(self):
         self.stopped.set()
         if self.socket:
-            self.socket.close()
+            if self.outbox.empty(GOODBYE):
+                self.socket.close()
+            else:
+                self.socket.drop()
 
 
 def phone_links():
@@ -534,12 +593,26 @@ def send_screenshot(task, ident):
         image = None
     if not image:
         return
+    import agent
     shot = base64.b64encode(image).decode()
+
+    def wanted():
+        with agent.LOCK:
+            return ident in agent.PENDING
     with LOCK:
         for event in task["events"]:
             if event.get("type") == "approval" and event.get("id") == ident:
                 event["shot"] = shot
-    broadcast({"type": "shot", "task": task["id"], "id": ident, "png": shot})
+    if task.get("from") == "pc":  # its upload would only slow down Gemini's own connection
+        time.sleep(PICTURE_AFTER)
+        if not wanted():
+            return
+    for link in phone_links():
+        if link.online:  # a phone that opens later gets it with everything else (snapshot)
+            try:
+                link.send({"type": "shot", "task": task["id"], "id": ident, "png": shot}, wanted)
+            except Exception:  # noqa: BLE001 - the card still works, in words
+                pass
 
 
 def snapshot():

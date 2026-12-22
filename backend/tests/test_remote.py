@@ -23,7 +23,7 @@ class FakeLink:
     def __init__(self, key=b"k" * 32, phone=None):
         self.key, self.phone, self.sent, self.notes, self.online, self.started = key, phone, [], [], True, time.time()
 
-    def send(self, message):
+    def send(self, message, wanted=None):
         self.sent.append(message)
         return True
 
@@ -291,6 +291,127 @@ class Mirroring(Isolated):
         self.assertEqual(state["tasks"][0]["prompt"], "first")
         self.assertNotIn("shot", state["tasks"][0]["events"][0])   # screenshots only for cards still waiting
         json.dumps(state)
+
+
+class StuckLine:
+    """The phone's connection when nothing gets through: sending waits until it's hung up."""
+    def __init__(self):
+        self.gone, self.tried = threading.Event(), []
+
+    def send(self, text):
+        self.tried.append(text)
+        self.gone.wait(5)
+        raise OSError("timed out")
+
+    def close(self):
+        self.gone.set()
+    drop = close
+
+
+class SlowPhone(Isolated):
+    def link(self, line, online=True):
+        link = remote.Link.__new__(remote.Link)
+        link.key, link.phone, link.socket, link.online = b"k" * 32, {"id": "p1"}, line, online
+        link.stopped, link.outbox = threading.Event(), remote.Outbox(link._send_now)
+        remote.LINKS["p1"] = link
+        return link
+
+    def line(self, wait=0.0):
+        got = []
+
+        def send(text):
+            time.sleep(wait)
+            got.append(text)
+        return type("Line", (), {"send": staticmethod(send), "close": lambda s: got.append("closed"), "drop": lambda s: got.append("dropped")})(), got
+
+    def test_a_stuck_phone_never_holds_the_task_back(self):
+        # The picture of a card was stuck on the phone's connection: the click came 43 s after the user's Yes, and an Enter 82 s after it.
+        line = StuckLine()
+        self.link(line)
+        remote.STATE["screenshots"] = True
+        with patch.object(remote, "screenshot", return_value=b"x" * 500_000):
+            emit, finish = remote.tap(lambda *a, **k: None, "subscribe", source="phone")
+            with agent.LOCK:
+                agent.PENDING["c1"] = {"event": threading.Event(), "decision": None}
+            began = time.time()
+            try:
+                emit("approval", id="c1", title="Click")
+            finally:
+                with agent.LOCK:
+                    agent.PENDING.pop("c1")
+            emit("approval_result", id="c1", decision="run")
+            finish()
+            self.assertLess(time.time() - began, 0.5)
+        line.close()
+
+    def test_after_a_message_that_failed_the_line_is_hung_up(self):
+        line, got = self.line()
+        line = type("Broken", (), {"send": lambda s, text: (_ for _ in ()).throw(OSError("timed out")), "drop": lambda s: got.append("dropped")})()
+        link = self.link(line)
+        link.send({"type": "event"})
+        self.assertTrue(link.outbox.empty(2))
+        self.assertEqual(got, ["dropped"])
+
+    def test_a_picture_lets_words_go_first_and_stays_here_once_its_card_is_answered(self):
+        sent, hold = [], threading.Event()
+
+        def send(message):
+            hold.wait(2)
+            sent.append(message)
+        box = remote.Outbox(send)
+        box.put("first")
+        time.sleep(0.05)
+        box.put("picture", lambda: True)
+        box.put("answered picture", lambda: False)
+        box.put("words")
+        hold.set()
+        self.assertTrue(box.empty(2))
+        self.assertEqual(sent, ["first", "words", "picture"])
+
+    def test_no_picture_goes_out_while_the_phones_page_is_closed_but_it_sees_it_when_it_opens(self):
+        line, got = self.line()
+        link = self.link(line, online=False)
+        task = {"id": "t1", "from": "phone", "events": [{"type": "approval", "id": "c1"}], "prompt": "x", "at": 1, "done": False}
+        remote.RECENT.append(task)
+        with agent.LOCK:
+            agent.PENDING["c1"] = {"event": threading.Event(), "decision": None}
+        try:
+            with patch.object(remote, "screenshot", return_value=b"png"):
+                remote.send_screenshot(task, "c1")
+                self.assertTrue(link.outbox.empty(1))
+                self.assertEqual(got, [])
+                self.assertIn("shot", remote.snapshot()["tasks"][0]["events"][0])
+                link.online = True
+                remote.send_screenshot(task, "c1")
+                self.assertTrue(link.outbox.empty(1))
+                self.assertEqual(len(got), 1)
+                with patch.object(remote, "PICTURE_AFTER", 0.05):  # answered at the PC before that: it stays here
+                    task["from"] = "pc"
+                    threading.Timer(0.01, lambda: agent.PENDING.pop("c1", None)).start()
+                    remote.send_screenshot(task, "c1")
+                self.assertTrue(link.outbox.empty(1))
+                self.assertEqual(len(got), 1)
+        finally:
+            with agent.LOCK:
+                agent.PENDING.pop("c1", None)
+
+    def test_a_removed_phone_is_told_before_the_line_is_closed(self):
+        line, got = self.line(wait=0.05)
+        link = self.link(line)
+        link.send({"type": "unpaired"})
+        link.stop()
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[1], "closed")
+
+    def test_a_removed_phone_that_is_stuck_is_hung_up_soon(self):
+        line = StuckLine()
+        link = self.link(line)
+        with patch.object(remote, "GOODBYE", 0.1):
+            link.send({"type": "unpaired"})
+            began = time.time()
+            link.stop()
+            self.assertLess(time.time() - began, 1)
+        self.assertTrue(line.gone.is_set())
 
 
 class WebSocketFrames(unittest.TestCase):
