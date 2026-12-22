@@ -653,7 +653,7 @@ class Together(FastSetup):
         """The two at work, each not finding its part at first. pages: what the search step finds, or raises. (what it was told, what was opened by whom)."""
         told, opened = [], []
 
-        def look(notes):
+        def look(notes, looked):
             told.append((live_mode.mine().name, notes))
             if isinstance(pages, Exception):
                 raise pages

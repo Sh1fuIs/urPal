@@ -860,7 +860,7 @@ class PalTalks(FastSetup):
                   call("done", reply="It doesn't work.", missing=True, seen="nothing"), call("done", reply="Couldn't find it.", missing=True, seen="nothing")]
         with patch.object(agent, "open_in_browser", side_effect=lambda url, *a, **k: (opened.append(url), {"ok": True})[1]), \
              patch.object(live_mode.Task, "browser_after_open", return_value=None), \
-             patch.object(agents, "where_to_look", side_effect=lambda notes: asked.append(notes) or list(self.PAGES)):
+             patch.object(agents, "where_to_look", side_effect=lambda notes, looked: asked.append(notes) or list(self.PAGES)):
             live = self.fast("whats the total downloads of our app", script)
         self.assertEqual(opened, ["https://github.com/a/b"] + [url for url, _ in self.PAGES])  # opened by urPal itself, the second when the first fails
         self.assertEqual(len(asked), 2)  # its pages didn't show it: asked once more, and it had nothing new
@@ -931,6 +931,25 @@ class PalTalks(FastSetup):
                 self.assertEqual(agents.where_to_look("only about this page"), [])
         with patch.object(agents, "ask", return_value={"search": "x"}), patch.object(agent, "web_results", side_effect=OSError("no net")):
             self.assertEqual(agents.where_to_look("x"), [])
+
+    def test_one_shops_price_is_only_looked_for_in_that_shop(self):
+        # The real Gemini: two price trackers for a shop's agent, one time in two.
+        results = [{"title": t, "url": u, "snippet": ""} for t, u in (("Tracker", "https://tracker.example/pods"), ("Pods", "https://www.shop.example/pods/p/1"),
+                                                                      ("Google", "https://shopping.google.com/pods"))]
+        for looked, pages in ((["shop.example", "shop.example/search?q=pods", "https://www.google.com/search?q=pods"], [("https://www.shop.example/pods/p/1", "Read it.")]),
+                              (["https://other.example"], [])):
+            with patch.object(agents, "ask", side_effect=[{"search": "pods price", "asked_about": agents.SHOP}, {"tools": [1], "then": "Read it."}]) as ask, \
+                 patch.object(agent, "web_results", return_value=results):
+                self.assertEqual(agents.where_to_look("x", looked), pages)
+            self.assertNotIn("tracker.example", ask.call_args[0][2])
+
+    def test_a_tool_comes_before_a_code_project(self):
+        results = [{"title": "stats", "url": "https://github.com/x/stats", "snippet": ""}, {"title": "Stats", "url": "https://stats.example/", "snippet": ""}]
+        for picked, first in (([1, 2], "https://stats.example/"), ([1], "https://github.com/x/stats")):
+            with patch.object(agents, "ask", side_effect=[{"search": "see stats"}, {"tools": picked, "then": "x"}]) as ask, patch.object(agent, "web_results", return_value=results):
+                self.assertEqual(agents.where_to_look("x")[0], (first, "x"))
+            self.assertIn("github.com/x/stats [a code project]", ask.call_args[0][2])
+            self.assertNotIn("stats.example/ [a code", ask.call_args[0][2])
 
     def test_the_users_own_names_stay_out_of_the_search(self):
         for search, names, left in (("github download counter for Sh1fuIs/urPal", ["urPal", "Sh1fuIs"], "github download counter"),

@@ -2034,7 +2034,7 @@ class Task:
             self.telling("Finding out where to look")
             import agents  # here, not at the top: agents imports live_mode
             try:
-                self.pages_left = [page for page in agents.where_to_look(notes) if page[0] not in self.pages_given]
+                self.pages_left = [page for page in agents.where_to_look(notes, self.looked_at()) if page[0] not in self.pages_given]
             except (OSError, ConnectionError, ValueError) as error:
                 agent.log_line(f"FIND OUT didn't work ({type(error).__name__}: {str(error)[:100]})")
         if not self.pages_left:
@@ -2052,16 +2052,20 @@ class Task:
         """An update for the user: on the island, or in the agent's own bubble when it's one of the two."""
         mine().say(text) if mine() else self.emit("status", label=text)
 
-    def search_notes(self, reply):
-        """What the search step gets: what was asked, every page looked at, and what was found. Real: only addresses that were typed went along,
-        and the pages it had clicked its way to didn't; told of one page of a project, it searched for apps in Google's and Apple's stores."""
+    def looked_at(self):
+        """The pages it looked at, typed or clicked to, without those the search step gave it."""
         typed = re.findall(r'"(?:url|address)": "([^"]+)', " ".join(self.done))
         if mine() and mine().part.get("open"):
             typed.insert(0, str(mine().part["open"]))  # its window was opened on it
         been = {site_page(url).casefold(): url for url in typed}
         been.update({page: page for page in (self.been if self.trail_of is self.done else {}) if page not in been})
         given = {site_page(url).casefold() for url in self.pages_given}
-        looked = [url for page, url in been.items() if page not in given][-12:]
+        return [url for page, url in been.items() if page not in given][-12:]
+
+    def search_notes(self, reply):
+        """What the search step gets: what was asked, every page looked at, and what was found. Real: only addresses that were typed went along,
+        and the pages it had clicked its way to didn't; told of one page of a project, it searched for apps in Google's and Apple's stores."""
+        looked = self.looked_at()
         return (f"The user asked: {self.prompt[:600]}\n"
                 + (f"The agent's own part of that, the only thing to look for: {str(mine().part.get('task') or '')[:400]}\n" if mine() else "")
                 + f"Where the agent looked (it isn't there): {', '.join(url[:150] for url in looked) or 'nowhere'}\n"
