@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.1.10 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.2.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -78,7 +78,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 </tr>
 </table>
 
-<sub>The top two are the real island in 0.1.10. The bottom two are stills from the concept animation above.</sub>
+<sub>The top two are the real island in 0.2.0. The bottom two are stills from the concept animation above.</sub>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-dive.png">
@@ -156,7 +156,7 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
 
-## What's new in 0.1.10
+## What's new in 0.2.0
 
 **A new look: the koi pond**
 - **The island is a koi pond.** Press the mic and its button turns into a fish that swims into the water. What you say drops onto the pond letter by letter, and the water moves with your voice.
