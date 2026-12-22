@@ -391,12 +391,13 @@ def go(hwnd, url):
     return True if got and got.get("ok") else None
 
 
-def new_tab(hwnd, url):
-    """Opens an address in a new tab of the agent's window, in its group, as ctrl+t would. True, or None (the keys then)."""
+def new_tab(hwnd, url, typed=True):
+    """Opens an address in a new tab of the agent's window, in its group, as ctrl+t would. True, or None (the keys then).
+    typed: the tab opens empty, and urPal types the address in for the user to see."""
     window = window_of(hwnd)
     if window is None:
         return None
-    got = chrome_bridge.quick("new_tab", window=window, url=url, blank=True)
+    got = chrome_bridge.quick("new_tab", window=window, url=url, blank=typed)
     if got and got.get("ok") and got.get("blank"):
         _blank.add(window)
     return True if got and got.get("ok") else None

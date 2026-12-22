@@ -913,15 +913,87 @@ class PalTalks(FastSetup):
         self.task.hwnd = 1
         with patch.object(self.task, "title", return_value="App review - Claude"):
             self.task.note_numbers("The right number is 285, or a bit more")
-        self.assertEqual(self.task.unproven("285 downloads."), "")  # asked about that window itself: nothing was opened
+        self.assertEqual(self.task.unproven({"reply": "285 downloads."}), "")  # asked about that window itself: nothing was opened
         self.task.hwnd = 2
         self.go("https://github.com/a/b")
         self.task.note_numbers("18 stars, 1,356 clones, version 0.1.9")
-        self.assertEqual(self.task.unproven("It has 18 stars and 1356 clones."), "")
-        told = self.task.unproven("The total downloads are 285 or a bit more.")
+        self.assertEqual(self.task.unproven({"reply": "It has 18 stars and 1356 clones.", "seen": "18 stars, 1,356 clones"}), "")
+        told = self.task.unproven({"reply": "The total downloads are 285 or a bit more.", "seen": "The right number is 285"})
         self.assertIn("285", told)
         self.assertIn("App review - Claude", told)
-        self.assertEqual(self.task.unproven("285, as your open chat says; I couldn't check it."), "")  # once
+
+    def proof(self, reply, seen="", page="Fast urPal 0.1.9\nAssets\n3\n1 file\nTotal Downloads\n1,777\nTickets cost $1,299.00", prompt="total downloads of our app"):
+        """What's said to an answer looked up on a page with these words."""
+        task = self.task = live_mode.Task(prompt, quiet)
+        task.hwnd = 2
+        task.numbers, task.first_window, task.read_words = {}, (1, "Chat"), {}
+        self.go("https://github.com/a/b")
+        task.note_numbers(page)
+        with patch.object(live_mode.ui_tree, "document_text", return_value=""):
+            return task.unproven({"reply": reply, "seen": seen})
+
+    def test_a_looked_up_answer_shows_the_words_it_was_read_in(self):
+        for reply, seen in (("It has 1,777 downloads.", "Total Downloads 1,777"), ("About 1,800.", "total downloads: 1777"), ("1.7k downloads", "Total Downloads 1,777"),
+                            ("They cost 1299 dollars.", "Tickets cost $1,299.00"), ("4 in all.", "worked out: 3 ... 1 file"), ("5 people.", "picture: 5 people"),
+                            ("It's called Fast urPal.", "Fast urPal"), ("Opened it.", "nothing")):
+            self.assertEqual(self.proof(reply, seen), "", (reply, seen))
+        # Real: "The total downloads of urPal are 1." after two release lists that don't say how often anything was downloaded.
+        for seen in ("", "nothing", "Assets 3", "Fast urPal 0.1.9 ... Assets 3", "Downloads: 1", "picture: a list of files"):
+            self.assertIn("Never guess", self.proof("The total downloads of urPal are 1.", seen), seen)
+        self.assertIn("aren't on any page", self.proof("It was made by Ana.", "Made by Ana"))
+
+    def test_the_names_of_what_was_opened_need_no_proof(self):
+        self.proof("x")
+        self.task.done.append('click {"name": "Top 10 songs", "mark": 4}')
+        self.go("https://github.com/a/c")
+        self.assertEqual(self.task.unproven({"reply": "Playing Top 10 songs.", "seen": "nothing"}), "")
+
+    def test_an_answer_that_stays_unproven_says_so(self):
+        told = [self.proof("It's 1.", "nothing")] + [self.task.unproven({"reply": "It's 1.", "seen": "Downloads: 1"}) for _ in range(2)]
+        self.assertEqual([bool(t) for t in told], [True, True, False])  # sent back twice, then it goes out with a note
+        self.assertIs(self.task.unsure, self.task.done)
+
+    def first_page(self, words, waits=1, loading=False, opened=True):
+        """Waiting on the first page of a new Chrome window: its words now, then in another tab."""
+        self.task.hwnd, self.task.first_tab, self.task.waits, words = 9, (9, "https://a.example/"), waits - 1, list(words)
+        still = {"ok": True, "waited_seconds": 1, "screen": "stopped changing"}
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.ui_tree, "document_url", return_value=""), \
+             patch.object(live_mode.ui_tree, "document_text", side_effect=lambda *a: words.pop(0) if len(words) > 1 else words[0]), \
+             patch.object(live_mode.chrome_agents, "loading", return_value=loading), patch.object(live_mode, "AGAIN_WAIT", 0.3), \
+             patch.object(live_mode.chrome_agents, "new_tab", return_value=opened) as tab:
+            return self.task.after_wait(still).get("check", ""), tab
+
+    def results(self, url, *texts, name="open_url", title="x"):
+        """What comes along after a search: the page's words, one for each time they're read."""
+        texts = list(texts)
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.ui_tree, "document_url", return_value=url), \
+             patch.object(self.task, "title", return_value="urpal - Google Search"), patch.object(live_mode, "RESULTS_STILL", 0.15), \
+             patch.object(live_mode, "RESULTS_WAIT", 1.0), \
+             patch.object(live_mode.ui_tree, "document_text", side_effect=lambda *a: texts.pop(0) if len(texts) > 1 else texts[0]):
+            return self.task.search_results(name, title)
+
+    def test_a_search_is_left_only_with_its_results(self):
+        google, menu = "https://www.google.com/search?q=urpal+downloads", "AI Mode All News Images"
+        full = menu + "\nurPal download counter: 1,777 in all. " * 30
+        told = self.results(google, menu, menu, full)
+        self.assertIn("urPal download counter: 1,777", told)  # waited for them, not only the menu
+        self.assertIn("Open the result", told)
+        self.assertEqual(self.results(google, full), "")  # the same results only once
+        self.assertIn("counter", self.results(google + "+total", full))
+        self.assertEqual(self.results("https://github.com/a/b", full), "")  # any other page: no wait
+        self.assertEqual(self.results(google + "+all", full, name="scroll", title="urpal - Google Search"), "")
+        with patch.object(live_mode.time, "sleep") as sleep:
+            self.assertEqual((self.results("", ""), sleep.called), ("", False))  # a page whose address can't be read isn't waited for
+
+    def test_a_first_page_that_gives_nothing_is_opened_in_another_tab(self):
+        page = "Everything that's on the page. " * 9
+        told, tab = self.first_page(["", "", page])
+        self.assertIn("Everything that's on the page.", told)
+        self.assertEqual((tab.call_args.args, tab.call_args.kwargs), ((9, "https://a.example/"), {"typed": False}))
+        self.assertIsNone(self.task.first_tab)  # once
+        self.assertFalse(self.first_page([page])[1].called)  # it can be read: nothing is opened again
+        self.assertFalse(self.first_page([""], loading=True)[1].called)  # still loading: one more wait
+        self.assertTrue(self.first_page(["", page], waits=2, loading=True)[1].called)
 
     def test_a_follow_up_comes_with_what_was_just_said(self):
         past = [("whats our app got for stars rn", "18 stars."), ("how mnany total views", "They aren't displayed publicly.")]
