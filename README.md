@@ -154,6 +154,7 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **Small sounds are no longer you talking.** Breaths, keys, coughs, a door or a fan used to stop urPal in the middle of a step. Now it listens for a voice, not for loudness.
 - **A TV or people in the room get in the way far less.** Your voice goes first. Theirs waits, and urPal is told it most likely isn't you.
 - **No words, no action.** A knock on the desk could make Gemini open something by itself. Now nothing is done unless urPal heard you say something.
+- **It asks when half is missing.** Say "can you open" and stop, and it asks "Open what?" after about a second. Go on talking, and it takes both parts together.
 - **It keeps listening.** Voice mode used to turn off after about ten minutes. Now it reconnects by itself and carries on, also when a headset is unplugged.
 - **The bubble steps aside when you talk,** and an update no longer wipes an answer you're still reading.
 - **Two agents by voice, more often.** "Which is cheaper, Amazon or Flipkart?" now goes to both agents when you say it, like when you type it. "Stop" is understood sooner while they work.

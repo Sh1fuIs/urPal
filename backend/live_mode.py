@@ -762,7 +762,7 @@ def says_nothing(said):
     """Whether what Gemini said out loud is only silence written out, or urPal's own note read back. Real, both shown as the answer: "... (Waiting for user
     input) ..." and "The user is still talking. Call nothing more and say nothing: end your turn now."."""
     plain = lambda text: re.sub(r"\W+", " ", text.casefold()).strip()  # noqa: E731
-    words = plain(re.sub(r"\([^()]*\)|\[[^\[\]]*\]|\*[^*]*\*", " ", said))
+    words = plain(re.sub(r"\([^()]*\)|\[[^\[\]]*\]|\*[^*]*\*|<[^<>]*>", " ", said))
     return not words or len(words) > 11 and any(words[:60] in plain(note) for note in (STILL_TALKING, SOFT_NOTE, SAID_ALOUD, PIECES_NOTE, HALF_NOTE))
 
 

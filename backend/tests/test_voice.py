@@ -379,7 +379,7 @@ class StepsAndSounds(Spoken):
 
     def test_urpals_own_notes_and_silence_written_out_are_not_answers(self):
         # Real, in the bubble as the answer to "can you install it on my PC and look for" and to a noise.
-        for aloud in (live_mode.STILL_TALKING, "The user is still talking. Call nothing more and say nothing", "... (Waiting for user input) ...", "[silence]", "*waits*"):
+        for aloud in (live_mode.STILL_TALKING, "The user is still talking. Call nothing more and say nothing", "... (Waiting for user input) ...", "[silence]", "*waits*", "<no speech detected>"):
             self.assertTrue(live_mode.says_nothing(aloud), aloud)
         for answer in ("Okay.", "Hello! How can I help?", "It's 4 (four).", "The user is Sam.", "7", "नमस्ते"):
             self.assertFalse(live_mode.says_nothing(answer), answer)
