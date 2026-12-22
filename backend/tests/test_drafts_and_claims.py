@@ -965,6 +965,31 @@ class PalTalks(FastSetup):
         self.go("https://github.com/a/c")
         self.assertEqual(self.task.unproven({"reply": "Playing Top 10 songs.", "seen": "nothing"}), "")
 
+    def test_a_number_alone_doesnt_say_what_it_counts(self):
+        # Real, the third time: the newest file's own downloads, read on the releases page and told as the total of them all.
+        page = "Install\n1. Download FastUrPal-Setup.exe below.\nAssets\n3\nFastUrPal-Setup.exe\nCopy to clipboard digest\n1\n13 MB\n7 hours ago"
+        reply = "The total number of downloads for the app is 1."
+        self.proof(reply, "1", page=page)
+        self.task.unproven_told = None
+        with patch.object(live_mode.ui_tree, "document_text", return_value=page):
+            told = self.task.unproven({"reply": reply, "seen": "1"})
+        self.assertIn("alone doesn't say what it counts", told)
+        self.assertIn("'3 / FastUrPal-Setup.exe / Copy to clipboard digest / 1 / 13 MB / 7 hours ago'", told)
+        self.assertNotIn("1. Download", told)  # a step in a list, not "1 download"
+        with patch.object(live_mode.ui_tree, "document_text", return_value="1. Download it\n" + "Many words before it. " * 9 + "Then 1 file is left for you."):
+            self.assertIn("before it. Then 1 file is left for you.'. ", self.task.beside("1"))
+        with patch.object(live_mode.ui_tree, "document_text", return_value=""):
+            self.assertEqual(self.task.beside("1"), "")
+        self.assertIn("no amount", self.proof(reply, "1. Download FastUrPal-Setup.exe below.", page=page))
+        for reply, seen in (("It costs $1,299.00.", "$1,299.00"), ("There are 1,777 downloads.", "Total Downloads 1,777")):
+            self.assertEqual(self.proof(reply, seen), "", seen)
+
+    def test_nothing_written_costs_no_step(self):
+        self.task.wrote = False
+        for word in ("nothing", "None", "N/A"):
+            self.assertEqual(self.task.unwritten({"reply": "It's 5.", "wrote_in": word}), "", word)
+        self.assertIn("Notepad", self.task.unwritten({"reply": "It's 5.", "wrote_in": "Notepad"}))
+
     def test_a_digit_in_a_name_is_no_number(self):
         self.assertEqual(live_mode.numbers_in("Sh1fuIs, h264, 51cd5a45, v0.1.9, 1.2M, $1,299.00, 3 files, 10:30, 285."), {"019", "12", "1299", "3", "10", "30", "285"})
         # Real, the second time: every address and name in the task had the account's 1 in it, so "is 1" counted as known.

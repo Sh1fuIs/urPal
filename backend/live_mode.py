@@ -620,7 +620,7 @@ TOOLS = [{"functionDeclarations": [
          "Only when the reply says you wrote something: the app it's in."}, "missing": {"type": "BOOLEAN", "description":
          "true when something they asked to know or find isn't in your reply, because you didn't find it or a page doesn't show it. Then the reply says you couldn't find it and where you looked, "
          "never that it isn't public or doesn't exist, unless a page says so. Else false."}, "seen": {"type": "STRING", "description":
-         "When they asked to know or find something: the exact words on the page that say the answer, copied as they are, with its number or name in them "
+         "When they asked to know or find something: the exact words on the page that say the answer, copied as they are: its number or name with the words beside it that say what it is "
          "(short; for several, the main ones with ... between). Checked against the pages you opened. Nothing looked up: 'nothing'."}},
          "required": ["reply", "missing", "seen"]}},
 ]}]
@@ -1478,6 +1478,11 @@ WORDY = re.compile(r"[^\W\d_]{2}")
 def page_words(text):
     """The page's words, line by line, each once, in order."""
     return dict.fromkeys(" ".join(line.replace("\ufffc", " ").split()) for line in (text or "").splitlines())
+
+
+def page_words_in_order(text):
+    """The page's lines as they stand, also the ones that come twice."""
+    return [" ".join(line.replace("\ufffc", " ").split()) for line in (text or "").splitlines()]
 
 
 LONE_TIMES = 3  # times a number that changes by itself is passed on: a result that's worked out, not a counter that keeps running
@@ -2447,6 +2452,18 @@ class Task:
             read.append(plain_words(ui_tree.document_text(self.hwnd, FIND_PAGE_LENGTH)))  # further down a long page
         return bool(parts) and all(any(p in text for text in read) for p in parts)
 
+    def beside(self, number):
+        """What stands around a number on the page in front, for at most three places: that says what it counts. The lines around one with a line
+        of its own; else the words around it. The number of a step in a list ("1. Download the file") is left out: it looked like "1 download"."""
+        number = numbers_in(number)
+        lines = [line for line in page_words_in_order(ui_tree.document_text(self.hwnd, FIND_PAGE_LENGTH)) if line]
+        found = [" / ".join(line[:50] for line in lines[max(0, i - 3):i + 3]) for i, line in enumerate(lines) if LONE_NUMBER.fullmatch(line) and number & numbers_in(line)]
+        if not found:
+            words = [LIST_NUMBER.sub("", line).split() for line in lines]
+            found = [" ".join(w[:30] for w in line[max(0, i - 6):i + 6]) for line in words for i, word in enumerate(line) if number & numbers_in(word)]
+        found = list(dict.fromkeys(found))[:3]
+        return "On the page it stands here: " + " and here: ".join(f"'{f}'" for f in found) + ". " if found else ""
+
     def unproven(self, args):
         """An answer that was looked up has to show the words it's read in, and they have to be on a page of this task: else it's sent back, twice
         at most. Real: "285 downloads", read in the chat that was in front when the task began; and "1", in none of the lists it opened."""
@@ -2460,12 +2477,14 @@ class Task:
         told = plain_words(reply).split()
         known = numbers_in(self.prompt) | {n for i, n in enumerate(told) if n.isdigit() and (
             i and f" {told[i - 1]} {n} " in names or f" {n} {' '.join(told[i + 1:i + 2])} " in names)}
-        said, quoted = numbers_in(reply) - known, numbers_in(seen)
+        said, quoted = numbers_in(reply) - known, numbers_in(LIST_NUMBER.sub("", seen))
         kind = re.match(r"(?i)(picture|worked out)\s*:", seen)
         how = kind.group(1).casefold() if kind else ""
         good = {n for n in said if n in quoted or any(rounded(n, q, reply) for q in quoted)}
         if seen.casefold() in ("", "nothing", "none"):
             why, bad = NO_WORDS, {n for n in said if len(n) < 3 or n not in read}
+        elif said and LONE_NUMBER.fullmatch(seen):
+            why, bad = ONLY_NUMBER, said
         elif how == "picture" or self.on_a_page(seen[kind.end():] if kind else seen, places):
             why, bad = NOT_IN_WORDS, set() if how == "worked out" and len(quoted) > 1 or good and said <= good | read else said - good
         else:
@@ -2481,7 +2500,8 @@ class Task:
             self.unsure = self.done if why is not NO_WORDS or bad - read else None
             return ""
         first = self.first_window[1][:80] if "first" not in places and bad & self.numbers.get("first", set()) else ""
-        return UNPROVEN.format(why=why.format(numbers=numbers, seen=seen[:120]), front=SEEN_IN_FRONT.format(title=first) if first else "", how=self.how_to_look())
+        beside = self.beside(seen) if why is ONLY_NUMBER else ""
+        return UNPROVEN.format(why=why.format(numbers=numbers, seen=seen[:120], beside=beside), front=SEEN_IN_FRONT.format(title=first) if first else "", how=self.how_to_look())
 
     def keys_go_to(self):
         """Works in the window that really has the keyboard when the one worked in is only a list it opened (the address
@@ -2948,6 +2968,8 @@ class Task:
             self.carry = ""
             agent.log_line(f"FAST done held: not begun: {left[:120]}")
             return NOT_CARRIED.format(left=left[:600])
+        if where.casefold().strip(" .'") in ("nothing", "none", "n/a", "null"):
+            where = ""  # seen's word for "not this time", put here too: it cost a step
         if where and not getattr(self, "wrote", False) and not getattr(self, "unwritten_told", False):
             self.unwritten_told = True
             agent.log_line(f"FAST done held: it says it wrote in '{where}', and nothing was typed")
@@ -4782,7 +4804,12 @@ UNPROVEN = ("Not finished yet: {why} {front}Never guess. Is the answer on a page
             "page that shows it. {how} Can't find it? Call done with missing true, and say so. Worked it out from numbers you read? Start seen with 'worked out:', "
             "then the page's words with those numbers. Read it in a picture or video? Start seen with 'picture:'. Nothing was looked up, you only opened or did something? Put 'nothing' in seen.")
 NO_WORDS = "your answer says {numbers}, and seen doesn't show where you read it."
-NOT_IN_WORDS = "your answer says {numbers}, and the words you gave in seen ('{seen}') don't."
+# Real: a project's releases page has "1" beside its newest file, that one file's downloads: "the total number of downloads is 1".
+ONLY_NUMBER = ("'{seen}' alone doesn't say what it counts. {beside}A number beside one item (one file, version, day or row) is that item's only, never the total: "
+               "a total is on a page that says so, or worked out from all of them.")
+LIST_NUMBER = re.compile(r"(?m)^\s*\d{1,3}[.)]\s+(?=\S)")  # "1. Download the file": a step's place in its list, not an amount
+LONE_NUMBER = re.compile(r"[^\w$\u20ac\u00a3\u00a5\u20b9%\u00b0]*\d+(?:[.,]\d+)*[^\w$\u20ac\u00a3\u00a5\u20b9%\u00b0]*")  # a price, a share or degrees say what they are
+NOT_IN_WORDS = "your answer says {numbers}, and the words you gave in seen ('{seen}') don't (a list's own numbering is no amount)."
 NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened for this."
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
 PROOF_TIMES = 2  # times an answer without proof is sent back; after that it goes out with NOT_CHECKED
