@@ -837,11 +837,53 @@ class PalTalks(FastSetup):
 
     def test_a_second_empty_wait_costs_nothing(self):
         with patch.object(self.task, "look", return_value="same"), patch.object(live_mode, "screen_moved", return_value=False):
-            self.assertIn("don't wait again", self.task.wait(None)["next"])
+            self.assertIn("don't wait again", self.task.wait(None)["check"])
             began = live_mode.time.time()
-            self.assertEqual(self.task.wait(None)["screen"], live_mode.ALREADY_STILL)
+            self.assertEqual(self.task.wait(None)["check"], live_mode.ALREADY_STILL)
             self.assertLess(live_mode.time.time() - began, 0.1)
             self.assertNotEqual(self.task.wait(None, "speed test results")["waited_seconds"], 0)  # for something: waited as always
+
+    def waiting(self, *texts):
+        """Waits one after another on a page whose words are these, one for each time they're read."""
+        texts, pressed = list(texts), []
+        still = {"ok": True, "waited_seconds": 1, "screen": "stopped changing"}
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(live_mode.ui_tree, "document_url", return_value="https://a.example/b"), \
+             patch.object(live_mode.ui_tree, "document_text", side_effect=lambda *a: texts.pop(0) if len(texts) > 1 else texts[0]), \
+             patch.object(self.task, "wait", side_effect=lambda *a: dict(still)), \
+             patch.object(self.task, "act", side_effect=lambda name, args: pressed.append(args["keys"]) or {"ok": True}):
+            return [self.task.after_wait(dict(still)).get("check", "") for _ in range(3)], pressed
+
+    def test_a_second_wait_gets_the_pages_words(self):
+        told, pressed = self.waiting("Releases of the app, with everything that is new in it. " * 4)
+        self.assertEqual((told[0], pressed), ("", []))
+        self.assertIn("Releases of the app", told[1])
+        self.assertEqual(told[2], live_mode.LOADED)  # its words once, not every time
+        # Told by "check": tell() leaves "screen" and "next" out, so Gemini never heard that nothing was changing.
+        self.assertIn("Releases", live_mode.tell({"ok": True, "check": told[1]}, None)["check"])
+
+    def test_a_page_that_stays_empty_is_loaded_again_once_then_left(self):
+        told, pressed = self.waiting("")
+        self.assertEqual((told, pressed), (["", live_mode.NOT_LOADING, live_mode.NOT_LOADING], ["ctrl+r"]))
+        self.assertIn("google.com/search", live_mode.NOT_LOADING)
+
+    def test_a_page_that_loads_the_second_time_is_read(self):
+        told, pressed = self.waiting("", "Now it is there, with all of its words on the page. " * 4)
+        self.assertEqual(pressed, ["ctrl+r"])
+        self.assertIn("Now it is there", told[1])
+
+    def test_a_number_from_the_window_that_was_in_front_is_no_answer(self):
+        self.task.hwnd = 1
+        with patch.object(self.task, "title", return_value="App review - Claude"):
+            self.task.note_numbers("The right number is 285, or a bit more")
+        self.assertEqual(self.task.unproven("285 downloads."), "")  # asked about that window itself: nothing was opened
+        self.task.hwnd = 2
+        self.go("https://github.com/a/b")
+        self.task.note_numbers("18 stars, 1,356 clones, version 0.1.9")
+        self.assertEqual(self.task.unproven("It has 18 stars and 1356 clones."), "")
+        told = self.task.unproven("The total downloads are 285 or a bit more.")
+        self.assertIn("285", told)
+        self.assertIn("App review - Claude", told)
+        self.assertEqual(self.task.unproven("285, as your open chat says; I couldn't check it."), "")  # once
 
     def test_a_follow_up_comes_with_what_was_just_said(self):
         past = [("whats our app got for stars rn", "18 stars."), ("how mnany total views", "They aren't displayed publicly.")]
