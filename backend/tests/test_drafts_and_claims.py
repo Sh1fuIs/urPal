@@ -871,6 +871,44 @@ class PalTalks(FastSetup):
         self.assertEqual(pressed, ["ctrl+r"])
         self.assertIn("Now it is there", told[1])
 
+    def test_a_number_on_a_line_of_its_own_comes_with_its_words(self):
+        came, form = live_mode.lines_that_came, "Enter project details\nShow it!\n1\n0:41"
+        had = set(live_mode.page_words(form))
+        page = form + "\nTotal Downloads\n1,777\nLatest Release\nDownloads\n1\nBefore\nDownloads\n2"
+        self.assertEqual(came(page, had).splitlines(), ["Total Downloads", "1,777", "Latest Release", "Downloads", "1", "Before", "Downloads", "2"])
+        # A result under words that were there already; a clock isn't one, and a counter that keeps running is left out after a while.
+        lone, had = {}, {"Your total", "0"}
+        self.assertEqual([came(f"Your total\n{n}", had, lone) for n in (42, 43, 44, 45)], ["Your total\n42", "Your total\n43", "Your total\n44", ""])
+        self.assertEqual((came("Your total\n0:42", had, {}), came("Your total\n42", had)), ("", ""))
+
+    def test_what_a_search_on_the_page_finds_reaches_gemini(self):
+        found = {"ok": True, "found": "'Total' is written in 1 place", "places": ["1: [Total] Downloads 1,777"], "more": "3 more places"}
+        self.assertEqual({k: v for k, v in live_mode.tell(found, None).items() if k in found}, found)
+
+    def test_the_end_of_the_page_is_told(self):
+        with patch.object(agent, "scroll_to_end", return_value={"ok": True, "at_the_end": True, "note": "This is the very bottom"}):
+            told = [self.task.act("scroll", {"direction": way, "to_end": True}) for way in ("down", "up", "down", "up", "down")]
+        self.assertEqual(live_mode.tell(told[0], None)["check"], "This is the very bottom")
+        self.assertIn(live_mode.UP_AND_DOWN, [t.get("error") for t in told])  # to the end and back counts as well
+
+    def test_a_page_scrolled_again_and_again_gives_its_words_once(self):
+        page = "Total Downloads\n1,777\n" + "Release notes of a version. " * 200
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(self.task, "title", return_value="Stats"), \
+             patch.object(live_mode.ui_tree, "document_text", return_value=page):
+            told = [self.task.words_for_scrolling() for _ in range(5)]
+        self.assertEqual([bool(t) for t in told], [False, False, True, False, False])
+        self.assertIn("Total Downloads\n1,777", told[2])
+        self.assertIn("find_on_page", told[2])  # it's longer than what goes along
+        self.assertLess(len(told[2]), live_mode.PAGE_WORDS + 500)
+
+    def test_no_message_is_replaced_by_another_of_the_same_name(self):
+        import agents
+        # Two were called IN_CIRCLES: scrolling up and down was answered with the other one, a hole in it for words never filled in.
+        for module in (live_mode, agents):
+            with open(module.__file__, encoding="utf-8") as source:
+                names = live_mode.re.findall(r"(?m)^([A-Z][A-Z_0-9]+) = ", source.read())
+            self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+
     def test_a_number_from_the_window_that_was_in_front_is_no_answer(self):
         self.task.hwnd = 1
         with patch.object(self.task, "title", return_value="App review - Claude"):

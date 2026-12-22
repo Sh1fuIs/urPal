@@ -1226,15 +1226,15 @@ class FastTask(FastSetup):
              patch.object(agent, "open_in_browser") as opener:
             result = task.act("open_url", {"url": "https://www.youtube.com"})
         opener.assert_not_called()
-        self.assertIn("Already open", result["note"])
+        self.assertIn("Already open", result["check"])
         # Two tabs of the task are open and the other one is in front: told "already open", it went round in circles.
         self.address = "https://www.youtube.com/"
         with patch.object(live_mode, "usable", return_value=True), patch.object(live_mode, "front_window", return_value=None), \
              patch.object(agent, "open_in_browser", return_value={"ok": False}) as opener:
-            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["note"])
+            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["check"])
             task.landed = {live_mode.site_page("youtube.com"): live_mode.site_page("youtube.com/home")}
             self.address = "https://www.youtube.com/home"  # where that address goes on to
-            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["note"])
+            self.assertIn("Already open", task.act("open_url", {"url": "youtube.com"})["check"])
             opener.assert_not_called()
             self.address = "https://github.com/"
             task.act("open_url", {"url": "youtube.com"})

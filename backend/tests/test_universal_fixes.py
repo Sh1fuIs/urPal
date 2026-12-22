@@ -2095,7 +2095,7 @@ class WrittenOnceAndInTheRightPlace(unittest.TestCase):
             task.act("keyboard", {"steps": [{"text": "a.txt", "enter": True}, {"text": "c.txt"}]})
             keyboard.assert_called_once_with([{"text": "c.txt"}])
             task.halfway = (5, ["a.txt"])
-            self.assertIn("not typed again", task.act("type_text", {"text": "a.txt"})["note"])
+            self.assertIn("not typed again", task.act("type_text", {"text": "a.txt"})["check"])
 
     def test_a_stop_says_what_the_document_holds(self):
         task = self._document(True, text="alpha")
