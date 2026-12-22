@@ -1553,16 +1553,16 @@ class UniversalFixes(unittest.TestCase):
 
     def test_the_first_piece_of_a_sentence_goes_at_a_short_pause(self):
         sent, talking, p = self.pieces("....#####......")
-        self.assertEqual(sent, "<....#####...>")  # the moment before the first word is kept, and it ends after 0.3 s
+        self.assertEqual(sent, "<....#####.....>")  # the moment before the first word is kept, and it ends after 0.5 s
         self.assertFalse(talking[-1])
 
     def test_words_said_while_gemini_decides_wait_and_then_go_as_one_piece(self):
-        pattern = "....#####....####...####........"
-        sent, talking, p = self.pieces(pattern, answer_at=(20,))
+        pattern = "....#####......####...####........"
+        sent, talking, p = self.pieces(pattern, answer_at=(22,))
         self.assertEqual(sent.count("<"), 2)
         self.assertEqual(sent.count(">"), 2)  # the 0.3 s pause inside the rest doesn't cut it
         self.assertEqual(sent.count("#"), 13)  # nothing said is lost
-        self.assertTrue(talking[16])  # waiting here, not with Gemini yet: the user counts as talking
+        self.assertTrue(talking[18])  # waiting here, not with Gemini yet: the user counts as talking
         self.assertFalse(talking[-1])
 
     def test_the_end_of_the_turn_a_piece_cut_off_is_not_its_answer(self):

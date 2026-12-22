@@ -1409,7 +1409,7 @@ class FakeMic:
     def start(self):
         if self.broken:
             raise OSError("the microphone didn't open (waveIn error 2)")
-        for piece in [_isolate.VOICE] * 4 + [bytes(3200)] * 3:  # a few words, then a short pause
+        for piece in [_isolate.VOICE] * 4 + [bytes(3200)] * live_mode.mic.Pieces.FIRST:  # a few words, then a short pause
             self.on_sound(piece)
 
     def stop(self):

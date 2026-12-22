@@ -158,9 +158,13 @@ class Pieces:
     piece makes Gemini drop the step it was deciding; the rest then goes as one piece, ended by a longer pause (REST).
     It goes by how loud the sound is against the room and against this user's own voice, and by its pitch, never by words. Loudness against
     the room alone took a breath, a key or a mouse click for the user: each held back every step for 4 s and cut off what Gemini was deciding."""
-    FIRST, REST = 3, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it
+    FIRST, REST = 5, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it. 3 cut 16 of 43 pieces while the user was still talking
     STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
     VOICED = 2              # of the last pieces, how many need a voice's pitch
+    SOFT, SUNG = 1.5, 3     # a voice's pitch counts from this many times the room (anything else from 3 times), and this many of them are speech by
+                            # themselves: in a noisy room the softer words of a sentence were taken for its end, and whole sentences were left out
+    LATELY, STEADY = 15, 3.2  # the room is never quieter than the quietest of the last 1.5 s: it began at 60, so in a noisy room the first request had no
+                            # end. At most this part of the loudest of them: a word held long, equally loud, isn't the room
     WHISPER = 10            # or this many loud ones in a row without it, so somebody who whispers is heard too
     BEFORE = 6              # pieces kept from before that, so the first word is whole
     LONGEST = 100           # 10 s without a pause: a video or a fan, not a person; it's ended so Gemini can answer
@@ -182,6 +186,7 @@ class Pieces:
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.voice = self.top = self.level = 0  # how loud the user's voice is, once Gemini wrote down words of theirs; the loudest of this piece
         self.sung = 0  # how many of this piece's 100 ms had a voice's pitch
+        self.lately = collections.deque(maxlen=self.LATELY)  # how loud the last ones were
         self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
         self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST]
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
@@ -196,8 +201,12 @@ class Pieces:
         """Louder than the room: its level follows the quietest moments at once and noise that stays slowly."""
         samples = array.array("h", sound[:len(sound) // 2 * 2])
         level = sum(map(abs, samples)) // len(samples) if samples else 0
-        self.level, is_loud = level, level > max(self.QUIETEST, 3 * self.room, self.voice / self.SHARE)
+        least = max(self.QUIETEST, self.voice / self.SHARE)
+        self.level, is_loud, self.soft = level, level > max(least, 3 * self.room), level > max(least, self.SOFT * self.room)
         self.room = level if level < self.room else self.room * 1.01 + 1
+        self.lately.append(level)
+        if len(self.lately) == self.LATELY:
+            self.room = max(self.room, min(min(self.lately), max(self.lately) / self.STEADY))
         return is_loud
 
     def rest(self):
@@ -250,23 +259,26 @@ class Pieces:
                     and max(level for _, _, _, level in [*self.recent, *self.waiting]) * self.SOFTER < self.voice)
 
     def weigh(self, sound):
-        """(the sound, whether it's loud, whether it has a voice's pitch, how loud)."""
+        """(the sound, whether it's loud: 2, or a soft voice: 1, whether it has a voice's pitch, how loud)."""
         loud = self.loud(sound)
-        return sound, loud, loud and pitch(sound) >= VOICE, self.level
+        voiced = (loud or self.soft) and pitch(sound) >= VOICE
+        return sound, 2 if loud else int(voiced), voiced, self.level
 
     def speech(self, pieces):
         """Whether these last pieces are somebody speaking."""
         loud = [was for _, was, _, _ in pieces]
-        if sum(loud[-3:]) < self.STARTS:
+        if sum(was > 0 for was in loud[-3:]) < self.STARTS:
             return False
-        return sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:]) >= self.VOICED or sum(loud[-self.WHISPER:]) >= self.WHISPER
+        sung = sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:])
+        return sung >= self.SUNG or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
+            sung >= self.VOICED or sum(was > 1 for was in loud[-self.WHISPER:]) >= self.WHISPER)
 
     def _pass_on(self, sound, loud, voiced, level):
         if not self.speaking:
             self.recent.append((sound, loud, voiced, level))
             if not self.speech(list(self.recent)):
                 last = [was for _, was, _, _ in self.recent][-3:]
-                self.noisy, was = sum(last) >= self.STARTS or self.noisy and any(last), self.noisy
+                self.noisy, was = sum(level > 0 for level in last) >= self.STARTS or self.noisy and any(last), self.noisy
                 self.sounds += was and not self.noisy
                 return
             self.speaking, self.noisy, self.gap, self.length, self.sung = True, False, 0, 0, 0

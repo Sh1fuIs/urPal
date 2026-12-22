@@ -141,7 +141,7 @@ class WhatCountsAsSpeech(unittest.TestCase):
         pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
         for at, sound in enumerate([QUIET] * 8 + [voice(6000)] * 6 + [voice(400, 200)] * 12):
             pieces(sound)
-        self.assertLessEqual(ends[0] - 13, 4)  # the TV went on, and the sentence only ended after 10 s
+        self.assertLessEqual(ends[0] - 13, pieces.FIRST)  # the TV went on, and the sentence only ended after 10 s
 
     def test_a_sound_without_words_holds_a_step_for_a_moment_only(self):
         pieces, _ = self.pieces([QUIET] * 8 + [voice(5000)] * 4 + [QUIET] * 6)
@@ -153,11 +153,58 @@ class WhatCountsAsSpeech(unittest.TestCase):
     def test_the_next_request_begins_quickly_also_with_noise_between(self):
         ends = []
         pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
-        sounds = [QUIET] * 8 + [voice(5000)] * 5 + [QUIET] * 4 + [noise(500, n) for n in range(3)] + [QUIET] * 4 + [voice(5000)] * 5 + [QUIET] * 6
+        sounds = [QUIET] * 8 + [voice(5000)] * 5 + [QUIET] * 6 + [noise(500, n) for n in range(3)] + [QUIET] * 4 + [voice(5000)] * 5 + [QUIET] * 6
         for at, sound in enumerate(sounds):
             pieces(sound)
             pieces.answered()
-        self.assertEqual(ends[1] - (len(sounds) - 7), pieces.FIRST)  # 0.3 s after its last word, not 0.5
+        self.assertEqual(ends[1] - (len(sounds) - 7), pieces.FIRST)  # as soon after its last word as the first one
+
+
+class ANoisyRoom(unittest.TestCase):
+    """The user's own room: noise of 180 to 400 all the time, a voice between 450 and 1,200 in it. 16 of 43 pieces were cut while they were still
+    talking, whole sentences never reached Gemini, and the first request ended 4 s after its last word."""
+    def room(self, count, seed=0):
+        return [noise((190, 260, 400, 230, 310, 210, 380)[n % 7], seed + n) for n in range(count)]
+
+    def hear(self, *sounds, start=()):
+        marks, sent = [], []
+        pieces = mic.Pieces(sent.append, lambda what: marks.append((at, what == "activityStart")))
+        for at, sound in enumerate([*start, *sum(map(list, sounds), [])]):
+            pieces(sound)
+            pieces.answered()
+        return [at for at, began in marks if began], [at for at, began in marks if not began], sent
+
+    def test_the_first_request_ends_soon_after_its_last_word(self):
+        begins, ends, _ = self.hear(self.room(18), [voice(3000)] * 8, self.room(30, 50), start=[QUIET] * 4)
+        self.assertTrue(ends)
+        self.assertLessEqual(ends[0] - 29, 8)  # its last word is piece 29; it was 38 more
+
+    def test_softer_words_dont_end_a_sentence(self):
+        soft = [voice(1450 + n) for n in range(6)]  # twice the room, not three times
+        begins, ends, sent = self.hear(self.room(90), [voice(3000)] * 4, soft, [voice(2800)] * 3, self.room(20, 50))
+        self.assertEqual((len(begins), len(ends)), (1, 1))
+        self.assertTrue(all(sound in sent for sound in soft))
+
+    def test_a_sentence_said_softly_is_heard(self):
+        soft = [voice(1450 + n) for n in range(8)]
+        begins, ends, sent = self.hear(self.room(90), soft, self.room(20, 50))
+        self.assertEqual(len(begins), 1)
+        self.assertTrue(all(sound in sent for sound in soft))
+
+    def test_a_noise_that_loud_is_not(self):
+        begins, _, _ = self.hear(self.room(90), [noise(560, n) for n in range(8)], self.room(20, 50))
+        self.assertEqual(begins, [])
+
+    def test_a_word_held_long_and_equally_loud_is_not_the_room(self):
+        begins, ends, _ = self.hear([QUIET] * 8, [voice(5000)] * 40, [QUIET] * 8)
+        self.assertEqual((len(begins), len(ends)), (1, 1))
+        self.assertGreaterEqual(ends[0], 47)
+
+    def test_somebody_who_speaks_as_the_microphone_opens_is_heard(self):
+        words = [voice(3000 + n) for n in range(6)]
+        begins, ends, sent = self.hear(words, self.room(20))
+        self.assertEqual(len(begins), 1)
+        self.assertTrue(all(sound in sent for sound in words))
 
 
 class WhenTheSessionEnds(unittest.TestCase):
