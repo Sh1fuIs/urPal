@@ -81,10 +81,10 @@ class GoesOn(FastSetup):
         self.assertIn("ALREADY DONE", " ".join(fresh.texts))  # what was done isn't done twice
 
     def test_a_step_that_breaks(self):
-        live = FakeLive([call("click", name="Play", x=420, y=610), call("done", reply="I pressed it another way.")])
+        live = FakeLive([call("click", name="Play", x=420, y=610), call("done", reply="Play couldn't be pressed.")])
         self.run_task(live, act=OSError("exception: access violation reading 0x0"))
         self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.STEP_BROKE)
-        self.assertEqual(self.finished, ["I pressed it another way."])
+        self.assertEqual(self.finished, ["Play couldn't be pressed."])
         for ends in (agent.Stopped(), server.IslandGone("gone")):
             with self.assertRaises(type(ends)):
                 self.run_task(FakeLive([call("click", name="Play", x=420, y=610)]), act=ends)
