@@ -129,6 +129,13 @@ SOFT_NOTE = ("(urPal: these words were much softer than the user's own voice, so
 HALF_WAIT = 1.5  # seconds without a word after that, before Gemini is asked about it
 HALF_NOTE = ("(urPal: the user has stopped speaking and nothing more came. Is their sentence unfinished (\"can you open\")? Then call done with a short question about "
              "the missing part as the reply (\"Open what?\"). Was it a whole request to you? Do it now. Was it no request to you? Call no tool and say nothing.)")
+# Real Gemini on half a sentence: wait, eleven times, "for user input". And 5 s of nothing before "click on the video" on a page that was there.
+WAIT_FIRST = ("Not waited: nothing was begun for these words, so there's nothing to wait for, and the user's next words reach you by themselves. Is their sentence "
+              "unfinished (\"can you open\")? Then call done now with a short question about the missing part as the reply (\"Open what?\"). Else do the step now, on the "
+              "newest frame. Only if they asked you to wait, or the page isn't there yet, call wait again.")
+# Its question was taken for an answer it hadn't found: 8 s of looking for a site that says what the user would like to open.
+ASKS_BACK = ("Held, once. Is the user's sentence unfinished, or can't you tell what they mean? Then call done again with that question, and it's shown. But if it can be found "
+             "out or done, don't ask: do the next step now.")
 OLD_ANSWER = ("Not shown: that's your last answer again, word for word, and nothing was done since. Answer what they said just now. If that needs no answer (\"okay\", "
               "\"all right\"), call done with one or two friendly words.")
 # Voice mode listening: urPal says where the user's words start and end (mic.Pieces), so Gemini can begin on the first
@@ -5797,7 +5804,7 @@ def run(prompt, emit, voice=False, part=""):
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
-    half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one it was asked about
+    half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
     old_answer = ""  # the last spoken task's answer, when steps were done for it
     answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
     reopened, opened, leaving = 0, time.time(), False  # fresh sessions in a row, when this one began, whether Gemini said it will close it
@@ -6310,6 +6317,17 @@ def run(prompt, emit, voice=False, part=""):
                     agent.log_line(f"FAST voice: the last answer again, asked for a new one: {task.prompt[:80]}")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": OLD_ANSWER}})
                     continue
+                if pieces and name in ("wait", "done") and all(step.startswith("wait ") for step in task.done):  # nothing done for these words yet
+                    asks = name == "done" and str(args.get("reply") or "").strip().endswith("?")
+                    if half_told != turn and (name == "wait" or asks and args.get("missing") is True):
+                        half_told = turn
+                        agent.log_line(f"FAST voice: {'nothing to wait for' if name == 'wait' else 'a question back, held once'}: {task.prompt[:120]}")
+                        responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": WAIT_FIRST if name == "wait" else ASKS_BACK}})
+                        continue
+                    if asks and half_told == turn:  # no search for what only the user knows
+                        reply = str(args["reply"]).strip()
+                        responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
+                        break
                 if name == "done" and not part and not task.done and not getattr(task, "idle_told", False) \
                         and asked_before(task.prompt):
                     # Test 4 asked again: "it has already been finished", in 2 s, nothing done. The last run's files

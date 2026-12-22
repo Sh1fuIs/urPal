@@ -358,6 +358,25 @@ class StepsAndSounds(Spoken):
         (live,), events, steps = self.run_voice([said("can you open"), dots, said(" the settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual((live.texts.count(live_mode.HALF_NOTE), [k["text"] for kind, k in events if kind == "heard"][-1]), (0, "can you open the settings"))
 
+    def test_nothing_is_waited_for_before_anything_was_begun(self):
+        # Real: 5 s of waiting before "click on the video", on a page that was there; and with real Gemini 11 waits "for user input" after "can you open".
+        (live,), events, steps = self.run_voice([said("click the video"), call("wait"), call("press", keys="1"), call("wait"), call("done", reply="Clicked."), self.CLOSED])
+        self.assertEqual([name for name, _ in steps], ["press", "wait"])
+        self.assertIn("nothing to wait for", str(live.answers[0]))
+        (live,), events, steps = self.run_voice([said("wait for the download"), call("wait"), call("wait"), call("done", reply="It's there."), self.CLOSED])
+        self.assertEqual([name for name, _ in steps], ["wait"])  # asked for: once more, and it waits
+
+    def test_a_question_back_is_shown_without_a_search(self):
+        # Real Gemini: "Could you please specify what you would like me to open?", missing true, and 8 s went on looking for a site that says it.
+        ask = call("done", reply="Open what?", missing=True)
+        with patch.object(live_mode.Task, "find_out", return_value=None) as looked:
+            (live,), events, steps = self.run_voice([said("can you open"), ask, ask, self.CLOSED])
+            self.assertEqual((self.said(events)[0], looked.call_count, len(live.answers)), ("Open what?", 0, 2))
+            (live,), events, steps = self.run_voice([said("can you open"), call("wait"), ask, self.CLOSED])
+            self.assertEqual((self.said(events)[0], looked.call_count, len(live.answers)), ("Open what?", 0, 2))
+            self.run_voice([said("how many downloads"), call("press", keys="1"), ask, ask, self.CLOSED])
+            self.assertTrue(looked.call_count)  # it has looked somewhere: the search step is there as before
+
     def test_urpals_own_notes_and_silence_written_out_are_not_answers(self):
         # Real, in the bubble as the answer to "can you install it on my PC and look for" and to a noise.
         for aloud in (live_mode.STILL_TALKING, "The user is still talking. Call nothing more and say nothing", "... (Waiting for user input) ...", "[silence]", "*waits*"):
