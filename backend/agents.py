@@ -458,12 +458,14 @@ class Member:
         began = time.time()
         while time.time() - began < NOTE_WAIT:
             agent.check_stop()
+            # Looked at before the notes: one that's done has put its last note there first.
+            over = all(m.reply or m.waiting for m in self.crew.members if m is not self)
             fresh = self.news()
             if fresh:
                 self.say(f"Got it from {fresh[-1]}")
                 self.waited += time.time() - began
                 return {"ok": True, "notes_from_others": fresh}
-            if all(m.reply or m.waiting for m in self.crew.members if m is not self):
+            if over:
                 break  # nobody is left to send one: both waited for each other for 25 s
             with self.crew.board.changed:
                 self.crew.board.changed.wait(0.25)
@@ -719,7 +721,7 @@ class Member:
     def work(self, stop):
         agent.TASK.crew, agent.TASK.stop, began = self, stop, time.time()
         self.changed()  # it starts over with it: nothing to be told again
-        self.failed = self.other = ""
+        self.failed = self.other = self.reply = ""
 
         def emit(kind, **fields):
             if kind == "pointer":
@@ -736,20 +738,21 @@ class Member:
             if kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
-            self.reply = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
+            report = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
             if self.other:
-                self.reply += f" (Careful: this is about '{self.other}', maybe not exactly what was asked for.)"
+                report += f" (Careful: this is about '{self.other}', maybe not exactly what was asked for.)"
         except agent.Stopped:
-            self.reply = "Stopped."
+            report = "Stopped."
         except Exception as error:  # noqa: BLE001 - one agent failing is told to the main one, the others go on
-            self.reply = self.failed = f"Failed: {type(error).__name__}: {error}"
+            report = self.failed = f"Failed: {type(error).__name__}: {error}"
             agent.log_line(f"AGENT {self.name} failed: {error}")
         finally:
             agent.TASK.crew = None
         self.took += time.time() - began
-        agent.log_line(f"AGENT {self.name} reports after {self.took:.1f}s: {' '.join(self.reply.split())[:400]}")
-        self.say("Done: " + (self.reply or "no report"))
-        self.crew.board.add(self.name, ("couldn't start yet: " if self.failed else "finished: ") + (self.reply or "no report"))
+        agent.log_line(f"AGENT {self.name} reports after {self.took:.1f}s: {' '.join(report.split())[:400]}")
+        self.say("Done: " + report)
+        self.crew.board.add(self.name, ("couldn't start yet: " if self.failed else "finished: ") + report)
+        self.reply = report  # last: an agent that waits for a note goes on without it as soon as this one is done
 
 
 def in_words(name, args):
@@ -1067,4 +1070,11 @@ class Crew:
         self.times["answer"], self.times["all"] = time.time() - ending, time.time() - began
         agent.log_line("AGENT times: " + ", ".join(f"{k} {v:.1f}s" for k, v in self.times.items()) + " | "
                        + ", ".join(f"{m.name} {m.took:.1f}s (waited {m.waited:.1f}s)" for m in self.members))
-        return reply or " ".join(m.reply for m in self.members), reports
+        return reply or self.unjoined(), reports
+
+    def unjoined(self):
+        """The reports when they couldn't be put together, each with whose it is: "It's 79,900. It's 77,999." didn't say which shop was which."""
+        if len(self.members) == 1:
+            return self.members[0].reply
+        return "\n".join(f"{m.name} ({' '.join(str(m.part['task']).split())[:80]}): "
+                         + ("couldn't finish this part." if m.failed or m.reply == "Stopped." else m.reply) for m in self.members)

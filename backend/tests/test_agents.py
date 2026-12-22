@@ -674,7 +674,8 @@ class Together(FastSetup):
 
     def test_no_session_for_the_one_answer_gives_the_reports(self):
         with patch.object(agents, "ask", side_effect=ConnectionError("refused")):
-            self.assertEqual(self.crew([FakeLive([call("done", reply="A: 900.")])], [FakeLive([call("done", reply="B: 950.")])])[0], "A: 900. B: 950.")
+            self.assertEqual(self.crew([FakeLive([call("done", reply="A: 900.")])], [FakeLive([call("done", reply="B: 950.")])])[0],
+                         "Orange (look at a): A: 900.\nPink (look at b): B: 950.")  # whose price is whose
 
     def test_stop_ends_both(self):
         agent.TASK.stop = switch = threading.Event()

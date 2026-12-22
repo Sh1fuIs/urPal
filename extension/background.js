@@ -36,7 +36,9 @@ async function poll() {
 }
 
 function start(job) {
-  run(job.cmd, job.args || {})
+  // After this urPal does it another way (the mouse, a paste): done here too, a text was typed twice.
+  const by = Number.isFinite(job.until) ? job.until * 1000 - 150 : 0
+  run(job.cmd, { ...job.args, by })
     .catch(error => ({ ok: false, error: String((error && error.message) || error) }))
     .then(result => fetch(BRIDGE + 'result', {
       method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' },
@@ -53,6 +55,7 @@ function tell(kind, fields = {}) {
 }
 
 async function run(cmd, args) {
+  if (args.by && Date.now() > args.by) return TOO_LATE
   if (AGENT_COMMANDS[cmd]) return AGENT_COMMANDS[cmd](args)
   switch (cmd) {
     case 'hello': return { ok: true, version: chrome.runtime.getManifest().version }

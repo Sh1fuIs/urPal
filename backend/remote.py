@@ -41,6 +41,7 @@ EVENTS_KEPT = 80         # events kept per task
 AWAY_AFTER = 20          # seconds an approval from a task started on the PC waits before the phone is notified
 SHOT_LIMIT = 600_000     # bytes: a bigger screenshot is made smaller (the relay passes at most 1 MiB)
 TEXT_LIMIT = 4000
+TOO_LONG = "That's {length:,} characters, and one message can have 4,000. Make it shorter, or send it in parts."
 FORWARDED = {"status", "reply", "approval", "approval_result", "done", "error", "answered"}
 
 LOCK = threading.RLock()
@@ -459,6 +460,7 @@ def tap(emit, prompt, source="pc"):
     broadcast({"type": "task", "task": {k: task[k] for k in ("id", "prompt", "from", "at")}})
 
     def forward(kind, fields):
+        kind = "reply" if kind == "said" else kind  # a spoken task's answers: the phone knows them as replies
         if kind not in FORWARDED:
             return
         event = dict(_clean(fields), type=kind)
@@ -573,7 +575,10 @@ def handle_message(link, message):
         link.send(snapshot())
     elif kind == "task":
         prompt = message.get("prompt")
-        if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= TEXT_LIMIT:
+        if not isinstance(prompt, str) or not prompt.strip():
+            return
+        if len(prompt.strip()) > TEXT_LIMIT:
+            link.send({"type": "busy", "message": TOO_LONG.format(length=len(prompt.strip()))})
             return
         if busy():
             link.send({"type": "busy", "message": "urPal is busy with another task. Try again when it's done."})

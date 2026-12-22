@@ -34,6 +34,8 @@ async function activeTab(windowId) {
   return tab
 }
 
+const TOO_LATE = { ok: false, error: 'Too late: urPal did it another way.' }
+
 async function inTab(tabId, func, args = []) {
   const [first] = await chrome.scripting.executeScript({ target: { tabId }, func, args })
   return first && first.result
@@ -189,18 +191,20 @@ const AGENT_COMMANDS = {
   },
 
   /** An address in the agent's window, as ctrl+l and typing it would. Returns as soon as Chrome has it: the load is told. */
-  async go({ window, url }) {
+  async go({ window, url, by }) {
     if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, error: 'Only http and https pages can be opened.' }
     const tab = await activeTab(window)
+    if (by && Date.now() > by) return TOO_LATE
     await chrome.tabs.update(tab.id, { url })
     return { ok: true }
   },
 
   /** A new tab in the agent's window and group, as ctrl+t and the address would. */
-  async new_tab({ window, url, blank }) {
+  async new_tab({ window, url, blank, by }) {
     await loaded
     if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, error: 'Only http and https pages can be opened.' }
     const [before] = await chrome.tabs.query({ active: true, windowId: Number(window) })
+    if (by && Date.now() > by) return TOO_LATE
     const tab = await chrome.tabs.create({ windowId: Number(window), ...(blank ? {} : { url }), active: true })
     const agent = agentOf(window)
     if (agent) {
@@ -215,8 +219,9 @@ const AGENT_COMMANDS = {
   },
 
   /** Chrome's own keys, done without the keyboard: back, forward, reload, the next or the previous tab. */
-  async page_key({ window, key }) {
+  async page_key({ window, key, by }) {
     const tab = await activeTab(window)
+    if (by && Date.now() > by) return TOO_LATE
     if (key === 'back') return goBack(tab)
     else if (key === 'forward') await chrome.tabs.goForward(tab.id)
     else if (key === 'reload') await chrome.tabs.reload(tab.id)
@@ -235,9 +240,9 @@ const AGENT_COMMANDS = {
     return inTab(tab.id, pageFind, [String(text || ''), Number(which) || 1, String(name || ''), String(hex || '')])
   },
 
-  async press_at({ window, x, y, vw, vh, name, double }) {
+  async press_at({ window, x, y, vw, vh, name, double, by }) {
     const tab = await activeTab(window)
-    return inTab(tab.id, pagePress, [x, y, vw, vh, String(name || ''), !!double])
+    return inTab(tab.id, pagePress, [x, y, vw, vh, String(name || ''), !!double, by || 0])
   },
 
   async focus_at({ window, x, y, vw, vh }) {
@@ -245,9 +250,9 @@ const AGENT_COMMANDS = {
     return inTab(tab.id, pageFocus, [x, y, vw, vh])
   },
 
-  async type_in({ window, text, replace, look }) {
+  async type_in({ window, text, replace, look, by }) {
     const tab = await activeTab(window)
-    return inTab(tab.id, pageType, [String(text || ''), !!replace, !!look])
+    return inTab(tab.id, pageType, [String(text || ''), !!replace, !!look, by || 0])
   },
 
   /** The approval card, next to the button, in the agent's own window. */
@@ -396,7 +401,15 @@ function pageFind(words, which, name, hex) {
     nodes.push([node, all.length])
     all += node.nodeValue + ' '
   }
-  const places = [...all.matchAll(new RegExp(parts.join('\\s+'), 'gi'))]
+  // A shop draws the sign and the price as two pieces: with or without a space between them it's the same price.
+  const looked = parts.join('\\s+').replace(/(\\\$|[\u20ac\u00a3\u00a5\u20b9])(?=\d)/g, '$1\\s*')
+  let places = [...all.matchAll(new RegExp(looked, 'gi'))]
+  if (places.length < 300) places = places.filter(p => { // hidden words aren't a place to show
+    let i = nodes.length - 1
+    while (i > 0 && nodes[i][1] > p.index) i--
+    const el = nodes[i][0].parentElement
+    return !el.checkVisibility || el.checkVisibility()
+  })
   if (!places.length) return { ok: true, count: 0 }
   const place = places[Math.min(Math.max(which, 1), places.length) - 1]
   const at = index => {
@@ -443,7 +456,8 @@ function pageAt(x, y, vw) {
 }
 
 /** Runs in the page: presses the thing at a spot, only when it is what urPal meant to press. */
-function pagePress(x, y, vw, vh, name, double) {
+function pagePress(x, y, vw, vh, name, double, by) {
+  if (by && Date.now() > by) return { ok: false } // the page was slow to let this run, and urPal used the mouse meanwhile
   const { el, cx, cy } = pageAt(x, y, vw)
   if (!el || el.tagName === 'IFRAME' || el.tagName === 'FRAME' || el.closest('[data-urpal-card],#urpal-agent-mark')) return { ok: false }
   // Only a real click opens these: a file picker, a drop-down, a date or colour picker.
@@ -506,7 +520,8 @@ function pageFocus(x, y, vw, vh) {
 }
 
 /** Runs in the page: types into the box that has the cursor, as the user's typing would (sites built with React notice it). */
-async function pageType(text, replace, look) {
+async function pageType(text, replace, look, by) {
+  if (by && Date.now() > by) return { ok: false }
   let el = document.activeElement
   let doc = document
   for (;;) {

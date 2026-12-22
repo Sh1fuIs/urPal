@@ -156,7 +156,7 @@ def _ask(event):
         if kind == "status" and fields.get("label"):
             chrome_bridge.send("answer", state="working", text=str(fields["label"])[:200])
         elif kind == "reply" and fields.get("text"):
-            chrome_bridge.send("answer", state="reply", text=str(fields["text"])[:2000])
+            chrome_bridge.send("answer", state="reply", text=str(fields["text"])[:2000] + ("\u2026" if len(str(fields["text"])) > 2000 else ""))
         elif kind in ("done", "error"):
             chrome_bridge.send("answer", state="done", text=str(fields.get("message") or "")[:300])
 

@@ -105,14 +105,19 @@ def list_open_windows():
 
 
 def find(query):
-    """The front-most window whose title or program name contains query (case-insensitive)."""
+    """The front-most window of the program with exactly this name, else the first whose title or program name contains it
+    (case-insensitive): a page called "Notepad++ download" isn't Notepad."""
     want = query.casefold().strip()
     if not want:
         return None
+    close = None
     for hwnd in all_windows():
-        if want in keys.title(hwnd).casefold() or want in keys.program(hwnd).casefold():
+        program = keys.program(hwnd).casefold()
+        if want in (program, program.removesuffix(".exe")):
             return hwnd
-    return None
+        if close is None and (want in program or want in keys.title(hwnd).casefold()):
+            close = hwnd
+    return close
 
 
 WINDOW_LOOK = 0.05  # seconds between looks for a window. 0.4 made target_window's half-second look take 0.8 s
@@ -547,9 +552,9 @@ def visible_rect(hwnd):
     """The on-screen part of the window: what a screenshot shows and what click coordinates refer to."""
     rect = RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
-    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    left, top = max(rect.left, 0), max(rect.top, 0)
-    width, height = min(rect.right, screen_w) - left, min(rect.bottom, screen_h) - top
+    screen_x, screen_y, screen_w, screen_h = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))  # all screens together, not only the main one
+    left, top = max(rect.left, screen_x), max(rect.top, screen_y)
+    width, height = min(rect.right, screen_x + screen_w) - left, min(rect.bottom, screen_y + screen_h) - top
     if width <= 0 or height <= 0:
         raise ValueError("The window is off screen or minimised.")
     return left, top, width, height

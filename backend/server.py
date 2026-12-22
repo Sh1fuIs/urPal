@@ -24,6 +24,7 @@ import whatsapp_draft
 import answer_memory
 import remote
 import sqlite3
+import ssl
 
 ROOT = Path(__file__).resolve().parents[1]
 SITES = {"youtube": "https://www.youtube.com/", "whatsapp": "https://web.whatsapp.com/",
@@ -69,10 +70,23 @@ def gemini(instruction, context, emit):
     return reply
 
 
+class IslandGone(ConnectionError):
+    """The island hung up: nobody is there to tell. Gemini's connection breaking is something else, and was taken for this."""
+
+
 def guarded(work, emit):
     """Runs one task, turning what can go wrong into an error event the island (or the phone) can show."""
     try:
+        _guarded(work, emit)
+    except IslandGone:
+        return
+
+
+def _guarded(work, emit):
+    try:
         work()
+    except IslandGone:
+        raise
     except sqlite3.Error:
         emit("error", message="urPal could not access the local answer database. Check disk space and folder access.")
     except HTTPError as error:
@@ -89,12 +103,14 @@ def guarded(work, emit):
         emit("error", message=f"Gemini connection failed: {error.reason}")
     except TimeoutError as error:
         emit("error", message=f"Gemini connection failed: {getattr(error, 'reason', error)}")
-    except (BrokenPipeError, ConnectionResetError):
-        return
+    except (ConnectionError, ssl.SSLError):
+        emit("error", message="The connection to Gemini was cut off. Check your internet connection, then try again.")
     except (json.JSONDecodeError, KeyError, IndexError, TypeError):
         emit("error", message="Gemini returned an unreadable plan. Try again.")
     except ValueError as error:
         emit("error", message=str(error))
+    except Exception as error:  # noqa: BLE001 - the island said "backend not running" for anything else
+        emit("error", message=f"Something went wrong inside urPal, so this task stopped ({type(error).__name__}). Please try again.")
 
 
 def run_prompt(prompt, emit):
@@ -280,7 +296,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 32768:
+            if not 0 < size <= 262144:
                 return self.send_error(413)
             payload = json.loads(self.rfile.read(size))
             if not isinstance(payload, dict):
@@ -360,7 +376,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(payload.get("id"), str) or not re.fullmatch("[a-f0-9]{32}", payload["id"]):
                     return self.send_error(400)
             prompt = payload["answer" if is_answer else "prompt"]
-            if not isinstance(prompt, str) or not 0 < len(prompt.strip()) <= 4000:
+            if not isinstance(prompt, str) or not prompt.strip():
                 return self.send_error(400)
         except (ValueError, KeyError, TypeError):
             return self.send_error(400)
@@ -370,8 +386,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         def write(kind, **fields):
-            self.wfile.write((json.dumps({"type": kind, **fields}) + "\n").encode())
-            self.wfile.flush()
+            try:
+                self.wfile.write((json.dumps({"type": kind, **fields}) + "\n").encode())
+                self.wfile.flush()
+            except ConnectionError as error:
+                raise IslandGone(str(error)) from error
+
+        if len(prompt.strip()) > remote.TEXT_LIMIT:
+            return guarded(lambda: write("error", message=remote.TOO_LONG.format(length=len(prompt.strip()))), write)
 
         # Paired phones follow the task too (remote.py).
         emit, finish = remote.tap(write, prompt.strip(), source="pc")
