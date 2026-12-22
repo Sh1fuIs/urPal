@@ -150,6 +150,10 @@ ACCENT_NOTE = (" The user speaks Indian English, with an Indian accent, and may 
                "Hindi: understand them that way. Names of apps, sites and people are the usual English ones, said with that accent.")
 CUT_OFF = 0.6  # seconds after CARRY_ON in which a turn ending is the one it cut off
 MORE_WORDS = 8  # voice mode: seconds a step is kept in hand at most while the user goes on talking
+LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, when none were heard
+SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
+NOTHING_SAID = ("Not done: the user said nothing. That was only a sound in the room. Call no tool and say nothing now; wait until they speak.")
+WORDS_NOW = "Not done yet: urPal only got the user's words now. If this is still what they asked for, call it again at once."
 REOPENS = 4  # voice mode: fresh sessions in a row that didn't last, before it turns off
 LASTED = 45  # seconds after which a session counts as one that worked
 # The only actions done while the user is still talking: they change nothing that can't be left alone again.
@@ -5786,7 +5790,8 @@ def run(prompt, emit, voice=False, part=""):
     lost = []  # why the session is gone, when something couldn't be sent to it
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
-    answered_at = 0  # how many pieces of speech there were at the last answer
+    name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
+    answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
     reopened, opened, leaving = 0, time.time(), False  # fresh sessions in a row, when this one began, whether Gemini said it will close it
 
     def more_words(call):
@@ -6014,6 +6019,12 @@ def run(prompt, emit, voice=False, part=""):
             seen.extend(kinds_in(message))
             del seen[:-40]
             words = heard_in(message)
+            if pieces and words and task.idle:
+                # A noise is written down as "urPal", the first name on the listening list, and "Hello! How can I help you?" came up twice in one real
+                # session. Its name alone asks for nothing; with more after it, it's the beginning of what they said.
+                words, name_only = (name_only[1] if name_only[0] == pieces.count else "") + words, (0, "")
+                if re.fullmatch(r"(urpal)*(u|ur|urp|urpa)?", re.sub(r"\W", "", words.casefold())):
+                    name_only, words = (pieces.count, words), ""
             if words:
                 undone.clear()
                 if task.idle:  # a new spoken task begins, in the window that's in front now
@@ -6078,6 +6089,21 @@ def run(prompt, emit, voice=False, part=""):
                 calls = [{"id": SPOKEN, "name": "done", "args": {"reply": said.strip()}}]  # checked like any other done
             else:
                 aloud = 0
+            if pieces and task.idle:
+                # Nothing was heard since the last answer. Real Gemini: a knock on the desk, without a word, and it opened apps, typed a folder's address
+                # and wanted to close Chrome's windows, 16 steps. The words come before the step nearly always; when they don't, they get a moment.
+                came, until, piece = [], time.time() + LATE_WORDS, pieces.count  # once they speak again, the words are about something else
+                while pieces.count == piece and time.time() < until and not any(heard_in(m) or "_closed" in m for m in came):
+                    agent.check_stop()
+                    came += [m for m in [live.next(0.05)] if m]
+                late = pieces.count == piece and any(heard_in(m) for m in came)
+                kept.extendleft(reversed(came))
+                agent.log_line(f"FAST voice: {'its words came after it' if late else 'nothing was heard, so nothing is done'} | {', '.join(str(c.get('name')) for c in calls)[:80]}")
+                send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": WORDS_NOW if late else NOTHING_SAID}} for c in calls])
+                if not late and pieces.sung >= SURELY_SPOKEN and pieces.count > max(answered_at, unclear):
+                    unclear, said = pieces.count, ""
+                    emit("said", text="I didn't catch that. Please say it again.")
+                continue
             divided = next((c for c in calls if c.get("name") == "split"), None)
             # On half a sentence it's held, below: "compare the M185 price", a breath, "on Amazon and Flipkart" was split before
             # the shops were said, and they were lost while the microphone rested for the agents.
@@ -6322,15 +6348,6 @@ def run(prompt, emit, voice=False, part=""):
                     agent.log_line("FAST done held: it says something was sent, and nothing was")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NOT_SENT}})
                     continue
-                if name == "done" and pieces and not heard and not task.done and (pieces.count == answered_at or pieces.unheard() or not pieces.wordy()):
-                    # Nothing was said since the last answer, or only a sound without words: "Nothing further was requested" came up out of nowhere,
-                    # and one answer came up twice when a nudge crossed it.
-                    agent.log_line(f"FAST voice: an answer to nothing, not shown: {str(args.get('reply') or '')[:80]}")
-                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
-                    task.idle, said = True, ""
-                    emit("status", label="Listening")
-                    waits = None
-                    break
                 if name == "done":
                     task.late_download()  # noted, so the end of the task moves it to the Recycle Bin
                     task.stop_listening()
@@ -6467,7 +6484,7 @@ def run(prompt, emit, voice=False, part=""):
                 continue
             if handover is not None or (reply is not None and not voice):
                 break
-            if reply is not None or waits is None:  # voice mode: Gemini is told done was heard, and the session goes on
+            if reply is not None:  # voice mode: Gemini is told done was heard, and the session goes on
                 send("answer", responses)
                 continue
             if responses and closeup is None:

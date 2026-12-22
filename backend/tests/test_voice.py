@@ -284,8 +284,9 @@ class StepsAndSounds(Spoken):
 
     def test_an_answer_to_nothing_is_not_shown(self):
         # A noise was taken for a request, and "Nothing further was requested" came up in the bubble.
-        (live,), events, steps = self.run_voice([call("done", reply="Nothing further was requested."), said("open settings"), call("press", keys="win+i"),
-                                                 call("done", reply="Settings is open."), call("done", reply="Settings is open."), self.CLOSED])
+        with patch.object(live_mode, "LATE_WORDS", 0):
+            (live,), events, steps = self.run_voice([call("done", reply="Nothing further was requested."), said("open settings"), call("press", keys="win+i"),
+                                                     call("done", reply="Settings is open."), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual(self.said(events)[:-1], ["Settings is open."])  # and not a second time when a nudge crossed it
 
     def test_a_cough_after_the_request_doesnt_stop_the_two_agents(self):
@@ -332,6 +333,39 @@ class StepsAndSounds(Spoken):
         (live,), events, steps = self.run_voice([said("press the first and"), call("press", keys="1"), self.ALOUD(live_mode.STILL_TALKING, generationComplete=True),
                                                  call("press", keys="2"), call("done", reply="Both are pressed."), self.CLOSED])
         self.assertEqual((self.said(events)[0], len(steps)), ("Both are pressed.", 2))
+
+    def test_nothing_is_done_when_nothing_was_said(self):
+        # Real Gemini: a knock on the desk, and it opened apps, typed an address and wanted to close Chrome's windows, 16 steps without a word heard.
+        with patch.object(live_mode, "LATE_WORDS", 0):
+            (live,), events, steps = self.run_voice([call("open_app", name="File Explorer"), call("close_windows", name="Google Chrome", what="app"), said("open settings"),
+                                                     call("press", keys="win+i"), call("done", reply="Settings is open."), call("press", keys="win+d"), self.CLOSED])
+        self.assertEqual(steps, [("press", {"keys": "win+i"})])
+        self.assertIn("said nothing", str(live.answers[0]))
+        self.assertEqual(self.said(events)[:-1], ["Settings is open."])
+
+    def test_words_that_come_after_their_step_still_count(self):
+        (live,), events, steps = self.run_voice([call("press", keys="win+i"), None, said("open settings"), call("press", keys="win+i"), call("done", reply="Settings is open."),
+                                                 self.CLOSED])
+        self.assertIn("call it again", str(live.answers[0]))
+        self.assertEqual((steps, self.said(events)[0]), ([("press", {"keys": "win+i"})], "Settings is open."))
+        self.assertEqual([k["text"] for kind, k in events if kind == "heard"], ["open settings"])
+
+    def test_somebody_who_wasnt_understood_is_asked_to_say_it_again(self):
+        with patch.object(live_mode, "LATE_WORDS", 0.05), patch.object(live_mode, "SURELY_SPOKEN", 0), patch.object(mic.Pieces, "count", 1, create=True), \
+             patch.object(mic.Pieces, "talking", return_value=False), patch.object(mic.Pieces, "unheard", return_value=False):
+            made = mic.Pieces.__init__
+            with patch.object(mic.Pieces, "__init__", lambda pieces, *a, **k: (made(pieces, *a, **k), setattr(pieces, "count", 1))[0]):
+                (live,), events, steps = self.run_voice([call("open_app", name="A"), call("open_app", name="B"), self.CLOSED])
+        self.assertEqual((steps, [w for w in self.said(events) if "say it again" in w]), ([], ["I didn't catch that. Please say it again."]))  # once
+
+    def test_its_own_name_alone_is_not_a_request(self):
+        # A noise, written down as "urPal": "Hello! How can I assist you with your PC today?" came up twice in one real session.
+        (live,), events, steps = self.run_voice([said("urPal"), call("done", reply="Hello! How can I assist you?"), said("ur"), said("Pal."), self.ALOUD("Hello!", generationComplete=True),
+                                                 self.CLOSED])
+        self.assertEqual((self.said(events)[:-1], [k for kind, k in events if kind == "heard"]), ([], []))
+        (live,), events, steps = self.run_voice([said("urPal,"), said(" open settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(self.said(events)[0], "Settings is open.")
+        self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "urPal, open settings")
 
     def test_names_nobody_says_are_not_listened_for(self):
         shown = [{"title": "(152) whatsapp", "app": "msedgewebview2.exe"}, {"title": "inbox", "app": "msedgewebview2.exe"}, {"title": "Bank - Google Chrome", "app": "chrome.exe"}]
