@@ -37,7 +37,9 @@ import mic
 
 HOST = "generativelanguage.googleapis.com"
 PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-MODEL = os.environ.get("URPAL_LIVE_MODEL", "gemini-3.1-flash-live-preview")
+MODEL = os.environ.get("URPAL_LIVE_MODEL", "gemini-3.8-live")
+# The part that's thought through stays on 3.1: 3.8 takes no thinking level. Its tokens a minute are counted apart too.
+THINK_MODEL = os.environ.get("URPAL_THINK_MODEL", "gemini-3.1-flash-live-preview")
 FRAME_WIDTH = 768
 FRAME_GAP = 1.0  # seconds between frames
 SETTLE = 0.2  # after an action (which already waited 0.3 s), more time for the window to change before the fresh frame
@@ -122,6 +124,13 @@ PIECES_NOTE = (" The user's words reach you in pieces, cut at short pauses, so a
                "piece can correct or cancel an earlier one: the latest words win. Half a sentence is the only reason to "
                "wait: after an action's result, go straight on with the next step, and call done in the same way as always "
                "as soon as everything asked for is done.")
+# 3.8 says the answer instead of calling done, and its turn only ends once that would have been played: 3 to 9 s. Its words are
+# all there with generationComplete, after about 1 s.
+TOOLS_ONLY = (" The user can't hear you, and spoken words end nothing: never say a result, a plan or what you're doing. Once you have acted, "
+              "your whole turn is one tool call, and when everything asked for is done the answer goes only in done's reply.")
+SAID_ALOUD = ("You said that out loud, but the user can't hear you. If everything asked for is done, call done now with it as the reply; "
+              "otherwise do the next step. The task: ")
+SPOKEN = "spoken"  # the id of a done made from words Gemini said: it has no call to answer, so what the checks say goes to it as text
 CARRY_ON = "Carry on: do the next step, or call done if everything asked for is done."
 # Voice mode in India: the model hears the user itself, and was never told how they speak.
 ACCENT_NOTE = (" The user speaks Indian English, with an Indian accent, and may mix in Hindi words or say a request in "
@@ -738,6 +747,14 @@ def hearing(names, hints="all"):
             **({"languageCodes": codes} if codes else {})}
 
 
+def one_at_a_time(model, tools):
+    """The tools as this model needs them to wait for each result before it goes on. 3.1 always does, and has no such setting."""
+    if "gemini-3.1" in model:
+        return tools
+    return [{**group, "functionDeclarations": [{**tool, "behavior": "BLOCKING"} for tool in group["functionDeclarations"]]}
+            if "functionDeclarations" in group else group for group in tools]
+
+
 class Live:
     """One Gemini Live session: setup sent, messages read on a thread into an inbox."""
     hints = "all"  # voice mode tells Gemini the languages and names to expect; "language" once it refused the names, "" once it refused both
@@ -762,8 +779,9 @@ class Live:
         member = mine()
         quick = not voice and not thinking and not member
         first = member.rules() if member else "" if not split or thinking else (SPLIT_ASKED if split == "asked" else SPLIT_FIRST) + (SPLIT_SPOKEN if voice else "")
-        notes = (THINK_WHEN if quick else CRAFT if member else "") + ("" if thinking else FIND_WHEN) + folders_note() + (VOICE_NOTE + PIECES_NOTE + (ACCENT_NOTE if in_india() else "") if voice else "")
-        setup = {"model": f"models/{MODEL}", "generationConfig": {"responseModalities": ["AUDIO"]},
+        notes = (THINK_WHEN if quick else CRAFT if member else "") + ("" if thinking else FIND_WHEN + TOOLS_ONLY) + folders_note() + (VOICE_NOTE + PIECES_NOTE + (ACCENT_NOTE if in_india() else "") if voice else "")
+        model = THINK_MODEL if thinking else MODEL
+        setup = {"model": f"models/{model}", "generationConfig": {"responseModalities": ["AUDIO"]},
                  "systemInstruction": {"parts": [{"text": first + SYSTEM + notes + (CRAFT + HELPER if thinking else "") + context}]},
                  "tools": [{"functionDeclarations": ([SPLIT] if first else []) + TOOLS[0]["functionDeclarations"] + [HOW_MANY, CLOSE_TOOL]}] + TOOLS[1:] if voice else [{"functionDeclarations": [PLAN] + [t for t in TOOLS[0]["functionDeclarations"] if t["name"] in
                           THINKER_TOOLS] if thinking else ([SPLIT] if first and not member else []) + (member.with_options(TOOLS[0]["functionDeclarations"]) if member else TOOLS[0]["functionDeclarations"])
@@ -777,6 +795,7 @@ class Live:
             if names:
                 setup["systemInstruction"]["parts"][0]["text"] += NAMES_NOTE.format(names=", ".join(names))
             setup["realtimeInputConfig"] = LISTENING
+        setup["tools"] = one_at_a_time(model, setup["tools"])
         self.ws.send({"setup": setup})
         threading.Thread(target=self._reader, daemon=True).start()
 
@@ -811,7 +830,11 @@ class Live:
         self.ws.send({"realtimeInput": {"video": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}})
 
     def answer(self, responses):
-        self.ws.send({"toolResponse": {"functionResponses": responses}})
+        for r in (r for r in responses if r.get("id") == SPOKEN):
+            self.text(json.dumps(r["response"], ensure_ascii=False))
+        called = [r for r in responses if r.get("id") != SPOKEN]
+        if called:
+            self.ws.send({"toolResponse": {"functionResponses": called}})
 
 
 # Keys Fast urPal never presses. Alt+F4 closed a whole Notepad window, the user's own tabs too, and closing apps
@@ -4782,7 +4805,7 @@ def run(prompt, emit, voice=False, part=""):
     caption, last_words, is_muted, mute_looked = "", 0, False, 0
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
-    restarts = 0
+    restarts, aloud = 0, 0  # aloud: how many times in a row Gemini said something where a tool call belonged
     try:
         png = task.picture()  # Gemini has the window in front of it before it hears the task
         if png:
@@ -4959,12 +4982,24 @@ def run(prompt, emit, voice=False, part=""):
                     if speaking:
                         said = ""
                         continue
-                if content.get("turnComplete") and said.strip() and not acted and not task.idle:
+                if (content.get("turnComplete") or content.get("generationComplete") and not voice) and said.strip() and not acted and not task.idle:
                     # A question about the screen, answered in words without a tool.
                     reply = said.strip()
                     if reply.startswith("on_screen"):
                         reply = "Okay."  # Gemini read its own list of the window out loud: not an answer
-                continue
+                ended_aloud = content.get("generationComplete") and said.strip() and acted and not thinking and not task.idle \
+                    and not said.strip().startswith("on_screen") and not (pieces and (pieces.talking() or pieces.unheard()))
+                if not ended_aloud:
+                    continue
+                aloud += 1
+                agent.log_line(f"FAST said instead of done ({aloud}): {said.strip()[:120]}")
+                if aloud == 1:
+                    live.text(SAID_ALOUD + task.job())
+                    said, asked, told_on, turn_over = "", time.time(), time.time(), False  # the end of the cut-off turn is no silence
+                    continue
+                calls = [{"id": SPOKEN, "name": "done", "args": {"reply": said.strip()}}]  # checked like any other done
+            else:
+                aloud = 0
             divided = next((c for c in calls if c.get("name") == "split"), None)
             # On half a sentence it's held, below: "compare the M185 price", a breath, "on Amazon and Flipkart" was split before
             # the shops were said, and they were lost while the microphone rested for the agents.

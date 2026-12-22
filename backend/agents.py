@@ -849,7 +849,8 @@ def ask(system, tool, words, thinking):
     live = live_mode.Live.__new__(live_mode.Live)
     live.ws, live.inbox = live_mode.Socket(agent.read_key("api_key.txt")), live_mode.queue.Queue()
     config = {"responseModalities": ["AUDIO"], **({"thinkingConfig": {"thinkingLevel": thinking}} if thinking else {})}
-    live.ws.send({"setup": {"model": f"models/{live_mode.MODEL}", "generationConfig": config, "tools": [{"functionDeclarations": [tool]}],
+    model = live_mode.THINK_MODEL if thinking else live_mode.MODEL
+    live.ws.send({"setup": {"model": f"models/{model}", "generationConfig": config, "tools": live_mode.one_at_a_time(model, [{"functionDeclarations": [tool]}]),
                             "systemInstruction": {"parts": [{"text": system}]}}})
     threading.Thread(target=live._reader, daemon=True).start()
     try:

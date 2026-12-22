@@ -399,6 +399,42 @@ class FastTask(FastSetup):
         self.fast("what is this window", [said])
         self.assertEqual(self.finished, ["It's your Documents folder."])
 
+    def test_an_answer_said_instead_of_done_is_asked_for_at_once_and_then_taken(self):
+        said = {"serverContent": {"outputTranscription": {"text": "Playing now."}, "generationComplete": True}}
+        cut_off = {"serverContent": {"interrupted": True, "turnComplete": True}}
+        play = call("click", name="Play", x=420, y=610)
+        live = self.fast("press play", [play, said, cut_off, call("done", reply="It's playing.")])
+        self.assertEqual(self.finished, ["It's playing."])
+        self.assertEqual([t.startswith("You said that out loud") for t in live.texts], [False, True])  # and no nudge on top
+        self.finished.clear()
+        self.fast("press play", [play, said, cut_off, said])
+        self.assertEqual(self.finished, ["Playing now."])
+
+    def test_a_done_made_from_words_is_answered_in_words(self):
+        sent = []
+        live = live_mode.Live.__new__(live_mode.Live)
+        live.ws = SimpleNamespace(send=sent.append)
+        live.answer([{"id": live_mode.SPOKEN, "name": "done", "response": {"ok": False, "error": "Not saved yet"}}])
+        self.assertIn("Not saved yet", sent[0]["realtimeInput"]["text"])
+        live.answer([{"id": "a1", "name": "click", "response": {"ok": True}}])
+        self.assertEqual(sent[1]["toolResponse"]["functionResponses"][0]["id"], "a1")
+        self.assertEqual(len(sent), 2)
+
+    def test_each_model_gets_the_settings_it_takes(self):
+        sent = []
+        with patch.object(live_mode, "Socket", return_value=SimpleNamespace(send=sent.append)), patch.object(live_mode.threading, "Thread"), \
+                patch.object(live_mode, "MODEL", "gemini-3.8-live"), patch.object(live_mode, "THINK_MODEL", "gemini-3.1-flash-live-preview"):
+            for options in ({}, {"voice": True}, {"thinking": True}):
+                live_mode.Live("test-key", **options)
+        quick, voice, deep = (m["setup"] for m in sent)
+        for setup in (quick, voice):  # 3.8 goes on without waiting for a click's result unless told, and refuses a thinking level
+            self.assertEqual(setup["model"], "models/gemini-3.8-live")
+            self.assertNotIn("thinkingConfig", setup["generationConfig"])
+            self.assertTrue(all(t["behavior"] == "BLOCKING" for t in setup["tools"][0]["functionDeclarations"]))
+        self.assertEqual(deep["model"], "models/gemini-3.1-flash-live-preview")
+        self.assertFalse(any("behavior" in t for t in deep["tools"][0]["functionDeclarations"]))
+        self.assertFalse(any("behavior" in t for t in live_mode.TOOLS[0]["functionDeclarations"]))  # the shared list stays as it is
+
     def test_a_session_that_goes_quiet_is_nudged_then_handed_over(self):
         live = self.fast("open downloads", [call("click", name="Downloads", x=80, y=300)])
         nudges = [t for t in live.texts if t.startswith("Look at the newest frame")]
