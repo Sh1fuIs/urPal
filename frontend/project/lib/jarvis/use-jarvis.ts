@@ -20,7 +20,8 @@ let nextMessageId = 0
 const NEEDS_THE_USER = /^Mic is muted/
 const SAID_MAX = 600  // letters sent to the bubble: more than it ever shows
 
-/** Into Fast urPal's bubble (Buddy.cs): its answers. What it's doing isn't said there; only agents show their own updates. */
+/** Into Fast urPal's bubble (Buddy.cs): its answers, and what the user has to know meanwhile ('talk'). Ordinary steps aren't said
+ *  there; only agents show their own updates. */
 function say(text: string) {
   postToLauncher(`buddy say answer ${text.replace(/\s+/g, ' ').trim().slice(0, SAID_MAX)}`)
 }
@@ -120,6 +121,11 @@ export function useJarvis() {
             appendMessage('jarvis', words)
             say(words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words }))
+            continue
+          }
+          if (event.type === 'talk') {
+            appendMessage('jarvis', event.text, undefined, { progress: 'note' })
+            say(event.text)
             continue
           }
           if (event.type === 'pointer') {

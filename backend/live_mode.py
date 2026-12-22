@@ -50,6 +50,7 @@ NUDGE_CAP = 10  # nudges in a row while the screen keeps changing, before it cou
 GOES_SOMEWHERE = re.compile(r"^(?:[a-z]:\\|\\\\|https?://|www\.)[^\n]*$")  # a path or address: going there again is normal
 WEB_ADDRESS = re.compile(r"(?i)^(?:https?://|www\.)\S+$|^[\w-]+(?:\.[\w-]+)+(?:[:/]\S*)?$")
 ADDRESS_KEYS = {"ctrl+l", "alt+d", "f6", "ctrl+t"}  # a browser's way to its address bar
+MEANS_SEARCH = re.compile(r"(?i)\b(?:search|ask|find|look up)\b")
 GOES_BOX = re.compile(r"(?i)address|search|location|url|file name")
 REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
@@ -72,6 +73,8 @@ SAME_SPOT = 30  # 0-1000 grid: one thing listed twice by Windows (a link and its
 BIG = 0.4  # a control covering more of the window than this (a page, a video) isn't listed: it's a backdrop
 MARKS_KEPT = 5  # lists remembered: Gemini may click a number from the one before
 CLOSE = 110  # 0-1000 grid: a close-up reaches this far on each side of Gemini's guess
+SLOW_CONNECT, SLOW_SEND = 3.0, 2.0  # seconds: a session is ready in about 0.8, and sending takes almost nothing. Longer: the connection is slow
+SLOW_PATIENCE = 2.0  # seconds more before a quiet Gemini is told to go on, once the connection was slow in this task
 RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or closes, before normal urPal takes over
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
@@ -1069,6 +1072,13 @@ def send_words(box):
     return (f"Send \u201c{words}\u201d?" if words else "Press Enter? It may send what's typed.") + (f" It goes into: {name[:80]}." if name else "")
 
 
+# "I've also drafted a promotional message highlighting the app's benefits", and there was no message anywhere.
+ASKS_TEXT = re.compile(r"(?i)\b(?:draft|write|compose|reword|rewrite)\b")
+SAYS_WROTE = re.compile(r"(?i)\b(?:drafted|wrote|written|composed|draft)\b")
+HOLDS_TEXT = re.compile(r"[:\"\u201c\u00ab\n]\s*\S.{40,}")  # after a colon, a quote mark or on a line of its own
+TEXT_NOT_THERE = ("Not finished: your reply says you wrote a text, but it isn't in the reply and you didn't type it anywhere, so the user can't "
+                  "see it. Write it now and call done with the whole text in your reply, after a colon. Name only results you really "
+                  "saw on screen, and say what you didn't do.")
 SAYS_SENT = re.compile(r"(?i)\b(?:i(?:'ve| have)?|has been|have been|was|were|is)\s+(?:\w+\s+){0,3}(?:sent|posted|submitted)\b")
 NOT_SENT = ("Not finished: you say something was sent, but nothing was sent in this task: the user approved no send. Tell them what "
             "really happened. If you're only reporting something that was sent before, call done again as it is.")
@@ -1609,6 +1619,7 @@ class Task:
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
+        self.talked, self.slow = set(), False  # what Pal told the user about already (talk); whether the connection was slow
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
@@ -2604,6 +2615,11 @@ class Task:
             self.unwritten_told = True
             agent.log_line(f"FAST done held: it says it wrote in '{where}', and nothing was typed")
             return NOT_WRITTEN.format(where=where)
+        if not self.part and not getattr(self, "text_told", False) and ASKS_TEXT.search(self.prompt) and SAYS_WROTE.search(reply) \
+                and not HOLDS_TEXT.search(str(args.get("reply") or "")) and not any(is_writing(step) for step in self.done):
+            self.text_told = True
+            agent.log_line("FAST done held: it says it wrote a text that's neither in the answer nor typed anywhere")
+            return TEXT_NOT_THERE
         return ""
 
     def held_text(self, text, over, before, choice):
@@ -3475,6 +3491,8 @@ class Task:
                     agent.log_line(f"FAST typing refused: '{into[:40]}' is a {item['kind']} in {where[:60]}")
                     return {"ok": False, "error": f"Not typed: '{into}' is a menu or a tab, not a text box. Click it, or use the "
                             "shortcut for what you want (ctrl+shift+s is Save as)."}
+                if not item:
+                    item = self.only_search_box(items, into, text)
                 at = (item["x"], item["y"]) if item else None
                 focus = None if at else ui_tree.focused_box()
                 if not at and focus and not fits(into, focus.get("name") or focus.get("kind") or ""):
@@ -3550,6 +3568,8 @@ class Task:
             if result.get("draft"):  # nothing typed: the next try isn't a repeat
                 self.typed_last, self.typed_all = None, typed_before
                 return result
+            if not result.get("ok") and str(result.get("error", "")).startswith("No text box has the cursor"):
+                self.typed_last, self.typed_all = None, typed_before  # the same: Google's search was refused twice as "already typed"
             if result.get("ok") and choice.get("replaced"):
                 result = dict(result, check=f"Your text took the place of what the box held: \"{choice['replaced'][:200]}\". If that had to stay, "
                               "put it back in with over 'keep'.")
@@ -3610,6 +3630,17 @@ class Task:
         if name == "drag":
             return self.drag(where, args)
         return {"ok": False, "error": f"Unknown tool {name}."}
+
+    def only_search_box(self, items, into, text):
+        """The page's one text box, when Gemini means a search box under another name: Google's says "Ask Google" on screen and is
+        called "Search" by Windows. Only for one line, and never the browser's own address bar."""
+        if not MEANS_SEARCH.search(into) or "\n" in text.strip():
+            return None
+        boxes = [i for i in items if i.get("kind") in agent.TEXT_BOXES and str(i.get("name") or "").strip().casefold() not in ADDRESS_BAR]
+        if len(boxes) != 1 or not MEANS_SEARCH.search(str(boxes[0].get("name") or "")):
+            return None
+        agent.log_line(f"FAST '{into[:40]}' is the one search box here, '{str(boxes[0]['name'])[:40]}'")
+        return boxes[0]
 
     def scrolls_in_circles(self, direction):
         """Up and down the same page again and again: 30 scrolls in test 6, and nothing was found. Turning round a third time is
@@ -4624,6 +4655,80 @@ def tell(result, moved, title="", searched_from=""):
     return out
 
 
+SLOW_WORDS = "The connection to Gemini is really slow right now. I'm still on it, it'll just take longer."
+DROPPED_WORDS = "The connection to Gemini dropped. I'm reconnecting and going on."
+WAITS_WORDS = "I'm doing this with one agent, because the second part needs what the first one finds."
+ASKS_AGENTS = re.compile(r"(?i)\bagents?\b")
+
+
+def talk(task, about, words):
+    """Pal says something in the middle of a task, in the same bubble as its answer: only what the user has to know, once about each
+    thing. The agents don't: they have bubbles of their own."""
+    if task.part or about in task.talked:
+        return
+    task.talked.add(about)
+    agent.log_line(f"FAST says: {words}")
+    task.emit("talk", text=words)
+
+
+class slow_net:
+    """Says so while something sent to Gemini takes longer than `after` seconds, not when it's over: one took 20 s."""
+
+    def __init__(self, task, after):
+        self.timer = threading.Timer(after, self.tell, (task,))
+        self.timer.daemon = True
+
+    @staticmethod
+    def tell(task):
+        task.slow = True
+        talk(task, "connection", SLOW_WORDS)
+
+    def __enter__(self):
+        self.timer.start()
+
+    def __exit__(self, *exc):
+        self.timer.cancel()
+
+
+DOING = {"click": "clicking", "click_several": "clicking", "type_text": "typing", "press_keys": "pressing", "keyboard": "typing", "open_app": "opening",
+         "open_url": "opening", "go_to": "opening", "scroll": "scrolling", "find_on_page": "looking for", "drag": "dragging", "wait": "waiting"}
+
+
+def is_writing(step):
+    """Whether a step of task.done typed words that stay somewhere: anything but one line sent off with Enter, as a search is."""
+    tool, _, args = str(step).partition(" ")
+    if tool != "type_text":
+        return tool in ("keyboard", "paste")
+    try:
+        args = json.loads(args)
+        return not args.get("enter") or "\n" in str(args.get("text") or "").strip()
+    except (ValueError, TypeError, AttributeError):
+        return True  # cut short in the log, or not readable: a long text
+
+
+def in_words(step):
+    """A step of task.done as a person says it: click {"name": "Miles", "mark": 19} is "clicking 'Miles'"."""
+    tool, _, args = str(step).partition(" ")
+    try:
+        args = json.loads(args)
+        what = next((str(args[k]) for k in ("name", "text", "address", "url", "keys") if args.get(k)), "")
+    except (ValueError, TypeError, AttributeError):
+        what = ""
+    doing = DOING.get(tool)
+    return "" if not doing else f"{doing} '{' '.join(what.split())[:40]}'" if what else doing
+
+
+def stopped_words(why, done):
+    """What the user hears when a task stops halfway: the tools' own names and numbers used to be in it."""
+    plain = ("Gemini stopped answering" if "stopped answering" in why else "it was taking too long" if "too long" in why
+             else "the connection to Gemini dropped" if "session ended" in why else why)
+    if not done:
+        return f"I couldn't start: {plain}. Nothing was done yet."
+    last = in_words(done[-1])
+    return (f"I stopped halfway: {plain}. I'd done {len(done)} step{'s' if len(done) != 1 else ''}"
+            + (f", the last one was {last}" if last else "") + ". Ask me again and I'll try the rest.")
+
+
 def to_normal(prompt, emit, why, done, failure=True):
     """No fallback: a Fast task that fails (after the Live session's own restarts) stops and says why; it never
     goes on in classic urPal. Routing a task that was never for Fast (an answer in words, a message for a person)
@@ -4634,9 +4739,7 @@ def to_normal(prompt, emit, why, done, failure=True):
         return f"Not finished: {why}." + (f" Done before that: {'; '.join(done)}." if done else "")
     if failure:
         agent.log_line(f"FAST stopped (no fallback): {why}")
-        reply = (f"Fast urPal stopped: {why}."
-                 + (f" Done before that: {'; '.join(done)}." if done else " Nothing was done yet."))
-        return agent.finish(prompt, reply, emit)
+        return agent.finish(prompt, stopped_words(why, done), emit)
     agent.log_line(f"FAST -> normal urPal: {why}")
     emit("status", label="Switching to classic urPal")
     note = (f"(Fast urPal started this task over live video and handed it to you: {why}. "
@@ -4731,8 +4834,9 @@ def run(prompt, emit, voice=False, part=""):
         feed = mic.Feed(lambda level: emit("level", value=level))
         microphone = Opening(feed)
     try:
-        live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
-        first = live.next(SETUP_WAIT)
+        with slow_net(task, SLOW_CONNECT):
+            live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
+            first = live.next(SETUP_WAIT)
         while voice and Live.hints and first and "invalid" in str(first.get("_closed", "")).casefold():
             # The names go first (Google lists them for newer Live models only): the language still helps it hear.
             Live.hints = "language" if Live.hints == "all" and languages() else ""
@@ -4770,6 +4874,8 @@ def run(prompt, emit, voice=False, part=""):
         much slower and works differently, so it's only the last resort."""
         agent.log_line(f"FAST Live {why} (it last sent: {' '.join(seen[-12:]) or 'nothing'}); starting a fresh session")
         emit("status", label="Reconnecting")
+        if why.startswith("closed ("):
+            talk(task, "connection", DROPPED_WORDS)
         try:
             old.ws.close()
         except Exception:  # noqa: BLE001 - it's being replaced either way
@@ -5015,7 +5121,7 @@ def run(prompt, emit, voice=False, part=""):
                         emit("status", label="Listening")
                         continue
                     handover = "Gemini Live didn't start on the task"
-                elif acted and silent > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over or quiet
+                elif acted and silent - (SLOW_PATIENCE if task.slow else 0) > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over or quiet
                                          else THINK_QUIET + 1 if thinking else NUDGE_SILENT):
                     # Gemini takes about a second to decide: a nudge at 1 s interrupted it, and it answered both (the
                     # same action twice). Only a turn it ended without acting, or a long silence, gets one; once it
@@ -5174,6 +5280,10 @@ def run(prompt, emit, voice=False, part=""):
                         threading.Thread(target=stream, args=(over,), daemon=True).start()
                     acted = True
                 else:
+                    asked_parts = (divided.get("args") or {}).get("parts")
+                    if ASKS_AGENTS.search(task.prompt) and any(isinstance(p, dict) and p.get("only_waits") is True
+                                                               for p in (asked_parts if isinstance(asked_parts, list) else [])):
+                        talk(task, "agents", WAITS_WORDS)  # they asked for two and saw one, with no word why
                     live.answer([{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "next": NOT_SPLIT}} for c in calls])
                 asked, quiet, said, turn_over = time.time(), 0, "", False
                 continue
@@ -5445,7 +5555,7 @@ def run(prompt, emit, voice=False, part=""):
             with timed("taking the frame"):
                 png = closeup or task.picture()
             task.hold = closeup is not None
-            with timed("sending"):
+            with timed("sending"), slow_net(task, SLOW_SEND):
                 if png:
                     live.frame(png)
                 live.answer(responses)

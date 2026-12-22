@@ -69,6 +69,8 @@ export type JarvisEvent =
   | { type: 'level'; value: number }
   /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. */
   | { type: 'said'; text: string }
+  /** Pal says something in the middle of a task (a slow connection, one agent instead of two), in its answer's bubble. */
+  | { type: 'talk'; text: string }
   /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. */
   | { type: 'pointer'; label: string; x?: number; y?: number }
   | { type: 'answered'; id: string }

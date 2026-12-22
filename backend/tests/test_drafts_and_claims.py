@@ -655,5 +655,71 @@ class SmoothBubble(unittest.TestCase):
         self.assertLess(abs(first[0] - before[0]) + abs(first[1] - before[1]), 12)
 
 
+class PalTalks(FastSetup):
+    """Pal speaks in the middle of a task only when the user has to know something. From the Discord runs of 22 December."""
+
+    def setUp(self):
+        super().setUp()
+        self.events = []
+        self.task = live_mode.Task("draft a message about our app with 2 agents", lambda kind, **more: self.events.append((kind, more)))
+        self.task.hwnd, self.task.story = 5, []
+
+    def talks(self):
+        return [more["text"] for kind, more in self.events if kind == "talk"]
+
+    def test_a_slow_connection_is_told_while_it_lasts_and_once(self):
+        with live_mode.slow_net(self.task, 5):
+            pass
+        self.assertEqual((self.talks(), self.task.slow), ([], False))
+        for _ in range(2):
+            with live_mode.slow_net(self.task, 0.02):
+                time.sleep(0.15)
+                self.assertEqual(self.talks(), [live_mode.SLOW_WORDS])
+        self.assertTrue(self.task.slow)
+
+    def test_an_agent_doesnt_talk_for_pal(self):
+        self.task.part = {"task": "x"}
+        live_mode.talk(self.task, "connection", "slow")
+        self.assertEqual(self.talks(), [])
+
+    def test_stopping_halfway_is_said_in_plain_words(self):
+        words = live_mode.stopped_words("Gemini Live stopped answering", ['open_app {"name": "Calculator"}', 'click {"name": "Miles", "mark": 19}'])
+        self.assertEqual(words, "I stopped halfway: Gemini stopped answering. I'd done 2 steps, the last one was clicking 'Miles'. "
+                                "Ask me again and I'll try the rest.")
+        self.assertIn("Nothing was done yet", live_mode.stopped_words("Gemini Live refused the session (key)", []))
+        self.assertNotIn("{", live_mode.stopped_words("x", ["odd {not json"]))
+
+    def test_a_text_it_says_it_wrote_has_to_be_there(self):
+        self.task.done = ['open_app {"name": "Chrome"}', 'type_text {"text": "Discord servers to promote GitHub app", "enter": true}']
+        claim = {"reply": "I've researched servers. I've also drafted a promotional message highlighting the app's benefits."}
+        self.assertEqual(self.task.unwritten(claim), live_mode.TEXT_NOT_THERE)
+        self.assertEqual(self.task.unwritten(claim), "")  # told once
+        self.task.text_told = False
+        self.assertEqual(self.task.unwritten({"reply": "I drafted this: Hi! I made urPal, a free, open-source AI assistant for Windows."}), "")
+        for written in ('type_text {"text": "hello"}', 'type_text {"text": "Hi!\\nI made urPal.", "enter": true}', 'type_text {"text": "Hi! I made urP'):
+            self.assertTrue(live_mode.is_writing(written))
+        self.task.done.append('type_text {"text": "hello"}')
+        self.assertEqual(self.task.unwritten(claim), "")
+
+    def test_the_one_search_box_is_found_under_another_name(self):
+        box = {"name": "Search", "kind": "combobox", "x": 500, "y": 400}
+        bar = {"name": "Address and search bar", "kind": "textbox", "x": 500, "y": 40}
+        find = self.task.only_search_box
+        self.assertIs(find([bar, box], "Ask Google", "discord servers"), box)
+        self.assertIsNone(find([bar], "Ask Google", "discord servers"))
+        self.assertIsNone(find([box, dict(box, name="Search images")], "Ask Google", "x"))
+        self.assertIsNone(find([box], "To", "sam@example.com"))
+        self.assertIsNone(find([dict(box, name="Message")], "Ask Google", "x"))
+
+    def test_words_that_never_went_in_dont_count_as_typed(self):
+        text = "discord channels for github app promotion"
+        refused = {"ok": False, "error": "No text box has the cursor. Press keys instead."}
+        with patch.object(agent, "type_in_window", side_effect=[refused, {"ok": True}]) as typed, patch.object(live_mode, "program_of", return_value="chrome.exe"):
+            self.assertFalse(self.task.act("type_text", {"text": text})["ok"])
+            self.assertEqual(self.task.typed_all, [])
+            self.assertTrue(self.task.act("type_text", {"text": text})["ok"])
+        self.assertEqual(typed.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
