@@ -376,6 +376,39 @@ class SessionsThatEnd(Spoken):
         self.assertEqual(self.said(events), ["Open."])
 
 
+class WordsWhileTheAgentsWork(unittest.TestCase):
+    def hear(self, *answers):
+        """understand() with what Google gives for each model in turn: seconds, then an answer or an error."""
+        import io
+        import json
+
+        import agents
+        asked, left, lock = [], list(answers), threading.Lock()
+
+        def urlopen(request, timeout):
+            with lock:
+                asked.append(request.full_url.split("/models/")[1])
+                wait, got = left.pop(0)
+            time.sleep(wait)
+            if isinstance(got, Exception):
+                raise got
+            return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(got)}]}}]}).encode())
+        with patch.object(agents.urllib.request, "urlopen", side_effect=urlopen), patch.object(agents.agent, "read_key", return_value="k"), \
+             patch.object(agents.library, "count_request"):
+            began = time.time()
+            return agents.understand(voice(3000), "the work"), asked, time.time() - began
+
+    def test_the_first_of_two_models_counts_and_a_busy_one_doesnt_matter(self):
+        # "Stop" took 2 to 15 s, one model after the other, and was lost three times when Google was busy.
+        stop, busy = {"heard": "Stop", "kind": "stop"}, OSError("503")
+        got, asked, took = self.hear((0.6, stop), (0, stop))
+        self.assertEqual((got, len(set(asked))), (stop, 2))
+        self.assertLess(took, 0.4)
+        self.assertEqual(self.hear((0, busy), (0.05, stop))[0], stop)
+        self.assertEqual(self.hear((0, busy), (0, busy), (0, busy), (0, stop))[0], stop)  # both busy: asked once more
+        self.assertRaises(ConnectionError, self.hear, *[(0, busy)] * 4)
+
+
 class TheMicrophone(unittest.TestCase):
     class Winmm:
         """Windows' microphone: gives `alive` pieces of sound, then nothing, as when a headset is pulled out."""

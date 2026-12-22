@@ -243,7 +243,9 @@ STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks 
               "press alt+left.")
 
 
-HEARERS = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest")  # 2 s, and right on all the test recordings; bigger ones took 14
+# Both are asked at once and the first answer counts. Each takes 1.5 s when Google isn't busy, but up to 12 s, or a 503, when it is: one after the other,
+# "stop" took 2 to 15 s in real use, and three times it wasn't understood at all.
+HEARERS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
 HEAR_WAIT = 6
 MEANING = {"type": "OBJECT", "properties": {
     "heard": {"type": "STRING", "description": "The exact words in this sound only, in their own language; nothing that was said before."},
@@ -274,8 +276,9 @@ def understand(sound, words):
     body = json.dumps({"contents": [{"parts": [{"text": words}, {"inlineData": {
         "mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}}]}], "generationConfig": {
             "responseMimeType": "application/json", "responseSchema": MEANING, "thinkingConfig": {"thinkingLevel": "low"}}}).encode()
-    key, failed = agent.read_key("api_key.txt"), None
-    for model in HEARERS:
+    key, failed, answers = agent.read_key("api_key.txt"), None, queue.Queue()
+
+    def one(model):
         try:
             with urllib.request.urlopen(urllib.request.Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", body,
@@ -283,10 +286,17 @@ def understand(sound, words):
                 data = json.load(response)
             library.count_request(key)
             got = json.loads(data["candidates"][0]["content"]["parts"][-1]["text"])
+            answers.put(got if isinstance(got, dict) else ValueError("not an answer"))
+        except Exception as error:  # noqa: BLE001 - the other model may still answer
+            answers.put(error)
+    for _ in range(2):  # both busy: once more
+        for model in HEARERS:
+            threading.Thread(target=one, args=(model,), name="urPal ears ask", daemon=True).start()
+        for _ in HEARERS:
+            got = answers.get()
             if isinstance(got, dict):
                 return got
-        except (OSError, ValueError, KeyError, IndexError) as error:
-            failed = error
+            failed = got
     raise ConnectionError(f"{type(failed).__name__}: {str(failed)[:100]}")
 
 
