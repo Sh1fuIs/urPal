@@ -2455,8 +2455,11 @@ class Task:
             return ""
         places = [p for p in self.numbers if p != "first" or self.hwnd == self.first_window[0]]
         read = set().union(*(self.numbers[p] for p in places))
-        # Known without looking anything up: what was asked, and the names of what was opened or clicked ("Top 10 songs").
-        known = numbers_in(self.prompt).union(*(numbers_in(" ".join(re.findall(r'"(?:name|text|into|url|address)": "([^"]*)"', step))) for step in self.done))
+        # Known without looking anything up: what was asked, and a name that was clicked or typed, told with the word beside its number ("Top 10").
+        names = plain_words(" . ".join(name for step in self.done for name in re.findall(r'"(?:name|text)": "([^"]*)"', step)))
+        told = plain_words(reply).split()
+        known = numbers_in(self.prompt) | {n for i, n in enumerate(told) if n.isdigit() and (
+            i and f" {told[i - 1]} {n} " in names or f" {n} {' '.join(told[i + 1:i + 2])} " in names)}
         said, quoted = numbers_in(reply) - known, numbers_in(seen)
         kind = re.match(r"(?i)(picture|worked out)\s*:", seen)
         how = kind.group(1).casefold() if kind else ""
@@ -2468,6 +2471,7 @@ class Task:
         else:
             why, bad = NOT_THERE, said or {"it"}
         if not bad:
+            agent.log_line(f"FAST the answer was read in: {seen[:100] or 'nothing given'}")
             return ""
         times = self.unproven_told[1] + 1 if self.unproven_told and self.unproven_told[0] is self.done else 1
         self.unproven_told = self.done, times
@@ -4794,8 +4798,10 @@ def plain_words(text):
 
 
 def numbers_in(text):
-    """Every number written in a text, without its separators: "1,356" and "1356" are the same one."""
-    return {re.sub(r"[.,]", "", re.sub(r"[.,]00$", "", n)) for n in re.findall(r"\d+(?:[.,]\d+)*", str(text or ""))}
+    """Every number written in a text, without its separators: "1,356" and "1356" are the same one. A digit inside a name or a code is none:
+    the 1 in the account "Sh1fuIs" let "your app has 1 download" through as known."""
+    found = (re.fullmatch(r"[vV]?(\d+(?:[.,]\d+)*)[^\W\d_]{0,10}", word) for word in re.findall(r"[^\W_]+(?:[.,][^\W_]+)*", str(text or "")))
+    return {re.sub(r"[.,]", "", re.sub(r"[.,]00$", "", n.group(1))) for n in found if n}
 
 
 def rounded(number, exact, reply):

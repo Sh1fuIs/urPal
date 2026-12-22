@@ -965,6 +965,17 @@ class PalTalks(FastSetup):
         self.go("https://github.com/a/c")
         self.assertEqual(self.task.unproven({"reply": "Playing Top 10 songs.", "seen": "nothing"}), "")
 
+    def test_a_digit_in_a_name_is_no_number(self):
+        self.assertEqual(live_mode.numbers_in("Sh1fuIs, h264, 51cd5a45, v0.1.9, 1.2M, $1,299.00, 3 files, 10:30, 285."), {"019", "12", "1299", "3", "10", "30", "285"})
+        # Real, the second time: every address and name in the task had the account's 1 in it, so "is 1" counted as known.
+        self.proof("x")
+        self.task.done += ['open_url {"url": "https://github.com/Sh1fuIs/urPal"}', 'switch_window {"name": "Sh1fuIs/urPal"}', 'click {"name": "Assets 3", "mark": 1}',
+                           'open_url {"url": "https://github.com/Sh1fuIs/urPal/issues/1"}']
+        for reply in ("The total number of downloads for your app, urPal, is 1.", "Your app has 3 downloads."):
+            self.task.unproven_told = None
+            self.assertIn("Never guess", self.task.unproven({"reply": reply, "seen": "nothing"}), reply)
+        self.assertEqual(self.task.unproven({"reply": "I opened Assets 3 for you.", "seen": "nothing"}), "")
+
     def test_an_answer_that_stays_unproven_says_so(self):
         told = [self.proof("It's 1.", "nothing")] + [self.task.unproven({"reply": "It's 1.", "seen": "Downloads: 1"}) for _ in range(2)]
         self.assertEqual([bool(t) for t in told], [True, True, False])  # sent back twice, then it goes out with a note
