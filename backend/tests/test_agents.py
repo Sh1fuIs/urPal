@@ -649,13 +649,62 @@ class Together(FastSetup):
         self.assertIn("B: 950", self.asked[0])
         self.assertNotIn("quota", self.asked[0])
 
-    def test_an_agent_may_leave_its_site_once_nothing_is_found_there(self):
-        lost = FakeLive([call("done", reply="Not shown.", missing=True), call("done", reply="B: 950", missing=False)])
-        self.crew([FakeLive([call("done", reply="A: 900", missing=False)])], [lost])
-        self.assertIn("you may leave the site", lost.answers[0][0]["response"]["error"])
-        orange, pink = self.made.members
-        self.assertEqual((orange.anywhere, pink.anywhere), (False, True))
+    def stuck(self, orange, pink, pages):
+        """The two at work, each not finding its part at first. pages: what the search step finds, or raises. (what it was told, what was opened by whom)."""
+        told, opened = [], []
+
+        def look(notes):
+            told.append((live_mode.mine().name, notes))
+            if isinstance(pages, Exception):
+                raise pages
+            return list(pages)
+
+        def do(member, task, name, args):
+            if name != "open_url":
+                return real(member, task, name, args)
+            refused = member.astray(task, name, args)
+            opened.append((member.name, args["url"], bool(refused)))
+            return {"ok": False, "error": refused} if refused else {"ok": True}
+        real = agents.Member.do
+        with patch.object(agents, "where_to_look", side_effect=look), patch.object(agents.Member, "do", do):
+            self.crew([orange], [pink])
+        return told, opened
+
+    def test_an_agent_that_is_stuck_gets_a_page_in_its_own_window(self):
+        # Asked by the user: what if one of the two runs into this? Only the main agent had it.
+        pink = FakeLive([call("done", reply="Not shown.", missing=True), call("done", reply="B: 950", missing=False)])
+        told, opened = self.stuck(FakeLive([call("done", reply="A: 900", missing=False)]), pink, [("https://counter.example/tool", "Type b.")])
+        self.assertEqual([name for name, _ in told], ["Pink"])
+        self.assertIn("The agent's own part of that, the only thing to look for: look at b", told[0][1])
+        self.assertIn(f"(it isn't there): {PARTS[1]['open']}", told[0][1])
+        self.assertEqual(opened, [("Pink", "https://counter.example/tool", False)])  # in the window of the one that's stuck
+        self.assertIn("Type b.", pink.answers[0][0]["response"]["check"])
+        self.assertEqual(pink.answers[0][0]["name"], "done")
+        self.assertIn("A: 900", self.asked[0])
         self.assertIn("B: 950", self.asked[0])
+
+    def test_both_can_be_stuck_at_once(self):
+        lives = [FakeLive([call("done", reply="No.", missing=True), call("done", reply=f"{n}: 7", missing=False)]) for n in "AB"]
+        told, opened = self.stuck(*lives, [("https://counter.example/tool", "Type it.")])
+        self.assertEqual(sorted(name for name, _ in told), ["Orange", "Pink"])
+        self.assertEqual(sorted(opened), [(name, "https://counter.example/tool", False) for name in ("Orange", "Pink")])
+        self.assertTrue("A: 7" in self.asked[0] and "B: 7" in self.asked[0])
+
+    def test_an_agent_only_leaves_its_site_for_the_page_that_was_found(self):
+        # A shop's price: nothing to find elsewhere, so it looks once more there and says so. Never off to another shop.
+        for pages in ([], ConnectionError("no answer")):
+            self.asked.clear()
+            pink = FakeLive([call("done", reply="Not sold here.", missing=True), call("open_url", url="https://othershop.example/b"),
+                             call("done", reply="B: not found", missing=True)])
+            told, opened = self.stuck(FakeLive([call("done", reply="A: 900", missing=False)]), pink, pages)
+            self.assertEqual(len(told), 1)
+            self.assertEqual(pink.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_THERE)
+            self.assertEqual(opened, [("Pink", "https://othershop.example/b", True)])
+            self.assertIn("B: not found", self.asked[0])
+        pink = FakeLive([call("done", reply="No.", missing=True), call("open_url", url="https://othershop.example/b"),
+                         call("open_url", url="https://counter.example/more"), call("done", reply="B: 950", missing=False)])
+        _, opened = self.stuck(FakeLive([call("done", reply="A: 900", missing=False)]), pink, [("https://counter.example/tool", "")])
+        self.assertEqual([refused for *_, refused in opened], [False, True, False])
 
     def test_ideas_and_lists_are_given_whole(self):
         self.assertIn("is given whole", agents.FINISHER)
