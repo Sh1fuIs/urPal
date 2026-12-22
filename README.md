@@ -178,6 +178,8 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **No words, no action.** A knock on the desk could make Gemini open something by itself. Now nothing is done unless urPal heard you say something.
 - **It hears you in a noisy room.** It learns how loud your room is right away, so softer words in the middle of a sentence are no longer taken for its end.
 - **Long voice chats stay quick.** Gemini gets far fewer pictures of your screen, and a fresh session takes over quietly between two requests.
+- **It lets Gemini finish.** In a long chat Gemini answers slower, and your next words used to cut each answer off just before it came. Now urPal waits as long as Gemini really needs.
+- **Lost words get a second listener.** If you clearly said something and no words come back, a second quick model writes them down, so your request isn't thrown away.
 - **It asks when half is missing.** Say "can you open" and stop, and it asks "Open what?" after about a second. Go on talking, and it takes both parts together.
 - **It keeps listening.** Voice mode used to turn off after about ten minutes. Now it reconnects by itself and carries on, also when a headset is unplugged.
 - **The bubble steps aside when you talk,** and an update no longer wipes an answer you're still reading.

@@ -176,7 +176,11 @@ class Pieces:
     WHISPER = 10            # or this many loud ones in a row without it, so somebody who whispers is heard too
     BEFORE = 6              # pieces kept from before that, so the first word is whole
     LONGEST = 100           # 10 s without a pause: a video or a fan, not a person; it's ended so Gemini can answer
-    HOLD = 1.8              # seconds the next piece waits for Gemini's answer to the last, at most
+    HOLD = 1.8              # seconds the next piece waits for Gemini's answer to the last, at most, while it answers in about a second
+    SPARE, SLOWEST = 0.7, 2.2  # it waits this much longer than the last answer took, and at most SLOWEST longer than HOLD. In a long chat answers
+                            # came after 1.6 to 1.9 s: every next piece cut one off just before it came, and nothing was answered for 26 s
+    WORDLESS = 0.8          # seconds without written words for what somebody clearly said, before a second listener is asked. They come after
+                            # 0.25 s, 0.75 s at most, measured; in that same chat they didn't come at all for 16 of 40 pieces
     OVER = 1.6              # seconds of quiet that end a request: a breath in the middle of one is shorter
     UNHEARD = 1.2           # seconds a piece without words holds back what Gemini does; its words come 0.3 s after it, measured
     QUIETEST = 60          # average loudness that's never speech
@@ -204,6 +208,8 @@ class Pieces:
         self.missed = collections.deque(maxlen=60)  # 6 s: what's said while the next session opens
         self.saying = []  # the piece being said now: all of it goes to the next session when this one ends in the middle
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
+        self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
+        self.on_wordless = None  # called with the number and the sound of a piece that somebody said and that has no words yet
 
     def loud(self, sound):
         """Louder than the room: its level follows the quietest moments at once and noise that stays slowly."""
@@ -254,8 +260,10 @@ class Pieces:
     def _hear(self, sound):
         self.waiting.append(self.weigh(sound))
         self.quiet = 0 if self.speaking else self.quiet + 1
-        if self.deciding and (self.busy() or time.time() - self.deciding < self.HOLD):
+        if self.deciding and (self.busy() or time.time() - self.deciding < self.HOLD + self.slow):
             return
+        if self.deciding and self.replied < self.count and self.talking():
+            self.slow = min(self.SLOWEST, self.slow + self.SPARE)  # its answer is cut off now: the next one gets longer
         self.deciding = 0
         while self.waiting and not self.deciding:
             waited, self.later = self.later, not self.speaking and self.softly()
@@ -319,7 +327,16 @@ class Pieces:
             if self.on_soft and self.faint():
                 self.on_soft()
             self.mark("activityEnd")
+            if self.on_wordless and self.sung >= self.SUNG and not self.faint():
+                late = threading.Timer(self.WORDLESS, self.wordless, (self.count, b"".join(self.saying)))
+                late.daemon = True
+                late.start()
             self.saying = []
+
+    def wordless(self, number, sound):
+        """A moment after a piece: nobody wrote down what was said in it."""
+        if self.known < number and not self.resting:
+            self.on_wordless(number, sound)
 
     def talking(self):
         """The user is speaking now, or has said something Gemini hasn't been given yet."""
@@ -337,7 +354,7 @@ class Pieces:
 
     def awaited(self):
         """The last piece is with Gemini and it hasn't answered yet (for HOLD at most)."""
-        return bool(self.deciding) and time.time() - self.deciding < self.HOLD
+        return bool(self.deciding) and time.time() - self.deciding < self.HOLD + (self.slow if self.replied < self.count else 0)
 
     def words_came(self):
         """Gemini wrote down what it heard. While a piece is still being said, those are the words of the one before. How loud that one was is
@@ -367,6 +384,12 @@ class Pieces:
         longer than UNHEARD: a noise has no words."""
         return self.known < self.count and time.time() - self.ended < self.UNHEARD
 
+    def answering(self):
+        """Gemini begins to answer the last piece: how long that took is how long the next one gets."""
+        if self.deciding and self.replied < self.count and not self.speaking:
+            self.replied = self.count
+            self.slow = min(self.SLOWEST, max(0, time.time() - self.ended + self.SPARE - self.HOLD))
+
     def answered(self):
         """Gemini is done with the last piece: what was said meanwhile can go."""
         self.deciding = 0
@@ -380,7 +403,7 @@ class Pieces:
     def carry_on(self):
         """An action's result just went to Gemini: give it a moment to end its turn before the next piece."""
         if self.deciding:
-            self.deciding = time.time() - self.HOLD / 2
+            self.deciding = time.time() - self.HOLD / 2 - self.slow
 
 
 class Playing:

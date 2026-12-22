@@ -168,6 +168,7 @@ ACCENT_NOTE = (" The user speaks Indian English, with an Indian accent, and may 
 CUT_OFF = 0.6  # seconds after CARRY_ON in which a turn ending is the one it cut off
 MORE_WORDS = 8  # voice mode: seconds a step is kept in hand at most while the user goes on talking
 LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, when none were heard
+WRITTEN_DOWN = 12  # voice mode: times a minute a second listener is asked for words Gemini Live didn't write down
 SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
 NOTHING_SAID = ("Not done: the user said nothing. That was only a sound in the room. Call no tool and say nothing now; wait until they speak.")
 WORDS_NOW = "Not done yet: urPal only got the user's words now. If this is still what they asked for, call it again at once."
@@ -5640,6 +5641,7 @@ def run(prompt, emit, voice=False, part=""):
                       + ("" if Live.hints == "all" else " without app names" if Live.hints else " without hints") if voice else ""))
     over = threading.Event()
     in_frame = [None]  # how the window looked in the last frame this session got
+    asked_for = []  # voice mode: when a second listener was asked for words
     spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
     thinking, thoughts = False, 0  # whether a session that thinks has the task now; how many times one had it
@@ -5889,6 +5891,24 @@ def run(prompt, emit, voice=False, part=""):
                 return True
         return not pieces.talking()
 
+    def write_down(number, sound):
+        """Voice mode, on a thread of its own: Gemini Live wrote nothing down for what was clearly said, so what it did about it was thrown away as a
+        noise's. Real: "skip that" five times, and its click on Skip wasn't done. A second listener writes the words."""
+        asked_for[:] = [at for at in asked_for if time.time() - at < 60]
+        if len(asked_for) >= WRITTEN_DOWN:
+            return
+        asked_for.append(time.time())
+        import agents  # here, not at the top: agents imports live_mode
+        began, listener = time.time(), pieces
+        try:
+            words = agents.write_down(sound)
+        except (OSError, ConnectionError, ValueError) as error:
+            return agent.log_line(f"FAST voice: no words, and the second listener didn't answer ({type(error).__name__}: {str(error)[:80]})")
+        waiting = listener is not None and listener is pieces and listener.known < number
+        agent.log_line(f"FAST voice: words from the second listener after {time.time() - began:.1f}s{'' if waiting else ', not needed any more'}: {len(words)} letters")
+        if words and waiting:
+            live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True})
+
     def send(what, content):
         """Sends Gemini a text, a frame or an answer. A connection that broke right then ended the whole task; now it's taken like any other ending, and a
         fresh session goes on."""
@@ -5909,6 +5929,7 @@ def run(prompt, emit, voice=False, part=""):
                 return voice_over(emit, MIC_HELP)
             pieces = mic.Pieces(live.audio, live.mark, get_ready, lambda: task.busy, lambda: not task.idle)
             pieces.on_soft = lambda: live.text(SOFT_NOTE)
+            pieces.on_wordless = write_down
             feed.send_to(pieces)
             task.idle = True
             emit("status", label="Listening")
@@ -6113,7 +6134,7 @@ def run(prompt, emit, voice=False, part=""):
             if words:
                 undone.clear()
                 if task.idle:  # a new spoken task begins, in the window that's in front now
-                    task.idle, heard, said, acted, task.done = False, "", "", False, []
+                    task.idle, heard, said, acted, task.done = False, "", said if "second" in message else "", False, []  # its answer may be there already
                     last_call, held = None, None  # "exit full screen" is the same key as "full screen" before it: held as sent twice, and "I've exited" came up
                     turn, turn_began = turn + 1, time.time()
                     task.hwnd = front_window() or task.hwnd
@@ -6134,6 +6155,8 @@ def run(prompt, emit, voice=False, part=""):
             said += words_in(message)
             content = message.get("serverContent") or {}
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
+            if pieces and (calls or words_in(message)):
+                pieces.answering()
             if not calls:
                 quiet_messages += 1
                 # The empty turn that CARRY_ON cuts off isn't Gemini stopping: it's deciding on the next step.

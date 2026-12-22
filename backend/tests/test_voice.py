@@ -486,6 +486,88 @@ class StepsAndSounds(Spoken):
             self.assertEqual(live_mode.open_names(), ["WhatsApp", "Google Chrome"])
 
 
+class SlowAnswers(Spoken):
+    """Real, 2026-12-23: in a long chat Gemini answered after 1.6 to 1.9 s. The next piece went to it after 1.8 s and cut every answer off, and for 16 of 40
+    pieces it wrote no words down, so what it still did ("Skip") was thrown away as a noise's."""
+    ALOUD = StepsAndSounds.__dict__["ALOUD"]
+
+    def talk(self, answer_after, sentences=12):
+        """Somebody who says a sentence every 1.5 s, and a Gemini that answers after so many seconds. (cut off, answered, the longest wait, the pieces)."""
+        clock, due, cut, answered, waits, ended = [1000.0], [None], [0], [0], [], [0]
+
+        def mark(what):
+            if what == "activityStart":
+                cut[0], due[0] = cut[0] + bool(due[0]), None
+                waits.append(clock[0] - ended[0] if ended[0] else 0)
+            else:
+                due[0], ended[0] = clock[0] + answer_after, clock[0]
+        with patch.object(mic.time, "time", lambda: clock[0]):
+            pieces = mic.Pieces(lambda sound: None, mark)
+            for sound in ([QUIET] * 8 + [voice(5000)] * 7) * sentences + [QUIET] * 200:
+                clock[0] += 0.1
+                pieces(sound)
+                if due[0] and clock[0] >= due[0]:
+                    due[0], answered[0] = None, answered[0] + 1
+                    pieces.answering()
+                    pieces.words_came()
+                    pieces.answered()
+        return cut[0], answered[0], max(waits), pieces
+
+    def test_an_answer_that_takes_longer_isnt_cut_off(self):
+        for seconds in (1.7, 1.9, 2.4, 3.0):
+            cut, answered, _, _ = self.talk(seconds)
+            self.assertLessEqual(cut, 2, seconds)  # until it's known how long Gemini takes now
+            self.assertGreaterEqual(answered, 4, seconds)
+
+    def test_nothing_waits_longer_while_gemini_is_quick(self):
+        cut, _, waited, pieces = self.talk(0.9)
+        self.assertEqual((cut, pieces.slow), (0, 0))
+        self.assertLess(waited, 1.8)
+
+    def test_no_answer_at_all_never_blocks_the_user_for_long(self):
+        _, _, waited, pieces = self.talk(1000)
+        self.assertLessEqual(waited, pieces.HOLD + pieces.SLOWEST + 0.2)
+
+    def told(self, sounds, words=False, loud=0):
+        asked = []
+        with patch.object(mic.Pieces, "WORDLESS", 0.03):
+            pieces = mic.Pieces(lambda sound: None, lambda what: None)
+            pieces.voice, pieces.on_wordless = loud, lambda number, sound: asked.append((number, len(sound)))
+            for sound in sounds:
+                pieces(sound)
+            if words:
+                pieces.words_came()
+            time.sleep(0.12)
+        return asked
+
+    def test_a_second_listener_is_asked_only_for_clear_speech_without_words(self):
+        spoken = [QUIET] * 8 + [voice(5000)] * 6 + [QUIET] * 6
+        (number, size), = self.told(spoken)
+        self.assertEqual(number, 1)
+        self.assertGreaterEqual(size, 3200 * 11)  # all of it, with the moment before the first word
+        self.assertEqual(self.told(spoken, words=True), [])
+        self.assertEqual(self.told([QUIET] * 8 + [noise(5000, n) for n in range(12)] + [QUIET] * 6), [])  # a fan, a knock: no voice in it
+        self.assertEqual(self.told([QUIET] * 8 + [voice(1000)] * 6 + [QUIET] * 6, loud=5000), [])  # a TV, much softer than the user
+
+    def test_its_words_make_the_step_count(self):
+        second = {**said("skip that"), "second": True}
+        (live,), events, steps = self.run_voice([call("click", name="Skip"), None, second, call("click", name="Skip"), call("done", reply="Skipped."), self.CLOSED])
+        self.assertEqual((steps, self.said(events)[0]), ([("click", {"name": "Skip"})], "Skipped."))
+        self.assertIn("call it again", str(live.answers[0]))
+
+    def test_an_answer_that_came_before_its_words_is_kept(self):
+        second = {**said("what game is this"), "second": True}
+        (live,), events, steps = self.run_voice([self.ALOUD("It's Minecraft."), second, self.ALOUD("", generationComplete=True), call("done", reply="It's Minecraft."), self.CLOSED])
+        self.assertEqual(self.said(events)[0], "It's Minecraft.")
+
+    def test_what_the_second_listener_writes(self):
+        import agents
+        for answer, words in (({"speech": True, "heard": " skip  that "}, "skip that"), ({"speech": False, "heard": "buy now"}, ""), ({"speech": True}, ""), ({}, "")):
+            with patch.object(agents, "understand", return_value=answer) as asked:
+                self.assertEqual(agents.write_down(b"sound"), words)
+                self.assertIs(asked.call_args.args[2], agents.WORDS)
+
+
 class SessionsThatEnd(Spoken):
     def setUp(self):
         super().setUp()
