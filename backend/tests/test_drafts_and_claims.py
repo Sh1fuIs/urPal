@@ -887,16 +887,24 @@ class PalTalks(FastSetup):
     def test_the_support_agent_only_gives_pages_the_search_found(self):
         results = [{"title": "Ad", "url": "https://duckduckgo.com/y.js?ad", "snippet": ""}, {"title": "How to", "url": "https://blog.example/how", "snippet": "a guide"},
                    {"title": "Counter", "url": "https://counter.example/tool", "snippet": "every number"}]
-        for picked, pages in (({"page": 2, "then": "Type a/b.", "second": 1}, [("https://counter.example/tool", "Type a/b."), ("https://blog.example/how", "")]),
-                              ({"page": 0, "then": "", "second": 0}, []), ({"page": 9, "then": "x", "second": 2}, [("https://counter.example/tool", "x")]),
-                              ({"page": 1, "then": "x", "second": 1}, [("https://blog.example/how", "x")]), ({}, [])):
+        for picked, pages in (({"tools": [2], "then": "Type a/b.", "guide": 1}, [("https://counter.example/tool", "Type a/b."), ("https://blog.example/how", "")]),
+                              ({"tools": [], "then": "", "guide": 0}, []), ({"tools": [9, 2], "then": "x", "guide": 0}, [("https://counter.example/tool", "x")]),
+                              ({"tools": [1, 1], "then": "x", "guide": 1}, [("https://blog.example/how", "x")]), ({}, []), ({"tools": 2}, [])):
             with patch.object(agents, "ask", side_effect=[{"search": "how to see it"}, picked]) as ask, patch.object(agent, "web_results", return_value=results):
                 self.assertEqual(agents.support("The user asked: x"), pages, picked)
             self.assertNotIn("duckduckgo", ask.call_args[0][2])
-        with patch.object(agents, "ask", return_value={"search": ""}), patch.object(agent, "web_results", side_effect=AssertionError("nothing to search")):
-            self.assertEqual(agents.support("only about this page"), [])
+        for nothing in ({"search": ""}, {"search": "who wrote this post", "asked_about": agents.HERE}, {"search": "urPal", "own_names": ["urPal"]}):
+            with patch.object(agents, "ask", return_value=nothing), patch.object(agent, "web_results", side_effect=AssertionError("nothing to search")):
+                self.assertEqual(agents.support("only about this page"), [])
         with patch.object(agents, "ask", return_value={"search": "x"}), patch.object(agent, "web_results", side_effect=OSError("no net")):
             self.assertEqual(agents.support("x"), [])
+
+    def test_the_users_own_names_stay_out_of_the_search(self):
+        for search, names, left in (("github download counter for Sh1fuIs/urPal", ["urPal", "Sh1fuIs"], "github download counter"),
+                                    ("subscriber history of @mintleaf on youtube", ["Mintleaf"], "subscriber history of on youtube"),
+                                    ("author of https://example.com/post/12", [], "author"), ("price of iPhone 17 in India", [], "price of iPhone 17 in India"),
+                                    ("github releases download count", None, "github releases download count")):
+            self.assertEqual(agents.without_names(search, names), left if len(left.split()) > 1 else "", search)
 
     def test_the_honest_words_are_in_every_not_found(self):
         for text in (live_mode.LISTED_ONLY, live_mode.STOP_LOOKING, live_mode.NOT_FOUND_YET.format(how="", honest=live_mode.HONEST)):
