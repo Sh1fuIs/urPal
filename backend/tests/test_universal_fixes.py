@@ -1908,6 +1908,25 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
         self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
 
+    def test_a_page_named_after_what_was_clicked_needs_no_second_look(self):
+        # Real: a video was open 0.2 s after the click, and its comments still loading held "I've opened it" back for another 1.1 s.
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        more = dict(page, **{f"More {n}": 500 + n for n in range(20)})
+        for clicked, title, args, again in (
+                ("Mouse Tries to Build a Boat 56 minutes", "Mouse Tries to Build a Boat - Tube", {"seen": "nothing"}, False),
+                ("Mouse Tries to Build a Boat 56 minutes", "Mouse Tries to Build a Boat - Tube", {"seen": "Mouse Tries to Build"}, False),
+                ("Mouse Tries to Build a Boat 56 minutes", "Mouse Tries to Build a Boat - Tube", {"seen": "1,204 likes"}, True),  # an answer read off half a page
+                ("Mouse Tries to Build a Boat 56 minutes", "Mouse Tries to Build a Boat - Tube", {"seen": "nothing", "missing": True}, True),
+                ("Mouse Tries to Build a Boat 56 minutes", "Page not found - Tube", {"seen": "nothing"}, True),
+                ("Add to cart", "Shopping cart", {"seen": "nothing"}, True)):
+            real = live_mode.Task.page_moved_on
+
+            def moved(task, calls):
+                task.early["clicked"] = clicked
+                return real(task, calls)
+            with self.subTest(clicked=clicked, title=title, args=args), patch.object(live_mode.Task, "page_moved_on", moved):
+                self.assertEqual(self._moved(page, more, calls=[{"name": "done", "args": args}], title=title)[0], again)
+
     def test_what_comes_late_is_seen_before_the_next_step(self):
         page = {f"Thing {n}": n * 20 for n in range(20)}
         size = ["Please choose a size"]

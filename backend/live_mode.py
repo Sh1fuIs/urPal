@@ -144,6 +144,9 @@ HEARD_AGAIN = ("(urPal: the user's last words were listened to once more, with w
                "the reply (\"Type what?\").)")
 NOT_THEM = ("Not done: that was most likely somebody else in the room, or a TV. urPal asks the user whether they said it. Call no tool and say nothing now; if it was "
             "them, you'll be told.")
+WAS_DONE = ("Not done yet. Your step before this one, {step}, WAS done: its result didn't reach you because the user spoke right then. Look at the newest frame and on_screen: "
+            "is it already the way their latest words want it (a paused video shows a Play button)? Then don't do this: go on with the rest of their words, or call done. "
+            "If not, send this step again; then it's done.")
 NO_WORD = "(urPal: the last sound was no word, only a noise; its \"urPal\" was a mistake. Leave it out and go on with what the user asked before it.)\n"
 SAID_AGAIN = 60  # seconds in which the same words, or the same step, once more mean that it was the user
 DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
@@ -1745,6 +1748,13 @@ def weighty(call):
     return call.get("name") in ("done", "type_text", "press_keys", "keyboard") or bool(agent.RISKY_CLICK.search(str(args.get("name") or "")))
 
 
+def shows(clicked, title):
+    """Whether a window's title names what was clicked, the way a video's or an article's page does: then the click worked, whatever still loads on it."""
+    name, there = re.findall(r"\w+", str(clicked or "").casefold()), set(re.findall(r"\w+", str(title or "").casefold()))
+    same = sum(word in there for word in name)
+    return same >= 3 and same >= 0.6 * len(name)
+
+
 def held_back(calls):
     """What Gemini is told when its step came too early. Told only to look again, it skipped the step in 4 of 6 tries."""
     step = calls[0] if calls else {}
@@ -3243,6 +3253,13 @@ class Task:
             self.marks = []
             agent.log_line("FAST a window came up while Gemini was thinking: it looks again")
             return True
+        if early["opened"] and shows(early.get("clicked"), self.title()) and all(
+                c.get("name") == "done" and (c.get("args") or {}).get("missing") is not True
+                and ((c.get("args") or {}).get("seen", "nothing").strip().casefold() in ("", "nothing", "none") or shows(self.title(), c["args"]["seen"]) or c["args"]["seen"] in self.title())
+                for c in calls):
+            # Real: a video was open and playing 0.2 s after the click, and its comments still loading held "I've opened it" back for another 1.1 s.
+            self.stop_listening()
+            return False
         # On the same page even one change may be the answer to the click ("Please choose a size"); a new page is always busy.
         quiet = self.changes and sum(t > early["at"] for t in self.changes.news) <= (page_events.RESTLESS if early["opened"] else 0)
         self.stop_listening()
@@ -6007,6 +6024,7 @@ def run(prompt, emit, voice=False, part=""):
     unwritten = ""  # what it said out loud and was asked to write out, until it does something
     lost = []  # why the session is gone, when something couldn't be sent to it
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
+    unsure_of = None  # a step that was done and taken back by Gemini, and the user has spoken since: it doesn't know it's done
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     no_word = sure_turn = 0  # voice mode: the last piece that was only a noise; the task they said yes to on the card "Did you say this?"
     asked_them = ("", set(), 0)  # what a card last asked about because another voice seemed to say it: the words, the steps they led to, when
@@ -6192,7 +6210,7 @@ def run(prompt, emit, voice=False, part=""):
                 agent.TASK.declined = set()  # their no was for that task: the next one may ask again
                 allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False
                 task.idle = True
-                kept_back, answered_at, calm_since = None, pieces.count if pieces else 0, time.time()
+                kept_back, unsure_of, answered_at, calm_since = None, None, pieces.count if pieces else 0, time.time()
                 emit("status", label="Listening")
             agent.check_stop()
             if not task.idle and (time.time() - turn_began > MAX_SECONDS or task.attempts >= MAX_ACTIONS):
@@ -6236,6 +6254,9 @@ def run(prompt, emit, voice=False, part=""):
                         elif new:
                             agent.log_line(f"FAST voice: a fresh session takes over, the last one held {live.pictures} pictures")
                             pieces.move()
+                            pieces.again = pieces.unanswered()  # real: "can you have full screen", said 1.4 s before, went with the old one
+                            if pieces.again:
+                                agent.log_line(f"FAST voice: the last {len(pieces.again) / 2 / mic.RATE:.1f} s said go along: nothing was done about them yet")
                             pieces, waiting_pieces = None, pieces
                             listen_again(new)
                         else:
@@ -6411,6 +6432,7 @@ def run(prompt, emit, voice=False, part=""):
                     emit("heard", text=task.prompt[-300:], turn=turn, caption=task.prompt[-300:])
                 words = ""
             if words:
+                unsure_of = next(iter(undone.values()), None) or unsure_of
                 undone.clear()
                 begun = task.idle
                 if task.idle:  # a new spoken task begins, in the window that's in front now
@@ -6494,7 +6516,7 @@ def run(prompt, emit, voice=False, part=""):
             if pieces and task.idle:
                 # Nothing was heard since the last answer. Real Gemini: a knock on the desk, without a word, and it opened apps, typed a folder's address
                 # and wanted to close Chrome's windows, 16 steps. The words come before the step nearly always; when they don't, they get a moment.
-                clear = not pieces.speaking and pieces.count > answered_at and pieces.clearly(SURELY_SPOKEN) and all(
+                clear = not pieces.speaking and pieces.count > answered_at and (pieces.clearly(SURELY_SPOKEN) or pieces.theirs()) and all(
                     c.get("name") in CLEAR_ENOUGH or c.get("name") == "done" and new_answer((c.get("args") or {}).get("reply")) for c in calls)
                 came, until, piece, coming = [], time.time() + (WORDS_SOON if clear else LATE_WORDS), pieces.count, not clear  # once they speak again, the words are about something else
                 while pieces.count == piece and (time.time() < until or coming and time.time() < until + SECOND_WORDS) and not any(heard_in(m) or "_closed" in m for m in came):
@@ -6686,6 +6708,14 @@ def run(prompt, emit, voice=False, part=""):
                         "ok": False, "held": "Not done: the user is still talking.", "next": STILL_TALKING}})
                     waits = True
                     continue
+                if unsure_of and name == unsure_of[0] and name in ("press_keys", "press", "click") and (
+                        name != "click" or args.get("name") == json.loads(unsure_of[1]).get("name")):
+                    # Real: "pause the video" was done and taken back, they said it again, and the second one started the video.
+                    agent.log_line(f"FAST voice: held once, the one before was done | {name} {json.dumps(args, ensure_ascii=False)[:100]}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {
+                        "ok": False, "held": WAS_DONE.format(step=f"{name} {unsure_of[1][:80]}")}})
+                    unsure_of = None
+                    continue
                 # Words since then ask for it anew: "play the video" and "can you pause?" are the same key, and the second one was held for 2.5 s.
                 if key == last_call and key != held and (time.time() - asked < REPEAT_GAP and not (pieces and pieces.known > call_words) or key in in_message or key in undone.values()):
                     # Gemini sent the action it just did again, before its result could reach it: in Calculator
@@ -6868,7 +6898,7 @@ def run(prompt, emit, voice=False, part=""):
                 if worked and voice:
                     given[call.get("id")] = key
                 if worked:  # only an action that worked is a repeat when sent again at once; a retry of one that
-                    call_words = pieces.known if pieces else 0
+                    call_words, unsure_of = pieces.known if pieces else 0, None
                     last_call = key  # failed is Gemini's choice (and FAIL_STOP ends a loop of them)
                     in_message.add(key)
                 what = f"{name} {json.dumps(args, ensure_ascii=False)[:120]}"
@@ -6957,6 +6987,7 @@ def run(prompt, emit, voice=False, part=""):
                     if task.early:  # what it showed, for page_moved_on()
                         task.early["lines"] = (getattr(task, "page_lines", None) or ("", set()))[1]
                         task.early["opened"] = task.title() != title_before
+                        task.early["clicked"] = args.get("name") if name == "click" else ""
                     else:
                         task.stop_listening()
                 last = responses[-1]

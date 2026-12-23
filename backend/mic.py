@@ -217,6 +217,8 @@ class Pieces:
     HUSHED = 12             # pieces with a voice in them that were too soft even for that, in the last 10 s: the user is told that the microphone is too quiet
     SHARE = 40              # the user's own voice, from pieces that had words, is at most this many times louder than what still counts
     SOFTER = 3              # speech whose loudest piece is this many times softer than the user's voice may be a TV or somebody else in the room:
+    LEFTOVER = 2.2          # while the PC plays, this many times is enough for that: what's left of a video's sound was 2.2 to 4.9 times softer than the user,
+                            # and an ad's first words cut off "I clicked the video", which then came 2 s later. Their softest "pause it" was 2.0 times softer
     LATER = 50              # while a task is under way it waits for its end, or this many pieces, so it can't cut off a step; the user's voice goes at once
     RISE = 1.3              # one phrase raises how loud the user is known to be this much at most: after one shout 19 of 34 normal requests counted as a TV
     BRIDGE = 3              # pieces of sound without a voice that still go on with a sentence: typing right after a request kept it open for 6 s
@@ -331,7 +333,7 @@ class Pieces:
 
     def not_theirs(self, top, tones, least):
         """Whether speech this loud and this high is most likely not the user's: much softer than theirs, or softer and another voice."""
-        return top * self.SOFTER < self.voice or self.stranger(top, tones, least, self.playing())
+        return top * (self.LEFTOVER if self.playing() else self.SOFTER) < self.voice or self.stranger(top, tones, least, self.playing())
 
     def stranger(self, top, tones, least=0, played=False):
         """Whether it's somebody else's voice: softer than the user's, and higher or lower than theirs ever is. While the PC plays, however loud, but then
@@ -345,6 +347,14 @@ class Pieces:
         """Whether all that was said from this piece on was said by somebody else in the room."""
         said = [piece for piece in list(self.story) if piece[0] >= number and (len(piece[5]) >= self.SUNG or piece[1] * self.SOFTER >= self.voice)]  # no noises
         return bool(said) and all(self.stranger(piece[1], piece[5], 0, piece[6]) for piece in said)
+
+    def theirs(self):
+        """Whether the last piece was surely the user: about as loud as they are, and as high. A sound without any words written down counts then: their "pause it"
+        was written down as "urPal", as noises are, and what Gemini had rightly understood by ear wasn't done."""
+        if not self.story or not self.guess or len(self.mine) < self.OWN or len(self.story[-1][5]) < self.SUNG:
+            return False
+        own, this = sorted(self.mine)[len(self.mine) // 2], sorted(self.story[-1][5])[len(self.story[-1][5]) // 2]
+        return own / self.LOWER < this < own * self.LOWER and self.story[-1][1] * (self.FURTHER if self.story[-1][6] else self.LEFTOVER) >= self.voice
 
     def mine_after_all(self):
         """They said that it was them: what was known about their voice is dropped, and voice mode doesn't guess again until it's opened anew."""

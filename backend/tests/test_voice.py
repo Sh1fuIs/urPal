@@ -404,6 +404,20 @@ class StepsAndSounds(Spoken):
             (live,), events, steps = self.run_voice([said("next"), call("click", name="Next"), said("next"), dict(again), self.CLOSED])
         self.assertEqual(len(steps), 2)
 
+    def test_a_step_done_and_taken_back_isnt_undone_when_they_say_it_again(self):
+        # Real: "pause the video", done and taken back because they spoke on, "pause the video" once more, and the second key press started the video again.
+        def step(ident, keys):
+            return {"toolCall": {"functionCalls": [{"id": ident, "name": "press_keys", "args": {"keys": keys}}]}}
+        script = [said("pause the video"), step("one", "space"), {"toolCallCancellation": {"ids": ["one"]}}, said("pause the video"), step("two", "k")]
+        (live,), events, steps = self.run_voice([*script, call("done", reply="It's paused."), self.CLOSED])
+        self.assertEqual(len(steps), 1)
+        self.assertIn("press_keys", live.answers[1][0]["response"]["held"])
+        self.assertIn("WAS done", live.answers[1][0]["response"]["held"])
+        (live,), events, steps = self.run_voice([*script, step("three", "k"), call("done", reply="It plays."), self.CLOSED])
+        self.assertEqual(len(steps), 2)  # held once only: they may want it
+        (live,), events, steps = self.run_voice([*script[:4], call("click", name="Next"), step("two", "k"), call("done", reply="Done."), self.CLOSED])
+        self.assertEqual(len(steps), 3)  # another step showed it how things are
+
     def test_an_answer_to_nothing_is_not_shown(self):
         # A noise was taken for a request, and "Nothing further was requested" came up in the bubble.
         with patch.object(live_mode, "LATE_WORDS", 0):
@@ -803,6 +817,24 @@ class PicturesMakeItSlow(Spoken):
         self.assertEqual(self.said(events), ["Open.", "Sound is open."])
         self.assertTrue(lives[0].closed)
         self.assertNotIn("Reconnecting", str(events))  # the user sees nothing of it
+
+    def test_what_was_just_said_goes_along_to_the_fresh_one(self):
+        # Real: "can you have full screen", said 1.4 s before the change, went away with the old session, and nothing was done.
+        spoken = voice(5000) * 3
+        self.start(patch.object(mic.Pieces, "unanswered", return_value=spoken))
+        lines = []
+        self.start(patch.object(agent, "log_line", side_effect=lambda line, *a, **k: lines.append(line)))
+        lives, events, steps = self.voice(self.SETTINGS, [None] * 20, held=(live_mode.FULL, 0), stop_after=60)
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.again = spoken
+        pieces.move()
+        heard = []
+        pieces.resume(heard.append, lambda what: None)
+        for sound in [QUIET] * 12:
+            pieces(sound)
+        self.assertIn(voice(5000), heard)  # the change itself keeps it
+        self.assertTrue(lives[0].closed)
+        self.assertTrue(any("go along" in line for line in lines), lines[-5:])
 
     def test_not_before_it_is_full(self):
         lives, events, steps = self.voice(self.SETTINGS, [None], held=(live_mode.FULL - 1, 0), stop_after=60)
@@ -1294,6 +1326,32 @@ class WhoSpeaks(unittest.TestCase):
             self.say(pieces, 5500, 210)
             self.assertFalse(pieces.faint())
         self.assertFalse(pieces.stranger(1000, [205] * 5) or not pieces.stranger(1000, [120] * 5))
+
+    def test_surely_the_user_without_any_words(self):
+        # Real: "pause it" was written down as "urPal", as a noise is, and what Gemini had rightly understood by ear wasn't done.
+        for loudness, high, played, theirs in ((5000, 121, False, True), (3000, 130, False, True), (5000, 125, True, True), (3000, 125, True, False),
+                                               (5000, 210, False, False), (1500, 121, False, False)):
+            with self.subTest(loudness=loudness, high=high, played=played):
+                pieces = self.pieces((6000, 120), (6000, 120))
+                pieces.playing = lambda: played
+                self.say(pieces, loudness, high, words=False, long=4)
+                self.assertEqual(pieces.theirs(), theirs)
+        self.assertFalse(self.pieces().theirs())
+        pieces = self.pieces()
+        self.say(pieces, 5000, 120, words=False)
+        self.assertFalse(pieces.theirs())  # nothing is known about the user yet
+
+    def test_what_is_left_of_a_videos_sound_doesnt_cut_off_a_step(self):
+        # Real: "click the video", and the first words of its ad cut off "I clicked it", which came 2 s later.
+        for playing, sent in ((True, 0), (False, 1)):
+            marks, working = [], [False]
+            pieces = self.pieces((6000, 120), (6000, 120), marks=marks, working=lambda: working[0])
+            marks.clear()
+            pieces.playing, working[0] = lambda: playing, True
+            self.say(pieces, 2400, 125, words=False)
+            self.assertEqual(marks.count("activityStart"), sent)
+            self.say(pieces, 5000, 125, words=False)
+            self.assertEqual(marks.count("activityStart"), sent + 1)  # the user goes at once
 
     def test_a_video_teaches_nothing_about_the_user(self):
         # Real: a cooking video came through three times as loud as the user, was taken for them, and then they were somebody else.
