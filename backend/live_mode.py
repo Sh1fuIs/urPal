@@ -6143,6 +6143,7 @@ def run(prompt, emit, voice=False, part=""):
     no_word = sure_turn = 0  # voice mode: the last piece that was only a noise; the task they said yes to on the card "Did you say this?"
     asked_them = ("", set(), 0)  # what a card last asked about because another voice seemed to say it: the words, the steps they led to, when
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
+    softly = ""  # voice mode: words that may be a TV's, as the page shows them: the last answer and its drawing stay up until something is done for them
     answers = card_ear.Answers(lambda: task.busy)  # voice mode: what's said while a card is up is the answer to it
     microphones = 0  # voice mode: how often the microphone was opened again (a headset pulled out)
     asked_about = ""  # voice mode: what the card said that the user answered in words
@@ -6574,8 +6575,9 @@ def run(prompt, emit, voice=False, part=""):
                     piece_heard, words = pieces.count, " " + words.lstrip()
                 heard, caption = join_heard(heard, words), join_heard(caption, words)
                 task.prompt = " ".join(heard.split())
+                softly = " ".join(caption.split())[-300:] if pieces and pieces.faint() else ""
                 emit("heard", text=task.prompt[-300:], turn=turn, caption=" ".join(caption.split())[-300:],
-                     **({"faint": True} if pieces and pieces.faint() else {}))  # a TV's words don't take the answer away from under the user's eyes
+                     **({"faint": True} if softly else {}))  # a TV's words don't take the answer away from under the user's eyes
                 asked, quiet = time.time(), 0  # the user is talking: not a quiet session
                 if "sure" in message:  # they said yes on the card
                     half_told, closer_for, sure_turn = turn, pieces.count if pieces else 0, turn
@@ -6693,6 +6695,9 @@ def run(prompt, emit, voice=False, part=""):
                     continue
                 may_split = False
                 if parts:
+                    if softly:
+                        emit("heard", text=task.prompt[-300:], turn=turn, caption=softly)
+                        softly = ""
                     over.set()
                     if pieces:
                         pieces.rest()
@@ -6985,6 +6990,9 @@ def run(prompt, emit, voice=False, part=""):
                     if result.get("ok") and call is calls[-1] and not task.done and all(c.get("name") == name for c in calls):
                         reply = str(args.get("reply") or "").strip() or None
                     continue
+                if softly and name != "wait":  # so they were the user's: the page takes the last answer and its drawing off what urPal works on now
+                    emit("heard", text=task.prompt[-300:], turn=turn, caption=softly)
+                    softly = ""
                 with task.sending:
                     task.busy, task.hold = True, False
                 began, before, title_before, worked_in = time.time(), front_window(), task.title(), task.hwnd

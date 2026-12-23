@@ -463,6 +463,20 @@ class StepsAndSounds(Spoken):
         self.assertEqual(self.said(events)[0], "Settings is open.")
         self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "open settings")  # a request of its own
 
+    def test_what_is_done_for_a_soft_voice_takes_the_last_answer_away(self):
+        # Their words may be a TV's, so the answer and its drawing stay up; once something is done for them, both would be in the way.
+        heard = lambda events: [bool(k.get("faint")) for kind, k in events if kind == "heard"]
+        with patch.object(mic.Pieces, "faint", return_value=True):
+            (live,), events, steps = self.run_voice([said("open settings"), call("press", keys="win+i"), call("press", keys="tab"),
+                                                     call("done", reply="Settings is open."), self.CLOSED])
+            self.assertEqual((heard(events), len(steps)), ([True, False], 2))  # told once, not at every step
+            again = [k for kind, k in events if kind == "heard"]
+            self.assertEqual((again[0]["text"], again[0]["caption"], again[0]["turn"]), (again[1]["text"], again[1]["caption"], again[1]["turn"]))
+            (live,), events, steps = self.run_voice([said("tomorrow will be sunny"), self.ALOUD("...", generationComplete=True), self.CLOSED])
+            self.assertEqual(heard(events), [True])  # nothing done for it: they stay
+        (live,), events, steps = self.run_voice([said("open settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual(heard(events), [False])  # a voice as loud as ever: nothing is said twice
+
     def test_the_opposite_with_the_same_key_is_a_new_step(self):
         # Real: "exit full screen" was f again, held as sent twice, and "I've exited full screen mode for you" came up with nothing done.
         (live,), events, steps = self.run_voice([said("full screen"), call("press", keys="f"), call("done", reply="It's full screen."), said("exit full screen"),
