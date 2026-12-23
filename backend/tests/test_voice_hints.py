@@ -13,8 +13,8 @@ import live_mode  # noqa: E402
 
 class Languages(unittest.TestCase):
 
-    def _languages(self, own, india, chosen=""):
-        with patch.object(live_mode, "own_language", return_value=own), patch.object(live_mode, "in_india", return_value=india), \
+    def _languages(self, own, india, chosen="", added=()):
+        with patch.object(live_mode, "windows_languages", return_value=list(added)), patch.object(live_mode, "own_language", return_value=own), patch.object(live_mode, "in_india", return_value=india), \
              patch.dict(live_mode.os.environ, {"URPAL_VOICE_LANGUAGES": chosen}):
             return live_mode.languages()
 
@@ -25,6 +25,20 @@ class Languages(unittest.TestCase):
 
     def test_a_pc_set_to_hindi_hears_indian_english_and_hindi(self):
         self.assertEqual(self._languages("hi-IN", True), ["en-IN", "hi-IN"])
+
+    def test_every_language_of_this_windows_once(self):
+        # English spoken to a German PC, or both, was expected to be German.
+        self.assertEqual(self._languages("de-DE", False, added=["de-DE", "en-US", "en-GB", "tr-TR"]), ["de-DE", "en-US", "tr-TR"])
+        self.assertEqual(self._languages("en-US", False, added=["en-US", "es-MX", "fr-FR", "it-IT", "ja-JP"]), ["en-US", "es-MX", "fr-FR", "it-IT"])
+        self.assertEqual(self._languages("en-IN", True, added=["en-IN", "en-US"]), ["en-IN"])  # the user's own PC: as before
+        self.assertEqual(self._languages("en-US", True, added=["en-US", "ta-IN", "hi-IN"]), ["en-IN", "ta-IN", "hi-IN"])
+
+    def test_the_languages_added_to_windows(self):
+        import winreg
+        with patch.object(winreg, "OpenKey"), patch.object(winreg, "QueryValueEx", return_value=(["hi", "zh-Hans-CN", "de-AT", "ja", "x-nonsense"], 7)):
+            self.assertEqual(live_mode.windows_languages(), ["hi-IN", "zh-CN", "de-AT", "ja-JP"])
+        with patch.object(winreg, "OpenKey", side_effect=OSError):
+            self.assertEqual(live_mode.windows_languages(), [])
 
     def test_elsewhere_the_language_windows_is_set_to_as_before(self):
         self.assertEqual(self._languages("en-GB", False), ["en-GB"])
@@ -52,6 +66,9 @@ class Hints(unittest.TestCase):
             self.assertEqual(live_mode.hearing(["Claude"], "all"), {"customVocabulary": ["urPal", "Claude"], "languageCodes": ["en-IN"]})
             self.assertEqual(live_mode.hearing(["Claude"], "language"), {"languageCodes": ["en-IN"]})
             self.assertEqual(live_mode.hearing(["Claude"], ""), {})
+        with patch.object(live_mode, "languages", return_value=["de-DE", "en-US"]):
+            self.assertEqual(live_mode.hearing([], "language"), {"languageCodes": ["de-DE", "en-US"]})
+            self.assertEqual(live_mode.hearing([], "one"), {"languageCodes": ["de-DE"]})
         with patch.object(live_mode, "languages", return_value=[]):
             self.assertEqual(live_mode.hearing(["Claude"], "language"), {})
 

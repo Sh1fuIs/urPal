@@ -887,22 +887,41 @@ def accent_note():
 
 def languages():
     """The languages Gemini is told to expect when it writes down what the user says: short words came back in Korean
-    and Thai. In India, Indian English, and the language Windows is set to when that's one of India's too (hi-IN).
+    and Thai. The languages of this Windows, each once: somebody who speaks English to a German PC, or both, was expected to speak German only. In India,
+    English is Indian English.
     URPAL_VOICE_LANGUAGES (en-IN,hi-IN) sets them instead."""
     chosen = [c.strip() for c in os.environ.get("URPAL_VOICE_LANGUAGES", "").split(",")
               if re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", c.strip())]
     if chosen:
         return chosen
-    own = own_language()
-    if in_india():
-        return ["en-IN"] + ([own] if own.endswith("-IN") and own != "en-IN" else [])
-    return [own] if own else []
+    india, found = in_india(), {}
+    for code in (["en-IN"] if india else []) + [own_language()] + windows_languages():
+        if code and (not india or code.endswith("-IN")):
+            found.setdefault(code.split("-")[0], code)
+    return list(found.values())[:4]
+
+
+def windows_languages():
+    """The languages the user has added to Windows (to read, type or speak), as Gemini wants them; "hi" and "zh-Hans-CN" are "hi-IN" and "zh-CN" there."""
+    import winreg
+    codes = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International\User Profile") as profile:
+            for name in winreg.QueryValueEx(profile, "Languages")[0]:
+                whole = agent.ctypes.create_unicode_buffer(85)
+                agent.ctypes.windll.kernel32.ResolveLocaleName(str(name), whole, 85)
+                code = re.sub(r"^([a-z]{2,3})-[A-Z][a-z]{3}-", r"\1-", whole.value)
+                if re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}", code):
+                    codes.append(code)
+    except (OSError, AttributeError, TypeError):
+        pass
+    return codes
 
 
 def hearing(names, hints="all"):
     """How Gemini writes down what the user says. hints: "all" (languages and names), "language" (Gemini refused the
-    names: the languages still go), "" (none)."""
-    codes = languages() if hints else []
+    names: the languages still go), "one" (it refused those too: the first alone), "" (none)."""
+    codes = languages()[:1 if hints == "one" else 4] if hints else []
     return {**({"customVocabulary": ["urPal", *names]} if hints == "all" else {}),
             **({"languageCodes": codes} if codes else {})}
 
@@ -5741,7 +5760,7 @@ def run(prompt, emit, voice=False, part=""):
             first = live.next(SETUP_WAIT)
         while voice and Live.hints and first and "invalid" in str(first.get("_closed", "")).casefold():
             # The names go first (Google lists them for newer Live models only): the language still helps it hear.
-            Live.hints = "language" if Live.hints == "all" and languages() else ""
+            Live.hints = "language" if Live.hints == "all" and languages() else "one" if Live.hints == "language" and len(languages()) > 1 else ""
             agent.log_line(f"FAST voice: hints for hearing refused ({first['_closed'][:120]}); now "
                            + ("the languages only" if Live.hints else "none"))
             live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
