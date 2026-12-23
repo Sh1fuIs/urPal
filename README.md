@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.2.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.2.1 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -122,9 +122,30 @@ When a real click is needed, your mouse is borrowed for a moment and put back wh
 
 <sub>One run of each on our own PC and test page. Your times depend on your PC, your internet and how fast Gemini answers.</sub>
 
+## How it listens
+
+You talk, and one model does everything: **Gemini 3.8 Live** hears you, sees the window and decides what to press. urPal sits in between and looks after your words.
+
+<table>
+<tr>
+<td width="25%" align="center" valign="top">🎙<br><strong>1. Only you</strong><br><sub>Your PC's own sound is taken out. Keys, coughs and fans are left out too: it listens for a voice, not for loudness.</sub></td>
+<td width="25%" align="center" valign="top">🧠<br><strong>2. Straight to Gemini</strong><br><sub>What you said goes to 3.8 Live at once, and it starts working from the sound.</sub></td>
+<td width="25%" align="center" valign="top">👂<br><strong>3. A second pair of ears</strong><br><sub>No words came back for something you clearly said? A second model gets the same few seconds and writes them down.</sub></td>
+<td width="25%" align="center" valign="top">💬<br><strong>4. It asks when unsure</strong><br><sub>"Did you say this?" Just answer yes or no.</sub></td>
+</tr>
+</table>
+
+| | Model | When it listens |
+|---|---|---|
+| Does the work | Gemini 3.8 Live | Always |
+| Second pair of ears | Gemini 3.1 Flash-Lite and 3.5 Flash-Lite, 500 free requests a day each | Only when words are missing or make no sense, for your answer on a card, and while two agents work |
+| Stand-ins | Two short Live sessions, 3.1 and 3.8 | When those free requests are used up. They only count when both heard the same |
+
+When your words arrive normally, the second pair of ears isn't asked and adds no time. Your voice is never saved to a file: the last few seconds stay in memory while voice mode is on.
+
 ## Safety built in
 
-- ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you click.
+- ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you say yes. For what can't be undone, only a click counts as yes.
 - 🚫 **Skips ads and your tabs.** It never clicks ads, and it stays in the tabs and windows it opened unless you ask otherwise.
 - ⏹ **Stop any time.** One tap stops it. It also stops by itself when a step keeps failing, instead of guessing.
 
@@ -155,6 +176,30 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.2.1
+
+**Voice: it hears you, also over a video**
+- **Say yes or no to any card,** in any language. A card that can't be undone, like deleting, still needs your click for yes. "No" always works by voice.
+- **Clear words aren't lost any more.** With a video or a TV on, Gemini sometimes understood you and wrote no words down, and urPal threw the step away. Now simple steps, like clicking, scrolling or opening an app, are done anyway. Typing and closing still wait for your words.
+- **"Did you say this?"** When what it heard makes no sense, urPal listens once more, knowing which apps are open. If it still isn't sure, it asks you.
+- **Quiet microphones and soft voices are heard,** also next to a loud fan.
+- **One loud laugh no longer makes you "the TV".** Your normal voice counts right after it.
+- **Typing after you've spoken doesn't hold urPal up.** In our test it went from about 6 s to 0.7 s.
+- **Words that come a bit late don't cost a second round.**
+- **It keeps listening when a free limit is used up.** Two other models step in.
+
+**Voice: any place, any connection**
+- **Every language in your Windows is expected,** not only the first one, and every country gets the help with its accent that only India had.
+- **A dropped connection doesn't lose what you just said:** it goes to the next session. A connection that died quietly is noticed.
+- **A task that takes too long ends alone.** Voice mode used to turn off with it after five minutes.
+
+**Agents and tasks**
+- **You can say yes or no to the agents' cards too.**
+- **Nothing read is lost.** When Gemini drops out in the middle of a task, the next session gets the pages that were read, not only the clicks.
+- **It reads Word documents exactly:** the text that's in view goes along, without keys and card numbers.
+- **A price is looked up on the shop in front of you first,** and on Google only when no shop is open.
+- **"Done" waits for the last step.** If urPal wasn't sure about that step, it looks at the result first.
 
 ## What's new in 0.2.0
 
@@ -335,6 +380,8 @@ Each fix is made for every app, not just the one where the problem showed up.
 - Listens from your first word, even while it's still connecting.
 - Starts opening apps and sites before you finish the sentence.
 - Tells you when your microphone is muted in Windows.
+- Takes a spoken yes or no on every card.
+- Listens once more when words are missing or make no sense.
 
 **⚡ Speed**
 - Watches for a download and a new page at the same time, not one after the other.
@@ -352,7 +399,7 @@ Each fix is made for every app, not just the one where the problem showed up.
 
 </details>
 
-**Still not perfect:** Gemini can choose badly, so check before you book or buy. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
+**Still not perfect:** Gemini can choose badly, so check before you book or buy. A short, soft word over a loud video can still be missed. Closing an app by voice works best in English for now. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
 
 Found a button it can't press? [Tell us](https://github.com/Sh1fuIs/urPal/issues), and we'll try to fix it for every app.
 
