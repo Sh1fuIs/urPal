@@ -184,6 +184,7 @@ class Pieces:
     WORDLESS = 0.8          # seconds without written words for what somebody clearly said, before a second listener is asked. They come after
                             # 0.25 s, 0.75 s at most, measured; in that same chat they didn't come at all for 16 of 40 pieces
     OVER = 1.6              # seconds of quiet that end a request: a breath in the middle of one is shorter
+    AGAIN = 30              # seconds after which it's too late to say a piece to a new session: they've said it again themselves
     UNHEARD = 1.2           # seconds a piece without words holds back what Gemini does; its words come 0.3 s after it, measured
     QUIETEST = 60          # average loudness that's never speech
     FAINTEST, NORMAL = 25, 600  # with a quiet microphone it's this, until words of a normal loudness were understood: sentences that were 90 at their loudest
@@ -217,6 +218,7 @@ class Pieces:
         self.meanwhile = None  # who gets the sound while no session listens (agents.Ears)
         self.missed = collections.deque(maxlen=60)  # 6 s: what's said while the next session opens
         self.said = collections.deque(maxlen=6)  # (number, sound) of the last pieces, for listening to them once more
+        self.again = b""  # said just before the connection broke: the next session gets it first
         self.saying = []  # the piece being said now: all of it goes to the next session when this one ends in the middle
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
         self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
@@ -250,7 +252,8 @@ class Pieces:
     def resume(self, send, mark):
         """A new session listens, with nothing left over from before."""
         self.send, self.mark = send, mark
-        begun = self.saying + [piece[0] for piece in self.waiting] if self.broken else []
+        begun = [self.again[at:at + RATE // 5] for at in range(0, len(self.again), RATE // 5)] + (self.saying + [piece[0] for piece in self.waiting] if self.broken else [])
+        self.again = b""
         self.recent.clear()
         self.waiting.clear()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
@@ -348,7 +351,7 @@ class Pieces:
                 self.on_soft()
             self.mark("activityEnd")
             if self.on_wordless and self.sung >= self.SUNG and not self.faint():
-                late = threading.Timer(self.WORDLESS, self.wordless, (self.count, b"".join(self.saying)))
+                late = threading.Timer(self.patience(), self.wordless, (self.count, b"".join(self.saying)))
                 late.daemon = True
                 late.start()
             self.saying = []
@@ -365,6 +368,16 @@ class Pieces:
         """Another microphone hears the same voice louder or softer: what was known about it is from the last one."""
         self.voice, self.room = 0, self.QUIETEST
         self.lately.clear()
+
+    def patience(self):
+        """Seconds the words of a piece get to come by themselves: on a slow connection they're all a bit late, and the second listener was asked for nothing."""
+        lately = sorted([piece[3] for piece in list(self.story) if piece[3] is not None][-5:])
+        return min(self.WORDLESS * 2, max(self.WORDLESS, lately[len(lately) // 2] + 0.4)) if lately else self.WORDLESS
+
+    def unanswered(self):
+        """The sound of what somebody said last, when Gemini neither wrote it down nor began to answer it: with the connection gone, it's said to the next session."""
+        since = max(self.known, self.replied)
+        return self.sound_from(since + 1, 10) if self.count > since and self.sang >= self.SUNG and not self.faint() and time.time() - self.ended < self.AGAIN else b""
 
     def wordless(self, number, sound):
         """A moment after a piece: nobody wrote down what was said in it."""

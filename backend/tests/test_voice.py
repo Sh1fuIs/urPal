@@ -566,6 +566,65 @@ class StepsAndSounds(Spoken):
         live, events, steps = self.clearly(call("click", name="Pause"), None, None, None, call("done", reply="Paused."), {**second, "piece": 2}, None)
         self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "can you pause")
 
+    def test_a_harmless_step_is_done_when_its_words_come_late(self):
+        # It went back to Gemini, "call it again", which took another 1.5 s. The words must be there, and a step that closes or types still goes back.
+        live, events, steps = self.clearly(call("open_app", name="Notepad"), said("open notepad"), call("done", reply="Notepad is open."), clear=False)
+        self.assertEqual((steps, self.said(events)[0]), ([("open_app", "Notepad")], "Notepad is open."))
+        for step in (call("close_windows", name="Notepad", what="app"), call("type_text", text="hello")):
+            live, events, steps = self.clearly(step, said("open notepad"), clear=False)
+            self.assertEqual(steps, [])
+            self.assertIn("call it again", str(live.answers))
+
+    def test_a_task_that_takes_too_long_ends_alone(self):
+        # Voice mode turned off with it after 5 minutes, and the user talked to nobody.
+        with patch.object(live_mode, "MAX_SECONDS", 0.6), patch.object(live_mode, "POLL", 0.2):
+            (live,), events, steps = self.run_voice([said("press them all"), call("press", keys="1"), None, None, None, None, said("open notepad"), call("open_app", name="Notepad"),
+                                                     call("done", reply="Notepad is open."), self.CLOSED])
+        self.assertEqual([step[0] for step in steps], ["press", "open_app"])
+        self.assertIn("it was taking too long", self.said(events)[0])
+        self.assertEqual(self.said(events)[1], "Notepad is open.")
+        self.assertIn(live_mode.TOO_LONG, live.texts)
+
+    def test_what_was_said_as_the_connection_broke_goes_to_the_next_session(self):
+        sent, marks = [], []
+        pieces = mic.Pieces(sent.append, marks.append)
+        for sound in [QUIET] * 6 + [voice(3000)] * 10 + [QUIET] * 12:
+            pieces(sound)
+        self.assertEqual(pieces.count, 1)
+        lost = pieces.unanswered()
+        self.assertGreater(len(lost), 10 * 3200 - 1)
+        pieces.again = lost
+        pieces.rest()
+        sent.clear(), marks.clear()
+        pieces.resume(sent.append, marks.append)
+        for sound in [QUIET] * 16:
+            pieces(sound)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])
+        self.assertGreaterEqual(sum(sound in lost for sound in sent), 10)
+        self.assertEqual(pieces.again, b"")  # once
+        pieces.words_came()
+        self.assertEqual(pieces.unanswered(), b"")  # Gemini wrote it down: the task is known
+        pieces = mic.Pieces(sent.append, marks.append)
+        for sound in [QUIET] * 6 + [noise(5000, n) for n in range(10)] + [QUIET] * 12:
+            pieces(sound)
+        self.assertEqual(pieces.unanswered(), b"")  # a noise isn't said again
+
+    def test_a_dead_connection_is_noticed(self):
+        ws, sent = live_mode.Socket.__new__(live_mode.Socket), []
+        ws.lock, ws.s, ws.came, ws.asked = threading.Lock(), SimpleNamespace(sendall=sent.append), time.time(), time.time() - 1
+        self.assertTrue(ws.answers())
+        self.assertEqual(sent, [])
+        ws.came = ws.asked = time.time() - live_mode.PING_AFTER - 1
+        self.assertTrue(ws.answers() and ws.answers())
+        self.assertEqual([one[0] for one in sent], [0x89])  # asked once
+        ws.asked -= live_mode.PONG_WAIT + 1
+        self.assertFalse(ws.answers())
+        ws.came = time.time()  # it answered
+        self.assertTrue(ws.answers())
+        with patch.object(live_mode, "REOPENS", 1), patch.object(fast.FakeLive, "alive", side_effect=[True, False] + [True] * 99):
+            lives, events, steps = self.run_voice([None] * 9, [said("open settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
+        self.assertEqual((len(steps), self.said(events)[0]), (1, "Settings is open."))
+
     def test_its_own_name_alone_is_not_a_request(self):
         # A noise, written down as "urPal": "Hello! How can I assist you with your PC today?" came up twice in one real session.
         (live,), events, steps = self.run_voice([said("urPal"), call("done", reply="Hello! How can I assist you?"), said("ur"), said("Pal."), self.ALOUD("Hello!", generationComplete=True),
@@ -845,6 +904,31 @@ class WordsWhileTheAgentsWork(unittest.TestCase):
         self.assertEqual(self.hear((0, busy), (0.05, stop))[0], stop)
         self.assertEqual(self.hear((0, busy), (0, busy), (0, busy), (0, stop))[0], stop)  # both busy: asked once more
         self.assertRaises(ConnectionError, self.hear, *[(0, busy)] * 4)
+
+    def test_the_second_model_is_only_asked_when_the_first_is_slow(self):
+        import agents
+        stop, asked, lock = {"heard": "Stop", "kind": "stop"}, [], threading.Lock()
+
+        def listen(*answers):
+            asked.clear()
+            left = list(answers)
+
+            def understand(model, key, sound, words, fields):
+                with lock:
+                    asked.append(model)
+                    wait, got = left.pop(0)
+                time.sleep(wait)
+                if isinstance(got, Exception):
+                    raise got
+                return got
+            with patch.object(agents, "live_ear", side_effect=understand), patch.object(agents, "hearers", return_value=list(agents.SPARE_HEARERS)), \
+                 patch.object(agents, "PATIENCE", 0.1), patch.object(agents.agent, "read_key", return_value="k"):
+                return agents.understand(b"", "", patient=True), len(asked)
+        self.assertEqual(listen((0, stop)), (stop, 1))
+        self.assertEqual(listen((0.4, stop), (0, {**stop, "heard": "second"})), ({**stop, "heard": "second"}, 2))
+        self.assertEqual(listen((0, ConnectionError("busy")), (0, stop)), (stop, 2))
+        self.assertEqual(listen((0.3, stop), (0, ConnectionError("busy"))), (stop, 2))
+        self.assertRaises(ConnectionError, listen, *[(0, ConnectionError("busy"))] * 4)
 
     def test_another_model_listens_when_the_usual_ones_are_used_up(self):
         # Real, 2026-12-23: 500 of 500 for both, and with that nobody wrote down what Gemini Live missed, until the next day.

@@ -43,6 +43,9 @@ class FakeLive:
     def forget(self):
         return not self.closed
 
+    def alive(self):
+        return True
+
     def next(self, timeout):
         if self.script:
             item = self.script.pop(0)

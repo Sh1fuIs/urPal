@@ -63,6 +63,7 @@ FIRST_WAIT = 12  # seconds for the first action after the request
 THINK_QUIET = 8.0  # seconds without an action from a thinking session. It decides in 1.5 to 4; one that stays silent longer was
 # never seen to answer (15 s more didn't help), so one fresh session is tried, then the quick one does it.
 SETUP_WAIT = 10
+PING_AFTER, PONG_WAIT = 15, 8  # seconds without a word from Gemini before it's asked whether it's there, and what it gets to answer
 LOOK_FIRST = 0.3  # after the first frame, before the task is sent
 POLL = 0.25  # how often the loop looks for Gemini's next message
 MAX_ACTIONS = 90  # a nested task takes 30 or more; at 60 two were stopped with all their work done (MAX_SECONDS ends one that's stuck)
@@ -132,6 +133,7 @@ SOFT_NOTE = ("(urPal: these words were much softer than the user's own voice, so
              "clearly an instruction to you, for this computer, do it. Otherwise call no tool and say nothing.)")
 # Real: "Can you open", twice, and Gemini said "..." to each. Nothing came up, so it looked as if the microphone hadn't worked.
 HALF_WAIT = 1.5  # seconds without a word after that, before Gemini is asked about it
+TOO_LONG = "(urPal: this task took too long and is over; the user was told. Call no tool and say nothing now. Wait for what they say next: that's a new request.)"
 HALF_NOTE = ("(urPal: the user has stopped speaking and nothing more came. Is their sentence unfinished (\"can you open\")? Then call done with a short question about "
              "the missing part as the reply (\"Open what?\"). Was it a whole request to you? Do it now. Was it no request to you? Call no tool and say nothing.)")
 # Real, in a loud room: "I've been Claude", three times, for "type in Claude", and nothing at all came up. What can't be used is listened to once more, by a
@@ -187,6 +189,7 @@ SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also
 WORDS_SOON = 0.4  # seconds a step waits for its words when they clearly spoke. Gemini goes by the sound: "can you pause", with a video on, was understood and
 # its click on Pause thrown away twice, because no words were written down. These steps can be taken back, and what sends or deletes still shows its card
 CLEAR_ENOUGH = {"open_app", "open_url", "switch_window", "scroll", "find_on_page", "go_to", "click", "press", "press_keys"}
+AT_ONCE = {"open_app", "open_url", "switch_window", "scroll", "find_on_page", "go_to"}  # done when their words come late, also after one short word
 UNWRITTEN = "(what you just said)"  # stands in for the words of a request that nobody wrote down
 NEEDS_WORDS = ("Not done: this needs the user's words, and nobody wrote them down. Call done now and ask in reply, in their language, to say it again.")
 NOTHING_SAID = ("Not done: the user said nothing. That was only a sound in the room. Call no tool and say nothing now; wait until they speak.")
@@ -721,6 +724,16 @@ class Socket:
         self.s.settimeout(None)  # a quiet model is not a dead connection
         self.lock = threading.Lock()
         self.closed = None
+        self.came = self.asked = time.time()  # when something last came in, and when it was last asked whether it's still there
+
+    def answers(self):
+        """Asks now and then, when nothing came for a while. False once no answer came to that."""
+        now = time.time()
+        if now - self.came > PING_AFTER and self.asked <= self.came:
+            self.asked = now
+            with self.lock:
+                self.s.sendall(bytes([0x89, 0x80]) + os.urandom(4))
+        return self.asked <= self.came or now - self.asked < PONG_WAIT
 
     def send(self, obj):
         data = json.dumps(obj).encode()
@@ -745,6 +758,7 @@ class Socket:
             part = self.s.recv(65536)
             if not part:
                 raise EOFError
+            self.came = time.time()
             self.buf += part
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
@@ -906,6 +920,13 @@ class Live:
     pictures = 0  # frames it has been given; it keeps them all, and gets slower with each
     hints = "all"  # voice mode tells Gemini the languages and names to expect; "language" once it refused the names, "" once it refused both
 
+    def alive(self):
+        """Whether the connection still answers. One that died without a word was only noticed at the next request, which was lost with it."""
+        try:
+            return self.ws.answers()
+        except OSError:
+            return False
+
     def forget(self):
         """Drops what came in while another session worked (an ended turn would get a nudge). False when it closed."""
         while True:
@@ -939,7 +960,7 @@ class Live:
             setup["generationConfig"]["thinkingConfig"] = {"thinkingLevel": THINK_LEVEL}
         if voice:
             names = open_names()
-            setup["inputAudioTranscription"] = hearing(names, Live.hints)
+            setup["inputAudioTranscription"] = hearing(open_names(browsers=False), Live.hints)  # "use Croma" was heard as "use Chrome"
             if names:
                 setup["systemInstruction"]["parts"][0]["text"] += NAMES_NOTE.format(names=", ".join(names))
             setup["realtimeInputConfig"] = LISTENING
@@ -6017,7 +6038,7 @@ def run(prompt, emit, voice=False, part=""):
         began, listener = time.time(), pieces
         writing.append(number)
         try:
-            words = agents.write_down(sound)
+            words = agents.write_down(sound, open_names(), accent_note())
             if words and listener is pieces and (listener.known < number or by_sound == number):
                 live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "piece": number})
         except (OSError, ConnectionError, ValueError) as error:
@@ -6147,8 +6168,16 @@ def run(prompt, emit, voice=False, part=""):
             agent.check_stop()
             if not task.idle and (time.time() - turn_began > MAX_SECONDS or task.attempts >= MAX_ACTIONS):
                 handover = "the task was taking too long in Fast mode"
-                break
+                if not voice:
+                    break
+                # Only the task ends: voice mode turned off with it, and the user talked to nobody.
+                agent.log_line(f"FAST voice: {handover}")
+                reply, handover, task.did_it = stopped_words(handover, task.done), None, False
+                send("text", TOO_LONG)
+                continue
             message = {"_closed": lost.pop()} if lost else kept.popleft() if kept else live.next(POLL)
+            if voice and message is None and not live.alive():
+                message = {"_closed": "no answer any more"}
             if message is None:
                 if task.idle:  # voice mode: waiting for the user to speak
                     found = next((one for one in closer if one[:2] == [turn, pieces.count] and one[5]), None) if pieces else None
@@ -6291,6 +6320,10 @@ def run(prompt, emit, voice=False, part=""):
                     break
                 # It used to turn off here, about every ten minutes. What's said meanwhile is kept, and a task goes on where it was.
                 pieces.broken = pieces.broken or pieces.talking()
+                if why and task.idle:
+                    pieces.again = pieces.unanswered()
+                    if pieces.again:
+                        agent.log_line(f"FAST voice: the last {len(pieces.again) / 2 / mic.RATE:.1f} s said go to the next session: this one didn't get to them")
                 pieces.rest()
                 pieces, waiting_pieces = None, pieces
                 emit("status", label="Reconnecting")
@@ -6432,8 +6465,8 @@ def run(prompt, emit, voice=False, part=""):
                     coming = bool(writing)  # before the look: words that came just as the second listener was done are seen by one more
                     came += [m for m in [live.next(0.05)] if m]
                 late = pieces.count == piece and any(heard_in(m) for m in came)
-                if clear and not any("_closed" in m or "toolCallCancellation" in m for m in came):
-                    agent.log_line(f"FAST voice: clearly spoken, {'its words came after it' if late else 'no words written down'}: done all the same | {', '.join(str(c.get('name')) for c in calls)[:80]}")
+                if (clear or late and not pieces.faint() and all(c.get("name") in AT_ONCE for c in calls)) and not any("_closed" in m or "toolCallCancellation" in m for m in came):
+                    agent.log_line(f"FAST voice: {'its words came after it' if late else 'clearly spoken, no words written down'}: done all the same | {', '.join(str(c.get('name')) for c in calls)[:80]}")
                     by_sound = 0 if late else piece
                     first = [m for m in came if heard_in(m)] or [{"serverContent": {"inputTranscription": {"text": UNWRITTEN}}}]
                     kept.extendleft(reversed([*first, message, *(m for m in came if not heard_in(m))]))
