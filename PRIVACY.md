@@ -22,7 +22,7 @@ urPal only contacts outside services to do what you asked, or for the optional f
 
 | Service | What is sent | When |
 |---|---|---|
-| **Google Gemini API** (with your own key) | Your request, the recent conversation, and the result of each step, including the output of commands you approved. When urPal looks at a window, a screenshot of **that window only** is sent. In voice mode, the pieces of sound in which somebody speaks are sent too, sometimes to a second Gemini model that writes the words down. | Every task |
+| **Google Gemini API** (with your own key) | Your request, the recent conversation, and the result of each step, including the output of commands you approved. When urPal looks at a window, a screenshot of **that window only** is sent. In voice mode, the pieces of sound in which somebody speaks are sent too, sometimes to a second Gemini model that writes the words down. Once Fast urPal has answered, your question, the answer and the lines of the page it came from (without keys and card numbers) go to a second short session, which decides whether to draw a picture. | Every task |
 | **Websites you research or open** | Normal web requests, like any browser | When a task looks something up |
 | **DuckDuckGo** | Search words only. Fast urPal tries to leave out names that are yours, like your app or channel | When Fast urPal can't find an answer on the pages it opened, or when your Gemini key can't search the web itself |
 | **wttr.in** (weather) | Your internet address, which shows roughly your city | About every 30 minutes, while weather is on. Turn it off in Settings → Weather |

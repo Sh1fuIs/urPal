@@ -406,6 +406,16 @@
   position: absolute; inset: calc(100% + 8px) auto auto 50%; transform: translateX(-50%); margin: 0; width: 340px; max-width: calc(100vw - 24px);
   border: 1px solid rgb(0 0 0 / 0.14); border-radius: 20px; padding: 13px 16px 14px; background: #fff; color: #0e0e10;
 }
+/* The drawing that goes with an answer (picture-card.tsx): in the middle at the top, under the island. */
+.picture-card {
+  position: fixed; inset: 64px auto auto 50%; transform: translateX(-50%); margin: 0; pointer-events: auto; overflow: hidden;
+  border: 1px solid rgb(0 0 0 / 0.14); border-radius: 22px; background: #fff; color: #0e0e10;
+}
+.picture-card[open], .voice-intro { animation: picture-in 220ms ease-out; }
+@keyframes picture-in { from { opacity: 0; } }
+/* The voice introduction under the open island; the plane flies over both of them to the mic. */
+.voice-intro { width: 346px; }
+.voice-sky { position: absolute; inset: 0 auto auto 50%; transform: translateX(-50%); z-index: 5; width: 346px; max-width: calc(100vw - 24px); margin: 0; padding: 0; border: 0; background: transparent; pointer-events: none; }
 /* The pill under the island while two agents work: the same look, only as big as its words. */
 .fast-agents { width: max-content; padding: 6px 7px 6px 15px; }
 .fast-glass {

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
 import { postToLauncher } from './launcher'
 import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
+import { library } from './library'
+import type { Picture } from './picture-layouts'
 import { stepLabel } from './steps'
 
 const DONE_VISIBLE_MS = 2400
@@ -36,6 +38,22 @@ export function useJarvis() {
   const voiceTurn = useRef(0)
   const saidAt = useRef(0)
   const answerUp = useRef(false)  // voice mode: the bubble may still show the last answer
+  // Fast urPal's drawing for the last answer (picture-card.tsx). It's asked for once the answer is up, so nothing waits for it.
+  const [picture, setPicture] = useState<{ picture: Picture; high: boolean } | null>(null)
+  const pictureFor = useRef(0)
+  const asked = useRef('')
+  const answersHigh = useRef(false)  // after the agents the answer comes up right under the island ("buddy place")
+  const wipe = useCallback(() => {
+    pictureFor.current += 1
+    setPicture(null)
+  }, [])
+  const draw = useCallback((reply: string) => {
+    wipe()
+    const answer = pictureFor.current, high = answersHigh.current
+    library<{ picture: Picture | null }>('picture', { ask: asked.current.slice(0, 1500), reply: reply.slice(0, 3000) })
+      .then(got => { if (got.picture && answer === pictureFor.current) setPicture({ picture: got.picture, high }) })
+      .catch(() => {})
+  }, [wipe])
   // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
   const [agents, setAgents] = useState(0)
   // The subtitles go away after a moment; any new word starts the wait again.
@@ -75,6 +93,9 @@ export function useJarvis() {
       requestRef.current = controller
 
       window.clearTimeout(resetTimerRef.current)
+      wipe()
+      asked.current = prompt
+      answersHigh.current = false
       // Voice mode: each spoken task becomes its own message once it's heard.
       if (fast === 'voice') {
         voiceTurn.current = 0
@@ -102,9 +123,11 @@ export function useJarvis() {
             const words = event.text
             const turn = event.turn ?? 1
             setVoice({ heard: event.caption ?? words, said: '' })
+            asked.current = words
             if (answerUp.current && !event.faint) {
               answerUp.current = false
               postToLauncher('buddy hush')  // they're talking: the last answer is out of the way
+              wipe()
             }
             if (turn !== voiceTurn.current) {
               voiceTurn.current = turn
@@ -137,6 +160,7 @@ export function useJarvis() {
             appendMessage('jarvis', words)
             say(words)
             answerUp.current = true
+            draw(words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words, done: event.done }))
             continue
           }
@@ -165,6 +189,7 @@ export function useJarvis() {
               return { ...message, help: { ...message.help, fix: { ...fix, savedAnswer: prompt } } }
             }))
           } else if (event.type === 'approval') {
+            wipe()
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
               explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk,
@@ -197,7 +222,10 @@ export function useJarvis() {
             appendMessage('jarvis', stepLabel(step), undefined, { progress: 'step', ...step })
           } else if (event.type === 'status') {
             // With agents at work below, urPal's own bubble is up by the island.
-            if (event.agents !== undefined) postToLauncher(`buddy place ${event.agents > 0 ? 'top' : 'middle'}`)
+            if (event.agents !== undefined) {
+              answersHigh.current = event.agents > 0
+              postToLauncher(`buddy place ${event.agents > 0 ? 'top' : 'middle'}`)
+            }
             if (event.agents !== undefined || event.joined) setAgents(event.joined ? 0 : event.agents ?? 0)  // gone before the answer comes up there
             if (NEEDS_THE_USER.test(event.label)) say(event.label)
             // Jarvis's self-check text is for Jarvis, not the user.
@@ -225,6 +253,7 @@ export function useJarvis() {
           } else if (event.type === 'reply') {
             appendMessage('jarvis', event.text)
             say(event.text)
+            if (fast) draw(event.text)
           } else if (event.type === 'done') {
             setActivity(event.label ?? 'Done')
             hasSettled = true
@@ -253,7 +282,7 @@ export function useJarvis() {
         }
       }
     },
-    [appendMessage, settleStatus],
+    [appendMessage, settleStatus, draw, wipe],
   )
 
   useEffect(
@@ -314,7 +343,7 @@ export function useJarvis() {
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
 
-  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents }
+  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents, picture, wipePicture: wipe }
 }
 
 

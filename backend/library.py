@@ -616,6 +616,9 @@ def handle(payload):
             return 200, {"tiles": set_tiles(payload.get("tiles"))}
         if action == "quota":
             return 200, quota()
+        if action == "picture":  # the drawing that goes with an answer, or null
+            import drawing
+            return 200, {"picture": drawing.picture(text("ask", 1500), text("reply", 3000))}
         if action == "checkup_info":
             return 200, {"on": answer_memory.setting("checkup", "on") == "on", "requests": len(agent.CANDIDATES),
                          "models": agent.models(), "wait": CHECKUP_WAIT}

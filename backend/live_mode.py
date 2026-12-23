@@ -37,6 +37,7 @@ import desktop_keys
 import marks
 import mic
 import card_ear
+import drawing
 
 HOST = "generativelanguage.googleapis.com"
 PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -732,7 +733,9 @@ TOOLS = [{"functionDeclarations": [
 class Socket:
     """The smallest WebSocket client that does the job: JSON text frames out, whole messages in."""
 
-    def __init__(self, key):
+    def __init__(self, key, aside=False):
+        if not aside:  # a key allows only two sessions at once: the one that decides on a drawing makes room for any other
+            drawing.stop()
         raw = socket.create_connection((HOST, 443), timeout=SETUP_WAIT)
         context = ssl.create_default_context()
         context.minimum_version = ssl.TLSVersion.TLSv1_2  # never TLS 1.0 or 1.1
@@ -3170,6 +3173,13 @@ class Task:
             self.kept = self.done, {}
         self.kept[1].pop(title, None)
         self.kept[1][title] = "\n".join(filter(None, page_words_in_order(text)))
+
+    reports = None  # what the agents found, for the list of steps it belongs to
+
+    def pages_read(self):
+        """What the pages of this task said, and what its agents found: for the drawing that goes with the answer (drawing.py)."""
+        found = [self.reports[1]] if self.reports and self.reports[0] is self.done else []
+        return without_secrets("\n".join(found + (list(self.kept[1].values())[-4:] if self.kept and self.kept[0] is self.done else [])))
 
     document = ""  # the text in view of the document in the window (Word, Notepad, a PDF reader), from its last list; "" when it has none
 
@@ -6287,6 +6297,7 @@ def run(prompt, emit, voice=False, part=""):
         streak_on, streak = "", 0  # the named thing clicked last, and how many times in a row
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
+                drawing.noted(task.pages_read())
                 emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
                 task.did_it = False
                 agent.remember(task.prompt, reply, tried=getattr(agent.TASK, "tried", True))
@@ -6350,7 +6361,7 @@ def run(prompt, emit, voice=False, part=""):
                         if is_muted != was:
                             agent.log_line(f"FAST voice: microphone {is_muted or 'works again'}")
                             emit("status", label=is_muted or "Listening")
-                    if pieces and preparing is None and turn and getattr(live, "pictures", 0) >= FULL and time.time() - calm_since > CALM \
+                    if pieces and preparing is None and turn and getattr(live, "pictures", 0) >= FULL and time.time() - calm_since > CALM and not drawing.now["live"] \
                             and time.time() - opened > LASTED:
                         preparing = turn
                         threading.Thread(target=prepare, args=(turn, recent_context(RECENT_LONG), agents_offer()), daemon=True, name="urPal fresh session").start()
@@ -6693,6 +6704,7 @@ def run(prompt, emit, voice=False, part=""):
                     crew = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True, waiting_pieces)
                     crew.keep = divided["args"].get("keep") is True  # set up for the user to use: the agents' windows stay open
                     reply, reports = crew.run() or (None, "")
+                    task.reports = task.done, reports
                     found = reply
                     left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) \
                         if reply and not getattr(crew, "cooled", False) else ""
@@ -7181,4 +7193,5 @@ def run(prompt, emit, voice=False, part=""):
         return voice_over(emit, ended)
     if part:
         return reply  # the agent's report: the main agent makes the one answer
+    drawing.noted(task.pages_read())
     return agent.finish(prompt, reply, emit)

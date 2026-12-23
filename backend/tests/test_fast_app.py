@@ -123,6 +123,35 @@ class FastApp(unittest.TestCase):
         told = launcher[launcher.index('text.StartsWith("pictures ")'):]
         self.assertLess(told.index("message.Source.StartsWith(address"), told.index("unseen = text =="))  # only urPal's own page may say so
 
+    def test_the_drawing_never_keeps_the_answer_waiting(self):
+        page = text("frontend/project/lib/jarvis/use-jarvis.ts")
+        self.assertLess(page.index("say(words)"), page.index("draw(words)"))  # the answer is up before the drawing is asked for
+        self.assertLess(page.index("say(event.text)\n            if (fast) draw"), page.index("event.type === 'done'"))
+        self.assertNotIn("await library", page)
+        heard = page[page.index("event.type === 'heard'"):page.index("event.type === 'level'")]
+        self.assertIn("wipe()", heard)  # it goes when the next request is heard
+        card = page[page.index("event.type === 'approval')"):]
+        self.assertIn("wipe()", card[:80])  # and makes room for a card
+        self.assertNotIn("event.message)", page[page.index("draw(words)") - 200:page.index("draw(words)")])
+
+    def test_the_page_can_draw_every_kind_of_picture(self):
+        import drawing
+        page = text("frontend/project/lib/jarvis/picture-layouts.ts")
+        kinds = page[page.index("export type Kind = "):].split("\n")[0]
+        self.assertEqual([kind.strip(" '") for kind in kinds.split("=")[1].split("|")], list(drawing.KINDS))
+        for kind in drawing.KINDS:
+            self.assertRegex(page, rf"\n  {kind}\(")
+
+    def test_the_voice_introduction_comes_after_chrome_and_keeps_the_island_open(self):
+        page, fast, intro = (text(f"frontend/project/components/jarvis/{name}.tsx") for name in ("jarvis-island", "fast-mode", "voice-intro"))
+        self.assertIn(".finally(() => setChromeKnown(true))", page)
+        self.assertIn("if (!chromeKnown || chromeAsk || fastLoading || status !== 'idle' || voiceShown.current || !voiceIntroDue(prefValue)) return", page)
+        self.assertIn("|| staying || !!onSkipVoice", fast)
+        self.assertIn("Skip for later", intro)
+        self.assertIn("setPrefValue(VOICE_INTRO, 'done')", page)
+        self.assertRegex("urpal-voice-intro", library.PREF_NAME)
+        self.assertIn("!voiceIntro && !picture", page)  # the update card waits: both would be in the same place
+
     def test_the_send_button_and_the_dots_stay_where_they_are_when_the_words_need_more_lines(self):
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
         self.assertIn('className="flex min-h-[48px] items-start', fast)

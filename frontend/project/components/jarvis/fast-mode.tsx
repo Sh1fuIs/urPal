@@ -16,6 +16,7 @@ import { FastReport, openReport } from './report-problem'
 import { PalEyes, type Mood } from './pal-eyes'
 import { PondCard } from './pond-card'
 import { PondView } from './pond-view'
+import { VoiceIntro } from './voice-intro'
 
 /** Fast urPal is on (the small orange island instead of the usual one). */
 export const FAST_ON = 'urpal-fast'
@@ -176,6 +177,8 @@ type FastIslandProps = {
   /** Report a problem is open (undefined: closed; null: the last task's log). It opens inside the orb. */
   reportTask: string | null | undefined
   onReportClose: () => void
+  /** The voice introduction is up under the island, which stays open for it; this puts it off. */
+  onSkipVoice?: () => void
 }
 
 /** Today's Gemini quota as a small ring and percentage, in the orb's own ink. Red when it's nearly used up. */
@@ -259,7 +262,7 @@ function restingSpot(thing: HTMLElement, row: HTMLElement, island: HTMLElement):
  *  (koi-pond.ts, pond-view.tsx). What urPal says is typed into a small white bubble at the bottom (Buddy.cs) and
  *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
  *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
-export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, onNormal, quota, reportTask, onReportClose }: FastIslandProps) {
+export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, onNormal, quota, reportTask, onReportClose, onSkipVoice }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
   // More: the whole reply (or error) opens right here in the orb, scrolling if it's long; it stays until Less.
@@ -405,7 +408,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     const timer = window.setTimeout(() => tick(n => n + 1), stayUntil.current - Date.now() + 20)
     return () => window.clearTimeout(timer)
   })
-  const open = view === 'loading' || wide || view === 'voice' || asked || staying
+  const open = view === 'loading' || wide || view === 'voice' || asked || staying || !!onSkipVoice
   const wasOpen = useRef(open)
   if (open && !wasOpen.current) openedAt.current = Date.now()
   wasOpen.current = open
@@ -567,6 +570,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
       </div>
     </div>
     {pending && !loading && <ApprovalBubble key={pending.approval!.id} message={pending} onDecide={onDecide} />}
+    {onSkipVoice && !pending && view !== 'report' && <VoiceIntro mic={button} onSkip={onSkipVoice} />}
     {agents > 1 && !pending && working && !stopping && <AgentsPill />}
   </>)
 }

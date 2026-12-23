@@ -28,6 +28,8 @@ import { Wordmark } from './wordmark'
 import { VOICE_PROMPT } from '@/lib/jarvis/backend'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { FAST_APP, FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
+import { PictureCard } from './picture-card'
+import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
 import { CHROME_ASKED, ChromeConnect, chromeAskDue, chromeConnected } from './chrome-connect'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 
@@ -44,6 +46,8 @@ const SLEEP_AFTER_MS = 10 * 60_000
 const APPROVED_HOLD_MS = 700
 /** After Continue on the Fast urPal card, how long the bolts zip across the small island before its prompt box shows. */
 const FAST_LOADING_MS = 1400
+/** After the Connect Chrome card has gone, before the voice introduction comes up. */
+const VOICE_INTRO_DELAY_MS = 700
 /** Moving between the top and the left edge: it tucks into the edge it's on, then slides out of the other one. */
 const TUCK_MS = 220
 const SLIDE_MS = 420
@@ -100,7 +104,7 @@ const nothing = () => {}
 const notAsked = async () => {}
 
 export function JarvisIsland() {
-  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents } = useJarvis()
+  const { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents, picture, wipePicture } = useJarvis()
   const [page, setPage] = useState<Page>('home')
   // Fast urPal (fast-mode.tsx, backend live_mode.py): the small orange island; its tasks go over Gemini Live.
   const [fastOn, setFastOn] = usePref(FAST_ON, false)
@@ -116,6 +120,10 @@ export function JarvisIsland() {
   // In the Fast urPal app, after the sharing card was agreed to: Connect Chrome, until it's connected or skipped on this version.
   const [chromeAsk, setChromeAsk] = useState(false)
   const chromeChecked = useRef(false)
+  // After that: what voice mode does (voice-intro.tsx), until it was used or put off.
+  const [chromeKnown, setChromeKnown] = useState(false)
+  const [voiceIntro, setVoiceIntro] = useState(false)
+  const voiceShown = useRef(false)
   const [fastLoading, setFastLoading] = useState(false)
   // After an update: the card saying Fast urPal is now the default (fastIntroDue says when).
   const [fastIntro, setFastIntro] = useState(false)
@@ -349,13 +357,31 @@ export function JarvisIsland() {
     chromeChecked.current = true
     void loadPrefs().then(chromeConnected).then(({ ok }) => {
       if (chromeAskDue(prefValue, version, ok)) setChromeAsk(true)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => setChromeKnown(true))
   }, [fastApp, fastOk, fastLoading, version, introPhase])
 
   function skipChrome() {
     setChromeAsk(false)
     if (version) setPrefValue(CHROME_ASKED, version)
   }
+
+  useEffect(() => {
+    if (!chromeKnown || chromeAsk || fastLoading || status !== 'idle' || voiceShown.current || !voiceIntroDue(prefValue)) return
+    const timer = window.setTimeout(() => { voiceShown.current = true; setVoiceIntro(true) }, VOICE_INTRO_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [chromeKnown, chromeAsk, fastLoading, status])
+  const skipVoice = useCallback(() => {
+    setVoiceIntro(false)
+    setPrefValue(VOICE_INTRO, String(Number(prefValue(VOICE_INTRO) || 0) + 1))
+  }, [])
+  // Voice mode is on, by the mic or the shortcut: they know it now. A typed request puts the introduction off.
+  const voiceOn = voice !== null
+  useEffect(() => {
+    if (voiceOn && fastApp && prefValue(VOICE_INTRO) !== 'done') {
+      setVoiceIntro(false)
+      setPrefValue(VOICE_INTRO, 'done')
+    } else if (voiceIntro && status !== 'idle') skipVoice()
+  }, [voiceOn, fastApp, voiceIntro, status, skipVoice])
 
   // Pal's eyes on the small island: back to the usual one, opened at Home when the full answer is wanted.
   function leaveFast(open: boolean) {
@@ -658,7 +684,8 @@ export function JarvisIsland() {
   return (
     <div className={cn('pointer-events-none fixed z-50 flex',
       at === 'left' ? 'inset-y-0 left-0 items-center' : 'inset-x-0 top-0 justify-center px-3')}>
-      <UpdatePopup update={update} side={side} look={fastUi ? fastLook : undefined} visible={(!fastUi || (fastOk && !chromeAsk && !fastLoading && !hovered)) && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      <UpdatePopup update={update} side={side} look={fastUi ? fastLook : undefined} visible={(!fastUi || (fastOk && !chromeAsk && !fastLoading && !hovered && !voiceIntro && !picture)) && !isOpen && !quitting && !away && introPhase === 'complete' && status === 'idle'} />
+      {fastUi && picture && !quitting && !away && !pendingApproval && <PictureCard shown={picture} island={mover} onClose={wipePicture} />}
       <div ref={mover} className={cn('relative flex', at === 'left' ? 'flex-row items-center' : 'flex-col items-center')}
         onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave} onKeyDown={handleKeyDown}>
         {/* The island hangs from the top edge (or, moved aside, from the left edge); its shoulders curve into the edge like a notch. */}
@@ -680,7 +707,7 @@ export function JarvisIsland() {
             </div>
           ) : fastUi ? (
             <FastIsland look={fastLook} loading={fastLoading} status={status} activity={activity} stopping={stopping} messages={messages}
-              quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)}
+              quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)} onSkipVoice={voiceIntro && !quitting ? skipVoice : undefined}
               onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} agents={agents} onStop={() => void stop()} onDecide={decideAndClose} onNormal={leaveFast} />
           ) : (<>
           <span className="urpal-shoulder urpal-shoulder-left" aria-hidden="true" />
