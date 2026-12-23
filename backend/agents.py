@@ -476,7 +476,7 @@ class Ears:
         self.card = None  # the card that was up when they began to speak: that's what they answer
         self.cut = mic.Pieces(self.sound.append, self.mark)
         self.cut.room, self.cut.voice, self.cut.FIRST, self.cut.REST = pieces.room, pieces.voice, self.PAUSE, self.PAUSE
-        self.cut.expecting = card_ear.expected
+        self.cut.expecting, self.cut.mine = card_ear.expected, pieces.mine
         self.pieces, self.early, self.tries = pieces, None, 0
         threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
         pieces.meanwhile = self.hear

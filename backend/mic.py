@@ -98,12 +98,17 @@ VOICE = 0.6  # pitch() of a voice: 86% of the pieces of all test voices had it; 
 
 
 def pitch(sound):
-    """How much a piece of sound repeats itself the way a voice does, 70 to 400 times a second: 0 to 1. A breath, a key or a fan has no pitch,
+    """How much a piece of sound repeats itself the way a voice does: tone()'s first number."""
+    return tone(sound)[0]
+
+
+def tone(sound):
+    """(how much, how many times a second). How much a piece of sound repeats itself the way a voice does, 70 to 400 times a second: 0 to 1. A breath, a key or a fan has no pitch,
     however loud it is. 0.6 ms for 100 ms of sound. Looked for in three overlapping parts, each side of a part held against its own loudness: in
     a short deep "stop" or "yes" the voice begins and ends within one piece, and they weren't heard."""
     samples = array.array("h", sound[:len(sound) // 2 * 2])
     slow = [sum(samples[i:i + 4]) for i in range(0, len(samples) - 3, 4)]  # 4,000 a second is enough for a voice's pitch
-    middle, size, best = sum(slow) / max(1, len(slow)), len(slow) // 4, 0.0
+    middle, size, best, often = sum(slow) / max(1, len(slow)), len(slow) // 4, 0.0, 0
     slow = [value - middle for value in slow]
     for part in (slow[:2 * size], slow[size:3 * size], slow[2 * size:]):
         power, dipped = [value * value for value in part], False
@@ -114,9 +119,10 @@ def pitch(sound):
                 continue
             alike = sum(map(operator.mul, part, part[lag:])) / (before * after) ** 0.5
             dipped = dipped or alike < 0.25
+            # Twice as long repeats itself just as well: only what does so clearly better is another height, not the same voice an octave lower.
             if dipped and lag >= 10 and alike > best:
-                best = alike
-    return best
+                best, often = alike, often if often and alike < best + 0.1 and lag > 1.7 * RATE / 4 / often else RATE / 4 / lag
+    return best, often
 
 
 class Feed:
@@ -196,6 +202,10 @@ class Pieces:
     RISE = 1.3              # one phrase raises how loud the user is known to be this much at most: after one shout 19 of 34 normal requests counted as a TV
     BRIDGE = 3              # pieces of sound without a voice that still go on with a sentence: typing right after a request kept it open for 6 s
     BANG = 1.5              # the loudest piece of a sentence counts at most as this many times the second loudest: a bang in it isn't its loudness
+    OWN = 6                 # pieces of 100 ms with a voice, after which it's known how high the user's own is
+    FURTHER = 1.4           # speech this many times softer than the user's, and this much higher or lower, is somebody else in the room: a voice that gets
+    HIGHER, LOWER = 1.12, 1.25  # softer gets lower, not higher. Real: the user was at 105 to 133 Hz in all of 40 sentences, the others in the room at 143 to
+                            # 211 and about half as loud, and what they said became "Play the movie 'urPal'", "File Explorer" and "portfolio"
     DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on
 
     def __init__(self, send, mark, on_start=None, busy=lambda: False, working=lambda: False):
@@ -207,11 +217,12 @@ class Pieces:
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.voice = self.top = self.level = 0  # how loud the user's voice is, once Gemini wrote down words of theirs; the loudest of this piece
         self.sung = self.sang = 0  # how many of this piece's 100 ms had a voice's pitch; and of the last whole one
+        self.tones, self.mine = [], collections.deque(maxlen=60)  # how high the voice in this piece is, each 100 ms (Hz); and the user's own voice lately
         self.tops, self.unsung = [0, 0], 0  # its two loudest 100 ms with a voice; how many without one went by since the last with one
         self.hushed = collections.deque(maxlen=100)  # whether the last ones had a voice in them that was too soft
         self.lately = collections.deque(maxlen=self.LATELY)  # how loud the last ones were
         self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
-        self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST]
+        self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST, its tones]
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
         self.ended = 0     # when the last one ended
         self.resting = self.broken = False  # broken: the session ended while it was listening
@@ -293,21 +304,43 @@ class Pieces:
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
         return bool(self.voice and len(self.waiting) < self.LATER and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
-                    and max(level for _, _, _, level in [*self.recent, *self.waiting]) * self.SOFTER < self.voice)
+                    and self.not_theirs(max(piece[3] for piece in [*self.recent, *self.waiting]), [piece[2] for piece in [*self.recent, *self.waiting] if piece[2]], self.MORE))
+
+    def not_theirs(self, top, tones, least):
+        """Whether speech this loud and this high is most likely not the user's: much softer than theirs, or softer and another voice."""
+        return top * self.SOFTER < self.voice or self.stranger(top, tones, least)
+
+    def stranger(self, top, tones, least=0):
+        """Whether it's somebody else's voice: softer than the user's, and higher or lower than theirs ever is."""
+        if len(self.mine) < self.OWN or len(tones) < (least or self.SUNG) or top * self.FURTHER >= self.voice:
+            return False
+        own, this = sorted(self.mine)[len(self.mine) // 2], sorted(tones)[len(tones) // 2]
+        return not own / self.LOWER < this < own * self.HIGHER
+
+    def others(self, number):
+        """Whether all that was said from this piece on was said by somebody else in the room."""
+        said = [piece for piece in list(self.story) if piece[0] >= number and (len(piece[5]) >= self.SUNG or piece[1] * self.SOFTER >= self.voice)]  # no noises
+        return bool(said) and all(self.stranger(piece[1], piece[5]) for piece in said)
+
+    def mine_after_all(self):
+        """They said that it was them: another person uses the PC now, so what was known about the last one's voice is dropped."""
+        self.mine.clear()
+        self.voice = self.story[-1][1] if self.story else 0
 
     def weigh(self, sound):
-        """(the sound, whether it's loud: 2, or a soft voice: 1, whether it has a voice's pitch, how loud)."""
+        """(the sound, whether it's loud: 2, or a soft voice: 1, how high the voice in it is, 0 without one, how loud)."""
         loud = self.loud(sound)
-        voiced = (loud or self.soft) and pitch(sound) >= VOICE
+        much, often = tone(sound) if loud or self.soft else (0, 0)
+        voiced = often if much >= VOICE else 0
         self.hushed.append(not self.voice and 4 < self.level <= self.FAINTEST and self.level > 2 * self.room and pitch(sound) >= VOICE)
-        return sound, 2 if loud else int(voiced), voiced, self.level
+        return sound, 2 if loud else int(voiced > 0), voiced, self.level
 
     def speech(self, pieces):
         """Whether these last pieces are somebody speaking."""
         loud = [was for _, was, _, _ in pieces]
         if sum(was > 0 for was in loud[-3:]) < self.STARTS:
             return False
-        sung = sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:])
+        sung = sum(voiced > 0 for _, _, voiced, _ in pieces[-self.BEFORE:])
         few = time.time() - self.ended < self.RIGHT_AFTER or sung == self.MORE and self.expecting()
         return sung >= (self.MORE if few else self.SUNG) or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
             sung >= self.VOICED or sum(was > 1 for was in loud[-self.WHISPER:]) >= self.WHISPER)
@@ -323,6 +356,7 @@ class Pieces:
             self.speaking, self.noisy, self.gap, self.length, self.sung = True, False, 0, 0, 0
             self.tops, self.unsung = ([0, 0] + sorted(was for _, _, sung, was in self.recent if sung))[-2:], 0
             self.top = self.height() or max(was for _, _, _, was in self.recent)
+            self.tones = [sung for _, _, sung, _ in self.recent if sung]
             self.count += 1
             self.mark("activityStart")
             if self.on_start:
@@ -337,15 +371,16 @@ class Pieces:
         self.send(sound)
         self.unsung = 0 if voiced else self.unsung + 1
         self.tops = sorted([*self.tops, level])[-2:] if voiced else self.tops
+        self.tones += [voiced] if voiced else []
         self.top = self.height() or max(self.top, level)
         goes_on = loud and level * self.DIP > self.top and (self.unsung <= self.BRIDGE or not self.tops[1])  # somebody who whispers has no pitch at all
-        self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + voiced
+        self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + (voiced > 0)
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST:
             self.speaking, self.first, self.deciding = False, False, time.time()
             self.ended, self.sang = self.deciding, self.sung
-            self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST])
+            self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST, self.tones])
             self.said.append((self.count, b"".join(self.saying)))
             if self.on_soft and self.faint():
                 self.on_soft()
@@ -400,7 +435,7 @@ class Pieces:
         """A piece that was held back went to Gemini after all."""
         self.count, self.ended = self.count + 1, time.time()
         self.deciding = self.ended
-        self.story.append([self.count, int(self.top), self.ended, None, False])
+        self.story.append([self.count, int(self.top), self.ended, None, False, self.tones])
         self.said.append((self.count, sound))
 
     def talking(self):
@@ -423,11 +458,17 @@ class Pieces:
 
     def words_came(self):
         """Gemini wrote down what it heard. While a piece is still being said, those are the words of the one before. How loud that one was is
-        how loud this user speaks; a softer one (a TV, somebody further away) brings that down only a little at a time."""
+        how loud this user speaks; a softer one (a TV, somebody further away) brings that down only a little at a time. Only the last piece: one
+        before it that nobody wrote down was no words. Real: a breath before the first request, 186 loud, was taken for how loud the user speaks
+        (1,191), and for a minute everybody else in the room counted as the user."""
         self.known = max(self.known, self.count - bool(self.speaking))
-        for piece in self.story:
-            if piece[3] is None and piece[0] <= self.known:
+        for piece in [one for one in self.story if one[0] <= self.known][-1:]:
+            if piece[3] is None:
                 piece[3], self.worded = time.time() - piece[2], self.worded + 1
+                if self.stranger(piece[1], piece[5]):
+                    continue
+                if not piece[1] * self.SOFTER < self.voice:
+                    self.mine.extend(piece[5])
                 self.voice = max(min(piece[1], self.voice * self.RISE) if self.voice else piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
 
     def wordy(self):
@@ -439,8 +480,8 @@ class Pieces:
         return self.sang >= least and not self.faint()
 
     def faint(self):
-        """Whether the last piece was much softer than the user's voice: a TV, most likely."""
-        return bool(self.story) and self.story[-1][1] * self.SOFTER < self.voice
+        """Whether the last piece was much softer than the user's voice, or another one: a TV or somebody else, most likely."""
+        return bool(self.story) and self.not_theirs(self.story[-1][1], self.story[-1][5], self.SUNG)
 
     def summary(self):
         """For the log: what voice mode took for speech and what not, in numbers only."""

@@ -1170,6 +1170,32 @@ class ListensOnceMore(Spoken):
         self.assertIn("only answered: That sounds interesting!", asked.call_args.args[1])
         self.assertNotIn("Nothing could be done with that", asked.call_args.args[1])
 
+    WANTS = [said("Play the movie urPal"), call("open_url", url="https://vimeo.com")]
+
+    def ask(self, script, answer=None, others=True):
+        seen = [others]
+        self.start(patch.object(mic.Pieces, "others", lambda pieces, number: seen[0]))
+        self.start(patch.object(mic.Pieces, "mine_after_all", lambda pieces: seen.__setitem__(0, False)))
+        live, events, steps, _ = self.talk(script, ("", "no"), answer)
+        return live, [k["explanation"] for kind, k in events if kind == "approval"], steps
+
+    def test_another_voice_they_are_asked_before_anything_is_done(self):
+        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [self.CLOSED])
+        self.assertEqual((cards, steps), (["Play the movie urPal"], []))
+        self.assertIn("somebody else in the room", live.answers[0][0]["response"]["held"])
+
+    def test_another_voice_yes_does_it(self):
+        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [call("open_url", url="https://vimeo.com"), call("done", reply="Here it is."), self.CLOSED], "run")
+        self.assertEqual((len(cards), steps), (1, [("open_url", {"url": "https://vimeo.com"})]))
+
+    def test_another_voice_no_second_card_right_after_a_no(self):
+        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [*self.WANTS] + [None] * 30 + [self.CLOSED], "cancel")
+        self.assertEqual((len(cards), steps, len(live.answers)), (1, [], 2))
+
+    def test_the_users_own_voice_is_never_asked(self):
+        live, cards, steps = self.ask([*self.WANTS, call("done", reply="Here it is."), self.CLOSED], others=False)
+        self.assertEqual((cards, len(steps)), ([], 1))
+
 
 class SoftWords(unittest.TestCase):
     """Real: "type in Claude" was 1.4 to 1.9 times as loud as the fan next to it, and was never sent."""
@@ -1208,6 +1234,111 @@ class SoftWords(unittest.TestCase):
         self.assertGreater(len(pieces.sound_from(1)), len(pieces.sound_from(2)))
         self.assertGreaterEqual(len(pieces.sound_from(2)), 3200 * 6)
         self.assertEqual(len(pieces.sound_from(1, most=1)), 32000)
+
+
+class WhoSpeaks(unittest.TestCase):
+    """Real: the user said "click on search". Somebody else in the room said something, half as loud and higher; it was written down as "Play the movie
+    'urPal'", and three sites were opened to look for it."""
+
+    def pieces(self, *said, marks=None, working=lambda: False):
+        pieces = mic.Pieces(lambda sound: None, marks.append if marks is not None else lambda what: None, working=working)
+        for loudness, high in said:
+            self.say(pieces, loudness, high)
+        return pieces
+
+    def say(self, pieces, loudness, high, words=True, long=8):
+        for sound in [QUIET] * 8 + [voice(loudness, high)] * long + [QUIET] * 8:
+            pieces(sound)
+            pieces.answered()
+        if words:
+            pieces.words_came()
+
+    def test_a_softer_and_higher_voice_is_somebody_else(self):
+        for high in (145, 170, 210, 80):
+            pieces = self.pieces((6000, 120), (5000, 118))
+            self.say(pieces, 2600, high)
+            self.assertEqual((pieces.faint(), pieces.others(pieces.count)), (True, True), high)
+
+    def test_the_user_speaking_softer_is_still_the_user(self):
+        for high in (105, 112, 125, 132):
+            pieces = self.pieces((6000, 120), (5000, 118))
+            self.say(pieces, 2600, high)
+            self.assertEqual((pieces.faint(), pieces.others(pieces.count)), (False, False), high)
+
+    def test_a_voice_as_loud_as_the_users_counts_whoever_it_is(self):
+        # Two people at one PC: the second one isn't shut out, and is soon the one that's known.
+        pieces = self.pieces((6000, 120), (5000, 118))
+        for _ in range(4):
+            self.say(pieces, 5500, 210)
+            self.assertFalse(pieces.faint())
+        self.assertFalse(pieces.stranger(1000, [205] * 5) or not pieces.stranger(1000, [120] * 5))
+
+    def test_other_voices_teach_nothing_about_the_user(self):
+        pieces = self.pieces((6000, 120), (6000, 120))
+        known, own = pieces.voice, list(pieces.mine)
+        for _ in range(8):
+            self.say(pieces, 2600, 170)
+        self.assertEqual((pieces.voice, list(pieces.mine)), (known, own))
+        self.assertTrue(pieces.faint())  # it was let down to them bit by bit, until they counted as the user
+
+    def test_a_sound_before_the_first_words_is_not_how_loud_the_user_is(self):
+        pieces = self.pieces()
+        self.say(pieces, 900, 200, words=False, long=4)
+        self.say(pieces, 6000, 120)
+        self.assertGreater(pieces.voice, 2000)  # 5 times too little, and only a third more after each request
+        self.assertEqual(pieces.worded, 1)
+
+    def test_without_knowing_the_user_nobody_is_somebody_else(self):
+        pieces = self.pieces()
+        self.say(pieces, 2600, 170)
+        self.assertEqual((pieces.faint(), pieces.others(1)), (False, False))
+
+    def test_somebody_else_waits_until_the_step_is_done(self):
+        marks, working = [], [False]
+        pieces = self.pieces((6000, 120), (5000, 118), marks=marks, working=lambda: working[0])
+        marks.clear()
+        working[0] = True
+        self.say(pieces, 2600, 170, words=False)
+        self.assertEqual(marks, [])
+        self.say(pieces, 5000, 120, words=False)
+        self.assertEqual(marks, ["activityStart", "activityEnd"])  # the user goes at once
+
+    def test_it_was_them_after_all(self):
+        pieces = self.pieces((6000, 120), (5000, 118))
+        self.say(pieces, 2600, 170)
+        pieces.mine_after_all()
+        self.assertFalse(pieces.faint() or pieces.others(pieces.count))
+        self.say(pieces, 2600, 170)
+        self.assertFalse(pieces.faint())
+
+    def test_how_high_a_voice_is(self):
+        for high in (85, 110, 125, 145, 170, 210, 260):
+            self.assertAlmostEqual(mic.tone(voice(4000, high))[1], high, delta=high * 0.05)
+        self.assertEqual(mic.tone(QUIET), (0, 0))
+
+
+class ItsNameAlone(Spoken):
+    def words(self, *script, clearly):
+        with patch.object(mic.Pieces, "clearly", return_value=clearly):
+            (live,), events, steps = self.run_voice([said("Can you click on search?"), call("press", keys="1"), *script, call("done", reply="Done."), self.CLOSED])
+        return live, [k["text"] for kind, k in events if kind == "heard"], steps
+
+    def test_a_sound_written_down_as_its_name_is_left_out_of_a_task(self):
+        # Real: "click on search", then a short soft sound. "urPal" was written down for it, and typed into the search.
+        live, heard, _ = self.words(said("ur"), said("Pal"), clearly=False)
+        self.assertEqual(heard, ["Can you click on search?"])
+        told = [text for text in live.texts if "only a noise" in text]
+        self.assertEqual(len(told), 1)
+        self.assertIn("Can you click on search?", told[0])
+
+    def test_its_name_said_clearly_counts(self):
+        live, heard, _ = self.words(said(" urPal"), clearly=True)
+        self.assertEqual(heard[-1], "Can you click on search? urPal")
+        self.assertFalse([text for text in live.texts if "only a noise" in text])
+
+    def test_other_words_are_never_left_out(self):
+        live, heard, _ = self.words(said(" and type cats"), clearly=False)
+        self.assertEqual(heard[-1], "Can you click on search? and type cats")
 
 
 if __name__ == "__main__":

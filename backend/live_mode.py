@@ -129,7 +129,7 @@ VOICE_NOTE = (" Voice mode: the user talks to you out loud and you hear them liv
               "Asked for a draft, type it without Enter and say it isn't sent. When they say no or cancel, stop.")
 # Goes to Gemini inside a piece that's much softer than the user's voice. Real: "And now the weather", said on TV, opened Google. Left out altogether,
 # a user who steps back from the microphone wouldn't be heard any more.
-SOFT_NOTE = ("(urPal: these words were much softer than the user's own voice, so they're most likely from a TV or from somebody else in the room. Only if they're "
+SOFT_NOTE = ("(urPal: these words were softer than the user's own voice, or in another voice, so they're most likely from a TV or from somebody else in the room. Only if they're "
              "clearly an instruction to you, for this computer, do it. Otherwise call no tool and say nothing.)")
 # Real: "Can you open", twice, and Gemini said "..." to each. Nothing came up, so it looked as if the microphone hadn't worked.
 HALF_WAIT = 1.5  # seconds without a word after that, before Gemini is asked about it
@@ -142,6 +142,10 @@ CLOSER_FROM, CLOSER_USED = 1.5, 2.2  # seconds after the last word without a ste
 HEARD_AGAIN = ("(urPal: the user's last words were listened to once more, with what's open on this PC in mind. This is what they said, not what you took it for: {words}\n"
                "Is that a whole request? Do it now. Is it unfinished, or does it leave out what you need? Then call done with a short question about the missing part as "
                "the reply (\"Type what?\").)")
+NOT_THEM = ("Not done: that was most likely somebody else in the room, or a TV. urPal asks the user whether they said it. Call no tool and say nothing now; if it was "
+            "them, you'll be told.")
+NO_WORD = "(urPal: the last sound was no word, only a noise; its \"urPal\" was a mistake. Leave it out and go on with what the user asked before it.)\n"
+ASK_AGAIN = 60  # seconds without such a card after one that wasn't answered with yes: with a TV on, somebody is always talking
 DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
 ASKED_WORDS = ("(urPal: just before, a card asked the user whether they had said this: {words}\nTheir words now: {answer}\nDo those mean yes? Then do what the card says, now; "
                "if it leaves out what you need, call done with a short question about the missing part as the reply. Do they ask for something else? Then do only that. "
@@ -6004,6 +6008,8 @@ def run(prompt, emit, voice=False, part=""):
     lost = []  # why the session is gone, when something couldn't be sent to it
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
+    no_word = sure_turn = 0  # voice mode: the last piece that was only a noise; the task they said yes to on the card "Did you say this?"
+    asked_them = 0  # when a card last asked about words in another voice, and got no yes
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
     answers = card_ear.Answers(lambda: task.busy)  # voice mode: what's said while a card is up is the answer to it
     microphones = 0  # voice mode: how often the microphone was opened again (a headset pulled out)
@@ -6381,12 +6387,18 @@ def run(prompt, emit, voice=False, part=""):
             seen.extend(kinds_in(message))
             del seen[:-40]
             words = heard_in(message)
-            if pieces and words and task.idle:
+            in_task = bool(pieces and words and not task.idle and "second" not in message and not pieces.speaking and not pieces.clearly(pieces.SUNG))
+            if pieces and words and (task.idle or in_task):
                 # A noise is written down as "urPal", the first name on the listening list, and "Hello! How can I help you?" came up twice in one real
-                # session. Its name alone asks for nothing; with more after it, it's the beginning of what they said.
+                # session. Its name alone asks for nothing; with more after it, it's the beginning of what they said. During a task it only counts when somebody
+                # clearly said it. Real: "click on search", a sound, and "urPal" was typed into the search instead.
                 words, name_only = (name_only[1] if name_only[0] == pieces.count else "") + words, (0, "")
                 if re.fullmatch(r"(urpal)*(u|ur|urp|urpa)?", re.sub(r"\W", "", words.casefold())):
                     name_only, words = (pieces.count, words), ""
+                    if in_task and no_word != pieces.count and "urpal" in re.sub(r"\W", "", name_only[1].casefold()):
+                        no_word = pieces.known = pieces.count
+                        agent.log_line("FAST voice: only its own name was written down for a sound: left out")
+                        send("text", NO_WORD + task.job())
             if words and by_sound and words != UNWRITTEN and (message.get("piece") == by_sound if "second" in message else pieces and pieces.count == by_sound):
                 # They came after all, and Gemini did it by the sound already: they're only written down, and are no second request.
                 if not task.idle and (task.prompt == UNWRITTEN or "second" not in message):
@@ -6422,7 +6434,9 @@ def run(prompt, emit, voice=False, part=""):
                      **({"faint": True} if pieces and pieces.faint() else {}))  # a TV's words don't take the answer away from under the user's eyes
                 asked, quiet = time.time(), 0  # the user is talking: not a quiet session
                 if "sure" in message:  # they said yes on the card
-                    half_told, closer_for = turn, pieces.count if pieces else 0
+                    half_told, closer_for, sure_turn, asked_them = turn, pieces.count if pieces else 0, turn, 0
+                    if pieces and pieces.others(pieces.count):
+                        pieces.mine_after_all()
                     send("text", HEARD_AGAIN.format(words=message["sure"]))
             said += words_in(message)
             content = message.get("serverContent") or {}
@@ -6496,6 +6510,17 @@ def run(prompt, emit, voice=False, part=""):
                 if not late and pieces.sung >= SURELY_SPOKEN and pieces.count > max(answered_at, unclear):
                     unclear, said = pieces.count, ""
                     emit("said", text="I didn't catch that. Please say it again.")
+                continue
+            if pieces and not acted and sure_turn != turn and any(c.get("name") not in ("done", "wait") for c in calls) and pieces.others(turn_piece):
+                # Real: somebody else in the room said something, it was written down as "Play the movie 'urPal'", and three sites were opened to look for it.
+                agent.log_line(f"FAST voice: another voice than the user's, so {'nothing is done' if question or time.time() - asked_them < ASK_AGAIN else 'they are asked'}"
+                               f" | {', '.join(str(c.get('name')) for c in calls)[:60]} | {task.prompt[:120]}")
+                send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": NOT_THEM}} for c in calls])
+                if not question and time.time() - asked_them >= ASK_AGAIN:
+                    asked_them = time.time()
+                    threading.Thread(target=did_you_say, args=(task.prompt,), daemon=True, name="urPal did you say").start()
+                heard, said, task.idle = "", "", True
+                emit("status", label="Listening")
                 continue
             divided = next((c for c in calls if c.get("name") == "split"), None)
             # On half a sentence it's held, below: "compare the M185 price", a breath, "on Amazon and Flipkart" was split before
