@@ -6038,7 +6038,7 @@ def run(prompt, emit, voice=False, part=""):
         began, listener = time.time(), pieces
         writing.append(number)
         try:
-            words = agents.write_down(sound, open_names(), accent_note())
+            words = agents.write_down(sound)
             if words and listener is pieces and (listener.known < number or by_sound == number):
                 live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "piece": number})
         except (OSError, ConnectionError, ValueError) as error:

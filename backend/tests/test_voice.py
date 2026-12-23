@@ -930,28 +930,36 @@ class WordsWhileTheAgentsWork(unittest.TestCase):
         self.assertEqual(listen((0.3, stop), (0, ConnectionError("busy"))), (stop, 2))
         self.assertRaises(ConnectionError, listen, *[(0, ConnectionError("busy"))] * 4)
 
-    def test_another_model_listens_when_the_usual_ones_are_used_up(self):
+    def test_two_spare_models_listen_when_the_usual_ones_are_used_up(self):
         # Real, 2026-12-23: 500 of 500 for both, and with that nobody wrote down what Gemini Live missed, until the next day.
         import io
+        import json
         import urllib.error
+
         import agents
-        used_up = lambda body: urllib.error.HTTPError("https://example.com", 429, "Too Many Requests", {}, io.BytesIO(body))
-        stop, names = {"heard": "Stop", "kind": "stop"}, lambda asked: sorted(one.split(":")[0] for one in asked)
-        with patch.dict(agents.SPENT, clear=True), patch.object(agents.agent, "log_line") as log:
-            with patch.object(agents, "live_ear", return_value=stop) as spare:
-                got, asked, _ = self.hear((0, used_up(b"GenerateRequestsPerDayPerProject")), (0, used_up(b"GenerateRequestsPerDayPerProject")))
-                self.assertEqual((got, names(asked)), (stop, sorted(agents.HEARERS)))
-                self.assertEqual(self.hear()[:2], (stop, []))  # and from then on at once
-                self.assertEqual([used.args[0] for used in spare.call_args_list], [agents.SPARE_HEARERS[0]] * 2)  # one session at a time
-                agents.understand(b"", "a card", every=True)
-                self.assertEqual({used.args[0] for used in spare.call_args_list[2:]}, set(agents.SPARE_HEARERS))
-            with patch.object(agents, "live_ear", side_effect=[ConnectionError("1011 quota"), stop]) as spare:  # refused: the other one, at once
-                self.assertEqual(self.hear()[0], stop)
-                self.assertEqual([used.args[0] for used in spare.call_args_list], list(agents.SPARE_HEARERS))
-            self.assertEqual(log.call_count, 2)  # told once for each
-        with patch.dict(agents.SPENT, clear=True):
-            self.hear((0, used_up(b"PerMinute")), (0.1, stop))
-            self.assertLess(max(agents.SPENT.values()), time.time() + 60)  # a limit a minute is soon over
+        used_up = lambda *a, **k: (_ for _ in ()).throw(urllib.error.HTTPError("https://example.com", 429, "", {}, io.BytesIO(b"GenerateRequestsPerDayPerProject")))
+
+        def written(first, second, spent=True):
+            heard = dict(zip(agents.SPARE_HEARERS, (first, second)))
+
+            def ear(model, *_):
+                if isinstance(heard[model], Exception):
+                    raise heard[model]
+                return {"heard": heard[model], "speech": bool(heard[model])}
+            with patch.dict(agents.SPENT, {model: time.time() + 9 for model in agents.HEARERS} if spent else {}, clear=True), patch.object(agents, "live_ear", side_effect=ear), \
+                 patch.object(agents.urllib.request, "urlopen", side_effect=used_up) as usual, patch.object(agents.agent, "read_key", return_value="k"), \
+                 patch.object(agents.library, "count_request"), patch.object(agents.agent, "log_line"):
+                return agents.write_down(b""), usual.call_count
+        self.assertEqual(written("Can you pause?", "can you pause", spent=False), ("Can you pause?", 4))  # found out now: the spare ones, at once
+        self.assertEqual(written("Can you pause?", "can you pause"), ("Can you pause?", 0))
+        # Real, for a cough, a knock and a fan: each makes something up, and never the same.
+        for first, second in (("play music", "¿Qué?"), ("¿Qué es el amor?", "¿Qué?"), ("open Chrome", ""), ("", ""), ("play music", ConnectionError("1011 quota"))):
+            self.assertEqual(written(first, second)[0], "", (first, second))
+        with patch.dict(agents.SPENT, {model: time.time() + 9 for model in agents.HEARERS}, clear=True):  # one answer alone counts here: never from a spare one
+            self.assertEqual((agents.hearers(), agents.hearers(True)), (list(agents.HEARERS), list(agents.SPARE_HEARERS)))
+        with patch.dict(agents.SPENT, clear=True), patch.object(agents.agent, "log_line"):
+            agents.spent("m", "k", urllib.error.HTTPError("https://example.com", 429, "", {}, io.BytesIO(json.dumps({"quotaId": "PerMinute"}).encode())))
+            self.assertLess(agents.SPENT["m"], time.time() + 60)  # a limit a minute is soon over
 
     def test_a_short_session_listens(self):
         import json
