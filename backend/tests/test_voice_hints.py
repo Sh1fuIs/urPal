@@ -91,7 +91,22 @@ class TheSession(unittest.TestCase):
         self.assertEqual(self._setup(hints="language")["inputAudioTranscription"], {"languageCodes": ["en-IN"]})
         self.assertEqual(self._setup(hints="")["inputAudioTranscription"], {})
 
-    def test_nothing_changes_outside_india_or_for_typed_tasks(self):
+    def test_every_country_gets_help_with_its_accent_not_only_india(self):
+        for home, own, told in (("DE", "de-DE", ("DE", "de-DE")), ("US", "es-MX", ("US", "es-MX")), ("NG", "", ("NG",)), ("", "fr-FR", ("fr-FR",))):
+            with patch.object(live_mode, "country", return_value=home), patch.object(live_mode, "own_language", return_value=own):
+                text = self._setup(india=False)["systemInstruction"]["parts"][0]["text"]
+                with patch.object(live_mode, "in_india", return_value=False):
+                    note = live_mode.accent_note()
+            self.assertIn(note, text)
+            self.assertIn("accent", note)
+            self.assertNotIn("India", note)
+            for word in told:
+                self.assertIn(word, note)
+        with patch.object(live_mode, "country", return_value=""), patch.object(live_mode, "own_language", return_value=""), \
+             patch.object(live_mode, "in_india", return_value=False):
+            self.assertEqual(live_mode.accent_note(), "")  # nothing known, nothing made up
+
+    def test_nothing_of_india_is_said_elsewhere_or_for_typed_tasks(self):
         self.assertNotIn(live_mode.ACCENT_NOTE, self._setup(india=False)["systemInstruction"]["parts"][0]["text"])
         typed = self._setup(voice=False)
         self.assertNotIn(live_mode.ACCENT_NOTE, typed["systemInstruction"]["parts"][0]["text"])

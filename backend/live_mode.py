@@ -133,6 +133,16 @@ SOFT_NOTE = ("(urPal: these words were much softer than the user's own voice, so
 HALF_WAIT = 1.5  # seconds without a word after that, before Gemini is asked about it
 HALF_NOTE = ("(urPal: the user has stopped speaking and nothing more came. Is their sentence unfinished (\"can you open\")? Then call done with a short question about "
              "the missing part as the reply (\"Open what?\"). Was it a whole request to you? Do it now. Was it no request to you? Call no tool and say nothing.)")
+# Real, in a loud room: "I've been Claude", three times, for "type in Claude", and nothing at all came up. What can't be used is listened to once more, by a
+# listener that knows what's open; for any words, in any language. While that runs, nothing waits for it.
+CLOSER_FROM, CLOSER_USED = 1.5, 2.2  # seconds after the last word without a step or an answer: it begins, and what it found counts. An answer begins after 1.1 to 1.9 s
+HEARD_AGAIN = ("(urPal: the user's last words were listened to once more, with what's open on this PC in mind. This is what they said, not what you took it for: {words}\n"
+               "Is that a whole request? Do it now. Is it unfinished, or does it leave out what you need? Then call done with a short question about the missing part as "
+               "the reply (\"Type what?\").)")
+DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
+ASKED_WORDS = ("(urPal: just before, a card asked the user whether they had said this: {words}\nTheir words now: {answer}\nDo those mean yes? Then do what the card says, now; "
+               "if it leaves out what you need, call done with a short question about the missing part as the reply. Do they ask for something else? Then do only that. "
+               "Do they mean no, or neither? Call no tool and say nothing.)")
 # Real Gemini on half a sentence: wait, eleven times, "for user input". And 5 s of nothing before "click on the video" on a page that was there.
 WAIT_FIRST = ("Not waited: nothing was begun for these words, so there's nothing to wait for, and the user's next words reach you by themselves. Is their sentence "
               "unfinished (\"can you open\")? Then call done now with a short question about the missing part as the reply (\"Open what?\"). Else do the step now, on the "
@@ -165,6 +175,8 @@ CARRY_ON = "Carry on: do the next step, or call done if everything asked for is 
 # Voice mode in India: the model hears the user itself, and was never told how they speak.
 ACCENT_NOTE = (" The user speaks Indian English, with an Indian accent, and may mix in Hindi words or say a request in "
                "Hindi: understand them that way. Names of apps, sites and people are the usual English ones, said with that accent.")
+PLACE_NOTE = (" {where}. Expect the accent of that place, or another one, in whatever language they speak; they may mix in words of its languages, or say a request "
+              "in one of them: understand them that way. Names of apps, sites and people are the usual ones, said with that accent.")
 CUT_OFF = 0.6  # seconds after CARRY_ON in which a turn ending is the one it cut off
 MORE_WORDS = 8  # voice mode: seconds a step is kept in hand at most while the user goes on talking
 LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, when none were heard
@@ -551,14 +563,19 @@ def own_text(name, args, prompt):
     return ""
 
 
-def home_note():
-    """The user's country, as Windows has it: a price asked for in India was looked up on amazon.com, in dollars."""
+def country():
+    """The user's country, as Windows has it ("IN"), or ""."""
     try:
         code = agent.ctypes.create_unicode_buffer(10)
         agent.ctypes.windll.kernel32.GetUserDefaultGeoName(code, 10)
-        home = code.value if re.fullmatch(r"[A-Z]{2}", code.value) else ""
+        return code.value if re.fullmatch(r"[A-Z]{2}", code.value) else ""
     except (OSError, AttributeError):
-        home = ""
+        return ""
+
+
+def home_note():
+    """The user's country: a price asked for in India was looked up on amazon.com, in dollars."""
+    home = country()
     return (f"\n\nThe user's country is {home}: use a shop's or service's own site for it (Amazon in IN is amazon.in, never "
             "amazon.com) and its currency, unless they say another." if home else "") + (
             " When a site or the browser asks for the user's location, notifications, camera or microphone, don't allow it unless the "
@@ -771,7 +788,8 @@ def says_nothing(said):
     input) ..." and "The user is still talking. Call nothing more and say nothing: end your turn now."."""
     plain = lambda text: re.sub(r"\W+", " ", text.casefold()).strip()  # noqa: E731
     words = plain(re.sub(r"\([^()]*\)|\[[^\[\]]*\]|\*[^*]*\*|<[^<>]*>", " ", said))
-    return not words or len(words) > 11 and any(words[:60] in plain(note) for note in (STILL_TALKING, SOFT_NOTE, SAID_ALOUD, PIECES_NOTE, HALF_NOTE))
+    return not words or len(words) > 11 and any(words[:60] in plain(note) for note in (STILL_TALKING, SOFT_NOTE, SAID_ALOUD, PIECES_NOTE, HALF_NOTE, HEARD_AGAIN[:120],
+                                                                                 ASKED_WORDS[:60]))
 
 
 def open_names(browsers=True):
@@ -837,6 +855,15 @@ def in_india():
     return own_language().endswith("-IN") or (time.timezone == -19800 and not time.daylight)
 
 
+def accent_note():
+    """How the user may speak, for voice mode, from what Windows says: for every country, not only for India."""
+    if in_india():
+        return ACCENT_NOTE
+    home, own = country(), own_language()
+    where = " and ".join(part for part in (home and f"is in the country {home}", own and f"has a PC set to {own}") if part)
+    return PLACE_NOTE.format(where=f"The user {where}") if where else ""
+
+
 def languages():
     """The languages Gemini is told to expect when it writes down what the user says: short words came back in Korean
     and Thai. In India, Indian English, and the language Windows is set to when that's one of India's too (hi-IN).
@@ -892,7 +919,7 @@ class Live:
         member = mine()
         quick = not voice and not thinking and not member
         first = member.rules() if member else "" if not split or thinking else (SPLIT_ASKED if split == "asked" else SPLIT_FIRST) + (SPLIT_SPOKEN if voice else "")
-        notes = (THINK_WHEN if quick else CRAFT if member else "") + ("" if thinking else FIND_WHEN + TOOLS_ONLY) + folders_note() + (VOICE_NOTE + PIECES_NOTE + (ACCENT_NOTE if in_india() else "") if voice else "")
+        notes = (THINK_WHEN if quick else CRAFT if member else "") + ("" if thinking else FIND_WHEN + TOOLS_ONLY) + folders_note() + (VOICE_NOTE + PIECES_NOTE + accent_note() if voice else "")
         last = SPLIT_LAST if voice and first and split != "asked" else ""
         model = THINK_MODEL if thinking else MODEL
         setup = {"model": f"models/{model}", "generationConfig": {"responseModalities": ["AUDIO"]},
@@ -5702,6 +5729,7 @@ def run(prompt, emit, voice=False, part=""):
                       + ("" if Live.hints == "all" else " without app names" if Live.hints else " without hints") if voice else ""))
     over = threading.Event()
     in_frame = [None]  # how the window looked in the last frame this session got
+    closer, question = [], []  # voice mode: what listening once more found, [spoken task, piece, words, whether it's a request]; the card that's up, [words, its entry]
     asked_for, writing = [], []  # voice mode: when a second listener was asked for words, and the pieces it's writing down now
     spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
@@ -5921,6 +5949,8 @@ def run(prompt, emit, voice=False, part=""):
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
+    asked_about = ""  # voice mode: what the card said that the user answered in words
+    closer_for = turn_piece = 0  # voice mode: the piece that was listened to once more, and the first piece of the spoken task
     half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
     old_answer = ""  # the last spoken task's answer, when steps were done for it
     answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
@@ -5979,6 +6009,48 @@ def run(prompt, emit, voice=False, part=""):
         waiting = listener is not None and listener is pieces and listener.known < number
         agent.log_line(f"FAST voice: words from the second listener after {time.time() - began:.1f}s{'' if waiting else ', not needed any more'}: {len(words)} letters")
 
+    def alike(one, other):
+        plain = [re.sub(r"\W+", "", words.casefold()) for words in (one, other)]
+        return plain[0] == plain[1]
+
+    def look_closer(words, answer=""):
+        """Voice mode: has the spoken task listened to once more, unless that was done too often this minute."""
+        asked_for[:] = [at for at in asked_for if time.time() - at < 60]
+        if len(asked_for) < WRITTEN_DOWN:
+            asked_for.append(time.time())
+            threading.Thread(target=closer_look, args=(turn, pieces.count, pieces.sound_from(turn_piece), words, answer), daemon=True, name="urPal closer").start()
+
+    def closer_look(number, piece, sound, words, answer):
+        """Voice mode, on a thread of its own: listens once more to words that nothing was done about. answer: what was only said to them."""
+        import agents
+        began = time.time()
+        try:
+            heard_now, request = agents.listen_closer(sound, words, open_names(), accent_note(), answer)
+        except (OSError, ConnectionError, ValueError) as error:
+            return agent.log_line(f"FAST voice: listening once more failed ({type(error).__name__}: {str(error)[:80]})")
+        agent.log_line(f"FAST voice: listened once more, {time.time() - began:.1f}s | a request: {request} | {heard_now[:120]}")
+        closer.append([number, piece, heard_now, request, words, answer])
+
+    def did_you_say(words):
+        """Voice mode, on a thread of its own: a card with what they most likely said. Yes does it; No, other words or DID_YOU_SAY seconds take it away."""
+        ident, entry = agent.uuid.uuid4().hex, {"event": threading.Event(), "decision": None, "folder": None}
+        question[:] = [words, entry]
+        with agent.LOCK:
+            agent.PENDING[ident] = entry
+        try:
+            emit("approval", id=ident, action="heard", title="Did you say this?", detail=words, explanation=words, confirm="Yes")
+            entry["event"].wait(DID_YOU_SAY)
+        finally:
+            with agent.LOCK:
+                agent.PENDING.pop(ident, None)
+            if question and question[1] is entry:
+                question.clear()
+        yes = entry["decision"] == "run" and not all_over.is_set()
+        agent.log_line(f"FAST voice: asked whether they said it: {'yes' if yes else 'no' if entry['decision'] else 'not answered'} | {words[:120]}")
+        if yes:  # first, so the words are there when the card goes away
+            live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "counted": True, "sure": words})
+        emit("approval_result", id=ident, decision="run" if yes else "cancel")
+
     def send(what, content):
         """Sends Gemini a text, a frame or an answer. A connection that broke right then ended the whole task; now it's taken like any other ending, and a
         fresh session goes on."""
@@ -6023,6 +6095,9 @@ def run(prompt, emit, voice=False, part=""):
                 task.did_it = False
                 agent.remember(task.prompt, reply)
                 agent.log_line(f"FAST voice task {turn}: {task.prompt[:120]} -> {reply[:120]}")
+                # Real Gemini chats about words it heard wrong: "I've been cloned", for "type in Claude", got "That sounds interesting!".
+                if pieces and task.prompt and not task.done and half_told != turn and not pieces.speaking and not pieces.faint():
+                    look_closer(task.prompt, reply)
                 if not waiting_pieces and agents_wanted() != wants_agents:  # a session knows about agents from its start
                     pieces.rest()
                     pieces, waiting_pieces = None, pieces
@@ -6054,6 +6129,11 @@ def run(prompt, emit, voice=False, part=""):
             message = {"_closed": lost.pop()} if lost else kept.popleft() if kept else live.next(POLL)
             if message is None:
                 if task.idle:  # voice mode: waiting for the user to speak
+                    found = next((one for one in closer if one[:2] == [turn, pieces.count] and one[5]), None) if pieces else None
+                    if found and not pieces.speaking and not pieces.talking():  # an answer is up already: nothing is done now without their yes
+                        closer.clear()
+                        if found[3] != "no" and not alike(found[2], found[4]) and not question:
+                            threading.Thread(target=did_you_say, args=(found[2],), daemon=True, name="urPal did you say").start()
                     if time.time() - mute_looked > MUTE_LOOK:
                         mute_looked, was = time.time(), is_muted
                         # Or it gives no sound at all: turned off by a key or a switch on the laptop, which Windows doesn't count as muted.
@@ -6076,6 +6156,34 @@ def run(prompt, emit, voice=False, part=""):
                             listen_again(new)
                         else:
                             opened = time.time()  # not again at once
+                    continue
+                if asked_about and pieces and not pieces.speaking:  # Gemini doesn't know of the card. Told while they spoke, it did nothing about a "yes"
+                    half_told, closer_for, asked = turn, pieces.count, time.time()
+                    send("text", ASKED_WORDS.format(words=asked_about, answer=task.prompt))
+                    task.prompt, asked_about = f"(urPal asked: did you say this? {asked_about}) {task.prompt}", ""
+                    continue
+                nothing = bool(pieces) and not acted and not said.strip() and not spoken_answer and not pieces.talking() and not pieces.speaking
+                if nothing and closer_for != pieces.count and pieces.known >= pieces.count and not pieces.faint() and time.time() - pieces.ended > CLOSER_FROM:
+                    closer_for = pieces.count
+                    look_closer(task.prompt)
+                found = next((one for one in closer if one[:2] == [turn, pieces.count] and not one[5]), None) if nothing else None
+                if found and time.time() - pieces.ended > CLOSER_USED:
+                    closer.clear()
+                    words, request, asked = found[2], found[3], time.time()
+                    same = alike(words, task.prompt)
+                    if request == "no":
+                        agent.log_line(f"FAST voice: nothing done for: {task.prompt[:120]}")
+                    elif not same and request == "maybe":
+                        threading.Thread(target=did_you_say, args=(words,), daemon=True, name="urPal did you say").start()
+                    else:
+                        half_told = turn
+                        if not same:
+                            heard = task.prompt = words
+                            emit("heard", text=words[-300:], turn=turn, caption=words[-300:])
+                        send("text", HALF_NOTE if same else HEARD_AGAIN.format(words=words))
+                        continue
+                    heard, said, task.idle = "", "", True
+                    emit("status", label="Listening")
                     continue
                 if pieces and (pieces.talking() or pieces.awaited() or pieces.unheard()):
                     asked = time.time()  # they're still speaking, or Gemini is on their last words: not a quiet session
@@ -6203,6 +6311,7 @@ def run(prompt, emit, voice=False, part=""):
                     name_only, words = (pieces.count, words), ""
             if words:
                 undone.clear()
+                begun = task.idle
                 if task.idle:  # a new spoken task begins, in the window that's in front now
                     task.idle, heard, said, acted, task.done = False, "", said if "second" in message else "", False, []  # its answer may be there already
                     last_call, held = None, None  # "exit full screen" is the same key as "full screen" before it: held as sent twice, and "I've exited" came up
@@ -6215,6 +6324,11 @@ def run(prompt, emit, voice=False, part=""):
                 turn_over = False  # these words begin a new turn: a nudge now made Gemini do the last step twice
                 if pieces and "counted" not in message:
                     pieces.words_came()
+                if begun:
+                    turn_piece = pieces.known if pieces else 0
+                if question and "sure" not in message:  # they said something: that's the answer
+                    asked_about = question[0]
+                    question[1]["event"].set()
                 if pieces and pieces.count != piece_heard:  # "open the" + "calculator" was shown as "thecalculator"
                     piece_heard, words = pieces.count, " " + words.lstrip()
                 heard, caption = join_heard(heard, words), join_heard(caption, words)
@@ -6222,6 +6336,9 @@ def run(prompt, emit, voice=False, part=""):
                 emit("heard", text=task.prompt[-300:], turn=turn, caption=" ".join(caption.split())[-300:],
                      **({"faint": True} if pieces and pieces.faint() else {}))  # a TV's words don't take the answer away from under the user's eyes
                 asked, quiet = time.time(), 0  # the user is talking: not a quiet session
+                if "sure" in message:  # they said yes on the card
+                    half_told, closer_for = turn, pieces.count if pieces else 0
+                    send("text", HEARD_AGAIN.format(words=message["sure"]))
             said += words_in(message)
             content = message.get("serverContent") or {}
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
@@ -6754,6 +6871,8 @@ def run(prompt, emit, voice=False, part=""):
         all_over.set()
         drop_spare()
         task.stop_listening()  # Stop pressed while Gemini was thinking: nothing listens on
+        for entry in question[1:2]:
+            entry["event"].set()  # voice mode is off: its card goes away
         if task.chrome_windows:  # the page stays for the user to see; the orange group, edge and name chip go
             chrome_agents.finish(close=False, only=task.chrome_windows)
         if resting:

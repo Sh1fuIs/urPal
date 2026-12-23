@@ -809,5 +809,178 @@ class TheBubble(unittest.TestCase):
         self.assertIn("if (answer && DateTime.Now < sayUntil) next = text; else Say(text, true);", buddy)
 
 
+class ListensOnceMore(Spoken):
+    """Real, next to a loud fan: "type in Claude" was written down as "I've been Claude", and nothing at all came up."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in {"CLOSER_FROM": 0.02, "CLOSER_USED": 0.05, "FIRST_WAIT": 0.8, "HALF_WAIT": 5, "DID_YOU_SAY": 0.3}.items():
+            self.start(patch.object(live_mode, name, value))
+
+    def talk(self, script, found, answer=None, slow=0):
+        """(the session, events, steps, how often it was listened to once more). found: what that heard; answer: what the user does with the card."""
+        import agents
+        asked, decide = [], agent.decide
+
+        def closer(sound, words, names, accent, chat):
+            asked.append((len(sound), words, chat))
+            time.sleep(slow)
+            return found
+        session = fast.FakeLive(script)
+        session.inbox, scripted = queue.Queue(), session.next
+        session.next = lambda timeout: session.inbox.get() if not session.inbox.empty() else scripted(timeout)
+        if answer:
+            def click():
+                for _ in range(300):
+                    with agent.LOCK:
+                        waiting = list(agent.PENDING)
+                    if waiting:
+                        return decide(waiting[0], answer)
+                    time.sleep(0.005)
+            threading.Thread(target=click, daemon=True).start()
+        with patch.object(agents, "listen_closer", side_effect=closer), patch.object(mic.Pieces, "talking", return_value=False), \
+             patch.object(mic.Pieces, "unheard", return_value=False), patch.object(mic.Pieces, "faint", return_value=False), \
+             patch.object(live_mode, "open_names", return_value=["Claude"]):
+            (live,), events, steps = self.run_voice(session)
+        return live, events, steps, asked
+
+    def told(self, live):
+        return [text for text in live.texts if "listened to once more" in text]
+
+    def test_words_nothing_was_done_about_are_heard_right_the_second_time(self):
+        live, events, _, asked = self.talk([said("I've been Claude")] + [None] * 60 + [call("done", reply="Type what?"), self.CLOSED], ("Type in Claude", "yes"))
+        self.assertEqual(len(asked), 1)
+        self.assertGreater(asked[0][0], 3200 * 4)  # the sound itself, not only its words
+        self.assertIn("Type in Claude", self.told(live)[0])
+        self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "Type in Claude")  # and the user sees what it took it for
+        self.assertIn("Type what?", self.said(events))
+
+    def test_plain_talk_stays_plain_talk(self):
+        live, events, steps, asked = self.talk([said("this guy is so funny")] + [None] * 60 + [self.CLOSED], ("This guy is so funny", "no"))
+        self.assertEqual((len(asked), self.told(live), steps), (1, [], []))
+        self.assertFalse([k for kind, k in events if kind == "approval"])
+
+    def test_a_chat_about_words_heard_wrong_is_followed_by_the_question(self):
+        # Real Gemini on "type in Claude": it wrote "I've been cloned" and said "That sounds interesting! Could you tell me more about what you mean?".
+        script = [said("I've been cloned"), call("done", reply="That sounds interesting!")] + [None] * 90 + [call("done", reply="Type what?"), self.CLOSED]
+        live, events, steps, asked = self.talk(script, ("Type in Claude", "yes"), "run")
+        self.assertEqual([one[1:] for one in asked], [("I've been cloned", "That sounds interesting!")])
+        self.assertEqual([k["explanation"] for kind, k in events if kind == "approval"], ["Type in Claude"])  # asked, also when it's sure: an answer is up
+        self.assertIn("Type in Claude", self.told(live)[0])
+        self.assertEqual(self.said(events)[:2], ["That sounds interesting!", "Type what?"])
+
+    def test_a_right_answer_is_left_alone(self):
+        for found in (("What is the capital of France?", "yes"), ("What is the capital of France", "no"), ("", "no")):  # the same words: nothing was heard wrong
+            live, events, steps, asked = self.talk([said("What is the capital of France"), call("done", reply="Paris.")] + [None] * 60 + [self.CLOSED], found)
+            self.assertEqual((len(asked), self.said(events)[:1], self.told(live)), (1, ["Paris."], []))
+            self.assertFalse([k for kind, k in events if kind == "approval"])
+
+    def test_a_task_that_was_understood_is_never_listened_to_again(self):
+        live, events, steps, asked = self.talk([said("press the first"), call("press", keys="1"), call("done", reply="Pressed.")] + [None] * 40 + [self.CLOSED], ("x", "yes"))
+        self.assertEqual((asked, self.told(live), len(steps)), ([], [], 1))
+
+    def test_a_step_that_comes_meanwhile_wins(self):
+        live, events, steps, asked = self.talk([said("press the first")] + [None] * 8 + [call("press", keys="1"), call("done", reply="Pressed.")] + [None] * 40 + [self.CLOSED],
+                                               ("Dress the first", "yes"), slow=0.15)
+        self.assertEqual((self.told(live), steps), ([], [("press", {"keys": "1"})]))
+
+    def test_unsure_words_are_asked_about_and_yes_does_them(self):
+        live, events, _, _ = self.talk([said("I've been Claude")] + [None] * 90 + [call("done", reply="Type what?"), self.CLOSED], ("Type in Claude", "maybe"), "run")
+        (card,) = [k for kind, k in events if kind == "approval"]
+        self.assertEqual((card["title"], card["explanation"], card["confirm"], card["action"]), ("Did you say this?", "Type in Claude", "Yes", "heard"))
+        self.assertIn("Type in Claude", self.told(live)[0])
+        self.assertEqual([k["decision"] for kind, k in events if kind == "approval_result"], ["run"])
+
+    def test_no_or_no_answer_does_nothing(self):
+        for answer in ("cancel", None):
+            live, events, steps, _ = self.talk([said("I've been Claude")] + [None] * 120 + [self.CLOSED], ("Type in Claude", "maybe"), answer)
+            self.assertEqual((self.told(live), steps), ([], []), answer)
+            self.assertEqual([k["decision"] for kind, k in events if kind == "approval_result"], ["cancel"], answer)
+            self.assertFalse(agent.PENDING)
+
+    def test_a_spoken_answer_to_the_card_reaches_gemini_with_what_was_asked(self):
+        # Real Gemini: told of the card while the user began to speak, it did nothing about their "Yes.".
+        with patch.object(live_mode, "DID_YOU_SAY", 30):
+            live, events, steps, asked = self.talk([said("I've been Claude")] + [None] * 40 + [said("haan")] + [None] * 20 + [call("press", keys="1"), call("done", reply="Done.")]
+                                                   + [None] * 20 + [self.CLOSED], ("Type in Claude", "maybe"))
+        (note,) = [text for text in live.texts if "a card asked the user" in text]
+        self.assertIn("Type in Claude", note)
+        self.assertIn("haan", note)  # in any language: Gemini decides what it means, no list of yes-words
+        self.assertEqual((steps, len(asked)), ([("press", {"keys": "1"})], 1))
+
+    def test_voice_mode_turned_off_takes_the_card_away(self):
+        with patch.object(live_mode, "DID_YOU_SAY", 30):
+            live, events, steps, _ = self.talk([said("I've been Claude")] + [None] * 40 + [self.CLOSED], ("Type in Claude", "maybe"))
+            for _ in range(200):
+                if not agent.PENDING:
+                    break
+                time.sleep(0.01)
+        self.assertEqual((agent.PENDING, steps), ({}, []))
+
+    def test_saying_something_else_takes_the_card_away(self):
+        with patch.object(live_mode, "DID_YOU_SAY", 30):
+            began = time.time()
+            live, events, steps, _ = self.talk([said("I've been Claude")] + [None] * 40 + [said("press the first"), call("press", keys="1"), call("done", reply="Pressed.")]
+                                               + [None] * 20 + [self.CLOSED], ("Type in Claude", "maybe"))
+        self.assertLess(time.time() - began, 10)
+        self.assertEqual((steps, self.told(live)), ([("press", {"keys": "1"})], []))
+        self.assertEqual([k["decision"] for kind, k in events if kind == "approval_result"], ["cancel"])
+
+    def test_what_the_closer_listener_is_told_and_gives_back(self):
+        import agents
+        for got, wanted in (({"heard": " type  in Claude ", "request": "yes"}, ("type in Claude", "yes")), ({"heard": "", "request": "yes"}, ("", "no")),
+                            ({"heard": "hello", "request": "sure"}, ("hello", "no")), ({}, ("", "no"))):
+            with patch.object(agents, "understand", return_value=got) as asked:
+                self.assertEqual(agents.listen_closer(b"sound", "I've been Claude", ["Notepad"]), wanted)
+            told = asked.call_args.args[1]
+            self.assertIn("I've been Claude", told)
+            self.assertIn("Notepad", told)
+            self.assertIs(asked.call_args.args[2], agents.CLOSER)
+            self.assertIn("Nothing could be done with that", told)
+        with patch.object(agents, "understand", return_value={}) as asked:
+            agents.listen_closer(b"sound", "I've been cloned", [], "", "That sounds interesting!")
+        self.assertIn("only answered: That sounds interesting!", asked.call_args.args[1])
+        self.assertNotIn("Nothing could be done with that", asked.call_args.args[1])
+
+
+class SoftWords(unittest.TestCase):
+    """Real: "type in Claude" was 1.4 to 1.9 times as loud as the fan next to it, and was never sent."""
+
+    FAN = [noise(600, n) for n in range(40)]
+
+    def over(self, sound, loudness):
+        """A voice in the noise of the fan."""
+        return array.array("h", [a + b for a, b in zip(array.array("h", sound), array.array("h", voice(loudness)))]).tobytes()
+
+    def heard(self, sounds, before=0):
+        """(the pieces, how many began after the first `before` sounds), 100 ms of the clock for each sound."""
+        clock, began = [1000.0], []
+        with patch.object(mic, "time", SimpleNamespace(time=lambda: clock[0], sleep=time.sleep)):
+            pieces = mic.Pieces(lambda sound: None, lambda what: began.append(clock[0]) if what == "activityStart" else None)
+            for sound in sounds:
+                clock[0] += 0.1
+                pieces(sound)
+                pieces.answered()
+        return pieces, sum(at > 1000.05 + before / 10 for at in began)
+
+    def test_soft_words_next_to_a_fan_are_heard(self):
+        for length in (3, 8):
+            words = [self.over(sound, 950) for sound in self.FAN[:length]]
+            self.assertEqual(self.heard(self.FAN * 2 + words + self.FAN[:12], 80)[1], 1, length)
+        self.assertEqual(self.heard(self.FAN * 8, 80)[1], 0)  # the fan alone never is
+
+    def test_a_short_soft_word_counts_right_after_they_spoke(self):
+        spoken, word = [voice(5000)] * 6 + self.FAN[:8], [self.over(sound, 1700) for sound in self.FAN[:2]]
+        self.assertEqual(self.heard(self.FAN * 2 + spoken + word + self.FAN[:12], 94)[1], 1)
+        self.assertEqual(self.heard(self.FAN * 2 + spoken + self.FAN + word + self.FAN[:12], 94)[1], 0)  # 4 s later it could be anything
+
+    def test_the_sound_of_the_last_pieces_is_kept(self):
+        pieces, heard = self.heard([QUIET] * 8 + [voice(5000)] * 6 + [QUIET] * 8 + [voice(5000)] * 6 + [QUIET] * 8)
+        self.assertEqual(heard, 2)
+        self.assertGreater(len(pieces.sound_from(1)), len(pieces.sound_from(2)))
+        self.assertGreaterEqual(len(pieces.sound_from(2)), 3200 * 6)
+        self.assertEqual(len(pieces.sound_from(1, most=1)), 32000)
+
+
 if __name__ == "__main__":
     unittest.main()

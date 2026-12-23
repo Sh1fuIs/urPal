@@ -169,8 +169,10 @@ class Pieces:
     FIRST, REST = 5, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it. 3 cut 16 of 43 pieces while the user was still talking
     STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
     VOICED = 2              # of the last pieces, how many need a voice's pitch
-    SOFT, SUNG = 1.5, 3     # a voice's pitch counts from this many times the room (anything else from 3 times), and this many of them are speech by
-                            # themselves: in a noisy room the softer words of a sentence were taken for its end, and whole sentences were left out
+    SOFT, SUNG = 1.3, 3     # a voice's pitch counts from this many times the room (anything else from 3 times), and this many of them are speech by
+                            # themselves: in a noisy room the softer words of a sentence were taken for its end, and whole sentences were left out. Real,
+                            # next to a loud fan: "type in Claude" was 1.4 to 1.9 times the room; 25 s of that fan had not one piece with a voice's pitch
+    RIGHT_AFTER, MORE = 3.0, 2  # so soon after they spoke (s), this many are enough: the end of a sentence, said softer after a breath
     LATELY, STEADY = 15, 3.2  # the room is never quieter than the quietest of the last 1.5 s: it began at 60, so in a noisy room the first request had no
                             # end. At most this part of the loudest of them: a word held long, equally loud, isn't the room
     WHISPER = 10            # or this many loud ones in a row without it, so somebody who whispers is heard too
@@ -206,6 +208,7 @@ class Pieces:
         self.resting = self.broken = False  # broken: the session ended while it was listening
         self.meanwhile = None  # who gets the sound while no session listens (agents.Ears)
         self.missed = collections.deque(maxlen=60)  # 6 s: what's said while the next session opens
+        self.said = collections.deque(maxlen=6)  # (number, sound) of the last pieces, for listening to them once more
         self.saying = []  # the piece being said now: all of it goes to the next session when this one ends in the middle
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
         self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
@@ -292,7 +295,7 @@ class Pieces:
         if sum(was > 0 for was in loud[-3:]) < self.STARTS:
             return False
         sung = sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:])
-        return sung >= self.SUNG or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
+        return sung >= (self.MORE if time.time() - self.ended < self.RIGHT_AFTER else self.SUNG) or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
             sung >= self.VOICED or sum(was > 1 for was in loud[-self.WHISPER:]) >= self.WHISPER)
 
     def _pass_on(self, sound, loud, voiced, level):
@@ -309,7 +312,8 @@ class Pieces:
             self.mark("activityStart")
             if self.on_start:
                 self.on_start()
-            self.saying = [piece[0] for piece in list(self.recent)[-(self.BEFORE if voiced else self.WHISPER):]]
+            begins = next((n for n, piece in enumerate(self.recent) if piece[1]), 0)  # soft words are sure to be speech only later: from their first sound on
+            self.saying = [piece[0] for piece in list(self.recent)[-max(self.BEFORE if voiced else self.WHISPER, len(self.recent) - begins + 2):]]
             self.recent.clear()
             for earlier in self.saying:
                 self.send(earlier)
@@ -324,6 +328,7 @@ class Pieces:
             self.speaking, self.first, self.deciding = False, False, time.time()
             self.ended = self.deciding
             self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST])
+            self.said.append((self.count, b"".join(self.saying)))
             if self.on_soft and self.faint():
                 self.on_soft()
             self.mark("activityEnd")
@@ -337,6 +342,10 @@ class Pieces:
         """A moment after a piece: nobody wrote down what was said in it."""
         if self.known < number and not self.resting:
             self.on_wordless(number, sound)
+
+    def sound_from(self, number, most=20):
+        """The sound of the pieces from this one on, at most the last `most` seconds."""
+        return b"".join(sound for one, sound in list(self.said) if one >= number)[-most * RATE * 2:]
 
     def talking(self):
         """The user is speaking now, or has said something Gemini hasn't been given yet."""

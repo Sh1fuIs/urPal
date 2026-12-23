@@ -89,7 +89,7 @@ export function ApprovalBubble({ message, onDecide }: { message: JarvisMessage; 
           className="min-w-0 flex-1 truncate rounded-full bg-[#0e0e10] px-4 py-2 text-[13.5px] font-bold text-white hover:bg-black/80 disabled:opacity-45">{approval.confirm}</button>
         <button type="button" disabled={sending} onClick={() => void choose('cancel')}
           className="min-w-0 flex-1 truncate rounded-full bg-black/[0.08] px-4 py-2 text-[13.5px] font-bold hover:bg-black/[0.14] disabled:opacity-45">
-          {approval.action === 'contact' ? 'Not now' : 'Cancel'}
+          {approval.action === 'contact' ? 'Not now' : approval.action === 'heard' ? 'No' : 'Cancel'}
         </button>
       </div>
       {approval.trust_folder && (<>
