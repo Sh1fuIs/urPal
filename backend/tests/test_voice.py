@@ -854,13 +854,39 @@ class WordsWhileTheAgentsWork(unittest.TestCase):
         used_up = lambda body: urllib.error.HTTPError("https://example.com", 429, "Too Many Requests", {}, io.BytesIO(body))
         stop, names = {"heard": "Stop", "kind": "stop"}, lambda asked: sorted(one.split(":")[0] for one in asked)
         with patch.dict(agents.SPENT, clear=True), patch.object(agents.agent, "log_line") as log:
-            got, asked, _ = self.hear((0, used_up(b"GenerateRequestsPerDayPerProject")), (0, used_up(b"GenerateRequestsPerDayPerProject")), (0, stop), (0.3, stop))
-            self.assertEqual((got, names(asked[:2]), names(asked[2:])), (stop, sorted(agents.HEARERS), sorted(agents.SPARE_HEARERS)))
-            self.assertEqual(names(self.hear((0, stop), (0, stop))[1]), sorted(agents.SPARE_HEARERS))  # and from then on at once
+            with patch.object(agents, "live_ear", return_value=stop) as spare:
+                got, asked, _ = self.hear((0, used_up(b"GenerateRequestsPerDayPerProject")), (0, used_up(b"GenerateRequestsPerDayPerProject")))
+                self.assertEqual((got, names(asked)), (stop, sorted(agents.HEARERS)))
+                self.assertEqual(self.hear()[:2], (stop, []))  # and from then on at once
+                self.assertEqual([used.args[0] for used in spare.call_args_list], [agents.SPARE_HEARERS[0]] * 2)  # one session at a time
+                agents.understand(b"", "a card", every=True)
+                self.assertEqual({used.args[0] for used in spare.call_args_list[2:]}, set(agents.SPARE_HEARERS))
+            with patch.object(agents, "live_ear", side_effect=[ConnectionError("1011 quota"), stop]) as spare:  # refused: the other one, at once
+                self.assertEqual(self.hear()[0], stop)
+                self.assertEqual([used.args[0] for used in spare.call_args_list], list(agents.SPARE_HEARERS))
             self.assertEqual(log.call_count, 2)  # told once for each
         with patch.dict(agents.SPENT, clear=True):
             self.hear((0, used_up(b"PerMinute")), (0.1, stop))
             self.assertLess(max(agents.SPENT.values()), time.time() + 60)  # a limit a minute is soon over
+
+    def test_a_short_session_listens(self):
+        import json
+        import agents
+        sent, closed = [], []
+
+        def session(*messages):
+            left = list(messages)
+            return SimpleNamespace(send=sent.append, close=lambda: closed.append(1), closed="1011 quota", s=SimpleNamespace(settimeout=lambda _: None),
+                                   recv=lambda: json.dumps(left.pop(0)).encode() if left else None)
+        answer = {"toolCall": {"functionCalls": [{"id": "1", "name": "answer", "args": {"heard": "pause", "speech": True}}]}}
+        with patch.object(live_mode, "Socket", side_effect=lambda key: session({"setupComplete": {}}, answer)):
+            self.assertEqual(agents.live_ear("m", "k", b"\0" * 70000, "Write.", agents.WORDS), {"heard": "pause", "speech": True})
+        self.assertEqual([next(iter(one["realtimeInput"])) for one in sent[1:]], ["activityStart", "audio", "audio", "audio", "activityEnd"])
+        self.assertEqual(len(closed), 1)
+        for messages in ((), ({"setupComplete": {}}, {"serverContent": {"turnComplete": True}})):  # refused, or it said something instead
+            with patch.object(live_mode, "Socket", side_effect=lambda key, messages=messages: session(*messages)):
+                self.assertRaises(ConnectionError, agents.live_ear, "m", "k", b"\0" * 100, "Write.", agents.WORDS)
+        self.assertEqual(len(closed), 3)
 
 
 class TheMicrophone(unittest.TestCase):

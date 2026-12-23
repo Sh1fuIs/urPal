@@ -248,8 +248,8 @@ STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks 
 # Both are asked at once and the first answer counts. Each takes 1.5 s when Google isn't busy, but up to 12 s, or a 503, when it is: one after the other,
 # "stop" took 2 to 15 s in real use, and three times it wasn't understood at all.
 HEARERS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
-SPARE_HEARERS = ("gemini-3.6-flash", "gemini-3.5-flash")  # for when a free key's daily limit for those is used up (500 each): it went deaf until the next day, and
-# "can you pause" had to be said three times. 1.2 and 1.9 s for a word, measured, where the first two take 0.7 to 1.5
+SPARE_HEARERS = (live_mode.THINK_MODEL, live_mode.MODEL)  # for when a free key's daily limit for those is used up (500 each): nobody wrote down what the session
+# missed until the next day, and "can you pause" had to be said three times. A short Live session of their own has no daily limit: 1.7 to 2.2 s, measured
 SPENT = {}  # model: until when it isn't asked, because its limit is used up
 HEAR_WAIT = 6
 OTHER_WAIT = 1.0  # seconds the second model gets after the first one's answer, when both are wanted: it's now and then 6 s behind
@@ -319,10 +319,40 @@ def listen_closer(sound, words, names=(), accent="", answer=""):
     return heard, got.get("request") if heard and got.get("request") in ("yes", "maybe") else "no"
 
 
-def hearers():
-    """The two models that listen now: the usual ones, or a spare for each whose limit is used up."""
-    ready = [model for model in HEARERS + SPARE_HEARERS if SPENT.get(model, 0) < time.time()]
-    return tuple(ready[:2]) or HEARERS
+def hearers(both=False):
+    """The models that listen now: the usual two, or a spare for one whose limit is used up. Only spares left: one at a time, unless both answers are
+    wanted (a card's). Google refuses many Live sessions at once, and the one the user talks to needs its place."""
+    usual = [model for model in HEARERS if SPENT.get(model, 0) < time.time()]
+    ready = usual + sorted(SPARE_HEARERS, key=lambda model: SPENT.get(model, 0))  # refused a moment ago: the other one first
+    return ready[:2 if both or usual else 1]
+
+
+def live_ear(model, key, sound, words, fields):
+    """The same question to a short Live session: the sound at once, and the fields come back as a tool call."""
+    until, live = time.time() + HEAR_WAIT, live_mode.Socket(key)
+    try:
+        live.send({"setup": {"model": f"models/{model}", "generationConfig": {"responseModalities": ["AUDIO"], "temperature": 0},
+                             "systemInstruction": {"parts": [{"text": words + " Answer only by calling the tool answer, once, right after the sound. Never speak."}]},
+                             "tools": [{"functionDeclarations": [{"name": "answer", "description": "Your answer about the sound.", "parameters": fields}]}],
+                             "realtimeInputConfig": {"automaticActivityDetection": {"disabled": True}}}})
+        while time.time() < until:
+            live.s.settimeout(max(0.1, until - time.time()))
+            raw = live.recv()
+            if raw is None:
+                raise ConnectionError(live.closed or "closed")
+            message = json.loads(raw)
+            if "setupComplete" in message:
+                live.send({"realtimeInput": {"activityStart": {}}})
+                for at in range(0, len(sound), 2 * mic.RATE):
+                    live.send({"realtimeInput": {"audio": {"mimeType": f"audio/pcm;rate={mic.RATE}", "data": base64.b64encode(sound[at:at + 2 * mic.RATE]).decode()}}})
+                live.send({"realtimeInput": {"activityEnd": {}}})
+            for call in (message.get("toolCall") or {}).get("functionCalls") or []:
+                return call.get("args")
+            if (message.get("serverContent") or {}).get("turnComplete"):
+                break
+        raise ConnectionError("no answer from the short session")
+    finally:
+        live.close()
 
 
 def spent(model, key, error):
@@ -353,6 +383,9 @@ def understand(sound, words, fields=None, thinking="low", every=False):
 
     def one(model, answers):
         try:
+            if model in SPARE_HEARERS:
+                got = live_ear(model, key, sound, words, fields or MEANING)
+                return answers.put(got if isinstance(got, dict) else ValueError("not an answer"))
             with urllib.request.urlopen(urllib.request.Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", body,
                     {"Content-Type": "application/json", "x-goog-api-key": key}), timeout=HEAR_WAIT) as response:
@@ -364,10 +397,16 @@ def understand(sound, words, fields=None, thinking="low", every=False):
             if error.code == 429:
                 spent(model, key, error)
             answers.put(error)
+        except ConnectionError as error:
+            if model in SPARE_HEARERS:
+                SPENT[model] = time.time()  # refused now and then when many were asked: the next one is let in again
+            answers.put(error)
         except Exception as error:  # noqa: BLE001 - the other model may still answer
             answers.put(error)
-    for _ in range(2):  # both busy: once more
-        answers, asked, said = queue.Queue(), hearers(), []
+    for again in (False, True):  # both busy: once more
+        if again and asked[0] in SPARE_HEARERS:
+            time.sleep(0.5)
+        answers, asked, said = queue.Queue(), hearers(every), []
         for model in asked:
             threading.Thread(target=one, args=(model, answers), name="urPal ears ask", daemon=True).start()
         for _ in asked:
