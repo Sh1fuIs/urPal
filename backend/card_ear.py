@@ -37,14 +37,13 @@ def expected():
 
 
 def meant(sound, says):
-    """(the answer, the words) of a spoken answer to a card, when both of urPal's listening models say the same by themselves. Real Gemini, asked once: only
+    """(the answer, the words) of a spoken answer to a card, when two of urPal's listening models say the same by themselves. Real Gemini, asked once: only
     a fan was heard as "enter", a yes, and "Yes Mom, I'm coming" would have sent the message."""
     import agents
     question = QUESTION.format(**{part: str(says.get(part) or "")[:600] for part in ("title", "explanation")})
     got = agents.understand(sound, question, ANSWER, "minimal", every=True)
-    if len(got) < 2 and got[0].get("answer") == "yes":  # the other one is busy: the same question once more
-        got += agents.understand(sound, question, ANSWER, "minimal", every=True)
-        got = got if len(got) > 1 else [{}]
+    if len(got) < 2 and got[0].get("answer") == "yes":  # the other one is busy or slow: the same question once more
+        got.append(agents.understand(sound, question, ANSWER, "minimal"))
     heard = [" ".join(str(one.get("heard") or "").split())[:200] for one in got]
     answers = {one.get("answer") if words and one.get("talking_to") == "assistant" else "nothing" for one, words in zip(got, heard)}
     if not answers <= {"yes", "no", "something_else"}:

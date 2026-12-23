@@ -248,6 +248,7 @@ STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks 
 # "stop" took 2 to 15 s in real use, and three times it wasn't understood at all.
 HEARERS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
 HEAR_WAIT = 6
+OTHER_WAIT = 1.0  # seconds the second model gets after the first one's answer, when both are wanted: it's now and then 6 s behind
 MEANING = {"type": "OBJECT", "properties": {
     "heard": {"type": "STRING", "description": "The exact words in this sound only, in their own language; nothing that was said before."},
     "kind": {"type": "STRING", "enum": ["change", "stop", "later", "not_for_us"], "description":
@@ -315,7 +316,7 @@ def listen_closer(sound, words, names=(), accent="", answer=""):
 
 
 def understand(sound, words, fields=None, thinking="low", every=False):
-    """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says. An ordinary request, not a Live session: a key allows two of those
+    """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says in time. An ordinary request, not a Live session: a key allows two of those
     at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
     wav = io.BytesIO()
     with wave.open(wav, "wb") as file:
@@ -344,7 +345,10 @@ def understand(sound, words, fields=None, thinking="low", every=False):
             threading.Thread(target=one, args=(model,), name="urPal ears ask", daemon=True).start()
         said = []
         for _ in HEARERS:
-            got = answers.get()
+            try:
+                got = answers.get(timeout=OTHER_WAIT if said else None)
+            except queue.Empty:
+                break
             if isinstance(got, dict) and not every:
                 return got
             if isinstance(got, dict):

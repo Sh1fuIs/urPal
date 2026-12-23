@@ -60,7 +60,8 @@ class TheMicrophoneAnswers(CardSetup):
             asked.append((len(sound), words))
             if isinstance(got, Exception):
                 raise got
-            return [{"talking_to": "assistant", **one} for one in (got if isinstance(got, list) else [got, got])]
+            said = [{"talking_to": "assistant", **one} for one in (got if isinstance(got, list) else [got, got])]
+            return said if every else said[-1]
         change = patch.object(agents, "understand", side_effect=understand)
         change.start()
         self.addCleanup(change.stop)
@@ -196,6 +197,21 @@ class TheMicrophoneAnswers(CardSetup):
                     pieces(sound)
                     pieces.answered()
             self.assertEqual("activityStart" in began, up)
+
+
+    def test_a_slow_second_model_is_not_waited_for(self):
+        # Real: a "yes" took 7.8 s, 6 of them for a model that never answered.
+        import io
+        import json
+
+        def ask(request, timeout=0):
+            if agents.HEARERS[1] in request.full_url:
+                time.sleep(2)
+            return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": '{"answer": "yes"}'}]}}]}).encode())
+        with patch.object(agents.urllib.request, "urlopen", side_effect=ask), patch.object(agents, "OTHER_WAIT", 0.1), patch.object(agents.library, "count_request"):
+            began = time.time()
+            self.assertEqual(agents.understand(QUIET, "?", card_ear.ANSWER, every=True), [{"answer": "yes"}])
+            self.assertLess(time.time() - began, 1)
 
 
 class TheCardSaysSo(CardSetup):
