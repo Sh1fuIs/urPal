@@ -15,6 +15,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 import webbrowser
@@ -247,6 +248,9 @@ STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks 
 # Both are asked at once and the first answer counts. Each takes 1.5 s when Google isn't busy, but up to 12 s, or a 503, when it is: one after the other,
 # "stop" took 2 to 15 s in real use, and three times it wasn't understood at all.
 HEARERS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
+SPARE_HEARERS = ("gemini-3.6-flash", "gemini-3.5-flash")  # for when a free key's daily limit for those is used up (500 each): it went deaf until the next day, and
+# "can you pause" had to be said three times. 1.2 and 1.9 s for a word, measured, where the first two take 0.7 to 1.5
+SPENT = {}  # model: until when it isn't asked, because its limit is used up
 HEAR_WAIT = 6
 OTHER_WAIT = 1.0  # seconds the second model gets after the first one's answer, when both are wanted: it's now and then 6 s behind
 MEANING = {"type": "OBJECT", "properties": {
@@ -315,6 +319,24 @@ def listen_closer(sound, words, names=(), accent="", answer=""):
     return heard, got.get("request") if heard and got.get("request") in ("yes", "maybe") else "no"
 
 
+def hearers():
+    """The two models that listen now: the usual ones, or a spare for each whose limit is used up."""
+    ready = [model for model in HEARERS + SPARE_HEARERS if SPENT.get(model, 0) < time.time()]
+    return tuple(ready[:2]) or HEARERS
+
+
+def spent(model, key, error):
+    """A model said that its limit is used up: a daily one lasts until Google's reset, one a minute is over soon."""
+    try:
+        daily = b"PerDay" in error.read()
+    except OSError:
+        daily = False
+    if daily and SPENT.get(model, 0) < time.time():
+        library.count_request(key, model)
+        agent.log_line(f"AGENT ears: {model} is used up for today, another one listens")
+    SPENT[model] = time.time() + (1800 if daily else 20)
+
+
 def understand(sound, words, fields=None, thinking="low", every=False):
     """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says in time. An ordinary request, not a Live session: a key allows two of those
     at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
@@ -327,9 +349,9 @@ def understand(sound, words, fields=None, thinking="low", every=False):
     body = json.dumps({"contents": [{"parts": [{"text": words}, {"inlineData": {
         "mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}}]}], "generationConfig": {
             "responseMimeType": "application/json", "responseSchema": fields or MEANING, "thinkingConfig": {"thinkingLevel": thinking}}}).encode()
-    key, failed, answers = agent.read_key("api_key.txt"), None, queue.Queue()
+    key, failed = agent.read_key("api_key.txt"), None
 
-    def one(model):
+    def one(model, answers):
         try:
             with urllib.request.urlopen(urllib.request.Request(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", body,
@@ -338,13 +360,17 @@ def understand(sound, words, fields=None, thinking="low", every=False):
             library.count_request(key)
             got = json.loads(data["candidates"][0]["content"]["parts"][-1]["text"])
             answers.put(got if isinstance(got, dict) else ValueError("not an answer"))
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                spent(model, key, error)
+            answers.put(error)
         except Exception as error:  # noqa: BLE001 - the other model may still answer
             answers.put(error)
     for _ in range(2):  # both busy: once more
-        for model in HEARERS:
-            threading.Thread(target=one, args=(model,), name="urPal ears ask", daemon=True).start()
-        said = []
-        for _ in HEARERS:
+        answers, asked, said = queue.Queue(), hearers(), []
+        for model in asked:
+            threading.Thread(target=one, args=(model, answers), name="urPal ears ask", daemon=True).start()
+        for _ in asked:
             try:
                 got = answers.get(timeout=OTHER_WAIT if said else None)
             except queue.Empty:

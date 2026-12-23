@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -528,8 +529,42 @@ class StepsAndSounds(Spoken):
              patch.object(mic.Pieces, "talking", return_value=False), patch.object(mic.Pieces, "unheard", return_value=False):
             made = mic.Pieces.__init__
             with patch.object(mic.Pieces, "__init__", lambda pieces, *a, **k: (made(pieces, *a, **k), setattr(pieces, "count", 1))[0]):
-                (live,), events, steps = self.run_voice([call("open_app", name="A"), call("open_app", name="B"), self.CLOSED])
+                (live,), events, steps = self.run_voice([call("type_text", text="A"), call("type_text", text="B"), self.CLOSED])
         self.assertEqual((steps, [w for w in self.said(events) if "say it again" in w]), ([], ["I didn't catch that. Please say it again."]))  # once
+
+    def clearly(self, *script, clear=True):
+        """run_voice() with one piece of speech in it, spoken clearly, that Gemini Live wrote no words down for."""
+        with patch.object(live_mode, "LATE_WORDS", 0.05), patch.object(live_mode, "WORDS_SOON", 0.05), \
+             patch.object(mic.Pieces, "talking", return_value=False), patch.object(mic.Pieces, "unheard", return_value=False), \
+             patch.object(mic.Pieces, "clearly", return_value=clear):
+            (live,), events, steps = self.run_voice([*script, None, None, None, self.CLOSED])
+        return live, events, [(name, *args.values()) for name, args in steps]
+
+    def test_what_was_clearly_said_is_done_without_its_words(self):
+        # Real, 2026-12-23, with a video on: "can you pause, can you pause", Gemini clicked Pause twice, and both were thrown away: no words had come.
+        live, events, steps = self.clearly(call("click", name="Pause"), None, None, None, call("done", reply="Paused."))
+        self.assertEqual((steps, self.said(events)[0]), ([("click", "Pause")], "Paused."))
+        # A knock, a TV, or a step that can't be taken back: as before.
+        self.assertEqual(self.clearly(call("click", name="Pause"), None, None, None, clear=False)[2], [])
+        for step in (call("type_text", text="hello"), call("close_windows", name="Chrome", what="app")):
+            self.assertEqual(self.clearly(step, None, None, None)[2], [])
+        # Once it's under way too: what it types or closes needs the words.
+        live, events, steps = self.clearly(call("click", name="Box"), None, None, None, call("type_text", text="hello"), call("done", reply="Please say it again."))
+        self.assertEqual((steps, self.said(events)[0]), ([("click", "Box")], "Please say it again."))
+        self.assertIn("nobody wrote them down", str(live.answers))
+
+    def test_words_that_come_after_what_was_done_by_the_sound(self):
+        second = {**said("can you pause"), "second": True, "piece": 1}
+        for late in ([second], [said("can you"), said(" pause")], [said("can you"), said(" pause"), second]):
+            live, events, steps = self.clearly(call("click", name="Pause"), None, None, None, *late, call("done", reply="Paused."))
+            self.assertEqual((steps, self.said(events)[0]), ([("click", "Pause")], "Paused."), late)
+            self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "can you pause", late)
+            self.assertNotIn("still talking", str(live.answers), late)
+        # Too late even for that: no second request. Words of a later piece are one.
+        live, events, steps = self.clearly(call("click", name="Pause"), None, None, None, call("done", reply="Paused."), second, None)
+        self.assertEqual((steps, len([1 for kind, k in events if kind == "heard"])), ([("click", "Pause")], 1))
+        live, events, steps = self.clearly(call("click", name="Pause"), None, None, None, call("done", reply="Paused."), {**second, "piece": 2}, None)
+        self.assertEqual([k["text"] for kind, k in events if kind == "heard"][-1], "can you pause")
 
     def test_its_own_name_alone_is_not_a_request(self):
         # A noise, written down as "urPal": "Hello! How can I assist you with your PC today?" came up twice in one real session.
@@ -810,6 +845,22 @@ class WordsWhileTheAgentsWork(unittest.TestCase):
         self.assertEqual(self.hear((0, busy), (0.05, stop))[0], stop)
         self.assertEqual(self.hear((0, busy), (0, busy), (0, busy), (0, stop))[0], stop)  # both busy: asked once more
         self.assertRaises(ConnectionError, self.hear, *[(0, busy)] * 4)
+
+    def test_another_model_listens_when_the_usual_ones_are_used_up(self):
+        # Real, 2026-12-23: 500 of 500 for both, and with that nobody wrote down what Gemini Live missed, until the next day.
+        import io
+        import urllib.error
+        import agents
+        used_up = lambda body: urllib.error.HTTPError("https://example.com", 429, "Too Many Requests", {}, io.BytesIO(body))
+        stop, names = {"heard": "Stop", "kind": "stop"}, lambda asked: sorted(one.split(":")[0] for one in asked)
+        with patch.dict(agents.SPENT, clear=True), patch.object(agents.agent, "log_line") as log:
+            got, asked, _ = self.hear((0, used_up(b"GenerateRequestsPerDayPerProject")), (0, used_up(b"GenerateRequestsPerDayPerProject")), (0, stop), (0.3, stop))
+            self.assertEqual((got, names(asked[:2]), names(asked[2:])), (stop, sorted(agents.HEARERS), sorted(agents.SPARE_HEARERS)))
+            self.assertEqual(names(self.hear((0, stop), (0, stop))[1]), sorted(agents.SPARE_HEARERS))  # and from then on at once
+            self.assertEqual(log.call_count, 2)  # told once for each
+        with patch.dict(agents.SPENT, clear=True):
+            self.hear((0, used_up(b"PerMinute")), (0.1, stop))
+            self.assertLess(max(agents.SPENT.values()), time.time() + 60)  # a limit a minute is soon over
 
 
 class TheMicrophone(unittest.TestCase):

@@ -184,6 +184,11 @@ LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, w
 SECOND_WORDS = 2.5  # and this much longer while a second listener writes them down: "I didn't catch that" was said just before they came
 WRITTEN_DOWN = 12  # voice mode: times a minute a second listener is asked for words Gemini Live didn't write down
 SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
+WORDS_SOON = 0.4  # seconds a step waits for its words when they clearly spoke. Gemini goes by the sound: "can you pause", with a video on, was understood and
+# its click on Pause thrown away twice, because no words were written down. These steps can be taken back, and what sends or deletes still shows its card
+CLEAR_ENOUGH = {"open_app", "open_url", "switch_window", "scroll", "find_on_page", "go_to", "click", "press", "press_keys"}
+UNWRITTEN = "(what you just said)"  # stands in for the words of a request that nobody wrote down
+NEEDS_WORDS = ("Not done: this needs the user's words, and nobody wrote them down. Call done now and ask in reply, in their language, to say it again.")
 NOTHING_SAID = ("Not done: the user said nothing. That was only a sound in the room. Call no tool and say nothing now; wait until they speak.")
 WORDS_NOW = "Not done yet: urPal only got the user's words now. If this is still what they asked for, call it again at once."
 REOPENS = 4  # voice mode: fresh sessions in a row that didn't last, before it turns off
@@ -1361,6 +1366,14 @@ def asked_before(prompt):
     with agent.LOCK:
         past = [p for p, _ in list(agent.HISTORY)[-RECENT:]]
     return bool(same) and any(" ".join(str(p).split()).casefold() == same for p in past)
+
+
+def new_answer(reply):
+    """Whether this says something else than the last answer did: after a noise, Gemini now and then says that one again."""
+    with agent.LOCK:
+        last = str(agent.HISTORY[-1][1]) if agent.HISTORY else ""
+    plain = lambda text: re.sub(r"\W+", "", str(text or "").casefold())
+    return bool(plain(reply)) and plain(reply) != plain(last)
 
 
 def heard_in(message):
@@ -5732,6 +5745,7 @@ def run(prompt, emit, voice=False, part=""):
     over = threading.Event()
     in_frame = [None]  # how the window looked in the last frame this session got
     closer, question = [], []  # voice mode: what listening once more found, [spoken task, piece, words, whether it's a request]; the card that's up, [words, its entry]
+    by_sound = 0  # voice mode: the piece whose step was done without its words
     asked_for, writing = [], []  # voice mode: when a second listener was asked for words, and the pieces it's writing down now
     spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
@@ -6004,8 +6018,8 @@ def run(prompt, emit, voice=False, part=""):
         writing.append(number)
         try:
             words = agents.write_down(sound)
-            if words and listener is pieces and listener.known < number:
-                live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True})
+            if words and listener is pieces and (listener.known < number or by_sound == number):
+                live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "piece": number})
         except (OSError, ConnectionError, ValueError) as error:
             return agent.log_line(f"FAST voice: no words, and the second listener didn't answer ({type(error).__name__}: {str(error)[:80]})")
         finally:
@@ -6321,6 +6335,13 @@ def run(prompt, emit, voice=False, part=""):
                 words, name_only = (name_only[1] if name_only[0] == pieces.count else "") + words, (0, "")
                 if re.fullmatch(r"(urpal)*(u|ur|urp|urpa)?", re.sub(r"\W", "", words.casefold())):
                     name_only, words = (pieces.count, words), ""
+            if words and by_sound and words != UNWRITTEN and (message.get("piece") == by_sound if "second" in message else pieces and pieces.count == by_sound):
+                # They came after all, and Gemini did it by the sound already: they're only written down, and are no second request.
+                if not task.idle and (task.prompt == UNWRITTEN or "second" not in message):
+                    heard = caption = join_heard("" if task.prompt == UNWRITTEN else heard, words)
+                    task.prompt = " ".join(heard.split())
+                    emit("heard", text=task.prompt[-300:], turn=turn, caption=task.prompt[-300:])
+                words = ""
             if words:
                 undone.clear()
                 begun = task.idle
@@ -6403,12 +6424,20 @@ def run(prompt, emit, voice=False, part=""):
             if pieces and task.idle:
                 # Nothing was heard since the last answer. Real Gemini: a knock on the desk, without a word, and it opened apps, typed a folder's address
                 # and wanted to close Chrome's windows, 16 steps. The words come before the step nearly always; when they don't, they get a moment.
-                came, until, piece, coming = [], time.time() + LATE_WORDS, pieces.count, True  # once they speak again, the words are about something else
+                clear = not pieces.speaking and pieces.count > answered_at and pieces.clearly(SURELY_SPOKEN) and all(
+                    c.get("name") in CLEAR_ENOUGH or c.get("name") == "done" and new_answer((c.get("args") or {}).get("reply")) for c in calls)
+                came, until, piece, coming = [], time.time() + (WORDS_SOON if clear else LATE_WORDS), pieces.count, not clear  # once they speak again, the words are about something else
                 while pieces.count == piece and (time.time() < until or coming and time.time() < until + SECOND_WORDS) and not any(heard_in(m) or "_closed" in m for m in came):
                     agent.check_stop()
                     coming = bool(writing)  # before the look: words that came just as the second listener was done are seen by one more
                     came += [m for m in [live.next(0.05)] if m]
                 late = pieces.count == piece and any(heard_in(m) for m in came)
+                if clear and not any("_closed" in m or "toolCallCancellation" in m for m in came):
+                    agent.log_line(f"FAST voice: clearly spoken, {'its words came after it' if late else 'no words written down'}: done all the same | {', '.join(str(c.get('name')) for c in calls)[:80]}")
+                    by_sound = 0 if late else piece
+                    first = [m for m in came if heard_in(m)] or [{"serverContent": {"inputTranscription": {"text": UNWRITTEN}}}]
+                    kept.extendleft(reversed([*first, message, *(m for m in came if not heard_in(m))]))
+                    continue
                 kept.extendleft(reversed(came))
                 agent.log_line(f"FAST voice: {'its words came after it' if late else 'nothing was heard, so nothing is done'} | {', '.join(str(c.get('name')) for c in calls)[:80]}")
                 send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": WORDS_NOW if late else NOTHING_SAID}} for c in calls])
@@ -6551,6 +6580,10 @@ def run(prompt, emit, voice=False, part=""):
                         "ok": False, "error": "Not done. " + ELSEWHERE.format(title=task.title()[:60], start=elsewhere)}})
                     continue
                 elsewhere = ""
+                if by_sound and task.prompt == UNWRITTEN and name not in CLEAR_ENOUGH and name not in ("done", "wait"):
+                    agent.log_line(f"FAST voice: not without their words | {name}")
+                    responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NEEDS_WORDS}})
+                    continue
                 key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
                 # The very step that was kept back comes again: Gemini heard what was said since and still wants it. With a TV on, somebody is always talking.
                 # An answer is worded anew each time, so any second one counts as the same: with a TV on, not one answer was given.

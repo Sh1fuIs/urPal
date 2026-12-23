@@ -205,7 +205,7 @@ class Pieces:
         self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=max(self.BEFORE, self.WHISPER)), collections.deque()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.voice = self.top = self.level = 0  # how loud the user's voice is, once Gemini wrote down words of theirs; the loudest of this piece
-        self.sung = 0  # how many of this piece's 100 ms had a voice's pitch
+        self.sung = self.sang = 0  # how many of this piece's 100 ms had a voice's pitch; and of the last whole one
         self.tops, self.unsung = [0, 0], 0  # its two loudest 100 ms with a voice; how many without one went by since the last with one
         self.hushed = collections.deque(maxlen=100)  # whether the last ones had a voice in them that was too soft
         self.lately = collections.deque(maxlen=self.LATELY)  # how loud the last ones were
@@ -341,7 +341,7 @@ class Pieces:
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST:
             self.speaking, self.first, self.deciding = False, False, time.time()
-            self.ended = self.deciding
+            self.ended, self.sang = self.deciding, self.sung
             self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST])
             self.said.append((self.count, b"".join(self.saying)))
             if self.on_soft and self.faint():
@@ -381,7 +381,7 @@ class Pieces:
         self.story.pop()
         self.said.pop()
         self.ended = self.story[-1][2] if self.story else 0
-        self.sung = 0  # or a second listener is asked for its words
+        self.sung = self.sang = 0  # or a second listener is asked for its words
 
     def went(self, sound):
         """A piece that was held back went to Gemini after all."""
@@ -420,6 +420,10 @@ class Pieces:
     def wordy(self):
         """Whether Gemini wrote down words for the last piece."""
         return self.known >= self.count and bool(self.story) and self.story[-1][3] is not None
+
+    def clearly(self, least):
+        """Whether the last piece was somebody speaking as loud as the user, with this many of its 100 ms having a voice: no knock, no TV."""
+        return self.sang >= least and not self.faint()
 
     def faint(self):
         """Whether the last piece was much softer than the user's voice: a TV, most likely."""
