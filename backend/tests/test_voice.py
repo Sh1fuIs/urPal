@@ -326,6 +326,7 @@ class Spoken(fast.FastSetup):
         super().setUp()
         self.start(patch.object(live_mode, "REOPENS", 0))
         self.start(patch.object(mic.Pieces, "UNHEARD", 0.05))
+        self.start(patch.object(agent, "full_screen_app", return_value=False))
 
     def run_voice(self, *scripts, acted=None, stop_after=None):
         """Voice mode with one pretend session after another. (the sessions, what was said to the user, the steps done)."""
@@ -835,6 +836,29 @@ class PicturesMakeItSlow(Spoken):
         self.assertIn(voice(5000), heard)  # the change itself keeps it
         self.assertTrue(lives[0].closed)
         self.assertTrue(any("go along" in line for line in lines), lines[-5:])
+
+    def test_a_full_screen_window_is_named_while_they_speak(self):
+        # Real: a fresh session saw a full-screen video, without a title or a button, and said "I cannot pause the video player" nine times.
+        for full in (True, False):
+            with patch.object(agent, "full_screen_app", return_value=full), patch.object(live_mode.Task, "title", return_value="A song - YouTube"), \
+                 patch.object(live_mode, "front_window", return_value=5), patch.object(mic, "Pieces", side_effect=self.speaks_once):
+                (live,), _, _ = self.run_voice([None] * 12, stop_after=30)
+            named = [t for t in live.texts if "in full screen" in t]
+            self.assertEqual(len(named), full)
+            if full:
+                self.assertIn("'A song - YouTube'", named[0])
+                self.assertIn("not said by the user", named[0])
+                self.assertEqual(live.sound[0], "activityStart")  # inside what they say: on its own Gemini would answer it
+
+    def speaks_once(self, send, mark, on_start=None, *rest):
+        def speak():
+            mark("activityStart")
+            on_start()
+        timer = threading.Timer(0.1, speak)  # once voice mode listens
+        timer.start()
+        self.addCleanup(timer.join)
+        return self.real_pieces(send, mark, on_start, *rest)
+    real_pieces = staticmethod(mic.Pieces)
 
     def test_not_before_it_is_full(self):
         lives, events, steps = self.voice(self.SETTINGS, [None], held=(live_mode.FULL - 1, 0), stop_after=60)
