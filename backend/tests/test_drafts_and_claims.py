@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -787,7 +788,7 @@ class PalTalks(FastSetup):
     def test_not_found_on_one_page_is_looked_for_elsewhere_once(self):
         live = self.fast("how many total views", [call("done", reply="They aren't shown publicly.", missing=True),
                                                   call("done", reply="1,014 views.", missing=False)])
-        self.assertEqual(live.answers[0][0]["response"]["error"], live_mode.NOT_FOUND_YET.format(how=live_mode.SEARCH_NOW, honest=live_mode.HONEST))
+        self.assertIn(live_mode.SEARCH_NOW, live.answers[0][0]["response"]["error"])
         self.assertEqual(self.finished, ["1,014 views."])
         self.finished.clear()
         self.fast("how many total views", [call("done", reply="Not there.", missing=True), call("done", reply="Not on Insights either.", missing=True)])
@@ -1157,6 +1158,31 @@ class PalTalks(FastSetup):
         self.assertFalse(self.first_page([page])[1].called)  # it can be read: nothing is opened again
         self.assertFalse(self.first_page([""], loading=True)[1].called)  # still loading: one more wait
         self.assertTrue(self.first_page(["", page], waits=2, loading=True)[1].called)
+
+    def watched(self, words, loading, **now):
+        """What the look at a new window's first page does by itself, without Gemini asking for anything."""
+        task, self.task.hwnd, self.task.first_tab, words, loading = self.task, 9, (9, "https://a.example/"), list(words), list(loading)
+        nexts = lambda all: all.pop(0) if len(all) > 1 else all[0]
+        with patch.object(live_mode, "usable", return_value=now.get("open", True)), patch.object(live_mode.ui_tree, "document_url", return_value=""), \
+             patch.object(live_mode.ui_tree, "document_text", side_effect=lambda *a: nexts(words)), patch.object(live_mode, "FIRST_EMPTY", 0.15), \
+             patch.object(live_mode.chrome_agents, "loading", side_effect=lambda *a: nexts(loading)), patch.object(live_mode, "AGAIN_WAIT", 0.1), \
+             patch.object(live_mode, "FIRST_WATCH", 1.0), patch.object(live_mode.chrome_agents, "new_tab", return_value=True) as tab:
+            task.watch_first()
+            if now.get("acts"):
+                task.first_tab = None
+            for one in [t for t in threading.enumerate() if t.name == "urPal first page"]:
+                one.join(3)
+            return tab
+
+    def test_an_empty_first_page_is_opened_again_without_gemini(self):
+        # Real: "YouTube", and Gemini was done at once. The page stayed empty for 45 s, and no other tab came, as it did when Gemini waited for the page.
+        tab = self.watched([""], [False])
+        self.assertEqual((tab.call_count, tab.call_args.args), (1, (9, "https://a.example/")))
+        self.assertFalse(self.watched(["", "Everything on the page. " * 9], [False]).called)  # it only came a moment later
+        self.assertFalse(self.watched([""], [True]).called)  # a slow connection: still loading
+        self.assertEqual(self.watched([""], [True, True, True, False]).call_count, 1)
+        self.assertFalse(self.watched([""], [False], acts=True).called)  # something else is done there by now
+        self.assertFalse(self.watched([""], [False], open=False).called)  # closed
 
     def test_a_follow_up_comes_with_what_was_just_said(self):
         past = [("whats our app got for stars rn", "18 stars."), ("how mnany total views", "They aren't displayed publicly.")]

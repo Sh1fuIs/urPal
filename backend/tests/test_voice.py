@@ -514,6 +514,44 @@ class StepsAndSounds(Spoken):
             self.run_voice([said("how many downloads"), call("press", keys="1"), ask, ask, self.CLOSED])
             self.assertTrue(looked.call_count)  # it has looked somewhere: the search step is there as before
 
+    TWO = {"parts": [{"open": "web.whatsapp.com", "task": "Open the chat with Dad", "only_waits": False, "steps": 2},
+                     {"open": "discord.com/app", "task": "Open the chat with Max", "only_waits": False, "steps": 2}], "after_in": "", "after": "", "notes": False}
+
+    def test_i_cant_is_not_an_answer_before_anything_was_tried(self):
+        # Real: "Can you get two agents, one for WhatsApp and one for Discord?" got "I cannot set up specific agents ... Is there anything else?", twice.
+        cant = call("done", reply="I cannot set up specific agents. Is there anything else I can help you with?", missing=True)
+        with patch.object(live_mode.Task, "find_out", return_value=None), patch.object(live_mode, "agents_offer", return_value="auto"):
+            (live,), events, steps = self.run_voice([said("get two agents"), cant, call("press", keys="1"), call("done", reply="Both work."), self.CLOSED])
+            self.assertIn("call split now", live.answers[0][0]["response"]["error"])
+            self.assertEqual((len(steps), self.said(events)[0]), (1, "Both work."))
+            (live,), events, steps = self.run_voice([said("fly to the moon"), cant, call("done", reply="I can't do that.", missing=True), self.CLOSED])
+            self.assertEqual((self.said(events)[0][:16], len(live.answers)), ("I can't do that.", 2))  # sent back once, never round and round
+        for reply, only in (("Open what?", True), ("What should I type in Claude?", True), ("¿Qué abro?", True), ("何を開きますか？", True), ("I can't. Anything else?", False),
+                            ("できません。他にありますか？", False), ("I can't do that.", False)):
+            self.assertEqual(bool(live_mode.ONLY_ASKS.fullmatch(reply)), only, reply)
+
+    def test_an_answer_with_nothing_tried_is_no_rule_for_the_next_session(self):
+        # Real: a fresh session read "I cannot set up specific agents for WhatsApp and Discord" among the answers, and said it again word for word.
+        self.start(patch.object(agent, "HISTORY", []))
+        self.start(patch.object(agent, "UNTRIED", []))
+        agent.remember("open youtube", "YouTube is open.")
+        self.assertNotIn("nothing tried", live_mode.recent_context())
+        agent.remember("get two agents", "I can't set up agents.", tried=False)
+        told = live_mode.recent_context()
+        self.assertIn("get two agents / You answered: (nothing was tried)", told)
+        self.assertNotIn("I can't set up agents", told)
+        agent.remember("type in Claude", "What should I type?", tried=False)
+        self.assertIn("You answered: What should I type?", live_mode.recent_context())  # their next words answer it
+        self.assertIn("asked again, do it", told)
+        self.assertIn("You answered: YouTube is open.", told)
+
+    def test_what_was_asked_is_told_again_in_a_long_request(self):
+        # Voice mode drops the oldest steps of a long session, and the request may be the oldest of all.
+        presses = [call("press", keys=str(n)) for n in range(live_mode.REMIND + 1)]
+        (live,), events, steps = self.run_voice([said("press them all"), *presses, call("done", reply="Pressed."), self.CLOSED])
+        told = [n for n, answer in enumerate(live.answers, 1) if "press them all" in str(answer[0]["response"].get("asked_for"))]
+        self.assertEqual(told, [live_mode.REMIND])
+
     def test_urpals_own_notes_and_silence_written_out_are_not_answers(self):
         # Real, in the bubble as the answer to "can you install it on my PC and look for" and to a noise.
         for aloud in (live_mode.STILL_TALKING, "The user is still talking. Call nothing more and say nothing", "... (Waiting for user input) ...", "[silence]", "*waits*", "<no speech detected>"):

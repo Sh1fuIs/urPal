@@ -322,6 +322,11 @@ class ThinkingItThrough(FastSetup):
             for options in ({}, {"thinking": True}, {"voice": True}):
                 live_mode.Live("test-key", **options)
         quick, deep, voice = (m["setup"] for m in sent)
+        # Gemini reads the whole session before each step: voice mode, which goes on for hours, drops the oldest of it. A single task keeps all it found.
+        self.assertEqual([s["contextWindowCompression"] for s in (quick, deep)], [{"slidingWindow": {}}] * 2)
+        kept = voice["contextWindowCompression"]
+        self.assertLess(9000 * 2, int(kept["slidingWindow"]["targetTokens"]))  # the rules are 9,000 of them
+        self.assertLess(int(kept["slidingWindow"]["targetTokens"]), int(kept["triggerTokens"]))
         offered = ["think" in [t["name"] for t in s["tools"][0]["functionDeclarations"]] for s in (quick, deep, voice)]
         self.assertEqual(offered, [True, False, False])
         # It can't click: allowed to, it did every step itself, slowly.
@@ -1499,7 +1504,7 @@ class VoiceMode(FastSetup):
 
         with patch.object(live_mode, "Live", return_value=live), patch.object(live_mode.Task, "act", act), \
              patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, broken)), \
-             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))), \
+             patch.object(agent, "remember", side_effect=lambda prompt, reply, **k: kept.append((prompt, reply))), \
              patch.object(agent, "check_stop", side_effect=check_stop):
             live_mode.run(live_mode.VOICE_PROMPT, emit, voice=True)
         self.assertTrue(live.closed)
@@ -1576,7 +1581,7 @@ class VoiceMode(FastSetup):
         with patch.object(live_mode, "Live", side_effect=lambda *a, **k: made.pop(0)), patch.object(agents, "Crew", Crew), \
              patch.object(live_mode, "agents_wanted", return_value=True), \
              patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
-             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+             patch.object(agent, "remember", side_effect=lambda prompt, reply, **k: kept.append((prompt, reply))):
             live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: told.append(k.get("agents", k.get("text")) if kind in ("status", "said") else None), voice=True)
         told = [t for t in told if t is not None]
         self.assertLess(told.index("A is cheaper."), told.index(0))  # then the bubble is in the middle again: it stayed up by the island
@@ -1602,7 +1607,7 @@ class VoiceMode(FastSetup):
         with patch.object(live_mode, "Live", side_effect=lambda *a, **k: hears.append(k.get("voice")) or made.pop(0)), \
              patch.object(agents, "Crew", Crew), patch.object(live_mode, "agents_wanted", return_value=True), \
              patch.object(live_mode.mic, "Mic", side_effect=lambda on_sound: FakeMic(on_sound, False)), \
-             patch.object(agent, "remember", side_effect=lambda prompt, reply: kept.append((prompt, reply))):
+             patch.object(agent, "remember", side_effect=lambda prompt, reply, **k: kept.append((prompt, reply))):
             live_mode.run(live_mode.VOICE_PROMPT, lambda kind, **k: None, voice=True)
         self.assertEqual(hears, [True, True])
         self.assertIn("Open Claude", lives[1].texts[0])

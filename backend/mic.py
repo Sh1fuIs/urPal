@@ -678,6 +678,8 @@ class WithoutThePC:
     while the speakers are quiet. Without any filter: the plain one."""
     GAP = 0.6  # seconds Windows' filter may give nothing while the PC plays, before the plain microphone takes over: never deaf
     TRIES = 5  # starts that fail in a row before it's taken as a PC without the filter
+    SILENT = 20  # pieces without any sound of the PC, after which the microphone goes on as it is: the filter gives everything 0.03 s later
+    silent = 0  # how many it were in a row
     own, found, starts = None, False, 0  # urPal's own filter; whether it takes the PC's sound out now; how many times it was started
     failed, taken, took = None, 0, 0.0  # why a filter didn't start; pieces the PC's sound was taken out of, and the seconds that took
 
@@ -710,13 +712,14 @@ class WithoutThePC:
 
     def _cleaned(self, sound, found, was):
         self.found, self.taken, self.took = found, self.taken + found, self.took + (sound.took if found else 0)
+        self.silent = self.silent + 1 if not found and getattr(sound, "more", 0) >= 99 else 0
         if not self.thread.is_alive():
             self.playing = found  # nothing else says so on a PC without Windows' filter
         try:
             if self.playing and not found:
                 self._as_before(was)
             else:
-                self.on_sound(sound)
+                self.on_sound(was if self.silent > self.SILENT else sound)
         except OSError:  # the Live session is gone
             self.over.set()
 

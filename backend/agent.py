@@ -59,6 +59,7 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 PENDING = {}
 HISTORY = []
+UNTRIED = []  # those of them that were answered with nothing tried
 TOLD_AT = 0.0  # when the last answer was given: what's said soon after may be about it
 LOCK = threading.Lock()
 # Per task (each request runs on its own thread): which kinds of approval the user has turned down.
@@ -4414,17 +4415,22 @@ def unsaved_contact(tool_name, args, result):
             "once so they can save it. Don't guess the name from other people mentioned in the request.")
 
 
-def remember(prompt, reply):
+def remember(prompt, reply, tried=True):
+    """tried: False for "I can't do that" and a question back, said before anything was done for the request."""
     global TOLD_AT
     with LOCK:
         TOLD_AT = time.time()
         HISTORY.append((prompt, reply))
         del HISTORY[:-8]
+        if not tried:
+            UNTRIED.append((prompt, reply))
+            del UNTRIED[:-8]
 
 
 def clear():
     with LOCK:
         HISTORY.clear()
+        UNTRIED.clear()
 
 
 def cancelled_reply(kinds):
@@ -4457,7 +4463,7 @@ def finish(prompt, reply, emit, label="Done", completed=True):
     show_result_page(prompt)
     reply = clean_reply(reply) + tidy_downloads()
     emit("reply", text=reply)
-    remember(prompt, reply)
+    remember(prompt, reply, tried=getattr(TASK, "tried", True))
     emit("done", label=label, completed=completed)
 
 

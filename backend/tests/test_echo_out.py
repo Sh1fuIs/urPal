@@ -139,6 +139,19 @@ class InUrPal(unittest.TestCase):
         it._cleaned(b"own", False, b"plain")  # and Windows' filter gives nothing: never deaf
         self.assertEqual(heard, [b"own", b"quiet", b"plain"])
 
+    def test_with_nothing_playing_the_microphone_goes_on_as_it_is(self):
+        # The filter gives everything back 0.03 s later: only while there's something to take out.
+        it, heard = self.without(playing=False)
+        def piece(more):
+            sound = mic.Heard(b"own")
+            sound.more = more
+            return sound
+        for _ in range(it.SILENT + 2):
+            it._cleaned(piece(99.0), False, b"plain")
+        self.assertEqual(heard, [b"own"] * it.SILENT + [b"plain"] * 2)
+        it._cleaned(piece(1.1), True, b"plain")
+        self.assertEqual(heard[-1], b"own")  # at once, when something plays
+
     def test_the_log_says_how_it_did_in_numbers_only(self):
         it, _ = self.without()
         self.assertIn("didn't run", it.summary())
