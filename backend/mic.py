@@ -265,6 +265,7 @@ class Pieces:
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
         self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
         self.expecting = lambda: False  # whether a card waits for an answer: one short, soft word is enough then, and it waits for nothing
+        self.on_voice, self.told = None, False  # called once in each piece, as soon as it sounds like the user; whether it was
         self.on_wordless = None  # called with the number and the sound of a piece that somebody said and that has no words yet
 
     def loud(self, sound):
@@ -403,6 +404,8 @@ class Pieces:
             self.tones, self.played = [sung for _, _, sung, _ in self.recent if sung], self.playing()
             self.count += 1
             self.mark("activityStart")
+            self.told = False
+            self.tell()
             if self.on_start:
                 self.on_start()
             begins = next((n for n, piece in enumerate(self.recent) if piece[1]), 0)  # soft words are sure to be speech only later: from their first sound on
@@ -418,6 +421,7 @@ class Pieces:
         self.tops = sorted([*self.tops, level])[-2:] if voiced else self.tops
         self.tones += [voiced] if voiced else []
         self.top = self.height() or max(self.top, level)
+        self.tell()
         goes_on = loud and level * self.DIP > self.top and (self.unsung <= self.BRIDGE or not self.tops[1])  # somebody who whispers has no pitch at all
         self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + (voiced > 0)
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
@@ -435,6 +439,12 @@ class Pieces:
                 late.daemon = True
                 late.start()
             self.saying = []
+
+    def tell(self):
+        """The user speaks: known long before their words are written down. Not for a voice that's most likely a video's or somebody else's."""
+        if self.on_voice and not self.told and (len(self.tones) >= self.SUNG or not self.mine) and not self.not_theirs(self.top, self.tones, 0):
+            self.told = True
+            self.on_voice()
 
     def height(self):
         """How loud the voice in this piece is at its loudest; 0 when there's none in it."""

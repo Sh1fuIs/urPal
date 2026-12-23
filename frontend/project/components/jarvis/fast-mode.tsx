@@ -164,7 +164,7 @@ type FastIslandProps = {
   /** The mic: voice mode on. It listens, task after task, until it's turned off (the voice shortcut or the button). */
   onVoice: () => void
   /** Voice mode: what was heard and said last (the subtitles), and whether that task was done; null when it's off. */
-  voice: { heard: string; said: string; done?: boolean } | null
+  voice: { heard: string; said: string; done?: boolean; speaking?: boolean } | null
   /** How many agents work side by side right now. */
   agents?: number
   onStop: () => void
@@ -552,7 +552,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
         <AnimatePresence initial={false}>
           {isPond && (
             <motion.div key="pond" className="absolute inset-0 z-[4]" exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
-              <PondView pond={pond} voice={!!voice} heard={voice ? voice.heard : lastAsked} said={voice?.said ?? ''} done={!!voice?.done}
+              <PondView pond={pond} voice={!!voice} heard={voice ? voice.heard : lastAsked} said={voice?.said ?? ''} speaking={!!voice?.speaking} done={!!voice?.done}
                 listening={!!voice && listening && !pending} activity={pending ? 'Waiting for your answer' : voice || stopping ? activity : 'Working on it'}
                 stopping={stopping} seconds={voice || !began ? 0 : Math.max(0, Math.round((Date.now() - began) / 1000))} voiceKey={voiceKey} onStop={onStop} />
             </motion.div>

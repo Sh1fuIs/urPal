@@ -45,6 +45,8 @@ type PondViewProps = {
   voice: boolean
   heard: string
   said: string
+  /** They began to speak while the last answer was up; no words yet. */
+  speaking: boolean
   /** The task was done, as far as urPal could check. */
   done: boolean
   listening: boolean
@@ -57,7 +59,7 @@ type PondViewProps = {
 }
 
 /** What's on the water: that it listens, what you say, what urPal does, and how it went. */
-export function PondView({ pond, voice, heard: hears, said, done, listening, activity, stopping, seconds, voiceKey, onStop }: PondViewProps) {
+export function PondView({ pond, voice, heard: hears, said, speaking, done, listening, activity, stopping, seconds, voiceKey, onStop }: PondViewProps) {
   const muted = MUTED.test(activity)
   const [over, setOver] = useState(false)
   useEffect(() => {
@@ -68,7 +70,7 @@ export function PondView({ pond, voice, heard: hears, said, done, listening, act
   }, [said])
   const phase: PondPhase = muted ? 'wait' : !listening ? 'work' : said ? (over ? 'wait' : 'done') : hears ? 'talk' : 'wait'
   // "Say something" only once it really hears you.
-  const hint = muted ? activity : !activity || activity.startsWith('Listening') ? 'Say something' : 'One moment'
+  const hint = muted ? activity : speaking ? 'Listening' : !activity || activity.startsWith('Listening') ? 'Say something' : 'One moment'
   const off = hint !== 'Say something' ? '' : voiceKey ? `${voiceKey} to stop` : 'The button turns it off'
 
   // What you asked stays in sight for as long as urPal works on it.
@@ -130,7 +132,7 @@ export function PondView({ pond, voice, heard: hears, said, done, listening, act
       {/* Letters on their own can't be read out: this can. */}
       <p className="sr-only" aria-live="polite">{phase === 'wait' ? `${hint}. ${off}` : phase === 'talk' ? heard : phase === 'work' ? activity : said}</p>
       <div aria-hidden="true">
-        {phase === 'wait' && <p ref={line} key={hint} className="pond-line pond-hint" data-late={hint === 'One moment'}><Words words={wordsOf(hint)} />{off && <small>{off}</small>}</p>}
+        {phase === 'wait' && <p ref={line} key={hint} className="pond-line pond-hint" data-late={hint === 'One moment'} data-now={speaking}><Words words={wordsOf(hint)} />{off && <small>{off}</small>}</p>}
         {(phase === 'talk' || phase === 'work') && heard && (
           <div ref={say} className="pond-line pond-say" data-size={size} data-got={phase === 'work'}><p><Words words={words} from={from} round={round} /></p></div>
         )}

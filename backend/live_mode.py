@@ -6266,6 +6266,7 @@ def run(prompt, emit, voice=False, part=""):
             pieces.on_soft = lambda: answers.card or live.text(SOFT_NOTE)
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
+            pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
             feed.send_to(pieces)
             task.idle = True
             emit("status", label="Listening")

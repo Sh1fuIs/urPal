@@ -46,6 +46,15 @@ class FastApp(unittest.TestCase):
         self.assertIn("setExpanded(!expanded)", fast)
         self.assertIn("{expanded ? 'Less' : 'More'}", fast)
 
+    def test_done_goes_as_soon_as_the_user_speaks(self):
+        page, pond = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("frontend/project/components/jarvis/pond-view.tsx")
+        speaking = page[page.index("event.type === 'speaking'"):page.index("event.type === 'said'")]
+        self.assertIn("said: '', speaking: true", speaking)
+        self.assertIn("at === saidAt.current", speaking)  # never the answer that came after it
+        self.assertNotIn("buddy hush", speaking)  # a cough doesn't take the whole answer away: urPal's own bubble waits for words
+        self.assertIn("data-now={speaking}", pond)
+        self.assertIn("speaking ? 'Listening'", pond)  # not "Say something" to somebody who's talking
+
     def test_everything_urpal_says_comes_up_in_the_bubble_not_on_the_island(self):
         page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
         for told in ("say(event.text)", "say(words)", "say(event.message)"):

@@ -496,6 +496,7 @@
 .pond-hint i { animation: none; }
 .pond-hint small { display: block; margin-top: 3px; font-size: 13px; letter-spacing: 0; opacity: 0.85; }
 .pond-hint[data-late="true"] { animation-delay: 1500ms; }
+.pond-hint[data-now="true"] { animation-delay: 0ms; }  /* they're talking already */
 @keyframes pond-rise { from { opacity: 0; transform: translateY(9px); } }
 /* What you say. It steps back, smaller, once urPal starts on it. */
 .pond-say { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; margin: -6px -8px; padding: 6px 8px; width: 366px; transform-origin: 8px 6px; transition: transform 550ms cubic-bezier(.3,.9,.25,1), opacity 300ms; }

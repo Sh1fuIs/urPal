@@ -888,6 +888,24 @@ class PicturesMakeItSlow(Spoken):
                 self.assertIn("not said by the user", named[0])
                 self.assertEqual(live.sound[0], "activityStart")  # inside what they say: on its own Gemini would answer it
 
+    def test_the_island_hears_that_they_speak_only_between_tasks(self):
+        made = []
+
+        def speaks(*a):
+            made.append(self.real_pieces(*a))
+            timer = threading.Timer(0.1, lambda: made[0].on_voice())
+            timer.start()
+            self.addCleanup(timer.join)
+            return made[0]
+        with patch.object(mic, "Pieces", side_effect=speaks):
+            _, events, _ = self.run_voice([None] * 12, stop_after=30)
+        self.assertEqual([k for kind, k in events if kind == "speaking"], [{}])
+        with patch.object(mic, "Pieces", side_effect=lambda *a: made.append(self.real_pieces(*a)) or made[-1]):
+            _, events, steps = self.run_voice([said("open the sound settings"), call("press", keys="1"), call("done", reply="Open.")], stop_after=60,
+                                              acted=lambda *a: made[-1].on_voice() or {"ok": True})
+        self.assertTrue(steps)
+        self.assertNotIn("speaking", [kind for kind, _ in events])  # what they asked and the step stay in sight while urPal works
+
     def speaks_once(self, send, mark, on_start=None, *rest):
         def speak():
             mark("activityStart")
@@ -1044,7 +1062,9 @@ class WordsWhileTheAgentsWork(unittest.TestCase):
             with patch.dict(agents.SPENT, {model: time.time() + 9 for model in agents.HEARERS} if spent else {}, clear=True), patch.object(agents, "live_ear", side_effect=ear), \
                  patch.object(agents.urllib.request, "urlopen", side_effect=used_up) as usual, patch.object(agents.agent, "read_key", return_value="k"), \
                  patch.object(agents.library, "count_request"), patch.object(agents.agent, "log_line"):
-                return agents.write_down(b""), usual.call_count
+                got = agents.write_down(b"")
+                # A second listener that an earlier test started may ask in the middle of this one: only questions about no sound at all are this one's.
+                return got, sum(len(json.loads(ask.args[0].data)["contents"][0]["parts"][1]["inlineData"]["data"]) == 60 for ask in usual.call_args_list)
         self.assertEqual(written("Can you pause?", "can you pause", spent=False), ("Can you pause?", 4))  # found out now: the spare ones, at once
         self.assertEqual(written("Can you pause?", "can you pause"), ("Can you pause?", 0))
         # Real, for a cough, a knock and a fan: each makes something up, and never the same.
@@ -1374,6 +1394,27 @@ class WhoSpeaks(unittest.TestCase):
             pieces = self.pieces((6000, 120), (5000, 118))
             self.say(pieces, 2600, high)
             self.assertEqual((pieces.faint(), pieces.others(pieces.count)), (True, True), high)
+
+    def test_it_is_known_at_once_that_the_user_speaks(self):
+        # "Done" stayed up until the whole next sentence had been said and written down.
+        for loudness, high, played, told in ((5000, 121, False, True), (3000, 125, False, True), (2400, 125, True, False), (1500, 121, False, False), (2600, 210, False, False)):
+            with self.subTest(loudness=loudness, high=high, played=played):
+                pieces, at, count = self.pieces((6000, 120), (6000, 120)), [], [0]
+                pieces.playing, pieces.on_voice = lambda: played, lambda: at.append(count[0])
+                for sound in [QUIET] * 8 + [voice(loudness, high)] * 20:
+                    count[0] += 1
+                    pieces(sound)
+                self.assertEqual(len(at), told)  # once, not for every 100 ms
+                self.assertLessEqual(at[0] if at else 0, 8 + 4)  # within 0.4 s, in the middle of the sentence
+                pieces.on_voice = None
+                pieces(QUIET)
+
+    def test_it_is_told_again_for_the_next_sentence(self):
+        pieces, at = self.pieces(), []
+        pieces.on_voice = lambda: at.append(1)
+        for _ in range(2):
+            self.say(pieces, 5000, 120)
+        self.assertEqual(len(at), 2)
 
     def test_the_user_speaking_softer_is_still_the_user(self):
         for high in (105, 112, 125, 132):

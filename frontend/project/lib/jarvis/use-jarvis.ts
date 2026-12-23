@@ -10,6 +10,7 @@ const ERROR_VISIBLE_MS = 4000
 const HEARD_VISIBLE_MS = 5000
 const SAID_VISIBLE_MS = 7000
 const SAID_LONGEST_MS = 20000
+const SAID_LEAST_MS = 700  // "Done" is up at least this long, so it's no flash when they speak at once
 const CONNECTION_ERROR_TEXT = "Couldn't reach urPal. Check that the backend is running."
 // Status lines a tool sends about itself; they replace its step's generic text ("Researching" → "Researching · …").
 const TOOL_STATUS = /^(Opening|Sending in|Finding|Typing into|Scrolling|Looking at|Researching|Reading|Checking the newest upload|Running PowerShell|Running Python|Changing files)/
@@ -31,14 +32,15 @@ export function useJarvis() {
   const [activity, setActivity] = useState('')
   const [messages, setMessages] = useState<JarvisMessage[]>([])
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
-  const [voice, setVoice] = useState<{ heard: string; said: string; done?: boolean } | null>(null)
+  const [voice, setVoice] = useState<{ heard: string; said: string; done?: boolean; speaking?: boolean } | null>(null)
   const voiceTurn = useRef(0)
+  const saidAt = useRef(0)
   const answerUp = useRef(false)  // voice mode: the bubble may still show the last answer
   // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
   const [agents, setAgents] = useState(0)
   // The subtitles go away after a moment; any new word starts the wait again.
   useEffect(() => {
-    if (!voice || (!voice.heard && !voice.said)) return
+    if (!voice || (!voice.heard && !voice.said && !voice.speaking)) return
     const visible = voice.said ? Math.min(SAID_LONGEST_MS, SAID_VISIBLE_MS + voice.said.length * 40) : HEARD_VISIBLE_MS
     const timer = window.setTimeout(() => setVoice(current => current && { heard: '', said: '' }), visible)
     return () => window.clearTimeout(timer)
@@ -120,8 +122,17 @@ export function useJarvis() {
             window.dispatchEvent(new CustomEvent('urpal-voice-level', { detail: event.value }))
             continue
           }
+          if (event.type === 'speaking') {
+            // They're talking again: "Done" goes off the water. urPal's own bubble keeps the answer until their words are there, in case it was only a cough.
+            const at = saidAt.current
+            window.setTimeout(() => {
+              if (at === saidAt.current) setVoice(current => current?.said ? { heard: '', said: '', speaking: true } : current)
+            }, Math.max(0, at + SAID_LEAST_MS - Date.now()))
+            continue
+          }
           if (event.type === 'said') {
             const words = event.text
+            saidAt.current = Date.now()
             setAgents(0)
             appendMessage('jarvis', words)
             say(words)

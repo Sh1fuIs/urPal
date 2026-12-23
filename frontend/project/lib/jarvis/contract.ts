@@ -69,6 +69,8 @@ export type JarvisEvent =
   | { type: 'heard'; text: string; turn?: number; caption?: string; faint?: boolean }
   /** Voice mode: how loud the microphone is, 0.0 to 4.0, for the water (koi-pond.ts). */
   | { type: 'level'; value: number }
+  /** Voice mode: the user begins to speak after an answer; their words come only when they've said them. */
+  | { type: 'speaking' }
   /** Voice mode: urPal's answer to a spoken task; it keeps listening after it. done: the task was done, as far as urPal could check. */
   | { type: 'said'; text: string; done?: boolean }
   /** Pal says something in the middle of a task (a slow connection, one agent instead of two), in its answer's bubble. */
