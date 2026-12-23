@@ -185,18 +185,18 @@ class TheMicrophoneAnswers(CardSetup):
         # Real: a word of 0.3 s, 1.3 to 2.3 times the fan, was left out while the send card was up; two seconds later they clicked.
         import test_voice
         fan = test_voice.SoftWords.FAN
-        for up in (True, False):
+        for up, loudness, heard in ((True, 1300, True), (False, 1300, False), (False, 1700, True)):  # "play", twice the fan, is heard without a card too
             began, clock = [], [1000.0]
             with patch.object(mic, "time", SimpleNamespace(time=lambda: clock[0], sleep=time.sleep)):
                 pieces = mic.Pieces(lambda sound: None, lambda what: began.append(what))
                 pieces.expecting = lambda: up
-                for n, sound in enumerate(fan * 2 + [test_voice.SoftWords.over(None, piece, 1700) for piece in fan[:2]] + fan[:12]):
+                for n, sound in enumerate(fan * 2 + [test_voice.SoftWords.over(None, piece, loudness) for piece in fan[:2]] + fan[:12]):
                     clock[0] += 0.1
                     if n == 80:
                         began.clear()
                     pieces(sound)
                     pieces.answered()
-            self.assertEqual("activityStart" in began, up)
+            self.assertEqual("activityStart" in began, heard, (up, loudness))
 
 
     def test_a_slow_second_model_is_not_waited_for(self):

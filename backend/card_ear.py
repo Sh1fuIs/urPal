@@ -92,7 +92,7 @@ class Answers:
                     return live.mark(what)
                 if what == "activityEnd":
                     card, self.card = self.card, None
-                    faint = self.pieces.faint()
+                    faint = self.pieces.softer()  # not whose voice it seems: that's a guess, and it kept the user's own "yes" from counting
                     self.pieces.forget()
                     threading.Thread(target=self.answer, args=(live, card, self.sound, faint), daemon=True, name="urPal card ear").start()
         return send, mark
@@ -103,6 +103,7 @@ class Answers:
         if got != "something_else" and (got or not ours):
             return
         if got:
+            card[1]["other"] = True  # no "no": they said something else, maybe the very same request once more
             agent.decide(card[0], "cancel")
         until = time.time() + 3
         while (self.busy() or self.pieces.speaking) and time.time() < until:  # the step that waited for the card ends first

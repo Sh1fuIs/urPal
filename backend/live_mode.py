@@ -145,7 +145,7 @@ HEARD_AGAIN = ("(urPal: the user's last words were listened to once more, with w
 NOT_THEM = ("Not done: that was most likely somebody else in the room, or a TV. urPal asks the user whether they said it. Call no tool and say nothing now; if it was "
             "them, you'll be told.")
 NO_WORD = "(urPal: the last sound was no word, only a noise; its \"urPal\" was a mistake. Leave it out and go on with what the user asked before it.)\n"
-ASK_AGAIN = 60  # seconds without such a card after one that wasn't answered with yes: with a TV on, somebody is always talking
+SAID_AGAIN = 60  # seconds in which the same words, or the same step, once more mean that it was the user
 DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
 ASKED_WORDS = ("(urPal: just before, a card asked the user whether they had said this: {words}\nTheir words now: {answer}\nDo those mean yes? Then do what the card says, now; "
                "if it leaves out what you need, call done with a short question about the missing part as the reply. Do they ask for something else? Then do only that. "
@@ -6009,7 +6009,7 @@ def run(prompt, emit, voice=False, part=""):
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     no_word = sure_turn = 0  # voice mode: the last piece that was only a noise; the task they said yes to on the card "Did you say this?"
-    asked_them = 0  # when a card last asked about words in another voice, and got no yes
+    asked_them = ("", set(), 0)  # what a card last asked about because another voice seemed to say it: the words, the steps they led to, when
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
     answers = card_ear.Answers(lambda: task.busy)  # voice mode: what's said while a card is up is the answer to it
     microphones = 0  # voice mode: how often the microphone was opened again (a headset pulled out)
@@ -6112,6 +6112,8 @@ def run(prompt, emit, voice=False, part=""):
             if question and question[1] is entry:
                 question.clear()
         yes = entry["decision"] == "run" and not all_over.is_set()
+        if entry["decision"] == "cancel" and not entry["card"].get("other") and asked_them[0] == words:
+            asked_them[1].clear()  # it wasn't them: the same once more is asked again
         agent.log_line(f"FAST voice: asked whether they said it: {'yes' if yes else 'no' if entry['decision'] else 'not answered'} | {words[:120]}")
         if yes:  # first, so the words are there when the card goes away
             live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "counted": True, "sure": words})
@@ -6137,6 +6139,7 @@ def run(prompt, emit, voice=False, part=""):
                 return voice_over(emit, MIC_HELP)
             pieces = answers.pieces = mic.Pieces(*answers.to(live), get_ready, lambda: task.busy, lambda: not task.idle)
             pieces.expecting = card_ear.expected
+            pieces.playing = lambda: bool(getattr(getattr(getattr(microphone, "mic", None), "without_pc", None), "playing", False))
             pieces.on_soft = lambda: answers.card or live.text(SOFT_NOTE)
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
@@ -6156,6 +6159,7 @@ def run(prompt, emit, voice=False, part=""):
         asked, acted, turn_began = time.time(), False, time.time()
         allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False  # approvals so far: a send needs a new one
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
+        call_words = 0  # voice mode: the last piece with words when that action was done
         streak_on, streak = "", 0  # the named thing clicked last, and how many times in a row
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
@@ -6434,7 +6438,7 @@ def run(prompt, emit, voice=False, part=""):
                      **({"faint": True} if pieces and pieces.faint() else {}))  # a TV's words don't take the answer away from under the user's eyes
                 asked, quiet = time.time(), 0  # the user is talking: not a quiet session
                 if "sure" in message:  # they said yes on the card
-                    half_told, closer_for, sure_turn, asked_them = turn, pieces.count if pieces else 0, turn, 0
+                    half_told, closer_for, sure_turn = turn, pieces.count if pieces else 0, turn
                     if pieces and pieces.others(pieces.count):
                         pieces.mine_after_all()
                     send("text", HEARD_AGAIN.format(words=message["sure"]))
@@ -6511,14 +6515,21 @@ def run(prompt, emit, voice=False, part=""):
                     unclear, said = pieces.count, ""
                     emit("said", text="I didn't catch that. Please say it again.")
                 continue
-            if pieces and not acted and sure_turn != turn and any(c.get("name") not in ("done", "wait") for c in calls) and pieces.others(turn_piece):
+            wanted = {(c.get("name"), json.dumps(c.get("args") or {}, sort_keys=True, ensure_ascii=False)) for c in calls if c.get("name") not in ("done", "wait")}
+            if pieces and not acted and sure_turn != turn and wanted and pieces.others(turn_piece) and asked_them[1] and time.time() - asked_them[2] < SAID_AGAIN \
+                    and (wanted & asked_them[1] or alike(task.prompt, asked_them[0])):
+                # Whose voice it is stays a guess, so it never says no by itself. Real: with a loud video on, "exit full screen" and "open Claude" were taken for
+                # somebody else's and refused without a word, five times in one minute.
+                agent.log_line(f"FAST voice: the same once more, so it's the user: done, and not asked again | {task.prompt[:120]}")
+                sure_turn = turn
+                pieces.mine_after_all()
+            if pieces and not acted and sure_turn != turn and wanted and pieces.others(turn_piece):
                 # Real: somebody else in the room said something, it was written down as "Play the movie 'urPal'", and three sites were opened to look for it.
-                agent.log_line(f"FAST voice: another voice than the user's, so {'nothing is done' if question or time.time() - asked_them < ASK_AGAIN else 'they are asked'}"
+                agent.log_line("FAST voice: another voice than the user's, so they are asked"
                                f" | {', '.join(str(c.get('name')) for c in calls)[:60]} | {task.prompt[:120]}")
                 send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": NOT_THEM}} for c in calls])
-                if not question and time.time() - asked_them >= ASK_AGAIN:
-                    asked_them = time.time()
-                    threading.Thread(target=did_you_say, args=(task.prompt,), daemon=True, name="urPal did you say").start()
+                asked_them = (task.prompt, wanted, time.time())
+                threading.Thread(target=did_you_say, args=(task.prompt,), daemon=True, name="urPal did you say").start()
                 heard, said, task.idle = "", "", True
                 emit("status", label="Listening")
                 continue
@@ -6675,7 +6686,8 @@ def run(prompt, emit, voice=False, part=""):
                         "ok": False, "held": "Not done: the user is still talking.", "next": STILL_TALKING}})
                     waits = True
                     continue
-                if key == last_call and key != held and (time.time() - asked < REPEAT_GAP or key in in_message or key in undone.values()):
+                # Words since then ask for it anew: "play the video" and "can you pause?" are the same key, and the second one was held for 2.5 s.
+                if key == last_call and key != held and (time.time() - asked < REPEAT_GAP and not (pieces and pieces.known > call_words) or key in in_message or key in undone.values()):
                     # Gemini sent the action it just did again, before its result could reach it: in Calculator
                     # every key went in twice (+ + 1 1 ... = =) and the sum came out wrong. Held once: a real
                     # second press (typing 44 key by key) is simply sent again, and then done.
@@ -6856,6 +6868,7 @@ def run(prompt, emit, voice=False, part=""):
                 if worked and voice:
                     given[call.get("id")] = key
                 if worked:  # only an action that worked is a repeat when sent again at once; a retry of one that
+                    call_words = pieces.known if pieces else 0
                     last_call = key  # failed is Gemini's choice (and FAIL_STOP ends a loop of them)
                     in_message.add(key)
                 what = f"{name} {json.dumps(args, ensure_ascii=False)[:120]}"

@@ -1,6 +1,7 @@
 """Voice mode against what's in a real room: breaths, keys, coughs, a TV, corrections, sessions that end, microphones that go away.
 Run: python -m unittest discover -s tests"""
 import array
+import math
 import queue
 import random
 import sys
@@ -1188,9 +1189,21 @@ class ListensOnceMore(Spoken):
         live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [call("open_url", url="https://vimeo.com"), call("done", reply="Here it is."), self.CLOSED], "run")
         self.assertEqual((len(cards), steps), (1, [("open_url", {"url": "https://vimeo.com"})]))
 
-    def test_another_voice_no_second_card_right_after_a_no(self):
-        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [*self.WANTS] + [None] * 30 + [self.CLOSED], "cancel")
-        self.assertEqual((len(cards), steps, len(live.answers)), (1, [], 2))
+    def test_another_voice_the_same_words_or_step_once_more_are_the_user(self):
+        # Real: "exit full screen", said four times over a loud video, was refused each time without a word.
+        for again in ([said("Play the movie urPal"), call("open_url", url="https://example.com")], [said("I said the movie"), self.WANTS[1]]):
+            with self.subTest(again=again):
+                live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [*again, call("done", reply="Here it is."), said("Now the next one"), call("press", keys="k"),
+                                                                             call("done", reply="Done."), self.CLOSED])
+                self.assertEqual((len(cards), len(steps)), (1, 2))  # and what they say after it isn't asked about any more
+
+    def test_another_voice_something_else_is_never_refused_without_a_card(self):
+        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [said("Pause it"), call("press", keys="k")] + [None] * 90 + [self.CLOSED])
+        self.assertEqual((cards, steps), (["Play the movie urPal", "Pause it"], []))
+
+    def test_another_voice_after_a_no_the_same_is_asked_again(self):
+        live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [*self.WANTS] + [None] * 90 + [self.CLOSED], "cancel")
+        self.assertEqual((len(cards), steps, len(live.answers)), (2, [], 2))
 
     def test_the_users_own_voice_is_never_asked(self):
         live, cards, steps = self.ask([*self.WANTS, call("done", reply="Here it is."), self.CLOSED], others=False)
@@ -1222,6 +1235,15 @@ class SoftWords(unittest.TestCase):
             words = [self.over(sound, 950) for sound in self.FAN[:length]]
             self.assertEqual(self.heard(self.FAN * 2 + words + self.FAN[:12], 80)[1], 1, length)
         self.assertEqual(self.heard(self.FAN * 8, 80)[1], 0)  # the fan alone never is
+
+    HUM = [array.array("h", [round(700 * math.sin(2 * math.pi * 55 * (n * 1600 + t) / 16000)) + random.Random(n * 1600 + t).randint(-250, 250)
+                             for t in range(1600)]).tobytes() for n in range(12)]
+
+    def test_a_short_word_over_a_fans_hum_is_heard(self):
+        # Real: "send it", said twice to a card, "play" and "exit full screen" were left out: the hum below the voice hid it.
+        word = [array.array("h", [a + b for a, b in zip(array.array("h", hum), array.array("h", voice(1500, 125)))]).tobytes() for hum in self.HUM[:2]]
+        self.assertEqual(self.heard(self.HUM * 6 + word + self.HUM, 72)[1], 1)
+        self.assertEqual(self.heard(self.HUM * 20, 72)[1], 0)  # the hum alone never is
 
     def test_a_short_soft_word_counts_right_after_they_spoke(self):
         spoken, word = [voice(5000)] * 6 + self.FAN[:8], [self.over(sound, 1700) for sound in self.FAN[:2]]
@@ -1272,6 +1294,37 @@ class WhoSpeaks(unittest.TestCase):
             self.say(pieces, 5500, 210)
             self.assertFalse(pieces.faint())
         self.assertFalse(pieces.stranger(1000, [205] * 5) or not pieces.stranger(1000, [120] * 5))
+
+    def test_a_video_teaches_nothing_about_the_user(self):
+        # Real: a cooking video came through three times as loud as the user, was taken for them, and then they were somebody else.
+        for before in ([], [(1500, 121), (1500, 125)]):
+            pieces = self.pieces(*before)
+            known, playing = pieces.voice, [True]
+            pieces.playing = lambda: playing[0]
+            for _ in range(4):
+                self.say(pieces, 5000, 260)
+                self.assertEqual(pieces.others(pieces.count), bool(before))  # however loud it is
+            playing[0] = False
+            self.assertEqual(pieces.voice, known)
+            for high in (121, 137):
+                self.say(pieces, 1500, high)
+                self.assertEqual((pieces.faint(), pieces.others(pieces.count)), (False, False), high)
+
+    def test_the_user_speaks_up_and_higher_over_a_video(self):
+        pieces = self.pieces((1500, 121), (1500, 121))
+        pieces.playing = lambda: True
+        for loudness, high in ((1600, 137), (2900, 142), (1700, 153)):
+            self.say(pieces, loudness, high)
+            self.assertEqual((pieces.faint(), pieces.others(pieces.count)), (False, False), high)
+
+    def test_after_a_wrong_guess_it_doesnt_guess_again(self):
+        pieces = self.pieces((6000, 120), (5000, 118))
+        self.say(pieces, 2600, 170)
+        self.assertTrue(pieces.others(pieces.count))
+        pieces.mine_after_all()
+        for loudness, high in ((6000, 120), (6000, 120), (3000, 170)):
+            self.say(pieces, loudness, high)
+        self.assertFalse(pieces.others(pieces.count))
 
     def test_other_voices_teach_nothing_about_the_user(self):
         pieces = self.pieces((6000, 120), (6000, 120))

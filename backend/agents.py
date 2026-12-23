@@ -476,7 +476,7 @@ class Ears:
         self.card = None  # the card that was up when they began to speak: that's what they answer
         self.cut = mic.Pieces(self.sound.append, self.mark)
         self.cut.room, self.cut.voice, self.cut.FIRST, self.cut.REST = pieces.room, pieces.voice, self.PAUSE, self.PAUSE
-        self.cut.expecting, self.cut.mine = card_ear.expected, pieces.mine
+        self.cut.expecting, self.cut.mine, self.cut.playing, self.cut.guess = card_ear.expected, pieces.mine, pieces.playing, pieces.guess
         self.pieces, self.early, self.tries = pieces, None, 0
         threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
         pieces.meanwhile = self.hear
@@ -497,7 +497,7 @@ class Ears:
             self.sound.clear()
             self.early, self.tries, self.card = None, 0, card_ear.waiting()
         else:
-            self.said.put((b"".join(self.sound), self.early, self.card, self.cut.faint()))
+            self.said.put((b"".join(self.sound), self.early, self.card, self.cut.softer()))
             self.cut.answered()  # nobody has to answer before the next words can come
 
     def listen(self):
