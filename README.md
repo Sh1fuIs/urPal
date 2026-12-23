@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.2.1 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.3.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -61,6 +61,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
+- ✏️ **It draws the answer.** When a picture says it better than words, a paper plane draws it under the island: steps, a comparison, a timeline, how something works. It decides by itself, and the answer never waits for it.
 - 🔒 **Private by design.** Only the window it works in is shared, and only during a task. Your key, your PC.
 - 🐟 **A tiny koi pond.** A small orb with Pal's eyes at the top of your screen. Talk to it and it opens into moving water, with your words and its steps on it. Four looks, behind the three dots.
 - 🌊 **Never in the way.** When urPal has to click something under the pond, it dives away and comes up somewhere else.
@@ -86,6 +87,13 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 </picture>
 
 <sub>In the way of a click? It dives. (The real animation, over a drawn page.)</sub>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-draws.png">
+  <img src="docs/media/fast-draws.webp" width="100%" alt="How does a letter get to my grandma? Under the island a paper plane draws a mailbox, a truck, an airplane and a postman, with arrows and words">
+</picture>
+
+<sub>"How does a letter get to my grandma?" The answer comes first, then the drawing. (The real card, with what Gemini picked in a test.)</sub>
 
 ## How it clicks fast and hits the right button
 
@@ -143,6 +151,16 @@ You talk, and one model does everything: **Gemini 3.8 Live** hears you, sees the
 
 When your words arrive normally, the second pair of ears isn't asked and adds no time. Your voice is never saved to a file: the last few seconds stay in memory while voice mode is on.
 
+## How it draws
+
+You ask *why it rains* or *where your salary goes*. urPal answers as fast as before. Then a second, short Gemini session looks at the answer and decides whether a picture would help. If it would, a paper plane draws it.
+
+- **You don't have to say "show me".** It's decided from the answer, in any language.
+- **Ten kinds:** steps, a loop, side by side, amounts, up or down, parts, a family tree, a timeline, what two things share, and a small scene.
+- **342 little drawings,** most of them drawn by people playing Google's *Quick, Draw!*. If none really fits, you get a number or just the word: a wrong drawing is worse than none.
+- **Nothing waits for it.** In our tests the drawing began about 2 s after the answer. If you ask the next thing, it's dropped at once.
+- **It goes away when you speak,** when you close it, or after a minute and a half.
+
 ## Safety built in
 
 - ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you say yes. For what can't be undone, only a click counts as yes.
@@ -176,6 +194,26 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.3.0
+
+**It draws**
+- **A paper plane draws the answer** when a picture helps: steps, comparisons, amounts, timelines, how something works. It decides by itself. [See how](#how-it-draws).
+- **The answer still comes first.** The drawing is made in a session of its own, so no task gets slower.
+
+**Voice: more precise, also over a video**
+- **urPal filters your PC's sound itself.** It gets the sound straight from Windows and takes it out of what the microphone hears, so a video's words aren't taken for yours. It works on any PC, with nothing extra to install.
+- **People in the room aren't taken for you** just because they said something first, and a noise is never typed as the word "urPal".
+- **Short words over a fan are heard.** What urPal thinks about a voice never locks you out any more.
+- **What you say is done, also when no words come back.** "Pause" said twice stays paused, and there's no long wait after a video is clicked.
+- **"Done" goes away the moment you start to speak.**
+- **A short introduction to voice mode,** right under the island the first time. Skip it for later if you like.
+
+**Tasks**
+- **Faster in long chats.** Old pictures of your screen no longer pile up.
+- **It tries before it says "I can't",** and a page that opens empty is opened again.
+- **"Minimize all windows" is one step,** and nothing brings them back up.
+- **Full-screen videos are known by name,** so "pause it" works there too.
 
 ## What's new in 0.2.1
 
@@ -402,6 +440,10 @@ Each fix is made for every app, not just the one where the problem showed up.
 **Still not perfect:** Gemini can choose badly, so check before you book or buy. A short, soft word over a loud video can still be missed. Closing an app by voice works best in English for now. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
 
 Found a button it can't press? [Tell us](https://github.com/Sh1fuIs/urPal/issues), and we'll try to fix it for every app.
+
+## Credits
+
+The small drawings are from [The Quick, Draw! Dataset](https://github.com/googlecreativelab/quickdraw-dataset), made available by Google, Inc. under the [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/). We picked one drawing for each word and draw it with softer curves. A few drawings are our own.
 
 ## License
 
