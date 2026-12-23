@@ -518,6 +518,52 @@ class UniversalFixes(unittest.TestCase):
                     self.assertIn("unsaved", result["error"])
                     self.assertEqual(result["still_open"], ["Notepad"])
 
+    def _windows_down(self, *keys, stuck=(), fixed=(), low=(), crew=None):
+        """(what Gemini is told after each press, the windows sent down in order, the task)"""
+        shown = {1: ("News - Google Chrome", "chrome.exe"), 2: ("notes.txt - Notepad", "notepad.exe"), 3: ("Task Manager", "taskmgr.exe"), 4: ("Mail - Google Chrome", "chrome.exe")}
+        task, sent, down = live_mode.Task("Can you minimize all windows?", lambda *a, **k: None), [], set(low)
+        task.hwnd = 1
+        user32 = types.SimpleNamespace(IsWindow=lambda h: True, IsWindowVisible=lambda h: True, IsIconic=lambda h: h in down,
+                                       GetWindowLongW=lambda h, what: 0 if h in fixed else 0x20000,
+                                       ShowWindowAsync=lambda h, how: sent.append((h.value, how)) or (h.value in stuck or down.add(h.value)))
+        with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(live_mode.desktop_apps, "user32", user32), \
+             patch.object(live_mode.desktop_apps, "press") as pressed, patch.object(agent, "log_line"), patch.object(live_mode, "MINIMIZING", 0.05), \
+             patch.object(live_mode, "mine", return_value=crew), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))):
+            told = [live_mode.tell(task.act("press_keys", {"keys": k}), None) for k in keys]
+        pressed.assert_not_called()  # never the real Windows key
+        return told, sent, task
+
+    def test_minimize_all_is_one_step_and_a_second_time_never_brings_them_back(self):
+        # Real: win+d and windows+d were "Unknown key", and after 8 s "I have minimized the current window for you".
+        for keys in ("win+d", "Windows + D", "super+m"):
+            told, sent, task = self._windows_down(keys, keys)
+            self.assertEqual(sent, [(4, 7), (3, 7), (2, 7), (1, 7)])  # from the back, and nothing the second time
+            self.assertEqual([t["ok"] for t in told], [True, True])
+            self.assertEqual(told[0]["minimized"], sorted(told[0]["minimized"]))
+            self.assertEqual(len(told[0]["minimized"]), 3)  # Chrome once
+            self.assertIn("already", told[1]["check"])
+            self.assertIsNone(task.hwnd)
+
+    def test_minimize_all_leaves_what_cant_go_down_and_says_what_stayed(self):
+        told, sent, _ = self._windows_down("win+d", low=(2,), fixed=(4,))
+        self.assertEqual([h for h, _ in sent], [3, 1])
+        told, _, task = self._windows_down("win+d", stuck=(3,))
+        self.assertFalse(told[0]["ok"])
+        self.assertEqual(len(told[0]["still_open"]), 1)
+        self.assertIn("tell the user", told[0]["error"])
+        self.assertEqual(task.hwnd, 3)
+
+    def test_no_other_windows_key_and_none_by_an_agent(self):
+        for keys in ("win+r", "windows+l", "win", "win+x, u", "win+d, enter", "ctrl+win+d", "Windows"):
+            (told,), sent, _ = self._windows_down(keys)
+            self.assertEqual((told["ok"], sent), (False, []), keys)
+            self.assertIn("open_app", told["error"])
+        (told,), sent, _ = self._windows_down("win+d", crew=object())
+        self.assertEqual((told["ok"], sent), (False, []))
+        for keys in ("ctrl+s", "ctrl+w, enter", "d", "alt+space, n", "ctrl+shift+n", "w i n"):
+            self.assertEqual(live_mode.windows_key(keys), "", keys)
+
     def _close_all(self, prompt, *calls):
         """(what Gemini is told after each call, the windows that were closed)"""
         shown = {1: ("News about Claude - Google Chrome", "chrome.exe"), 2: ("App review \u2014 Claude", "claude.exe"), 3: ("notes.txt - Notepad", "notepad.exe")}

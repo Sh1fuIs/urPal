@@ -635,7 +635,8 @@ TOOLS = [{"functionDeclarations": [
          "same_file": {"type": "BOOLEAN", "description": "true only to add to or change a document you already saved "
                        "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
-    {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'.",
+    {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'. "
+     "win+d minimizes every window, only when the user asks for that; no other Windows key.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
@@ -1586,6 +1587,9 @@ CLOSE_REFUSED = ("Not clicked: urPal never closes a window this way. If the user
 
 
 WM_CLOSE = 0x0010
+MINIMIZING = 1.0  # seconds the windows get to go down; the wait ends as soon as all are
+WINDOWS_KEY = ("Not pressed: urPal never presses the Windows key. Only win+d works, to minimize every window. To open an app, a folder or "
+               "Windows settings use open_app, for another window switch_window. If none of these is it, tell the user you can't do that.")
 CLOSING = 2.0  # seconds a window gets to close; most take a tenth of that, and the wait ends as soon as all are gone
 
 
@@ -1627,6 +1631,28 @@ def ask_to_close(windows):
         time.sleep(0.03)
     left = [h for h in windows if not gone(h)]
     return [names[h] for h in windows if h not in left], left
+
+
+def windows_key(text):
+    """"all" for the shortcut that minimizes every window (win+d, windows+m), "other" for anything else with the Windows key, "" without it."""
+    plain = re.sub(r"\s*\+\s*", "+", str(text or "").strip().casefold())
+    if re.fullmatch(r"(?:win|windows|super|meta|cmd)\+[dm]", plain):
+        return "all"
+    return "other" if re.search(r"(?:^|[\s,+])(?:win|windows|super|meta|cmd)(?:\+|$|[\s,])", plain) else ""
+
+
+def minimize(windows):
+    """Minimizes these windows, the ones at the back first. Returns (minimized, still showing) as windows. Asks Windows without
+    waiting on the app, so one that hangs holds nothing up."""
+    user32 = desktop_apps.user32
+    for hwnd in reversed(windows):
+        user32.ShowWindowAsync(agent.ctypes.wintypes.HWND(hwnd), 7)  # SW_SHOWMINNOACTIVE: the next one isn't brought up in between
+    gone = lambda h: not user32.IsWindow(h) or user32.IsIconic(h) or not user32.IsWindowVisible(h)
+    until = time.time() + MINIMIZING
+    while time.time() < until and not all(gone(h) for h in windows):
+        time.sleep(0.02)
+    left = [h for h in windows if not gone(h)]
+    return [h for h in windows if h not in left], left
 
 
 def closes_window(name, x, y):
@@ -2896,6 +2922,23 @@ class Task:
             names += [i["name"] for i in shown if i.get("x") is not None and abs(i["x"] - x) <= 15 and abs(i["y"] - y) <= 15]
         return any(n and loses(n) for n in names)
 
+    def minimize_all(self):
+        """Minimizes every window. "Unknown key: win" was all Gemini heard for win+d: it clicked one Minimize button, tried twice
+        more, and after 8 s said it had minimized the current window. Not a switch as the real keys are, so a second time never
+        brings the windows back."""
+        showing = [h for h in closable() if not desktop_apps.user32.IsIconic(h) and desktop_apps.user32.GetWindowLongW(h, -16) & 0x20000]
+        self.emit("status", label="Minimizing all windows")
+        down, left = minimize(showing)
+        agent.log_line(f"FAST minimized {len(down)} of {len(showing)} window(s)")
+        self.hwnd = left[0] if left else None
+        if not showing:
+            return {"ok": True, "check": "No window was showing: all of them were minimized already."}
+        names = lambda windows: sorted({window_app(desktop_apps.describe(h)) for h in windows})[:15]
+        if left:
+            return {"ok": False, "minimized": names(down), "still_open": names(left), "error": "These didn't go down (an app run as administrator "
+                    "can't be reached). Don't try another way: tell the user which ones are still showing."}
+        return {"ok": True, "minimized": names(down), "check": "Every window is minimized, and the desktop shows. Don't minimize anything again."}
+
     def close_windows(self, what, name, keep=None):
         """Closes what the user asked to have closed. keep: the apps and windows that stay."""
         every = closable()
@@ -4096,6 +4139,12 @@ class Task:
                     "one is waiting for an answer."}
         if name == "close_windows":
             return self.close_windows(str(args.get("what") or ""), str(args.get("name") or ""), args.get("keep"))
+        special = windows_key(args.get("keys")) if name == "press_keys" else ""
+        if special == "all" and not mine():
+            return self.minimize_all()
+        if special:
+            agent.log_line(f"FAST keys refused: the Windows key | {str(args.get('keys'))[:40]}")
+            return {"ok": False, "error": "Not done: the other windows aren't yours. Leave them as they are and go on in your own." if special == "all" else WINDOWS_KEY}
         if self.loses_work(name, args):
             agent.log_line(f"FAST refused: it would throw away unsaved work | {name} {str(args.get('name') or args.get('keys'))[:40]}")
             return {"ok": False, "error": LOSES_ASKED}
@@ -5512,7 +5561,7 @@ def tell(result, moved, title="", searched_from=""):
     if isinstance(result, dict):
         for field in ("error", "clicked", "check", "enter", "opened", "behind", "similar_apps", "locked",
                       "found", "places", "more",  # what find_on_page found: without these Gemini only heard "ok"
-                      "open_apps", "windows_used", "closed", "still_open", "screen",  # told to pick a name from open_apps, and never given them
+                      "open_apps", "windows_used", "closed", "minimized", "still_open", "screen",  # told to pick a name from open_apps, and never given them
                       "went", "faster"):  # what to do next in a Save window, in one call: it was written for Gemini and dropped here
             if result.get(field):
                 out[field] = result[field]
