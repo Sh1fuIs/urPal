@@ -7101,6 +7101,9 @@ def run(prompt, emit, voice=False, part=""):
         if resting:
             resting.ws.close()
         if voice:
+            without_pc = getattr(getattr(microphone, "mic", None), "without_pc", None)
+            if without_pc:
+                agent.log_line(f"FAST voice: {without_pc.summary()}")
             microphone.stop()
             if pieces or waiting_pieces:
                 agent.log_line(f"FAST voice heard: {(pieces or waiting_pieces).summary()}")

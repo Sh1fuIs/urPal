@@ -37,6 +37,9 @@ if (-not (Test-Path $license) -or
     throw "$license is missing or differs from the repo's LICENSE. Copy LICENSE there as LICENSE.txt."
 }
 
+# The echo filter for the microphone (backend\echo_out.py) needs it: without it urPal takes a video's words for the user's.
+if ($Fast -and -not (Test-Path (Join-Path $App 'backend\lib\numpy'))) { throw "$App has no backend\lib\numpy (pip install numpy --target backend\lib)." }
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $payload = Join-Path $work 'payload.zip'
 Remove-Item $payload -ErrorAction SilentlyContinue

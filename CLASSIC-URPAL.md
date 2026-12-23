@@ -286,6 +286,7 @@ Source lives in `backend/` (the Python planner, the local HTTP server and the Wi
 - **Frontend:** in `frontend/project`, install with pnpm, then `pnpm exec next build --webpack`.
 - **Backend:** create `backend/api_key.txt`, then from the repo root run `py -3.12 backend/server.py`. It prints its local URL.
 - **Tests:** `py -3.12 -m unittest discover -s backend/tests`
+- **Fast urPal's echo filter:** `py -3.12 -m pip install numpy --target backend/lib`. Run from its source without it, Fast urPal uses Windows' own echo filter, and the filter's tests are skipped.
 - **Launcher:** compile `backend/Launcher.cs` with the x64 .NET Framework C# compiler built into Windows:
 
   ```

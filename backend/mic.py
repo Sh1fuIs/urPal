@@ -10,9 +10,13 @@ import ctypes.wintypes as w
 import math
 import operator
 import queue
+import struct
+import subprocess
+import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 RATE = 16000
 PIECE = RATE * 2 // 10  # bytes in 100 ms
@@ -229,6 +233,8 @@ class Pieces:
                             # 211 and about half as loud, and what they said became "Play the movie 'urPal'", "File Explorer" and "portfolio"
     FAR = 1.6               # with a video on, the user spoke at 137 instead of 121 Hz. The video's own voice, at 266 and three times as loud as them, was once
                             # taken for theirs, and after it six of their requests were refused as somebody else's
+    BEGINS, GOES_ON = 1.7, 1.2  # while the PC plays, a piece needs this many times what's usually left of the PC's sound (echo_out.py) to begin somebody's
+                            # speech, and to go on with it: in 28 made-up rooms a video was taken for the user 127 s instead of 306, and no request was lost
     DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on
 
     def __init__(self, send, mark, on_start=None, busy=lambda: False, working=lambda: False):
@@ -366,6 +372,8 @@ class Pieces:
         """(the sound, whether it's loud: 2, or a soft voice: 1, how high the voice in it is, 0 without one, how loud)."""
         room = self.room
         loud = self.loud(sound)
+        if getattr(sound, "more", 99) <= (self.GOES_ON if self.speaking else self.BEGINS):
+            return sound, 0, 0, self.level  # only what's left of the PC's own sound
         much, often = tone(sound) if loud or self.soft else (0, 0)
         voiced = often if much >= VOICE else 0
         self.hushed.append(not self.voice and 4 < self.level <= self.FAINTEST and self.level > 2 * self.room and pitch(sound) >= VOICE)
@@ -591,19 +599,134 @@ class Playing:
             self.meter = None
 
 
+class Heard(bytes):
+    """A piece of sound from urPal's own echo filter, and how much more it is than what's usually left of the PC's sound (99: nothing plays)."""
+    more, took = 99.0, 0.0  # and the seconds the filter needed
+
+
+class EchoOut:
+    """urPal's own echo filter (echo_out.py), in a Python of its own that ends with this one. Each piece given to it comes back
+    without the PC's sound: on_clean(piece, whether the PC's sound was found in it, the piece as it was)."""
+    PROGRAM = [sys.executable, str(Path(__file__).with_name("echo_out.py"))]
+    LATE = 0.6  # seconds a piece may take (it's 8 ms): then the filter hangs, and what waits goes on as it was
+    HEAD = struct.Struct("<fi")
+    NEEDS = Path(__file__).with_name("lib") / "numpy"
+
+    def __init__(self, on_clean):
+        if not self.NEEDS.exists():
+            raise OSError("numpy isn't in backend/lib: urPal runs from its source")
+        self.on_clean, self.given, self.waiting, self.ready, self.lock = on_clean, queue.SimpleQueue(), collections.deque(), False, threading.Lock()
+        self.process = subprocess.Popen(self.PROGRAM, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for work in (self._write, self._read):
+            threading.Thread(target=work, daemon=True).start()
+
+    def give(self, sound):
+        """Whether it takes this piece. Before it's ready (0.4 s) and after it broke it takes none."""
+        with self.lock:
+            if not self.ready or len(sound) != PIECE:
+                return False
+            self.waiting.append((time.time(), sound))
+        self.given.put(sound)
+        return True
+
+    def broken(self):
+        with self.lock:
+            return self.process.poll() is not None or bool(self.waiting) and time.time() - self.waiting[0][0] > self.LATE
+
+    def _write(self):
+        """On its own thread: a program that hangs never holds up the microphone."""
+        try:
+            while sound := self.given.get():
+                self.process.stdin.write(sound)
+                self.process.stdin.flush()
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def _read(self):
+        out = self.process.stdout
+        self.ready = len(out.read(self.HEAD.size)) == self.HEAD.size
+        while len(head := out.read(self.HEAD.size)) == self.HEAD.size and len(sound := out.read(PIECE)) == PIECE:
+            with self.lock:
+                if not self.waiting:
+                    return  # it was given up
+                given, was = self.waiting.popleft()
+            clean = Heard(sound)
+            clean.more, found = self.HEAD.unpack(head)
+            clean.took = time.time() - given
+            self.on_clean(clean, bool(found), was)
+        out.close()
+
+    def stop(self):
+        """Ends it. Gives back the pieces that never came back."""
+        with self.lock:
+            left, self.ready = [sound for _, sound in self.waiting], False
+            self.waiting.clear()
+        self.given.put(b"")
+        try:
+            self.process.kill()
+        except OSError:
+            pass
+        return left
+
+
 class WithoutThePC:
-    """The microphone without the PC's own sound: urPal took a YouTube video's words for the user's. While the PC plays
-    something, what Windows' echo filter (clean_mic.py) gives goes on in place of the plain microphone; else the plain one, as
-    always, because the filter gives nothing while the speakers are quiet. Without the filter: the plain one."""
-    GAP = 0.6  # seconds the filter may give nothing while the PC plays, before the plain microphone takes over: never deaf
+    """The microphone without the PC's own sound: urPal took a YouTube video's words for the user's. urPal's own filter (EchoOut) takes it out.
+    While that hasn't found the PC's sound in the microphone, or doesn't run, it's as it was before: while the PC plays something, what Windows' echo
+    filter (clean_mic.py) gives goes on in place of the plain microphone; else the plain one, as always, because Windows' filter gives nothing
+    while the speakers are quiet. Without any filter: the plain one."""
+    GAP = 0.6  # seconds Windows' filter may give nothing while the PC plays, before the plain microphone takes over: never deaf
     TRIES = 5  # starts that fail in a row before it's taken as a PC without the filter
+    own, found, starts = None, False, 0  # urPal's own filter; whether it takes the PC's sound out now; how many times it was started
+    failed, taken, took = None, 0, 0.0  # why a filter didn't start; pieces the PC's sound was taken out of, and the seconds that took
 
     def __init__(self, on_sound):
         self.on_sound, self.over, self.playing, self.heard = on_sound, threading.Event(), False, 0
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
+        threading.Thread(target=self.fresh, daemon=True).start()
+
+    def fresh(self):
+        """Starts urPal's own filter, again after it broke or with another microphone."""
+        left, self.own, self.found = self.own.stop() if self.own else [], None, False
+        for sound in left:
+            self._as_before(sound)
+        if self.starts < self.TRIES and not self.over.is_set():
+            self.starts += 1
+            try:
+                self.own = EchoOut(self._cleaned)
+            except OSError as error:  # kept from starting
+                self.starts, self.failed = self.TRIES, error
+            if self.own and self.over.is_set():
+                self.own.stop()
 
     def plain(self, sound):
+        """What the microphone heard."""
+        if self.own and self.own.broken():
+            self.fresh()
+        if not (self.own and self.own.give(sound)):
+            self._as_before(sound)
+
+    def _cleaned(self, sound, found, was):
+        self.found, self.taken, self.took = found, self.taken + found, self.took + (sound.took if found else 0)
+        if not self.thread.is_alive():
+            self.playing = found  # nothing else says so on a PC without Windows' filter
+        try:
+            if self.playing and not found:
+                self._as_before(was)
+            else:
+                self.on_sound(sound)
+        except OSError:  # the Live session is gone
+            self.over.set()
+
+    def summary(self):
+        """For the log, in numbers only."""
+        if not (self.own and self.own.ready):
+            return f"urPal's own echo filter didn't run ({self.failed or 'it ended ' + str(self.starts) + ' times'})"
+        return f"the PC's sound taken out of {self.taken} pieces" + (f", {self.took / self.taken * 1000:.0f} ms each" if self.taken else "")
+
+    def _as_before(self, sound):
         if not (self.playing and time.time() - self.heard < self.GAP):
             self.on_sound(sound)
 
@@ -628,7 +751,7 @@ class WithoutThePC:
                     self.playing = playing
                     while len(kept) >= PIECE:
                         self.heard = time.time()
-                        if self.playing:
+                        if self.playing and not self.found:
                             self.on_sound(kept[:PIECE])
                         kept = kept[PIECE:]
             except Exception as error:  # noqa: BLE001 - no filter on this PC: the plain microphone
@@ -649,6 +772,8 @@ class WithoutThePC:
 
     def stop(self):
         self.over.set()
+        if self.own:
+            self.own.stop()
         self.thread.join(1)
 
 
@@ -702,6 +827,8 @@ class Mic:
                     try:
                         self._shut()
                         self._open()
+                        self.without_pc.starts = 0
+                        self.without_pc.fresh()  # what it learned is of the other one
                     except OSError:
                         pass  # none now: tried again in a moment
                 self.over.wait(0.02)

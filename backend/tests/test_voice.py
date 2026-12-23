@@ -1062,7 +1062,7 @@ class TheMicrophone(unittest.TestCase):
 
     def listen(self, winmm, seconds):
         heard = []
-        plain = SimpleNamespace(plain=heard.append, stop=lambda: None)
+        plain = SimpleNamespace(plain=heard.append, stop=lambda: None, fresh=lambda: None)
         with patch.object(mic, "_winmm", return_value=winmm), patch.object(mic, "WithoutThePC", return_value=plain), patch.object(mic.Mic, "GONE", 0.1):
             it = mic.Mic(None)
             it.start()

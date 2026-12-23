@@ -11,6 +11,7 @@ These are kept in `%LOCALAPPDATA%\Jarvis` on your PC and are never uploaded by u
 - Your Gemini API key (and an optional backup key)
 - Your task history, saved contacts, memories and settings
 - The task log, a record of what you asked in words, every step and every choice you made on an approval card. Your voice itself is never saved to a file. Text meant for password fields is never written to it.
+- What your PC plays, like a video or music, while Fast urPal's voice mode is on. urPal gets it straight from Windows, only to take it out of what the microphone hears, so a video's words aren't taken for yours. It stays in memory for 16 seconds at most and is never saved or sent. A faint rest of it can be left in the pieces of sound with your voice.
 - Backups of files urPal changed, kept for 30 days so you can undo the changes
 
 You can clear task history from the chat panel at any time. Uninstalling urPal and deleting that folder removes everything.
