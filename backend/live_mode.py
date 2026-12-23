@@ -260,7 +260,8 @@ SYSTEM = (
     "else you do by hand on screen, like a person: in a site that's already open, use its own search box, links and "
     "buttons, in the same tab; never open_url for something you can do in the page in front. Search on the site in "
     "front (the window title says which), not on Google, unless the user names another site. "
-    "Something they want to know that the whole world knows (the weather, a price, a famous name): search Google (open_url "
+    "Something they want to know that the whole world knows and the site in front isn't for (the weather, a famous name, a price "
+    "when no shop is in front): search Google (open_url "
     "https://www.google.com/search?q=) and open the result that fits best. Something of theirs, or small: look in the one or two places where it most "
     "likely is, each once. Not there? Call done with missing true at once: urPal then finds out where it can be seen and opens it for you. Never "
     "go back to a page that didn't have it, and never open a Settings page, or another project or account, to look something up. "
@@ -1996,8 +1997,9 @@ class Task:
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
         page = (self.hwnd, self.title())
-        self.app_words = None if is_browser(self.hwnd) else (page, "\n".join(
-            " ".join(str(i["name"]).split()) for i in sorted(items, key=lambda i: (i["y"], i["x"])) if i["kind"] == "text"))
+        self.document = ""
+        self.app_words = None if is_browser(self.hwnd) else (page, "\n".join(filter(None, [self.document_words(items, page[1])] + [
+            " ".join(str(i["name"]).split()) for i in sorted(items, key=lambda i: (i["y"], i["x"])) if i["kind"] == "text"])))
         with self.lock:
             if page != getattr(self, "marks_page", page):
                 self.marks = []  # a new page or window: numbers from the old one would click something else
@@ -2962,7 +2964,7 @@ class Task:
         self.lone = self.lone or {}
         self.page_lines = page, set(page_words(text))
         if not before or before[0] != page or len(text) >= FEW_WORDS > sum(map(len, before[1])):  # new, or it was still loading
-            return self.first_words(text) if len(text) >= FEW_WORDS else ""
+            return self.first_words(text) if len(text) >= FEW_WORDS or self.document and not reading else ""  # a short document isn't still loading
         if not reading:  # a clock in an app isn't news
             text = "\n".join(line for line in text.splitlines() if not re.search(r"\d:\d\d", line))
         return lines_that_came(text, before[1], self.lone.setdefault(page, {}))[:NEW_WORDS]
@@ -2978,6 +2980,19 @@ class Task:
             self.kept = self.done, {}
         self.kept[1].pop(title, None)
         self.kept[1][title] = "\n".join(filter(None, page_words_in_order(text)))
+
+    document = ""  # the text in view of the document in the window (Word, Notepad, a PDF reader), from its last list; "" when it has none
+
+    def document_words(self, items, title):
+        """The text of the open document that's in view, for app_words: the list holds buttons and boxes, not what a document says, and Gemini
+        read its numbers off the small picture. Only what the picture shows already, without keys, and without what urPal typed itself.
+        Real Word: about 60 ms, only in a window with a document."""
+        if not any(i["kind"] == "document" for i in items) or agent.PRIVATE_TITLE.search(title):
+            return ""
+        typed = " ".join(" ".join(str(t) for t in getattr(self, "typed_all", None) or []).split())
+        lines = filter(None, page_words_in_order(ui_tree.shown_text(self.hwnd, WORDS_LENGTH, WORDS_GAP)))
+        self.document = without_secrets("\n".join(line for line in lines if line not in typed))
+        return self.document
 
     def first_words(self, text):
         """What a page or window says when it's new in this task, without what's in the on_screen list and what was told before."""
@@ -3820,7 +3835,7 @@ class Task:
             result = {"ok": True}
             if done == "opener":
                 agent.log_line("FAST back: to the tab the page was opened from")
-                result["note"] = "That page had its own tab. You're back in the tab it was opened from."
+                result = noting(result, "That page had its own tab. You're back in the tab it was opened from.")
         else:
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
                 result = desktop_apps.press(self.hwnd, combos)
@@ -3950,7 +3965,7 @@ class Task:
                     self.opened.add(page)
                     point_at(self.emit, browser, "Opened " + (urlsplit(url).netloc or "the page"))
                 else:
-                    result = dict(result, note="Opened, but no browser window could be found to work in.")
+                    result = noting(result, "Opened, but no browser window could be found to work in.")
             return result
         if name == "open_app":
             result = agent.open_app(str(args.get("name") or ""), self.emit, self.prompt)
@@ -3961,7 +3976,7 @@ class Task:
                 if os.path.splitext(shown)[1] or shown and shown.casefold() != str(args.get("name") or "").casefold() \
                         and not shown.casefold().startswith(("untitled", "new ")) and program_of(self.hwnd) in DOCUMENT_APPS:
                     # Paint came back on the last test's picture, blue background and all, and the new shapes went on it.
-                    result = dict(result, note=OPENED_ON.format(doc=shown[:60]))
+                    result = noting(result, OPENED_ON.format(doc=shown[:60]))
                     self.old_doc, self.old_doc_told = self.hwnd, False
                     agent.log_line(f"FAST opened on an old file: {shown[:60]}")
             return result
@@ -4157,8 +4172,8 @@ class Task:
                     # Typed into this name box already and left open: typing again doubled the name.
                     agent.log_line(f"FAST not typed twice: '{first_line(text)[:40]}' is in its name box already")
                     if args.get("enter"):
-                        return dict(self.act("press_keys", {"keys": "enter"}), note="The name was in its box already, so "
-                                    "it wasn't typed again; Enter was pressed to finish it.")
+                        return noting(self.act("press_keys", {"keys": "enter"}), "The name was in its box already, so "
+                                      "it wasn't typed again; Enter was pressed to finish it.")
                     return {"ok": True, "check": "The name is in its box already, so it wasn't typed again."}
                 self.named_last = first_line(text).strip()
                 text = file_name_as_shown(text, focus)
@@ -4408,7 +4423,7 @@ class Task:
         if changed < WHOLE_SHARE:
             return result
         agent.log_line(f"FAST one click changed {changed:.0%} of the picture")
-        return dict(result, note=WHOLE_PICTURE)
+        return noting(result, WHOLE_PICTURE)
 
     def last_pick(self):
         """The last click of this task, in short ("click 'Indigo', 'Oval', 'Fill'"), or ""."""
@@ -5283,7 +5298,7 @@ TAB_KEYS = {frozenset(k) for k in [("ctrl", "tab"), ("ctrl", "shift", "tab"), ("
             + [("ctrl", str(n)) for n in range(1, 10)]}
 # What must never be typed unless the user wrote it in the request: a card number (it passes the Luhn check) or an
 # access key or token. Passwords are refused by the box itself (Windows marks a password box); these go in any box.
-SECRET = re.compile(r"\b(?:\d[ -]?){12,18}\d\b|\bAIza[0-9A-Za-z_-]{30,}|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+SECRET = re.compile(r"\b(?:\d[ -]?){12,18}\d\b|\bAIza[0-9A-Za-z_-]{30,}|\bAQ\.[0-9A-Za-z_-]{30,}|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|"
                     r"\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b")
 
 
@@ -5291,6 +5306,11 @@ def luhn(number):
     digits = [int(d) for d in number if d.isdigit()]
     total = sum(d if n % 2 == 0 else (d * 2 - 9 if d * 2 > 9 else d * 2) for n, d in enumerate(reversed(digits)))
     return 13 <= len(digits) <= 19 and total % 10 == 0
+
+
+def without_secrets(text):
+    """The text with every key, token and card number taken out: for Gemini, which has no use for them."""
+    return SECRET.sub(lambda found: found.group(0) if found.group(0)[0].isdigit() and not luhn(found.group(0)) else "(hidden)", text)
 
 
 def secret_in(text, prompt):
@@ -5351,6 +5371,7 @@ def near_named(items, label, x, y):
     return min(close, key=lambda c: c[:2])[2] if close else None
 
 
+WENT_THROUGH = "The search went through"
 HALF_TYPED = ("The box doesn't show all of your text: something may have taken the cursor halfway, or the page writes it its own way. Look at the box in the "
               "newest frame. All there? Go on. Only a part? Type it again into that box with over 'replace'.")
 UNREAD_BOX = "This app doesn't let its text be read back: see in the newest frame that it's there before you say so."
@@ -5360,9 +5381,20 @@ BLIND_DONE = ("Not finished yet: you wrote that together with a step, so before 
               "done again with what they really say.")
 
 
+def in_doubt(told):
+    """Whether a step's answer asks for a look before going on ("make sure this is what you meant to open"): a done in the same message was
+    written without it. Any other step that worked needs no second round, and one that failed is held already."""
+    return bool(told.get("note")) or bool(told.get("check")) and not str(told["check"]).startswith(WENT_THROUGH)
+
+
 def looked_up(args):
     """Whether this done says that its answer was read somewhere."""
     return str(args.get("seen") or "").strip(" .'\"").casefold() not in ("", "nothing", "none")
+
+
+def noting(result, words):
+    """A result with a note of Fast mode's own, which tell() passes on. The others ("look_at_window to see it") are about tools it doesn't have."""
+    return dict(result, note=words, told=words)
 
 
 def tell(result, moved, title="", searched_from=""):
@@ -5377,9 +5409,12 @@ def tell(result, moved, title="", searched_from=""):
     if isinstance(result, dict):
         for field in ("error", "clicked", "check", "enter", "opened", "behind", "similar_apps", "locked",
                       "found", "places", "more",  # what find_on_page found: without these Gemini only heard "ok"
-                      "open_apps", "windows_used", "closed", "still_open", "screen"):  # told to pick a name from open_apps, and never given them
+                      "open_apps", "windows_used", "closed", "still_open", "screen",  # told to pick a name from open_apps, and never given them
+                      "went", "faster"):  # what to do next in a Save window, in one call: it was written for Gemini and dropped here
             if result.get(field):
                 out[field] = result[field]
+        if result.get("told"):
+            out["note"] = result["told"]
         if out["ok"] and result.get("verified") is False:  # typed, and not seen in its box: Gemini heard that it worked
             out.setdefault("check", UNREAD_BOX if result.get("_png") else HALF_TYPED)
     if moved:
@@ -5387,7 +5422,7 @@ def tell(result, moved, title="", searched_from=""):
     if title:
         out["title_now"] = title[:160]
         if searched_from and title != searched_from and out["ok"]:
-            out["check"] = (f"The search went through: the page is now '{title[:100]}'. Don't search again; carry on "
+            out["check"] = (f"{WENT_THROUGH}: the page is now '{title[:100]}'. Don't search again; carry on "
                             "from this page (if it's already what you were looking for, that step is done).")
         if str(out.get("clicked", "")).startswith("unconfirmed"):
             out["check"] = (f"Make sure '{title[:100]}' is what you meant to open. If not, go back (alt+left in a "
@@ -5971,7 +6006,7 @@ def run(prompt, emit, voice=False, part=""):
         else:
             last_screen = task.listing()
             read = page_text() if part else ""  # an agent reads its page whole from the start: no scrolling in half a screen
-            says = task.new_words(reading) if reading else ""  # the page in front: "what's the price on this page?"
+            says = task.new_words(reading) if reading or task.document else ""  # what's in front: "what's the price on this page?"
             if says and task.first_look:
                 read = f"\n\n{PAGE_SAYS}{says}"
             send("text", f"{task.job() if part else with_last(task.job())}\n\non_screen:\n{last_screen}{read}")
@@ -6478,7 +6513,8 @@ def run(prompt, emit, voice=False, part=""):
                 if moving:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": moving}})
                     continue
-                if name == "done" and in_message and task.blind_told is not task.done and (args.get("missing") is True or looked_up(args)):
+                if name == "done" and in_message and task.blind_told is not task.done and (
+                        args.get("missing") is True or looked_up(args) or any(in_doubt(r["response"]) for r in responses)):
                     task.blind_told = task.done
                     agent.log_line("FAST done held: written before it saw what its last step gave")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": BLIND_DONE}})

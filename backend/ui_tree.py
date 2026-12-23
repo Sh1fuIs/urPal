@@ -853,10 +853,34 @@ def _press_named(hwnd, name, x, y, rows=False):
 TEXT_PATTERN = 10014
 IID_TEXT = "{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}"
 TEXT_WAIT = 1.5  # seconds an app gets to hand over its text
+SHOWN_PARTS = 200  # stretches of a document in view that are read at most
 
 
-def _document_text(hwnd, limit):
-    """The text of the window's document (a web page, a Word or Notepad file), the part below the screen included."""
+def _shown_text(pattern, limit):
+    """The text of a document that's in view now, from its text pattern: a part for each stretch (a line, a page) that shows."""
+    ranges, parts, count = ctypes.c_void_p(), [], ctypes.c_int()
+    try:
+        _method(pattern, 6, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(ranges))  # GetVisibleRanges
+        if ranges:
+            _method(ranges, 3, ctypes.POINTER(ctypes.c_int))(ranges, ctypes.byref(count))  # get_Length
+        for n in range(min(count.value, SHOWN_PARTS)):
+            one, text = ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                _method(ranges, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(ranges, n, ctypes.byref(one))  # GetElement
+                if one:
+                    _method(one, 12, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(one, limit, ctypes.byref(text))  # GetText
+                    parts.append(ctypes.wstring_at(text) if text else "")
+            finally:
+                if text:
+                    oleaut32.SysFreeString(text)
+                _release(one)
+    finally:
+        _release(ranges)
+    return "\n".join(parts)[:limit]
+
+
+def _document_text(hwnd, limit, shown=False):
+    """The text of the window's document (a web page, a Word or Notepad file), the part below the screen included; shown: only what's in view."""
     auto = _automation()
     root, condition, found, text = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     pattern = whole = None
@@ -873,6 +897,8 @@ def _document_text(hwnd, limit):
         pattern = _pattern(found, TEXT_PATTERN, IID_TEXT) if found else None
         if not pattern:
             return ""
+        if shown:
+            return _shown_text(pattern, limit)
         whole = ctypes.c_void_p()
         _method(pattern, 7, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(whole))  # get_DocumentRange
         if not whole:
@@ -928,18 +954,23 @@ def document_url(hwnd):
     return str(box.get("url") or "")
 
 
-def document_text(hwnd, limit=8000):
-    """_document_text, given at most TEXT_WAIT seconds. "" for an app without a document or that doesn't answer."""
+def shown_text(hwnd, limit, wait):
+    """What's in view of the window's document, given at most wait seconds. "" for one that doesn't tell."""
+    return document_text(hwnd, limit, True, wait)
+
+
+def document_text(hwnd, limit=8000, shown=False, wait=None):
+    """_document_text, given at most TEXT_WAIT seconds (or wait). "" for an app without a document or that doesn't answer."""
     box = {}
 
     def go():
         try:
-            box["text"] = _document_text(web_part(hwnd) or hwnd, limit)
+            box["text"] = _document_text(web_part(hwnd) or hwnd, limit, shown)
         except (OSError, ctypes.ArgumentError):
             pass
     helper = threading.Thread(target=go, daemon=True, name="urPal read text")
     helper.start()
-    helper.join(TEXT_WAIT)
+    helper.join(TEXT_WAIT if wait is None else wait)
     return box.get("text") or ""
 
 
