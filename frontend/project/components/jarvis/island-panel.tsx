@@ -64,7 +64,8 @@ function useApproval(message: JarvisMessage, onDecide: IslandPanelProps['onDecid
   }
   const risky = !!approval.risk
   const keys = useApprovalKeys(armed && !decided && !sending, risky, decision => void choose(decision))
-  return { approval, decided, sending, armed, choose, keysHint: approvalKeysHint(keys, risky) }
+  const keysHint = approval.voice ? (risky ? 'Risky: approve with a click, or say no' : 'You can just say yes or no') : approvalKeysHint(keys, risky)
+  return { approval, decided, sending, armed, choose, keysHint }
 }
 
 /** Fast urPal's question, in the same white bubble as its updates (Buddy.cs), with the answer's buttons. */

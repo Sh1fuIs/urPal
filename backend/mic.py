@@ -212,6 +212,7 @@ class Pieces:
         self.saying = []  # the piece being said now: all of it goes to the next session when this one ends in the middle
         self.deciding = 0  # when the last piece went to Gemini, until it has answered
         self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
+        self.expecting = lambda: False  # whether a card waits for an answer: one short, soft word is enough then, and it waits for nothing
         self.on_wordless = None  # called with the number and the sound of a piece that somebody said and that has no words yet
 
     def loud(self, sound):
@@ -263,7 +264,7 @@ class Pieces:
     def _hear(self, sound):
         self.waiting.append(self.weigh(sound))
         self.quiet = 0 if self.speaking else self.quiet + 1
-        if self.deciding and (self.busy() or time.time() - self.deciding < self.HOLD + self.slow):
+        if self.deciding and not self.expecting() and (self.busy() or time.time() - self.deciding < self.HOLD + self.slow):
             return
         if self.deciding and self.replied < self.count and self.talking():
             self.slow = min(self.SLOWEST, self.slow + self.SPARE)  # its answer is cut off now: the next one gets longer
@@ -280,7 +281,7 @@ class Pieces:
 
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
-        return bool(self.voice and len(self.waiting) < self.LATER and self.speech([*self.recent, self.waiting[0]]) and self.working()
+        return bool(self.voice and len(self.waiting) < self.LATER and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
                     and max(level for _, _, _, level in [*self.recent, *self.waiting]) * self.SOFTER < self.voice)
 
     def weigh(self, sound):
@@ -295,7 +296,8 @@ class Pieces:
         if sum(was > 0 for was in loud[-3:]) < self.STARTS:
             return False
         sung = sum(voiced for _, _, voiced, _ in pieces[-self.BEFORE:])
-        return sung >= (self.MORE if time.time() - self.ended < self.RIGHT_AFTER else self.SUNG) or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
+        few = time.time() - self.ended < self.RIGHT_AFTER or sung == self.MORE and self.expecting()
+        return sung >= (self.MORE if few else self.SUNG) or sum(was > 1 for was in loud[-self.BEFORE:]) >= self.STARTS and (
             sung >= self.VOICED or sum(was > 1 for was in loud[-self.WHISPER:]) >= self.WHISPER)
 
     def _pass_on(self, sound, loud, voiced, level):
@@ -346,6 +348,21 @@ class Pieces:
     def sound_from(self, number, most=20):
         """The sound of the pieces from this one on, at most the last `most` seconds."""
         return b"".join(sound for one, sound in list(self.said) if one >= number)[-most * RATE * 2:]
+
+    def forget(self):
+        """The last piece was an answer to a card and didn't go to Gemini: nothing waits for its words, and no step is judged by it."""
+        self.count, self.deciding = self.count - 1, 0
+        self.story.pop()
+        self.said.pop()
+        self.ended = self.story[-1][2] if self.story else 0
+        self.sung = 0  # or a second listener is asked for its words
+
+    def went(self, sound):
+        """A piece that was held back went to Gemini after all."""
+        self.count, self.ended = self.count + 1, time.time()
+        self.deciding = self.ended
+        self.story.append([self.count, int(self.top), self.ended, None, False])
+        self.said.append((self.count, sound))
 
     def talking(self):
         """The user is speaking now, or has said something Gemini hasn't been given yet."""

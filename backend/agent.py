@@ -1254,11 +1254,12 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
         TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
-    entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder")}
+    entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"),
+             "card": {"action": action, "title": title, "detail": detail, "explanation": explanation, "confirm": confirm, "risk": extra.get("risk"), "shown": time.time()}}
     with LOCK:
         PENDING[ident] = entry
     emit("status", label="Waiting for your approval")
-    emit("approval", id=ident, action=action, title=title, detail=detail, explanation=explanation, confirm=confirm, **extra)
+    emit("approval", id=ident, action=action, title=title, detail=detail, explanation=explanation, confirm=confirm, **by_voice(), **extra)
     shown = time.time()
     answered = entry["event"].wait(APPROVAL_TIMEOUT)
     with LOCK:
@@ -1279,6 +1280,13 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
     if decision != "run" and declined is not None:
         declined.add(kind)
     return decision == "run"
+
+
+VOICE_ON = threading.Event()  # voice mode listens: a card can be answered out loud (card_ear.py), and says so
+
+
+def by_voice():
+    return {"voice": True} if VOICE_ON.is_set() else {}
 
 
 def let_go_of_cards():

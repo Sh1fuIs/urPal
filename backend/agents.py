@@ -27,6 +27,7 @@ import desktop_apps
 import library
 import live_mode
 import mic
+import card_ear
 import ui_tree
 
 COUNT = 2  # agents; each one is a Live session, and a key allows only a few at once
@@ -313,8 +314,8 @@ def listen_closer(sound, words, names=(), accent="", answer=""):
     return heard, got.get("request") if heard and got.get("request") in ("yes", "maybe") else "no"
 
 
-def understand(sound, words, fields=None, thinking="low"):
-    """What was said while the agents work: MEANING's fields. An ordinary request, not a Live session: a key allows two of those
+def understand(sound, words, fields=None, thinking="low", every=False):
+    """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says. An ordinary request, not a Live session: a key allows two of those
     at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
     wav = io.BytesIO()
     with wave.open(wav, "wb") as file:
@@ -341,11 +342,17 @@ def understand(sound, words, fields=None, thinking="low"):
     for _ in range(2):  # both busy: once more
         for model in HEARERS:
             threading.Thread(target=one, args=(model,), name="urPal ears ask", daemon=True).start()
+        said = []
         for _ in HEARERS:
             got = answers.get()
-            if isinstance(got, dict):
+            if isinstance(got, dict) and not every:
                 return got
-            failed = got
+            if isinstance(got, dict):
+                said.append(got)
+            else:
+                failed = got
+        if said:
+            return said
     raise ConnectionError(f"{type(failed).__name__}: {str(failed)[:100]}")
 
 
@@ -378,8 +385,10 @@ class Ears:
 
     def __init__(self, crew, pieces):
         self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
+        self.card = None  # the card that was up when they began to speak: that's what they answer
         self.cut = mic.Pieces(self.sound.append, self.mark)
         self.cut.room, self.cut.voice, self.cut.FIRST, self.cut.REST = pieces.room, pieces.voice, self.PAUSE, self.PAUSE
+        self.cut.expecting = card_ear.expected
         self.pieces, self.early, self.tries = pieces, None, 0
         threading.Thread(target=self.listen, name="urPal ears", daemon=True).start()
         pieces.meanwhile = self.hear
@@ -390,7 +399,7 @@ class Ears:
             return
         if not self.cut.gap:
             self.early = None  # they went on: half a sentence means nothing
-        elif self.cut.gap == self.SOON and self.tries < self.TRIES and not self.busy and self.said.empty():
+        elif self.cut.gap == self.SOON and self.tries < self.TRIES and not self.busy and self.said.empty() and not self.card:
             # not while the sentence before is being understood: it may change what this one means
             self.tries += 1
             self.early = Early(b"".join(self.sound), self.crew)
@@ -398,9 +407,9 @@ class Ears:
     def mark(self, what):
         if what == "activityStart":
             self.sound.clear()
-            self.early, self.tries = None, 0
+            self.early, self.tries, self.card = None, 0, card_ear.waiting()
         else:
-            self.said.put((b"".join(self.sound), self.early))
+            self.said.put((b"".join(self.sound), self.early, self.card, self.cut.faint()))
             self.cut.answered()  # nobody has to answer before the next words can come
 
     def listen(self):
@@ -410,7 +419,9 @@ class Ears:
                 return
             self.busy = True
             try:
-                (sound, early), began = said, time.time()
+                (sound, early, card, faint), began = said, time.time()
+                if card and card_ear.settle(card, sound, faint) != "something_else":
+                    continue
                 got = (early.result() if early else None) or understand(sound, self.crew.situation())
                 agent.log_line(f"AGENT ears: {len(sound) / 2 / mic.RATE:.1f}s of sound understood {time.time() - began:.1f}s after its end"
                                + (" (begun early)" if early else ""))

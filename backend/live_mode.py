@@ -36,6 +36,7 @@ import desktop_apps
 import desktop_keys
 import marks
 import mic
+import card_ear
 
 HOST = "generativelanguage.googleapis.com"
 PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -5810,7 +5811,7 @@ def run(prompt, emit, voice=False, part=""):
         pieces, waiting_pieces, in_frame[0] = waiting_pieces, None, None
         kept.clear()
         opened, leaving = time.time(), False
-        pieces.resume(live.audio, live.mark)
+        pieces.resume(*answers.to(live))
         piece_heard, over = pieces.count, threading.Event()
         seen.clear()
         threading.Thread(target=stream, args=(over,), daemon=True).start()
@@ -5949,6 +5950,7 @@ def run(prompt, emit, voice=False, part=""):
     kept = collections.deque()  # voice mode: what Gemini sent while a step was kept in hand; the loop takes it next
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
+    answers = card_ear.Answers(lambda: task.busy)  # voice mode: what's said while a card is up is the answer to it
     asked_about = ""  # voice mode: what the card said that the user answered in words
     closer_for = turn_piece = 0  # voice mode: the piece that was listened to once more, and the first piece of the spoken task
     half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
@@ -6033,12 +6035,14 @@ def run(prompt, emit, voice=False, part=""):
 
     def did_you_say(words):
         """Voice mode, on a thread of its own: a card with what they most likely said. Yes does it; No, other words or DID_YOU_SAY seconds take it away."""
-        ident, entry = agent.uuid.uuid4().hex, {"event": threading.Event(), "decision": None, "folder": None}
+        ident, entry = agent.uuid.uuid4().hex, {"event": threading.Event(), "decision": None, "folder": None, "card": {
+            "action": "heard", "title": "Did you say this? After a yes the assistant does it at once.", "detail": "",
+            "explanation": words, "confirm": "Yes", "shown": time.time()}}
         question[:] = [words, entry]
         with agent.LOCK:
             agent.PENDING[ident] = entry
         try:
-            emit("approval", id=ident, action="heard", title="Did you say this?", detail=words, explanation=words, confirm="Yes")
+            emit("approval", id=ident, action="heard", title="Did you say this?", detail=words, explanation=words, confirm="Yes", **agent.by_voice())
             entry["event"].wait(DID_YOU_SAY)
         finally:
             with agent.LOCK:
@@ -6069,8 +6073,10 @@ def run(prompt, emit, voice=False, part=""):
             listening = microphone.ready()
             if not listening:
                 return voice_over(emit, MIC_HELP)
-            pieces = mic.Pieces(live.audio, live.mark, get_ready, lambda: task.busy, lambda: not task.idle)
-            pieces.on_soft = lambda: live.text(SOFT_NOTE)
+            pieces = answers.pieces = mic.Pieces(*answers.to(live), get_ready, lambda: task.busy, lambda: not task.idle)
+            pieces.expecting = card_ear.expected
+            pieces.on_soft = lambda: answers.card or live.text(SOFT_NOTE)
+            agent.VOICE_ON.set()
             pieces.on_wordless = write_down
             feed.send_to(pieces)
             task.idle = True
@@ -6873,6 +6879,8 @@ def run(prompt, emit, voice=False, part=""):
         task.stop_listening()  # Stop pressed while Gemini was thinking: nothing listens on
         for entry in question[1:2]:
             entry["event"].set()  # voice mode is off: its card goes away
+        if voice:
+            agent.VOICE_ON.clear()
         if task.chrome_windows:  # the page stays for the user to see; the orange group, edge and name chip go
             chrome_agents.finish(close=False, only=task.chrome_windows)
         if resting:
