@@ -209,6 +209,7 @@ MIC_HELP = ("I couldn't use your microphone. Check that one is plugged in and th
 
 MIC_MUTED = "Mic is muted in Windows"
 MIC_SILENT = "Mic is muted or turned off: no sound comes in"
+MIC_QUIET = "Your mic is very quiet: turn it up in Windows, or come closer"
 SILENT_PIECES = 50  # 5 s without any sound at all, not even a room's
 MUTE_LOOK = 2  # seconds between looks at whether the microphone is muted, while waiting for the user to speak
 CAPTION_GAP = 2  # seconds without a word: what's said next is a new caption, not more of the old one
@@ -5951,6 +5952,7 @@ def run(prompt, emit, voice=False, part=""):
     kept_back, given, undone = None, {}, {}  # the step kept back for the user's words last; steps done, id -> key; those Gemini took back after that
     name_only = (0, "")  # voice mode: the piece in which only "urPal" was heard so far, and how it was written
     answers = card_ear.Answers(lambda: task.busy)  # voice mode: what's said while a card is up is the answer to it
+    microphones = 0  # voice mode: how often the microphone was opened again (a headset pulled out)
     asked_about = ""  # voice mode: what the card said that the user answered in words
     closer_for = turn_piece = 0  # voice mode: the piece that was listened to once more, and the first piece of the spoken task
     half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
@@ -6143,7 +6145,11 @@ def run(prompt, emit, voice=False, part=""):
                     if time.time() - mute_looked > MUTE_LOOK:
                         mute_looked, was = time.time(), is_muted
                         # Or it gives no sound at all: turned off by a key or a switch on the laptop, which Windows doesn't count as muted.
-                        is_muted = MIC_MUTED if mic.muted() else MIC_SILENT if getattr(listening, "nothing", 0) >= SILENT_PIECES else ""
+                        is_muted = MIC_MUTED if mic.muted() else MIC_SILENT if getattr(listening, "nothing", 0) >= SILENT_PIECES else (
+                            MIC_QUIET if pieces and pieces.too_quiet() else "")
+                        if pieces and getattr(listening, "again", 0) != microphones:
+                            microphones = listening.again
+                            pieces.new_microphone()
                         if is_muted != was:
                             agent.log_line(f"FAST voice: microphone {is_muted or 'works again'}")
                             emit("status", label=is_muted or "Listening")

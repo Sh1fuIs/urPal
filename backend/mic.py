@@ -172,7 +172,7 @@ class Pieces:
     SOFT, SUNG = 1.3, 3     # a voice's pitch counts from this many times the room (anything else from 3 times), and this many of them are speech by
                             # themselves: in a noisy room the softer words of a sentence were taken for its end, and whole sentences were left out. Real,
                             # next to a loud fan: "type in Claude" was 1.4 to 1.9 times the room; 25 s of that fan had not one piece with a voice's pitch
-    RIGHT_AFTER, MORE = 3.0, 2  # so soon after they spoke (s), this many are enough: the end of a sentence, said softer after a breath
+    RIGHT_AFTER, MORE = 4.0, 2  # so soon after they spoke (s), this many are enough: the end of a sentence, said softer after a breath
     LATELY, STEADY = 15, 3.2  # the room is never quieter than the quietest of the last 1.5 s: it began at 60, so in a noisy room the first request had no
                             # end. At most this part of the loudest of them: a word held long, equally loud, isn't the room
     WHISPER = 10            # or this many loud ones in a row without it, so somebody who whispers is heard too
@@ -186,9 +186,15 @@ class Pieces:
     OVER = 1.6              # seconds of quiet that end a request: a breath in the middle of one is shorter
     UNHEARD = 1.2           # seconds a piece without words holds back what Gemini does; its words come 0.3 s after it, measured
     QUIETEST = 60          # average loudness that's never speech
+    FAINTEST, NORMAL = 25, 600  # with a quiet microphone it's this, until words of a normal loudness were understood: sentences that were 90 at their loudest
+                            # lost most of their words, and at 60 nothing was heard at all
+    HUSHED = 12             # pieces with a voice in them that were too soft even for that, in the last 10 s: the user is told that the microphone is too quiet
     SHARE = 40              # the user's own voice, from pieces that had words, is at most this many times louder than what still counts
     SOFTER = 3              # speech whose loudest piece is this many times softer than the user's voice may be a TV or somebody else in the room:
     LATER = 50              # while a task is under way it waits for its end, or this many pieces, so it can't cut off a step; the user's voice goes at once
+    RISE = 1.3              # one phrase raises how loud the user is known to be this much at most: after one shout 19 of 34 normal requests counted as a TV
+    BRIDGE = 3              # pieces of sound without a voice that still go on with a sentence: typing right after a request kept it open for 6 s
+    BANG = 1.5              # the loudest piece of a sentence counts at most as this many times the second loudest: a bang in it isn't its loudness
     DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on
 
     def __init__(self, send, mark, on_start=None, busy=lambda: False, working=lambda: False):
@@ -200,6 +206,8 @@ class Pieces:
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.voice = self.top = self.level = 0  # how loud the user's voice is, once Gemini wrote down words of theirs; the loudest of this piece
         self.sung = 0  # how many of this piece's 100 ms had a voice's pitch
+        self.tops, self.unsung = [0, 0], 0  # its two loudest 100 ms with a voice; how many without one went by since the last with one
+        self.hushed = collections.deque(maxlen=100)  # whether the last ones had a voice in them that was too soft
         self.lately = collections.deque(maxlen=self.LATELY)  # how loud the last ones were
         self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
         self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST]
@@ -219,7 +227,7 @@ class Pieces:
         """Louder than the room: its level follows the quietest moments at once and noise that stays slowly."""
         samples = array.array("h", sound[:len(sound) // 2 * 2])
         level = sum(map(abs, samples)) // len(samples) if samples else 0
-        least = max(self.QUIETEST, self.voice / self.SHARE)
+        least = max(self.QUIETEST if self.voice >= self.NORMAL else self.FAINTEST, self.voice / self.SHARE)
         self.level, is_loud, self.soft = level, level > max(least, 3 * self.room), level > max(least, self.SOFT * self.room)
         self.room = level if level < self.room else self.room * 1.01 + 1
         self.lately.append(level)
@@ -288,6 +296,7 @@ class Pieces:
         """(the sound, whether it's loud: 2, or a soft voice: 1, whether it has a voice's pitch, how loud)."""
         loud = self.loud(sound)
         voiced = (loud or self.soft) and pitch(sound) >= VOICE
+        self.hushed.append(not self.voice and 4 < self.level <= self.FAINTEST and self.level > 2 * self.room and pitch(sound) >= VOICE)
         return sound, 2 if loud else int(voiced), voiced, self.level
 
     def speech(self, pieces):
@@ -309,7 +318,8 @@ class Pieces:
                 self.sounds += was and not self.noisy
                 return
             self.speaking, self.noisy, self.gap, self.length, self.sung = True, False, 0, 0, 0
-            self.top = max(was for _, _, _, was in self.recent)
+            self.tops, self.unsung = ([0, 0] + sorted(was for _, _, sung, was in self.recent if sung))[-2:], 0
+            self.top = self.height() or max(was for _, _, _, was in self.recent)
             self.count += 1
             self.mark("activityStart")
             if self.on_start:
@@ -322,8 +332,11 @@ class Pieces:
             return
         self.saying.append(sound)
         self.send(sound)
-        self.top = max(self.top, level)
-        self.gap, self.length, self.sung = 0 if loud and level * self.DIP > self.top else self.gap + 1, self.length + 1, self.sung + voiced
+        self.unsung = 0 if voiced else self.unsung + 1
+        self.tops = sorted([*self.tops, level])[-2:] if voiced else self.tops
+        self.top = self.height() or max(self.top, level)
+        goes_on = loud and level * self.DIP > self.top and (self.unsung <= self.BRIDGE or not self.tops[1])  # somebody who whispers has no pitch at all
+        self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + voiced
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST:
@@ -339,6 +352,19 @@ class Pieces:
                 late.daemon = True
                 late.start()
             self.saying = []
+
+    def height(self):
+        """How loud the voice in this piece is at its loudest; 0 when there's none in it."""
+        return min(self.tops[1], self.BANG * self.tops[0]) if self.tops[0] else self.tops[1]
+
+    def too_quiet(self):
+        """Somebody speaks, and the microphone is so quiet that none of it can be used."""
+        return sum(self.hushed) >= self.HUSHED
+
+    def new_microphone(self):
+        """Another microphone hears the same voice louder or softer: what was known about it is from the last one."""
+        self.voice, self.room = 0, self.QUIETEST
+        self.lately.clear()
 
     def wordless(self, number, sound):
         """A moment after a piece: nobody wrote down what was said in it."""
@@ -389,7 +415,7 @@ class Pieces:
         for piece in self.story:
             if piece[3] is None and piece[0] <= self.known:
                 piece[3], self.worded = time.time() - piece[2], self.worded + 1
-                self.voice = max(piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
+                self.voice = max(min(piece[1], self.voice * self.RISE) if self.voice else piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
 
     def wordy(self):
         """Whether Gemini wrote down words for the last piece."""

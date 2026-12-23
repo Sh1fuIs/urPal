@@ -121,13 +121,72 @@ class WhatCountsAsSpeech(unittest.TestCase):
         sent = []
         pieces = mic.Pieces(lambda sound: None, sent.append)
         pieces.on_soft = lambda: sent.append("soft")
-        for loudness in (1500, 6000, 1500):  # the first: nobody's voice is known yet
+        for loudness in (6000, 6000, 1500):
             for sound in [QUIET] * 8 + [voice(loudness)] * 6 + [QUIET] * 6:
                 pieces(sound)
                 pieces.answered()
             pieces.words_came()
-            self.assertEqual(pieces.faint(), len(sent) > 5)  # the page keeps the last answer up while only a TV talks
+            self.assertEqual(pieces.faint(), loudness == 1500)  # the page keeps the last answer up while only a TV talks
         self.assertEqual(sent, ["activityStart", "activityEnd"] * 2 + ["activityStart", "soft", "activityEnd"])
+
+    def said(self, pieces, *sounds):
+        for sound in [QUIET] * 8 + [one for one in sounds] + [QUIET] * 8:
+            pieces(sound)
+            pieces.answered()
+        pieces.words_came()
+
+    def test_one_shout_does_not_make_the_user_a_tv(self):
+        # After one phrase ten times louder, 19 of the next 34 normal requests were told to be a TV's.
+        soft = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.on_soft = lambda: soft.append(1)
+        for loudness in (1500, 1500, 15000) + (1500,) * 6:
+            self.said(pieces, *[voice(loudness)] * 6)
+        self.assertEqual(soft, [])
+
+    def test_a_quiet_microphone_is_heard(self):
+        for loudness in (150, 100):  # (60 and 40 on average): nothing under 60 counted
+            marks = []
+            pieces = mic.Pieces(lambda sound: None, marks.append)
+            pieces.room = 4
+            self.said(pieces, *[voice(loudness)] * 6)
+            self.assertEqual(marks, ["activityStart", "activityEnd"], loudness)
+
+    def test_too_quiet_to_use_is_noticed_and_a_hum_is_not(self):
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        for n in range(60):
+            pieces(voice(45) if n % 6 < 3 else voice(6))
+        self.assertTrue(pieces.too_quiet())
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        for _ in range(60):
+            pieces(voice(45))
+        self.assertFalse(pieces.too_quiet())
+
+    def test_typing_right_after_a_request_does_not_keep_it_open(self):
+        # It went out 6 s late: each key counted as more of the sentence.
+        ends = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
+        import random
+        dice = random.Random(3)
+        key = mic.array.array("h", [int(dice.gauss(0, 3000)) for _ in range(1600)]).tobytes()  # loud, and no pitch in it
+        for at, sound in enumerate([QUIET] * 8 + [voice(5000)] * 6 + [key, QUIET] * 20):
+            pieces(sound)
+        self.assertLessEqual(ends[0] - 13, pieces.BRIDGE + pieces.FIRST + 1)
+
+    def test_a_bang_in_a_sentence_does_not_end_it(self):
+        ends = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
+        for at, sound in enumerate([QUIET] * 8 + [voice(2000)] * 4 + [voice(32000)] + [voice(2000)] * 10 + [QUIET] * 8):
+            pieces(sound)
+        self.assertEqual(len(ends), 1)
+        self.assertGreater(ends[0], 22)
+
+    def test_another_microphone_starts_afresh(self):
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        self.said(pieces, *[voice(9000)] * 6)
+        pieces.new_microphone()
+        self.said(pieces, *[voice(1500)] * 6)
+        self.assertFalse(pieces.faint())
 
     def test_somebody_soft_is_never_kept_waiting_for_long(self):
         marks = []
