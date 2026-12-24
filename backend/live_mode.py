@@ -1996,6 +1996,12 @@ def clipboard_count():
     return desktop_apps.user32.GetClipboardSequenceNumber()
 
 
+def clipboard_files():
+    """True when files were copied or cut last: there's no text to paste then. Nothing is read."""
+    has = ctypes.windll.user32.IsClipboardFormatAvailable
+    return bool(has(15)) and not has(13)  # CF_HDROP, CF_UNICODETEXT
+
+
 def clipboard_changed(before):
     """True once something was copied since `before`; looks again for up to COPY_WAIT seconds, only when it wasn't yet."""
     end = time.time() + COPY_WAIT
@@ -2083,6 +2089,7 @@ class Task:
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
         self.tabs_there = {}  # window: the tabs it had when this task first came to it
+        self.judged_spot, self.worked_spots = None, []  # the last click looked at; clicks that changed the window
         self.switches_told = set()  # switches it was told about, once each
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
         self.marks = []  # the numbers on the last few frames, newest last: [{number: control}]
@@ -4597,6 +4604,11 @@ class Task:
             if os.path.splitext(name)[1]:
                 self.saved_files.add(name)
         pressed = {tuple(c) for c in combos}
+        if ("ctrl", "v") in pressed and program_of(self.hwnd) != "explorer.exe" and clipboard_files() and desktop_apps.control_text(self.hwnd) is not None:
+            # A path was copied, then a file cut: ctrl+v put nothing on the first line, and the task was called done.
+            agent.log_line("FAST paste refused: files, and a box for text")
+            return {"ok": False, "error": "Not pressed: the clipboard holds a file now, no text, so nothing would come here. Cutting or copying a file took the place of what "
+                    "was copied before. Type the text here, or copy it again first."}
         copies = bool(pressed & {("ctrl", "c"), ("ctrl", "x")})
         taken = self.files_taken() if copies else ""
         clipboard = clipboard_count() if copies else 0
@@ -4634,6 +4646,25 @@ class Task:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def click_went_somewhere(self):
+        """Before a step: the click before it isn't counted against its spot when the window is another one or looks different since. Going back to a folder to open
+        "archive" once more was refused as "clicked 3 times, looks just the same", 20 s; each of those had opened it. WORKED of them on one spot at most: a task that
+        goes round in circles still ends. Title only, under a ms; a look (27 ms) only for a spot that was clicked before."""
+        spots = getattr(agent.TASK, "spots", None) or []
+        spot = spots[-1] if spots else None
+        if spot is None or spot is self.judged_spot or len(spot) < 5:
+            return
+        self.judged_spot = spot
+        title = str(self.title() or "").casefold().strip().lstrip("*\u25cf\u2022").strip()
+        if title == spot[4]:
+            before = [s for s in spots[:-1] if s[0] == spot[0] and s[4] == spot[4] and abs(s[1] - spot[1]) <= agent.NEAR and abs(s[2] - spot[2]) <= agent.NEAR]
+            if not before or not spot[3] or not agent.screen_moved(spot[3], agent.window_sample(self.hwnd)):
+                return
+        worked = [s for s in self.worked_spots if s[0] == spot[0] and s[4] == spot[4] and abs(s[1] - spot[1]) <= agent.NEAR and abs(s[2] - spot[2]) <= agent.NEAR]
+        if len(worked) < WORKED:
+            self.worked_spots.append(spot)
+            spots.pop()
 
     def files_taken(self):
         """Before ctrl+c or ctrl+x in a list of files: which ones it takes. "down, down, ctrl+x" for two files took the second only, and nothing said so. A few ms."""
@@ -4784,6 +4815,7 @@ class Task:
                     "go on."}
         args = plain_names(without_number_0(args))
         self.know_tabs()
+        self.click_went_somewhere()
         if name == "go_to":
             return self.go_to(str(args.get("address") or ""), str(args.get("link") or ""))
         if name == "find_on_page":
@@ -6458,6 +6490,7 @@ SAYS_THIS = ("Nothing done: the document says exactly this already, word for wor
              "left? Call done.")
 TAB_GONE = ("The window is in front, but it shows '{now}': no tab called '{tab}' is open in it any more. Go back to that page with alt+left if it was in this "
             "tab, or open it again.")
+WORKED = 5  # clicks on one spot that each changed the window, before they count like any other
 LIST_CLOSES = 0.3  # seconds at most for a list of suggestions to close
 CLOSES_TAB = {("ctrl", "w"), ("ctrl", "f4")}
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does

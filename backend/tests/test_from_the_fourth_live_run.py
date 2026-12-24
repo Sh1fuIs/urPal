@@ -385,6 +385,37 @@ class FilesThatWerentWritten(FastSetup):
                 self.assertEqual(task.suggestions_away(item), closed)
             self.assertEqual(pressed, [[("esc",)]] if closed else [])                               # a menu, or another app's window: no Escape
 
+    def test_a_click_that_went_somewhere_isnt_counted(self):
+        task, title, look = self.task("sort the photos"), ["Fotos - File Explorer"], [b"a"]
+        self.start(patch.object(agent.TASK, "spots", [], create=True))
+        self.start(patch.object(task, "title", side_effect=lambda: title[0]))
+        self.start(patch.object(agent, "screen_moved", side_effect=lambda a, b: a != b))
+        self.start(patch.object(agent, "window_sample", side_effect=lambda hwnd: look[0]))
+
+        def click(leads_to, shows=b"a", y=283):
+            title[0], look[0] = "Fotos - File Explorer", b"a"
+            refused = agent.same_spot("explorer.exe", 456, y, b"a", "Fotos - File Explorer")
+            title[0], look[0] = leads_to, shows
+            task.click_went_somewhere()
+            return refused
+        self.assertEqual([click("2026 - File Explorer") for _ in range(live_mode.WORKED + agent.SAME_SPOT)], [None] * 8)     # opened it each time
+        self.assertIsNotNone(click("2026 - File Explorer"))                                                                  # round and round: enough
+        agent.TASK.spots, task.worked_spots = [], []
+        self.assertEqual([click("Fotos - File Explorer", y=600) for _ in range(3)], [None] * 3)
+        self.assertIsNotNone(click("Fotos - File Explorer", y=600))                                                          # nothing ever happened: as before
+        agent.TASK.spots, task.worked_spots = [], []
+        self.assertEqual([click("Fotos - File Explorer", b"b") for _ in range(5)], [None] * 5)                               # one title, another month shown
+
+    def test_files_arent_pasted_into_a_text(self):
+        pressed = []
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(combos) or {"ok": True}))
+        for files, program, text, goes in ((True, "notepad.exe", "", False), (False, "notepad.exe", "", True), (True, "explorer.exe", None, True), (True, "discord.exe", None, True)):
+            task = self.task("write the list")
+            with patch.object(live_mode, "clipboard_files", return_value=files), patch.object(live_mode, "program_of", return_value=program), \
+                    patch.object(desktop_apps, "control_text", return_value=text):
+                self.assertEqual(task.act("press_keys", {"keys": "ctrl+v"})["ok"], goes, (files, program))
+        self.assertEqual(len(pressed), 3)
+
     def test_what_was_cut_is_said(self):
         task = self.task("move the letters with an r")
         for program, names, said in (("explorer.exe", ["brief.txt"], "took 1 thing: 'brief.txt'."), ("explorer.exe", ["a", "b"], "took 2 things: 'a', 'b'."),

@@ -247,8 +247,9 @@ class TheLastLook(Helped):
     def test_what_isnt_right_is_told_and_looked_at_once_more(self):
         self.assertEqual(self.looks("2029.pdf is left", ""), (2, ["2029.pdf is left"]))
 
-    def test_never_more_than_two(self):
-        self.assertEqual(self.looks("one", "two", "three"), (2, ["one", "two"]))
+    def test_never_more_than_three(self):
+        self.assertEqual(self.looks("one", "two", "three", "four"), (3, ["one", "two", "three"]))
+        self.assertEqual(self.looks("one", "", "three"), (2, ["one"]))
 
     def test_a_short_task_isnt_looked_at(self):
         self.assertEqual(self.looks(steps=last_look.FROM - 1), (0, []))

@@ -7,7 +7,7 @@ import agent
 import picture_facts
 
 FROM = 10  # actions: a shorter task is done and seen at once
-MOST = 2  # looks at one task: the second only when the first found something
+MOST = 3  # looks at one task, each one only when the one before found something: what was put right is held against the task too
 WAIT = 8.0  # seconds for its answer; without one the quick session looks it over itself, as before
 THINKING = "low"
 
