@@ -731,6 +731,16 @@ class FastTask(FastSetup):
             live_mode.run("open downloads", quiet)
         self.assertEqual(self.finished, ["Done."])
 
+    def test_a_busy_model_is_given_longer(self):
+        full = {"_closed": "1011 This model is currently experiencing high demand. Spikes in demand are usually temporary"}
+        for times, done, waits in ((1, True, []), (4, True, [2, 4, 6]), (live_mode.BUSY_RESTARTS + 1, False, [2, 4, 6, 8])):
+            sessions = [FakeLive([full]) for _ in range(times)] + [FakeLive([call("done", reply="Done.")])]
+            waited, ended = [], len(self.finished)
+            with patch.object(live_mode, "Live", side_effect=sessions), patch.object(live_mode, "pause", waited.append):
+                live_mode.run("open downloads", quiet)
+            self.assertEqual("Done." in self.finished[ended:], done, times)
+            self.assertEqual([w for w in waited if w >= 2], waits)
+
     def test_wifi_that_is_gone_for_a_few_seconds_doesnt_end_the_task(self):
         # The first try for a fresh session failed at once ("getaddrinfo failed"), and the whole task was given up.
         first = FakeLive([{"_closed": "10054 connection reset"}])

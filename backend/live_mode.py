@@ -88,6 +88,9 @@ CLOSE = 110  # 0-1000 grid: a close-up reaches this far on each side of Gemini's
 SLOW_CONNECT, SLOW_SEND = 3.0, 2.0  # seconds: a session is ready in about 0.8, and sending takes almost nothing. Longer: the connection is slow
 SLOW_PATIENCE = 2.0  # seconds more before a quiet Gemini is told to go on, once the connection was slow in this task
 FRESH_AGAIN = 10  # actions done since the last fresh session: those before it don't count any more
+# "1011 This model is currently experiencing high demand": two fresh sessions within 6 s were closed again, and a task stopped after 16 steps.
+BUSY = re.compile(r"(?i)high demand|overloaded|unavailable|try again later")
+BUSY_RESTARTS, BUSY_GAPS = 5, (2, 4, 6, 8)  # tries, and the seconds before each one after the first
 RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or closes, before normal urPal takes over
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
@@ -7887,8 +7890,11 @@ def run(prompt, emit, voice=False, part=""):
             if "_closed" in message:
                 if restarts and len(task.done) >= fresh_at + FRESH_AGAIN:
                     restarts = 0
-                if restarts < RESTARTS:
+                busy = bool(BUSY.search(message["_closed"]))
+                if restarts < (BUSY_RESTARTS if busy else RESTARTS):
                     try:
+                        if busy and restarts:  # the first time at once, as always
+                            pause(BUSY_GAPS[min(restarts, len(BUSY_GAPS)) - 1])
                         live, restarts, quiet, asked, fresh_at = restart(live, f"closed ({message['_closed'][:80]})"), restarts + 1, 0, time.time(), len(task.done)
                         continue
                     except (OSError, ConnectionError, ValueError) as error:
