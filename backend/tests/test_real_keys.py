@@ -52,5 +52,20 @@ class ShiftAndAnArrow(unittest.TestCase):
         self.assertEqual(pressed("ctrl", "enter"), [(0x11, 0), (0x0D, 0), (0x0D, UP), (0x11, UP)])
 
 
+class WhatUrpalPutsOnTheClipboard(unittest.TestCase):
+    """It's only there for a moment, for the app to paste. Windows keeps every copied text in Win+V unless it's told not to."""
+
+    def test_windows_is_told_not_to_keep_it(self):
+        put, names = [], {}
+        with patch.object(desktop_keys, "open_clipboard", return_value=True), \
+             patch.object(desktop_keys.user32, "EmptyClipboard"), patch.object(desktop_keys.user32, "CloseClipboard"), \
+             patch.object(desktop_keys.user32, "RegisterClipboardFormatW", lambda name: names.setdefault(name, 0xC000 + len(names)), create=True), \
+             patch.object(desktop_keys, "put", lambda kind, data: put.append((kind, data.value)) or True, create=True):
+            self.assertTrue(desktop_keys.set_clipboard("a password"))
+        self.assertEqual(put[0], (desktop_keys.CF_UNICODETEXT, "a password"))
+        for name in ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard", "ExcludeClipboardContentFromMonitorProcessing"):
+            self.assertIn((names[name], 0), put)
+
+
 if __name__ == "__main__":
     unittest.main()

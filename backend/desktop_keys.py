@@ -27,6 +27,7 @@ user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
 user32.SetClipboardData.restype = wintypes.HANDLE
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
@@ -59,6 +60,11 @@ def get_clipboard():
         user32.CloseClipboard()
 
 
+# What Windows looks for beside a copied text. Without them, all that urPal types, its own marker and the user's text it puts back
+# were each kept in Win+V, and sent to the user's other PCs and phone where that's switched on.
+NOT_KEPT = ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+
+
 def set_clipboard(text):
     if not open_clipboard():
         return False
@@ -66,15 +72,22 @@ def set_clipboard(text):
         user32.EmptyClipboard()
         if text is None:
             return True
-        data = ctypes.create_unicode_buffer(text)
-        size = ctypes.sizeof(data)
-        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
-        pointer = kernel32.GlobalLock(handle)
-        ctypes.memmove(pointer, data, size)
-        kernel32.GlobalUnlock(handle)
-        return bool(user32.SetClipboardData(CF_UNICODETEXT, handle))
+        kept = put(CF_UNICODETEXT, ctypes.create_unicode_buffer(text))
+        for name in NOT_KEPT:
+            put(user32.RegisterClipboardFormatW(name), wintypes.DWORD(0))
+        return kept
     finally:
         user32.CloseClipboard()
+
+
+def put(kind, data):
+    """Puts data on the open clipboard as one of its formats."""
+    size = ctypes.sizeof(data)
+    handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+    pointer = kernel32.GlobalLock(handle)
+    ctypes.memmove(pointer, ctypes.byref(data), size)
+    kernel32.GlobalUnlock(handle)
+    return bool(user32.SetClipboardData(kind, handle))
 
 
 def focused_text():
