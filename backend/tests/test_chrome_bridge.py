@@ -207,6 +207,24 @@ class SelfUpdate(unittest.TestCase):
             self.assertFalse(chrome_bridge.outdated(""))  # a version that can't say what it is can't reload either
             self.assertTrue(chrome_bridge.outdated("1.0.0"))
             self.assertFalse(chrome_bridge.outdated("1.0.0"))  # not again straight away
+
+    def test_a_reload_that_changes_nothing_is_not_asked_for_ever(self):
+        # Chrome can have loaded another folder (classic urPal's, an older copy): each reload kills the worker in the middle
+        # of the agents' steps, and it comes back as the same old copy.
+        with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True):
+            asked = []
+            for _minute in range(5):
+                chrome_bridge._reload_asked[0] = 0
+                asked.append(chrome_bridge.outdated("1.3.0"))
+            self.assertEqual(asked, [True, True, False, False, False])
+            chrome_bridge._reload_asked[0] = 0
+            self.assertTrue(chrome_bridge.outdated("1.4.5"))  # another older copy: it's asked
+
+    def test_a_newer_copy_is_left_alone(self):
+        chrome_bridge._reload_asked[0] = 0
+        with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True):
+            self.assertFalse(chrome_bridge.outdated("1.4.7"))
+            self.assertFalse(chrome_bridge.outdated("1.10.0"))
         self.assertTrue(chrome_bridge.folder_version())
 
 

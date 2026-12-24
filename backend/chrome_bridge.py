@@ -6,6 +6,7 @@ because it requires a header a page can't send to another site without this serv
 gives), refuses any other origin, and refuses other Host names (DNS rebinding)."""
 import json
 import queue
+import re
 import select
 import socket
 import threading
@@ -27,6 +28,8 @@ _pending = set()   # jobs urPal is still waiting for; a late answer is dropped
 _done = threading.Condition()
 _last_poll = [0.0]
 _reload_asked = [0.0]
+_reloads = {}      # an extension version Chrome runs -> how often it was asked to load the folder's
+RELOADS = 2
 _held = [0]        # polls held open right now: a job given now reaches Chrome at once
 _held_lock = threading.Lock()
 _handlers = {}     # what the extension tells urPal by itself (a page loaded, a card answered): kind -> function
@@ -51,12 +54,21 @@ def running_version():
     return _running[0]
 
 
+def _numbers(version):
+    return [int(n) for n in re.findall(r"\d+", str(version))]
+
+
 def outdated(running):
     """Chrome runs an older copy than urPal's folder holds, and it wasn't asked to reload in the last minute.
-    (Chrome loads a folder extension once; after a urPal update it has to be told to load the new files.)"""
+    (Chrome loads a folder extension once; after a urPal update it has to be told to load the new files.)
+    A copy that's newer, or that is still the same one after RELOADS, comes from another folder or the store: loading it
+    again changes nothing, and each time its worker forgets the agents' windows and drops the step it was on."""
     newest = folder_version()
-    if not running or not newest or running == newest or time.time() - _reload_asked[0] < 60:
+    if not running or not newest or _numbers(running) >= _numbers(newest) or time.time() - _reload_asked[0] < 60:
         return False
+    if _reloads.get(running, 0) >= RELOADS:
+        return False
+    _reloads[running] = _reloads.get(running, 0) + 1
     _reload_asked[0] = time.time()
     return True
 
