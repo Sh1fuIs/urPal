@@ -497,6 +497,11 @@ def text_box(hwnd):
             return info.hwndFocus
         if user32.GetAncestor(info.hwndFocus, 2) == user32.GetAncestor(hwnd, 2):  # GA_ROOT: focus is elsewhere in it
             return None
+    return document_box(hwnd)
+
+
+def document_box(hwnd):
+    """The one document area to be seen in hwnd, wherever the cursor is; None when there's none, or more than one."""
     found = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -510,7 +515,11 @@ def text_box(hwnd):
 
 def control_text(hwnd):
     """Text of the box typing goes to in hwnd if it's a classic text box (Notepad, WinForms, many tools)."""
-    box = text_box(hwnd)
+    return text_in(text_box(hwnd))
+
+
+def text_in(box):
+    """All the text a classic text box holds; None without one, or when it doesn't answer."""
     if not box:
         return None
     length = ctypes.c_size_t()
@@ -645,6 +654,8 @@ def jarvis_hidden(spots=()):
 
 SHELL = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW")
 user32.GetWindow.argtypes, user32.GetWindow.restype = [w.HWND, w.UINT], w.HWND
+user32.GetLastActivePopup.argtypes, user32.GetLastActivePopup.restype = [w.HWND], w.HWND
+user32.GetDlgItem.argtypes, user32.GetDlgItem.restype = [w.HWND, ctypes.c_int], w.HWND
 user32.GetWindowLongW.argtypes, user32.GetWindowLongW.restype = [w.HWND, ctypes.c_int], ctypes.c_long
 user32.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
 

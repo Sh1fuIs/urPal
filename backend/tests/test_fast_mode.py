@@ -1235,8 +1235,9 @@ class FastTask(FastSetup):
         # Notepad got the whole plan twice: a "better" version typed right after the first one.
         first = "Kyoto Weekend Plan\n\nSaturday: Kyoto Station to Fushimi Inari"
         again = "Kyoto Weekend Plan\n\nSaturday: Fushimi Inari, about 5 min"
-        live = self.fast("write a plan in notepad", [call("type_text", text=first), call("type_text", text=again),
-                                                     call("done", reply="Done.")])
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=None):  # not where the cursor really is on this PC
+            live = self.fast("write a plan in notepad", [call("type_text", text=first), call("type_text", text=again),
+                                                         call("done", reply="Done.")])
         self.assertIn("would be in twice", json.dumps(live.answers))
 
     def test_the_users_own_tabs_are_off_limits_but_ours_are_not(self):

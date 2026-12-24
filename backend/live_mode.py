@@ -99,8 +99,16 @@ RESTART_TRIES, RESTART_GAP = 3, 2.0  # a refused fresh session is tried once mor
 SEARCH_START = 1.5  # after Enter, which nearly always loads something (a search): longer, so the results are seen
 # After Enter in an ordinary box (a name, a title): nothing loading and nothing changed by then, so Gemini goes on. It waited
 # 1.7 s there each time. A browser's Reload button turns into an X at once when a page starts to load (0.2 s, measured).
+NUMBER_UNREAD = ("Not typed: {numbers} is nowhere in what you've seen in this task, not in the request and not in a window or page you worked in.{beside} Look at "
+                 "where it should come from now, make sure everything there is set as the task says, and write what it shows. You did read it, or worked "
+                 "it out from what you read? Type it again.")
+SAVED_SO = ("Not saved again: '{name}' is in {folder} already, with everything that's in the document now. Press esc to close this Save window and go on: "
+            "that file is finished. A copy? Give it another name or folder. A change? Make it in the document first.")
 NOT_FILLED = ("Enter NOT pressed yet: it would send this form, and the request also names {boxes}, still empty. Type into that first, "
               "and press Enter after the last one.")
+FORM_ENTER = ("NOT pressed: it would send the whole form, and the text is in its box without it. Fill in the other boxes without enter. Only if the "
+              "user asked for the form to be sent: when everything is in, press Enter with press_keys or click its button. If they didn't, or said "
+              "not to, leave it unsent.")
 QUIET_ENTER = 0.15  # seconds, after SETTLE
 ENTER_QUIET = ("Pressed, and no new page is loading. If Enter sends this form, it may still be working on it: never press "
                "Enter again or click its send button now. If there's more to fill in, go on with that. If the task needs what "
@@ -1090,6 +1098,11 @@ TERMINALS = {"windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh
 # may send or post what was typed, so Enter there waits for the user's OK.
 SEARCH_BOX = re.compile(r"(?i)\b(?:search|find|filter|query|look ?up|address|url|go to|jump|where|destination|"
                         r"starting point|location|zoom|path|community|subreddit|recipients?)\b|^\W*to\W*$")
+# Of those, the ones that are only somebody's details when the box is one of a form: "E-mail address:" was taken for an address to go to, and
+# Enter in it sent a form that wasn't to be sent, with no card.
+A_DETAIL = re.compile(r"(?i)\b(?:address|url|location|path|zoom)\b")
+AN_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+FORM_NEAR = 250  # how far above or below, on the 0-1000 grid, another box still belongs to the same form
 # A box whose words go to someone. WhatsApp's is called "Type a message to Asha": "to" alone made it a search box, and two
 # messages went out without a card. Only a box that says search or find first is let off ("Search messages").
 COMPOSER = re.compile(r"(?i)\b(?:messages?|reply|comments?|compose|write|post|caption|tweet|ask|send|say|chat|status|prompt|"
@@ -1319,9 +1332,10 @@ NOT_CARRIED = ("Not finished: this was still to be done with the answer: {left}\
 SAID_NO = "Okay, I stopped there. Nothing more was pressed or sent."
 
 
-def card_for(combos, box, program="", typed=False):
+def card_for(combos, box, program="", typed=False, form=False):
     """Why these keys need the user's OK in Fast mode, or "" when they don't. program: the app they go to. typed: text was just
-    typed there, so Enter isn't only opening something, also when Windows can't name the box."""
+    typed there, so Enter isn't only opening something, also when Windows can't name the box. form: the box is one of a form, or
+    holds an e-mail address: an "address" there is nowhere to go to."""
     combos = [tuple("delete" if key == "del" else key for key in combo) for combo in combos]
     for combo in combos:
         if tuple(combo) == ("alt", "f4") and program in NOTHING_TO_LOSE:
@@ -1341,7 +1355,8 @@ def card_for(combos, box, program="", typed=False):
     if enter and program not in ENTER_IS_LOCAL:
         if not box:
             return MAY_SEND if typed else ""
-        if is_composer(box) or box.get("kind") != "combobox" and not SEARCH_BOX.search(str(box.get("name") or "")):
+        name = str(box.get("name") or "")
+        if is_composer(box) or box.get("kind") != "combobox" and not SEARCH_BOX.search(A_DETAIL.sub(" ", name) if form else name):
             return MAY_SEND
     return ""
 
@@ -2006,6 +2021,7 @@ class Task:
         self.hwnd = front_window()
         self.done = []  # what was done, in words, for the reply log and a hand-over to normal urPal
         self.trail = []  # the last few actions that worked: (window, its title before, the action), for went_round()
+        self.acted_in = set()  # windows this task did something in
         self.saved_files = set()  # names this task typed in a Save window: those documents are finished files
         self.saved_windows = set()  # windows this task pressed ctrl+s in: a Save window's own name (Save clicked) counts too
         self.typed_names = set()  # every line this task typed: a file or folder named so was made by this task
@@ -2581,19 +2597,85 @@ class Task:
             data = opened.read()
         return (os.path.basename(path), data) if data.startswith((b"\x89PNG", b"\xff\xd8\xff")) else None
 
-    def note_place(self, typed):
-        """Keeps where a file is being saved: the path typed, or the folder the Save window shows with that name."""
+    def save_path(self, typed):
+        """Where this Save window would save this name: the path typed, or the folder it shows with that name; "" when Windows can't say."""
         try:
             folder = "" if WHOLE_PATH.match(typed) else file_dialog.folder(self.hwnd)
         except Exception:  # noqa: BLE001 - a Save window Windows can't read: the place isn't checked
-            return
+            return ""
         places = agent.known_folders()
         folder = places.get(folder) or next((p for p in places.values() if os.path.basename(p) == folder), folder)
         path = os.path.normpath(os.path.join(folder, typed))
-        if WHOLE_PATH.match(path):
+        return path if WHOLE_PATH.match(path) else ""
+
+    def note_place(self, typed):
+        """Keeps where a file is being saved."""
+        path = self.save_path(typed)
+        if path:
             if self.places_of is not self.done:
-                self.places_of, self.places = self.done, []
+                self.places_of, self.places, self.saved_at = self.done, [], {}
             self.places.append(path)
+            self.saved_at[path] = len(self.done), time.time()
+
+    saved_at = None  # each file saved in this task: how many steps were done by then, and when
+
+    def saved_already(self, typed=""):
+        """What to tell Gemini when this Save window would put a file this task saved over itself, with nothing new in it; else "". The look-over at
+        the end led to it twice: the same name, the same text, and a card asking the user to replace a finished file. typed: the name; else what
+        the window's own name box holds. Another name, another folder or a change since: "" (a copy, a new version)."""
+        if self.places_of is not self.done or not self.places or not self.saved_at:
+            return ""
+        try:
+            box = file_dialog.save_name_box(self.hwnd)
+            typed = (typed or box and file_dialog.text(box) or "").strip().strip('"')
+            stem = os.path.splitext(os.path.basename(typed))[0].casefold()
+            if not box or not stem or not any(os.path.splitext(os.path.basename(p))[0].casefold() == stem for p in self.places):
+                return ""
+            target = self.save_path(typed)
+            bare = not os.path.splitext(target)[1]  # Windows hides the ending: "list" for list.md
+            path = next((p for place, when in self.saved_at.items() if target for p in ([place] if os.path.isfile(place) else glob.glob(
+                glob.escape(place) + ".*")) if os.path.normcase(os.path.splitext(p)[0] if bare else p) == os.path.normcase(target)
+                and self.nothing_new(p, *when)), "")
+            if not path or bare and self.type_clicked():
+                return ""
+        except Exception:  # noqa: BLE001 - Windows can't say: it's saved as asked
+            return ""
+        agent.log_line(f"FAST not saved over itself: nothing new since it was saved | {path[:120]}")
+        return SAVED_SO.format(name=os.path.basename(path), folder=os.path.dirname(path))
+
+    def type_clicked(self):
+        """Something was clicked since the Save window was opened with its keys: maybe another type, so "list" would be another file."""
+        for step in reversed(self.done):
+            if step.startswith("click "):
+                return True
+            if "+s" in step or "f12" in step.casefold():
+                return False
+        return False
+
+    def on_save_button(self, args):
+        """The click is on a Save window's own Save button, found by its place in the window, not by its word."""
+        button = file_dialog.text(desktop_apps.user32.GetDlgItem(self.hwnd, 1) or 0).replace("&", "")  # IDOK
+        return bool(button) and agent._plain(button) == agent._plain(args.get("name"))
+
+    def nothing_new(self, path, steps, at):
+        """The document behind this Save window holds just what the file does; when its text can't be read (a picture, Word), nothing was done
+        since but looking and saving."""
+        behind = file_dialog.owner(self.hwnd)
+        have = desktop_apps.text_in(desktop_apps.document_box(behind)) if behind else None  # not control_text: the cursor is in the Save window
+        if have is not None:
+            if os.path.getsize(path) > 2_000_000:
+                return False
+            with open(path, "rb") as opened:
+                raw = opened.read()
+            text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+            return "\n".join(have.splitlines()) == "\n".join(text.splitlines())
+        since = self.done[steps:]  # from the step that typed its name on
+        if since and (since[0].startswith("type_text ") or since[0].startswith("keyboard ") and last_typed(since[0]).casefold().endswith(
+                os.path.basename(path).casefold())):
+            since = since[1:]
+        if since and since[0].startswith("click "):
+            since = since[1:]  # the Save button
+        return os.path.getmtime(path) >= at - 2 and all(only_saves(step) for step in since)
 
     def asked_places(self):
         """(known folder's path, folder name) for each "Documents\\agent-test-05" the request gives."""
@@ -2850,6 +2932,57 @@ class Task:
 
     numbers, first_window, read_words, unproven_told, unsure = None, None, None, None, None
 
+    def unread_numbers(self, text):
+        """What to tell Gemini, once for each, when it writes down a number that nothing in this task showed it; else "". "8826 days", with 8794 in
+        Calculator the whole time. Only once another window or page was worked in that shows numbers, so not for a text out of its own head; not for
+        years, short numbers, the request's own, and ones worked out from those it saw. Costs nothing unless there's a number like that."""
+        words = re.sub(r"\S*[\\/@]\S*", " ", text)  # a path, a web address, a date
+        new = {n for n in numbers_in(words) if len(n) >= 3 and not re.fullmatch(r"19\d\d|20\d\d|2100", n)} if self.numbers else set()
+        if not new or program_of(self.hwnd) == "explorer.exe":
+            return ""
+        asked = f"{self.prompt}\n{self.job()}"
+        told = self.numbers_told if self.numbers_told and self.numbers_told[0] is self.done else (self.done, set())
+        before = numbers_in("\n".join([asked, str(self.reports or ""), *getattr(self, "typed_all", [])])) | told[1]
+        joined = re.sub(r"(?<=\d)[\s().+-]+(?=\d)", "", asked)  # a phone number, written with or without its spaces
+        seen = set().union(before, *self.numbers.values())
+        lost = {n for n in new - seen if n not in joined}
+        sources = self.other_sources() if lost else {}
+        if not sources:
+            return ""
+        shown = set().union(*sources.values())
+        parted = {re.sub(r"\D", "", n) for n in re.findall(r"\d[\d,]*\.\d+", words)}  # written with decimals
+        lost = {n for n in lost if not any(shortened(n, s, n in parted) for s in seen)}
+        have = {n for n in (before | numbers_in(words) & seen | (shown if len(shown) <= FEW_NUMBERS else set())) if len(n) >= 3}
+        for n in sorted(lost, key=len):
+            if worked_out(n, have, numbers_in(asked), numbers_in(words) & seen, n in parted):
+                lost.discard(n)
+                have.add(n)
+        if not lost:
+            return ""
+        self.numbers_told = self.done, told[1] | lost
+        near = min(((abs(int(s) - int(n)), s, p) for n in lost for p in sources for s in sources[p] if len(s) == len(n)), key=lambda one: one[0], default=None)
+        beside = f" The nearest one there is {near[1]}, in '{self.source_name(near[2])}'." if near else ""
+        agent.log_line(f"FAST typing held: a number nothing showed | {', '.join(sorted(lost))[:80]} | {beside.strip()[:80]}")
+        return NUMBER_UNREAD.format(numbers=", ".join(sorted(lost))[:80], beside=beside)
+
+    numbers_told = None  # the task, and the numbers it was told about
+
+    def other_sources(self):
+        """The numbers in each other window or page this task worked in: {window: numbers}. Not a list of files, or a box of the app typed in."""
+        mine, found = program_of(self.hwnd), {}
+        for place, numbers in self.numbers.items():
+            window = self.first_window[0] if place == "first" else place
+            if window == self.hwnd:
+                if is_browser(window) and self.trail_of is self.done and len(self.been) > 1:
+                    found[place] = numbers  # another page, in the same browser window
+            elif window in self.acted_in and program_of(window) not in ("", "explorer.exe", mine):
+                found[place] = numbers
+        return {place: big for place, numbers in found.items() if (big := {n for n in numbers if len(n) >= 3})}
+
+    def source_name(self, place):
+        window = self.first_window[0] if place == "first" else place
+        return desktop_apps.describe(window)["title"][:60] if usable(window) else "the other window"
+
     def note_numbers(self, text):
         """The numbers written in the window worked in, kept to check the answer against (under a thousandth of a second)."""
         here = self.hwnd, self.title()
@@ -2937,13 +3070,38 @@ class Task:
         front = user32.GetForegroundWindow()
         if front and front != self.hwnd:
             owner = user32.GetAncestor(self.hwnd, 3)  # GA_ROOTOWNER
-            if owner and owner == user32.GetAncestor(front, 3) and usable(front):
+            if owner and owner == user32.GetAncestor(front, 3) and usable(front) and user32.IsWindowEnabled(front):
                 self.hwnd = front
+
+    def behind_dialog(self):
+        """The working window is switched off by a dialog of its own (a slow Save window, "Replace the file?"): works in that one, whichever of the
+        two is in front. The note still was, so 24 key presses for the Save window on top of it went to the note."""
+        user32, dialog = desktop_apps.user32, self.hwnd
+        for _ in range(4):  # a question over a Save window over the note
+            if not dialog or user32.IsWindowEnabled(dialog):
+                break
+            above = user32.GetWindow(dialog, 6)  # GW_ENABLEDPOPUP
+            if not above or above == dialog:
+                above = user32.GetLastActivePopup(dialog)
+            if not above or above == dialog:
+                return False
+            dialog = above
+        if dialog == self.hwnd or not usable(dialog) or not user32.IsWindowVisible(dialog):
+            return False
+        self.hwnd = dialog
+        title = desktop_apps.describe(dialog)["title"]
+        self.titles.add(tab_name(title))
+        agent.log_line(f"FAST working in the dialog over it '{title[:60]}'")
+        if user32.GetForegroundWindow() != dialog:
+            desktop_apps.bring_to_front(dialog)
+        return True
 
     def into_dialog(self):
         """A dialog the working window opened (Save as, after ctrl+s) that came up after the action had already been
         checked for a new window: work in it. Once the file name was typed and Enter pressed in Notepad behind its
         own Save window, and the file was saved under the wrong name."""
+        if self.behind_dialog():
+            return
         front = front_window()
         if not front or front == self.hwnd or not usable(front):
             return
@@ -3771,7 +3929,12 @@ class Task:
             result = self.act("type_text", {"text": step["text"], "enter": bool(step.get("enter"))}) if typing \
                 else self.act("press_keys", {"keys": step["keys"]})
             error = "" if result.get("ok") else result.get("error") or "it didn't work."
-            if not error:
+            if not error and "NOT pressed" in str(result.get("enter") or ""):
+                did.append(what)
+                if number + 1 == len(steps):
+                    return {"ok": True, "enter": result["enter"]}  # it was only told "ok"
+                error = "its Enter: " + result["enter"]  # the next text would go into the same box
+            elif not error:
                 did.append(what)
                 self.chained = self.chained or typing  # the next text in this call goes on after this one
                 if number + 1 < len(steps):
@@ -4172,6 +4335,11 @@ class Task:
         if lost:
             agent.log_line(f"FAST keys refused: words with no cursor in a box | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": lost}
+        if self.places and [tuple(c) for c in combos] == [("enter",)] and not typed and agent.is_save_dialog(self.title()) \
+                and (ui_tree.focus_info() or {}).get("kind") in TYPED_IN:  # not on a folder in its list: Enter opens that
+            again = self.saved_already()
+            if again:
+                return {"ok": False, "error": again}
         more = self.still_empty(box) if [tuple(c) for c in combos] == [("enter",)] and not typed else []
         if more:
             return {"ok": False, "error": NOT_FILLED.format(boxes=", ".join(f"'{m[:40]}'" for m in more[:4]))}
@@ -4189,7 +4357,9 @@ class Task:
             agent.log_line(f"FAST Enter left out: it would push the text out of its box in the drawing | {where[:60]}")
             return {"ok": True, "enter": "Not needed, so not pressed: in a drawing it adds an empty line and pushes the text out of "
                     "its box. The text is in. Go on: picking another tool or saving keeps it."}
-        why = card_for(combos, box, program_of(self.hwnd), typed)
+        form = bool(box) and ("enter",) in {tuple(c) for c in combos} and (
+            self.in_form(box) or bool(AN_EMAIL.fullmatch(str((getattr(agent.TASK, "typed", None) or [""])[-1]).strip())))
+        why = card_for(combos, box, program_of(self.hwnd), typed, form)
         if why == MAY_SEND and (agent.is_save_dialog(self.title()) or box and self.settings_box(box)):
             why = ""  # in a Save window Enter names a folder or a file
         if not why and answers_dialog(combos) and agent.dialog_asks_loss(self.hwnd, self.title()):
@@ -4448,6 +4618,7 @@ class Task:
             finally:
                 self.chained = False
         self.into_dialog()
+        self.acted_in.add(self.hwnd)
         if name in ("press_keys", "type_text"):
             self.keys_go_to()
             said = "" if name == "press_keys" and answers_notice(args.get("keys")) else self.clear_notice()
@@ -4464,6 +4635,9 @@ class Task:
             if area and "closeup_x" not in args and not on_area(args, area):
                 area = None  # a toolbar button: only a click on the picture itself can repaint it (two looks, 14-24 ms)
             before = self.area_look(area) if area else b""
+            again = self.saved_already() if self.places and agent.is_save_dialog(where) and self.on_save_button(args) else ""
+            if again:
+                return {"ok": False, "error": again}
             result = self.click(where, args)
             if before and result.get("ok"):
                 result = self.whole_picture(before, area, result)
@@ -4546,7 +4720,7 @@ class Task:
                 # steps making folders inside the Save window, and two files never saved.
                 agent.log_line(f"FAST typing refused: no such folder | {os.path.dirname(path)[:80]}")
                 return {"ok": False, "error": NO_FOLDER.format(folder=os.path.dirname(path))}
-            wrong_type = self.save_type_wrong(path) if agent.is_save_dialog(where) else ""
+            wrong_type = (self.saved_already(path) or self.save_type_wrong(path)) if agent.is_save_dialog(where) else ""
             if wrong_type:
                 return {"ok": False, "error": wrong_type}
             saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
@@ -4586,6 +4760,9 @@ class Task:
                     return {"ok": True, "check": "The name is in its box already, so it wasn't typed again."}
                 self.named_last = first_line(text).strip()
                 text = file_name_as_shown(text, focus)
+            unread = "" if GOES_BOX.search(into) or agent.is_save_dialog(where) else self.unread_numbers(text)
+            if unread:
+                return {"ok": False, "error": unread}
             if not into and len(text) > 20:
                 self.typed_last = (self.hwnd, first_line(text))
             anew = args.get("over") == "replace" and bool(self.own_page(into))  # the task's own document: the whole of it goes for the new text
@@ -4642,6 +4819,8 @@ class Task:
             more = self.still_empty(self.box) if result.get("ok") and args.get("enter") else []
             if more:
                 return dict(result, enter=NOT_FILLED.format(boxes=", ".join(f"'{m[:40]}'" for m in more[:4])))
+            if result.get("ok") and args.get("enter") and self.would_send(self.box):
+                return dict(result, enter=FORM_ENTER)
             if result.get("ok") and args.get("enter") and result.get("verified") is False and not result.get("_png"):
                 # Half a product's name and Enter: an agent compared what the wrong search found.
                 agent.log_line(f"FAST Enter held: the box doesn't show all of the text | {text[:60]}")
@@ -4743,7 +4922,7 @@ class Task:
         onto = ""
         for mark, x, y, end in (("mark", "x", "y", "start"), ("to_mark", "to_x", "to_y", "end")):
             at = (grid(args.get(x)), grid(args.get(y)))
-            if args.get(mark) not in (None, "") and None not in at and self.stray_number(args[mark], what, at):
+            if args.get(mark) not in (None, "") and None not in at and self.stray_number(args[mark], what, at, end):
                 agent.log_line(f"FAST drag: number {args[mark]} isn't at the {end} {at} given with it: used the spot")
                 args = dict(args, **{mark: None})
             if args.get(mark) not in (None, ""):
@@ -4869,16 +5048,22 @@ class Task:
             return False
         return bool(things) and things[0][0] in ("pane", "group", "custom", "window") and not things[0][1]
 
-    def stray_number(self, number, what, at):
+    def stray_number(self, number, what, at, end="start"):
         """A number given along with a spot it isn't at, for a thing the drag isn't about: "draw the red rectangle" at
-        485,480 came with 26, the colour Black in the toolbar, and every drag started there."""
+        485,480 came with 26, the colour Black in the toolbar, and every drag started there. Also the tool that draws: "Rectangle" from
+        420,490 came with the Rectangle button's number, and nothing was drawn. A spot on the canvas is where to draw, and a button is
+        pressed, never dragged."""
         try:
             item = self.marked(int(number), "")
         except (TypeError, ValueError):
             item = None
         if item is None:
             return True
-        return max(abs(item["x"] - at[0]), abs(item["y"] - at[1])) > 30 and not fits(what, item["name"])
+        if max(abs(item["x"] - at[0]), abs(item["y"] - at[1])) <= 30:
+            return False
+        area = getattr(self, "canvas", None) if getattr(self, "marks_for", None) == self.hwnd else None
+        drawn = area and area[0] <= at[0] <= area[2] and area[1] <= at[1] <= area[3] and not on_area(item, area)
+        return bool(drawn) or end == "start" and item["kind"] in ("button", "radio", "menuitem") or not fits(what, item["name"])
 
     def off_the_edge(self, x, y):
         """A spot on the canvas's edge, moved just inside it; any other spot as it is."""
@@ -5042,8 +5227,10 @@ class Task:
         sends the form. Name, Enter, and it went off without the city (4 of 7 times). Asked again, Enter is pressed. The list
         Gemini has costs nothing to look at; the page itself is only asked (about 60 ms) when a box in it is empty."""
         held, self.form_held = getattr(self, "form_held", None), None
-        if not box or held == (self.hwnd, self.title()) or is_search_box(box) or not is_browser(self.hwnd):
+        if not box or is_search_box(box) or not is_browser(self.hwnd):
             return []
+        if held and held[:2] == (self.hwnd, self.title()) and (held[2] != self.reply_number or not held[2]):
+            return []  # not when both came in one reply: it hadn't heard that the first was held, and the third box's Enter sent the form
         def said(text):
             return " ".join(re.findall(r"\w+", agent._plain(text)))
         asked, name = f" {said(self.job())} ", said(box.get("name"))
@@ -5059,9 +5246,42 @@ class Task:
         top = min((i["rect"][1] for i in items if i["kind"] == "textbox" and not is_search_box(i)), default=0)
         more = empty(items) if any(i["kind"] == "button" and i["rect"][1] >= top for i in items) else []
         if more:
-            self.form_held, self.entered = (self.hwnd, self.title()), False
+            self.form_held, self.entered = (self.hwnd, self.title(), self.reply_number), False
             agent.log_line(f"FAST Enter held: the request names boxes that are still empty | {', '.join(more)[:80]}")
         return more
+
+    reply_number = 0  # which of Gemini's replies is being carried out: what one reply asks for was all decided before any of it was done
+
+    def in_form(self, box):
+        """This box is one of several to fill in on a web page, so Enter in it sends them all. Seen from where the boxes are in the list Gemini
+        has, not from their names: any language, and nothing is asked of Windows."""
+        if not box or is_search_box(box) or not self.marks or getattr(self, "marks_for", None) != self.hwnd or not is_browser(self.hwnd):
+            return False
+        boxes = [i for i in self.marks[-1].values() if i["kind"] == "textbox" and not is_search_box(i)]
+        name = agent._plain(box.get("name"))
+        mine = next((i for i in boxes if agent._plain(i["name"]) == name), None)
+
+        def beside(other):
+            down = abs(other["y"] - mine["y"])
+            if down < 15:
+                return True  # First name and Last name, side by side
+            a, b = mine.get("rect"), other.get("rect")
+            under = min(a[2], b[2]) > max(a[0], b[0]) if a and b else abs(other["x"] - mine["x"]) < FORM_NEAR
+            return under and down <= FORM_NEAR
+        return bool(mine) and any(beside(i) for i in boxes if i is not mine)
+
+    def would_send(self, box):
+        """Enter asked for along with the typing, in a box of a form: held. It was only meant to finish the box, and "do NOT press Submit" was in
+        the request. In the same box again, after hearing why, it goes on to the card."""
+        told, self.form_told = getattr(self, "form_told", None), None
+        if not self.in_form(box) or SEARCH_BOX.search(A_DETAIL.sub(" ", str(box.get("name") or ""))):
+            return False
+        here = self.hwnd, self.title(), agent._plain(box.get("name"))
+        if told and told[:3] == here and (told[3] != self.reply_number or not told[3]):
+            return False
+        self.form_told, self.entered = (*here, self.reply_number), False
+        agent.log_line(f"FAST Enter held: it would send the whole form | {str(box.get('name'))[:60]}")
+        return True
 
     def moved_away(self, item):
         """What's at a listed item's spot now, when it isn't that item any more (a page or folder that changed after
@@ -5539,6 +5759,33 @@ def numbers_in(text):
     the 1 in the account "Sh1fuIs" let "your app has 1 download" through as known."""
     found = (re.fullmatch(r"[vV]?(\d+(?:[.,]\d+)*)[^\W\d_]{0,10}", word) for word in re.findall(r"[^\W_]+(?:[.,][^\W_]+)*", str(text or "")))
     return {re.sub(r"[.,]", "", re.sub(r"[.,]00$", "", n.group(1))) for n in found if n}
+
+
+FEW_NUMBERS = 12  # numbers in the other windows that are tried in sums: with more, two of them make almost any number
+
+
+def shortened(number, exact, decimals):
+    """number is exact with fewer decimals (42.165 for 42.1648128), or rounded to hundreds or so (8,800 for 8,794)."""
+    kept = number.rstrip("0") if len(number) == len(exact) else number if decimals else ""
+    if len(kept) < 2 or len(exact) < len(number) or not decimals and kept == number:
+        return False
+    return exact.startswith(kept) or str(round(int(exact) / 10 ** (len(exact) - len(kept)))) == kept
+
+
+def worked_out(number, have, asked, beside, decimals=False):
+    """number is a sum, a difference, a product or a share of two known ones, or what the others in its text come to together.
+    have: the known ones; asked: the request's, short ones too; beside: the known ones in the same text."""
+    want = int(number)
+    if len(beside) > 1 and sum(map(int, beside)) == want:
+        return True
+    others = {int(n) for n in have | asked} | set(range(2, 13))
+    for a in map(int, have):
+        for b in others:
+            if a * b == want or b and round(a / b) == want or b not in range(2, 13) and want in (a + b, abs(a - b)):
+                return True
+            if b and decimals and len(number) > 3 and f"{a / b:.{len(number)}g}".replace(".", "").strip("0") == number.strip("0"):
+                return True  # 1356 / 7 = 193.71
+    return any(str(b) in asked and want in (a + b, abs(a - b)) for a in map(int, have) for b in range(2, 13))
 
 
 def rounded(number, exact, reply):
@@ -6019,6 +6266,24 @@ def step_words(name, args):
         half = STEP_TEXT // 2
         return f"{value[:half]} [... shortened only in this list: all {len(value)} characters are in ...] {value[-half:]}"
     return f"{name} {json.dumps(short(args), ensure_ascii=False)}"
+
+
+def last_typed(step):
+    """The last text a keyboard step of task.done typed; "" when it can't be read."""
+    try:
+        texts = [str(s.get("text") or "") for s in json.loads(step.partition(" ")[2]).get("steps") or [] if s.get("text")]
+    except (ValueError, TypeError, AttributeError):
+        return ""
+    return texts[-1].strip().strip('"') if texts else ""
+
+
+def only_saves(step):
+    """Whether a step of task.done changed nothing in what's being made: a look, a wait, or keys that save or answer a Save window."""
+    tool, _, args = str(step).partition(" ")
+    if tool == "press_keys":
+        keys = set(re.findall(r"[a-z0-9+]+", re.sub(r'^.*"keys":\s*"([^"]*)".*$', r"\1", args.replace(" + ", "+").casefold())))
+        return bool(keys) and keys <= {"ctrl+s", "ctrl+shift+s", "f12", "enter", "esc", "escape"}
+    return tool in ("wait", "look", "done", "scroll", "find_on_page")
 
 
 def is_writing(step):
@@ -7134,6 +7399,7 @@ def run(prompt, emit, voice=False, part=""):
                 STEP.clear()
                 continue
             responses, closeup, in_message, waits = [], None, set(), False
+            task.reply_number += 1
             dead = (task.early or {}).get("dead")
             why = held_back(calls) if task.early and task.page_moved_on(calls) else NOTHING_CHANGED if dead and task.page_still and any(
                 c.get("name") == "click" and (c.get("args") or {}).get("name") == dead for c in calls) else ""

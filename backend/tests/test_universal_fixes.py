@@ -206,7 +206,7 @@ class UniversalFixes(unittest.TestCase):
         # ctrl+s in Notepad: Save as came up a moment late, and the file name and Enter went to Notepad behind it.
         task = live_mode.Task("p", lambda *a, **k: None)
         task.hwnd = 10
-        user32 = type("U", (), {"IsWindow": lambda self, h: True, "GetWindow": lambda self, h, kind: 10 if h == 20 else None,
+        user32 = type("U", (), {"IsWindow": lambda self, h: True, "IsWindowEnabled": lambda self, h: True, "GetWindow": lambda self, h, kind: 10 if h == 20 else None,
                                 "GetAncestor": lambda self, h, kind: 10})()
         with patch.object(live_mode, "front_window", return_value=20), patch.object(live_mode, "usable", return_value=True), \
              patch.object(live_mode.desktop_apps, "user32", user32), \
@@ -214,7 +214,7 @@ class UniversalFixes(unittest.TestCase):
             task.into_dialog()
         self.assertEqual(task.hwnd, 20)
         task.hwnd = 10
-        other = type("U", (), {"GetWindow": lambda self, h, kind: None, "GetAncestor": lambda self, h, kind: h})()
+        other = type("U", (), {"IsWindowEnabled": lambda self, h: True, "GetWindow": lambda self, h, kind: None, "GetAncestor": lambda self, h, kind: h})()
         with patch.object(live_mode, "front_window", return_value=30), patch.object(live_mode, "usable", return_value=True), \
              patch.object(live_mode.desktop_apps, "user32", other):
             task.into_dialog()
