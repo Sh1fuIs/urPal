@@ -727,6 +727,25 @@ class FastTask(FastSetup):
             live_mode.run("open downloads", quiet)
         self.assertEqual(self.finished, ["Done."])
 
+    def test_wifi_that_is_gone_for_a_few_seconds_doesnt_end_the_task(self):
+        # The first try for a fresh session failed at once ("getaddrinfo failed"), and the whole task was given up.
+        first = FakeLive([{"_closed": "10054 connection reset"}])
+        second = FakeLive([call("done", reply="Done.")])
+        gone = OSError(11001, "getaddrinfo failed")
+        waited = []
+        with patch.object(live_mode, "Live", side_effect=[first, gone, gone, second]), patch.object(live_mode, "pause", waited.append):
+            live_mode.run("open downloads", quiet)
+        self.assertEqual((self.finished, self.normal), (["Done."], []))
+        self.assertGreater(sum(waited), 5)
+
+    def test_stop_works_while_it_waits_for_the_network(self):
+        switch = threading.Event()
+        threading.Timer(0.1, switch.set).start()
+        began = time.time()
+        with patch.object(agent, "stopping", return_value=switch), self.assertRaises(agent.Stopped):
+            live_mode.pause(5)
+        self.assertLess(time.time() - began, 1)
+
     SHOPS = {"Acer Aspire": "₹52,000", "HP 15": "₹48,000", "Lenovo Slim": "₹55,500"}
 
     def shops(self, *lives, then=()):

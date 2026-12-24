@@ -1148,6 +1148,15 @@ class Step(threading.local):
 STEP = Step()
 
 
+def pause(seconds):
+    """Waits, but not past a press of Stop."""
+    switch = agent.stopping()
+    if switch is None:
+        time.sleep(seconds)
+    elif switch.wait(seconds):
+        raise agent.Stopped()
+
+
 def step_line(total, quiet_messages):
     """One line per step, in milliseconds: Gemini deciding, the action, its waits, reading the window, the frame,
     sending, and whatever's left ("other": a stall, Gemini speaking), so nothing is a guess."""
@@ -6546,7 +6555,15 @@ def run(prompt, emit, voice=False, part=""):
         except Exception:  # noqa: BLE001 - it's being replaced either way
             pass
         for attempt in range(RESTART_TRIES):
-            new = Live(api_key, voice=False, context=recent_context(), **({"thinking": True} if thinking else {}))
+            try:
+                new = Live(api_key, voice=False, context=recent_context(), **({"thinking": True} if thinking else {}))
+            except OSError as error:
+                # No network at all just now: Wi-Fi that drops is back in a few seconds, and that ended the whole task at once.
+                if attempt == RESTART_TRIES - 1:
+                    raise
+                agent.log_line(f"FAST no connection for a fresh session ({type(error).__name__}: {str(error)[:80]}); trying once more")
+                pause(RESTART_GAP * (1 + 1.5 * attempt))
+                continue
             deadline = time.time() + SETUP_WAIT
             while True:
                 first = new.next(deadline - time.time())
@@ -6561,7 +6578,7 @@ def run(prompt, emit, voice=False, part=""):
             if attempt == RESTART_TRIES - 1:
                 raise ConnectionError(why)
             agent.log_line(f"FAST fresh session refused ({why}); trying once more")
-            time.sleep(RESTART_GAP)
+            pause(RESTART_GAP)
         words = said.strip() or unwritten
         brief(new, "" if says_nothing(words) else words)
         said = unwritten = ""
