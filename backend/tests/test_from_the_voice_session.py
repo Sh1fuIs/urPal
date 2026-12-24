@@ -381,5 +381,191 @@ class NoNeedlessWaits(FastSetup):
         self.assertIs(chrome_agents.visited(77, time.time(), "", 0.05), False)
 
 
+class ClosingTabs(unittest.TestCase):
+    """"Close all tabs" closed every window there was, the app they were talking in too."""
+    SHOWN = {1: ("News - Google Chrome", "chrome"), 2: ("Plan \u2014 Claude", "claude"), 3: ("Shop - Google Chrome", "chrome")}
+
+    def close(self, prompt, shown, *calls):
+        task, gone = live_mode.Task(prompt, quiet), []
+        with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(agent, "log_line"), \
+             patch.object(live_mode, "ask_to_close", side_effect=lambda hs: (gone.extend(hs) or [], [])), \
+             patch.object(desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))):
+            return [task.act("close_windows", {"keep": [], **more}) for more in calls], gone
+
+    def test_tabs_are_the_browsers_windows_only(self):
+        (result,), gone = self.close("close all tabs", self.SHOWN, {"what": "tabs"})
+        self.assertEqual((result["ok"], gone), (True, [1, 3]))
+
+    def test_everything_is_asked_about_once_when_that_is_more_than_the_browser(self):
+        (first, second), gone = self.close("close all of them", self.SHOWN, {"what": "everything"}, {"what": "everything"})
+        self.assertEqual((first["ok"], second["ok"], gone), (False, True, [1, 2, 3]))
+        self.assertIn("Claude too", first["error"])
+
+    def test_no_question_when_it_makes_no_difference(self):
+        for shown in ({n: self.SHOWN[n] for n in (1, 3)}, {2: self.SHOWN[2]}):
+            (result,), gone = self.close("close all of them", shown, {"what": "everything"})
+            self.assertEqual((result["ok"], gone), (True, list(shown)))
+
+    def test_one_question_not_two(self):
+        (first, second), gone = self.close("close everything and open Claude", self.SHOWN, {"what": "everything"}, {"what": "everything"})
+        self.assertIn("names Claude", first["error"])
+        self.assertIn("what is tabs", first["error"])
+        self.assertEqual((second["ok"], gone), (True, [1, 2, 3]))
+
+
+class SeveralAtOnce(OnlyWithACard):
+    def several(self, **more):
+        items = {1: dict(SEND, name="Rojo", rect=(10, 10, 50, 30)), 2: dict(SEND, name="Enviar")}
+        self.task.marks = [items]
+        with patch.object(live_mode.Task, "named_exactly", side_effect=lambda n: next(((k, i) for k, i in items.items() if i["name"] == n), None)), \
+             patch.object(live_mode.Task, "moved_away", return_value=""):
+            return self.task.click_several("Chat", [{"mark": 1, "name": "Rojo"}, {"mark": 2, "name": "Enviar", **more}])
+
+    def test_a_final_button_in_any_language_is_never_one_of_them(self):
+        result = self.several(final=True)
+        self.assertEqual((result["ok"], self.asked), (False, []))  # not even the first
+        self.assertIn("'Enviar' is a final button", result["error"])
+
+    def test_the_others_go_as_before(self):
+        self.assertTrue(self.several()["ok"])
+        self.assertEqual([name for name, _ in self.asked], ["Rojo", "Enviar"])
+
+
+class AddingToItsOwnFile(FastSetup):
+    """"Write that in the Notepad too": refused first, as the file was saved already."""
+
+    def type(self, prompt, **more):
+        task = live_mode.Task(prompt, quiet)
+        task.hwnd = WINDOW
+        with patch.object(live_mode.Task, "saved_document", return_value="list.txt"), patch.object(live_mode.Task, "changes_here", return_value=False), \
+             patch.object(live_mode.Task, "foreign_text", return_value=False), patch.object(live_mode, "is_browser", return_value=False), \
+             patch.object(live_mode, "program_of", return_value="notepad.exe"), patch.object(agent, "type_in_window", return_value={"ok": True, "verified": True}) as typed:
+            result = task.act("type_text", {"text": "and a kilo of apples", **more})
+        return result, typed.called
+
+    def test_keep_says_that_it_is_this_file(self):
+        self.assertTrue(self.type("write that in there too", over="keep")[1])
+
+    def test_without_it_or_with_a_file_still_to_make_it_is_asked(self):
+        for prompt, more in (("write that in there too", {}), ("save pears as a.txt and apples as b.txt", {"over": "keep"})):
+            result, typed = self.type(prompt, **more)
+            self.assertEqual((result["ok"], typed), (False, False), prompt)
+            self.assertIn("already saved as 'list.txt'", result["error"])
+
+
+class ThisPc(unittest.TestCase):
+    def test_nothing_keeps_it_out_of_the_pcs_own_settings(self):
+        for text in (live_mode.SYSTEM, live_mode.NOT_FOUND_YET):
+            self.assertNotIn("never open a Settings page", text)
+            self.assertIn("never open a site's settings", text)
+        self.assertIn("Settings app", live_mode.SYSTEM)
+        self.assertIn("open_app", live_mode.CANT_YET.format(look="", agents=""))
+
+
+class SeenAlready(FastSetup):
+    """Every Send after typing was held back once, to show what was typed. The picture after typing had shown it."""
+
+    def test_the_picture_after_typing_is_enough(self):
+        left = []
+        self.controls = [control("textbox", "Message", 400, 600), control("button", "Send", 700, 600)]
+
+        def act(task, name, args):
+            left.append((name, getattr(agent.TASK, "unchecked_typing", None)))
+            agent.TASK.unchecked_typing = name == "type_text" or getattr(agent.TASK, "unchecked_typing", False)
+            return {"ok": True}
+        with patch.object(live_mode.Task, "act", autospec=True, side_effect=act):
+            self.fast("type hello in the chat box and click on Send", [call("type_text", text="hello"), call("click", name="Send", mark=2), call("done", reply="There.")])
+        self.assertEqual(left[:2], [("type_text", left[0][1]), ("click", False)])
+
+    def test_both_in_one_message_are_still_held(self):
+        left = []
+
+        def act(task, name, args):
+            left.append((name, getattr(agent.TASK, "unchecked_typing", None)))
+            agent.TASK.unchecked_typing = name == "type_text" or getattr(agent.TASK, "unchecked_typing", False)
+            return {"ok": True}
+        both = {"toolCall": {"functionCalls": [{"id": "a", "name": "type_text", "args": {"text": "hello"}}, {"id": "b", "name": "click", "args": {"name": "Send"}}]}}
+        with patch.object(live_mode.Task, "act", autospec=True, side_effect=act):
+            self.fast("type hello in the chat box and click on Send", [both, call("done", reply="There.")])
+        self.assertIn(("click", True), left)
+
+
+class WaitsThatEnd(NoNeedlessWaits):
+    def again(self, *args, talking=None):
+        clock, n = [0.0], [0]
+        task = live_mode.Task("p", quiet)
+        task.hwnd, task.waits = WINDOW, 1
+        if talking:
+            task.talking = lambda: talking(clock[0])
+
+        def look():
+            n[0] += 1
+            return bytes([(n[0] * 60) % 256]) * 400
+        with patch.object(task, "look", side_effect=look), patch.object(agent, "stopping", return_value=None), patch.object(live_mode, "is_browser", return_value=True), \
+             patch.object(live_mode.page_events, "loading", return_value=False), patch.object(live_mode.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(live_mode.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            return task.wait(*args)
+
+    def test_a_second_wait_for_nothing_in_particular_is_short(self):
+        self.assertLessEqual(self.again(None)["waited_seconds"], live_mode.WAIT_STILL + 0.6)
+        self.assertGreaterEqual(self.again(None, "the upload")["waited_seconds"], live_mode.WAIT_DEFAULT - 0.1)
+        self.assertGreaterEqual(self.again(8)["waited_seconds"], 7.9)
+
+    def test_it_ends_when_the_user_speaks(self):
+        result = self.again(8, "the upload", talking=lambda now: now > 1)
+        self.assertLessEqual(result["waited_seconds"], 1.6)
+        self.assertIn("the user is saying something", result["screen"])
+
+
+class NothingToWaitFor(FastSetup):
+    """After a step that was refused before anything was done, it waited as if a page would open."""
+
+    def settle(self, worked, touched=False, part=None, declined=()):
+        task, slept = live_mode.Task("p", quiet), []
+        task.hwnd, task.part = WINDOW, part
+        now = [(1, 1)]
+        with patch.object(agent, "TASK", SimpleNamespace(watch_from=None, declined=set(declined))), patch.object(live_mode, "touches", side_effect=lambda: now[0]), \
+             patch.object(live_mode, "SETTLE", 0.2), patch.object(live_mode, "is_browser", return_value=False), patch.object(live_mode.time, "sleep", side_effect=slept.append):
+            task.touch = live_mode.touches()
+            now[0] = (2, 1) if touched else now[0]
+            task.settle("click", {"name": "Send"}, "Chat", worked)
+        return sum(slept)
+
+    def test_refused_and_nothing_touched(self):
+        self.assertEqual(self.settle(False), 0)
+        self.assertEqual(self.settle(False, touched=True, declined=("click",)), 0)  # the user said no
+
+    def test_everything_else_waits_as_before(self):
+        for case in ({"worked": True}, {"worked": False, "touched": True}, {"worked": False, "part": "one"}):
+            self.assertGreaterEqual(self.settle(**case), 0.2, case)
+
+    def test_a_press_without_the_mouse_counts(self):
+        before = live_mode.touches()
+        with ui_tree._turn():
+            pass
+        self.assertNotEqual(live_mode.touches(), before)
+
+
+class ASmallPage(unittest.TestCase):
+    """"Who's using Chrome?" was taken for an app that hasn't woken up yet: 2.4 s."""
+
+    def looks(self, *lists):
+        lists, waits = list(lists), []
+        with patch.object(ui_tree, "_once", side_effect=lambda hwnd, wait: list(lists.pop(0) if len(lists) > 1 else lists[0])), \
+             patch.object(ui_tree.time, "sleep", side_effect=waits.append), patch.object(ui_tree, "WOKEN", set()):
+            return len(ui_tree.controls(5)), round(sum(waits), 1)
+
+    PAGE = thing("document", "Who's using Chrome?", (0, 0, 900, 700))
+    PEOPLE = [thing("button", f"Open profile {n}", (100 * n, 300, 100 * n + 80, 380)) for n in range(1, 5)]
+
+    def test_it_is_there_once_it_stays_the_same(self):
+        self.assertEqual(self.looks([self.PAGE, *self.PEOPLE]), (5, 0.4))
+        self.assertEqual(self.looks([self.PAGE], [self.PAGE, *self.PEOPLE[:2]], [self.PAGE, *self.PEOPLE]), (5, 1.2))  # still being built
+
+    def test_an_app_that_shows_only_its_own_buttons_is_asleep(self):
+        buttons = [thing("button", name, (700 + 60 * n, 0, 760 + 60 * n, 40)) for n, name in enumerate(("Minimize", "Restore", "Close"))]
+        self.assertEqual(self.looks([self.PAGE, *buttons]), (4, 2.4))
+
+
 if __name__ == "__main__":
     unittest.main()

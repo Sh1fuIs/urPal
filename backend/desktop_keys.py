@@ -125,6 +125,16 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
 
 
+class _LASTINPUT(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_ulong)]
+
+
+def last_input():
+    """When the last key, click or mouse move came, in Windows' own ticks (sent ones count too); 0 when it can't be told."""
+    info = _LASTINPUT(ctypes.sizeof(_LASTINPUT), 0)
+    return info.dwTime if user32.GetLastInputInfo(ctypes.byref(info)) else 0
+
+
 def title(hwnd):
     size = user32.GetWindowTextLengthW(hwnd)
     buffer = ctypes.create_unicode_buffer(size + 1)

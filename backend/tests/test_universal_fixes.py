@@ -499,7 +499,7 @@ class UniversalFixes(unittest.TestCase):
         shown = {1: ("News - Google Chrome", "chrome"), 2: ("Mail - Google Chrome", "chrome"), 3: ("notes.txt - Notepad", "notepad"),
                  4: ("YouTube - Google Chrome", "chrome")}
         for what, name, asked in (("app", "Chrome", [1, 2, 4]), ("app", "notepad.exe", [3]), ("front", "", [3]),
-                                  ("everything", "", [1, 2, 3, 4]), ("agents", "", [2, 4]), ("app", "YouTube", []), ("app", "", [])):
+                                  ("everything", "", [1, 2, 3, 4]), ("tabs", "", [1, 2, 4]), ("agents", "", [2, 4]), ("app", "YouTube", []), ("app", "", [])):
             for waiting in ([], [3]):  # Notepad asks about unsaved work and stays
                 task, gone = live_mode.Task("close them", lambda *a, **k: None), []
                 task.hwnd = 3
@@ -511,6 +511,10 @@ class UniversalFixes(unittest.TestCase):
                      patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), shown[h]))), \
                      patch.object(live_mode, "CLOSING", 0.05), patch.object(agent, "bring_up", return_value=True), patch.object(agent, "log_line"):
                     result = task.act("close_windows", {"what": what, "name": name, "keep": []})
+                    if what == "everything":  # told once that it isn't only the browser
+                        self.assertEqual((result["ok"], gone), (False, []))
+                        self.assertIn("Notepad too, not only the browser", result["error"])
+                        result = task.act("close_windows", {"what": what, "name": name, "keep": []})
                 self.assertEqual(gone, asked)
                 stays = [h for h in asked if h in waiting]
                 self.assertEqual(result["ok"], bool(asked) and not stays)

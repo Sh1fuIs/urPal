@@ -191,7 +191,7 @@ ASKS_BACK = ("Held, once. Is the user's sentence unfinished, or can't you tell w
 # Real: "Can you get two agents, one for WhatsApp and one for Discord?" got "I cannot set up specific agents", twice, with the tool for it at hand and nothing
 # tried. The next session read that answer among the earlier ones and said it again, word for word.
 CANT_YET = ("Not shown yet: nothing was tried for these words. Can your tools do it, or a first part of it (open the site or the app, look further down, "
-            "search)? Then do that now, as your next call.{look}{agents} That you said before that it can't be done counts for nothing: it was never tried. Is their sentence "
+            "search)? Is it about this PC (what's in it, how it's set, a file on it)? Its Settings and File Explorer show it: open_app. Then do that now, as your next call.{look}{agents} That you said before that it can't be done counts for nothing: it was never tried. Is their sentence "
             "unfinished, or can only they know what's missing? Then call done again with only that one short question. If it's really nothing your tools "
             "can do, or your rules don't allow it, call done again and say so in one short sentence.")
 CANT_AGENTS = (" You do have two agents of your own, for websites (WhatsApp, Discord and most apps have one): if they ask for agents, or for two things done side "
@@ -345,7 +345,8 @@ SYSTEM = (
     "when no shop is in front): search Google (open_url "
     "https://www.google.com/search?q=) and open the result that fits best. Something of theirs, or small: look in the one or two places where it most "
     "likely is, each once. Not there? Call done with missing true at once: urPal then finds out where it can be seen and opens it for you. Never "
-    "go back to a page that didn't have it, and never open a Settings page, or another project or account, to look something up. "
+    "go back to a page that didn't have it, and never open a site's settings, or another project or account, to look something up. "
+    "What the user's PC is or has (its parts, its system, how it's set) isn't for them to tell you: open its Settings app and read it there. "
     "To get to a page in the browser whose address you know (a link seen on this site, or how the site builds its "
     "addresses: a GitHub project's Issues, Pull requests or Actions, a Wikipedia article, a site's docs or settings page), "
     "go_to it first, before anything else, also when there's a link on the way to it: one step instead of several clicks. "
@@ -495,8 +496,9 @@ CLOSE_ASKED = re.compile(r"\b(close|closing|quit|exit|shut|kill|end task|band\s+
 CLOSE_TOOL = {"name": "close_windows", "description": "Close apps or windows, only when the user asks for that in this request: never to tidy "
          "up, and never as a step the user didn't ask for. It asks each window to close, as its X does, so unsaved work is never lost.",
          "parameters": {"type": "OBJECT", "properties": {
-             "what": {"type": "STRING", "enum": ["front", "app", "agents", "everything"], "description": "front: only the window in front (\"close this\", "
-                      "\"close it\"). app: every window of the app in name (\"close Chrome\", \"close all the Chrome windows\", \"close all tabs\": the browser). agents: only the windows "
+             "what": {"type": "STRING", "enum": ["front", "app", "tabs", "agents", "everything"], "description": "front: only the window in front (\"close this\", "
+                      "\"close it\"). app: every window of the app in name (\"close Chrome\", \"close all the Chrome windows\"). tabs: every browser window with all its tabs, "
+                      "and no other app (\"close all tabs\", \"close every page\"). agents: only the windows "
                       "your two agents left open after their last request (\"close them\", \"close those pages\"). everything: every "
                       "open window, only when the user says all windows or all apps."},
              "name": {"type": "STRING", "description": "With app: the app's name, e.g. Google Chrome. One call for each app."},
@@ -781,7 +783,8 @@ TOOLS = [{"functionDeclarations": [
      "click that on its own after.",
      "parameters": {"type": "OBJECT", "properties": {"clicks": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
          "mark": {"type": "INTEGER", "description": "Its number in the newest on_screen list."},
-         "name": {"type": "STRING", "description": "Its name exactly as listed."}}, "required": ["name"]}}},
+         "name": {"type": "STRING", "description": "Its name exactly as listed."},
+         "final": {"type": "BOOLEAN", "description": "true when it sends, posts, pays, orders or deletes, in any language."}}, "required": ["name"]}}},
          "required": ["clicks"]}},
     {"name": "type_text", "description": "Type text into the window.",
      "parameters": {"type": "OBJECT", "properties": {
@@ -1701,6 +1704,11 @@ def is_browser(hwnd):
         return desktop_apps.describe(hwnd)["app"].casefold() + ".exe" in agent.BROWSERS
     except Exception:  # noqa: BLE001 - a window that can't be described isn't one to work in
         return False
+
+
+def touches():
+    """Changes with every key, click and press on this PC: the user's and urPal's own (some of those go through Windows, without the mouse). Under a ms."""
+    return desktop_apps.keys.last_input(), ui_tree.LAST.turns
 
 
 def usable(hwnd):
@@ -3348,11 +3356,14 @@ class Task:
                 raise agent.Stopped()
             if switch is None:
                 time.sleep(WAIT_STEP)
+            if self.talking():
+                return {"ok": True, "waited_seconds": round(time.time() - began, 1), "screen": "the user is saying something, so the wait is over"}
             now = self.look()
             if screen_moved(last, now):
                 last, still_since = now, time.time()
-                if not self.waits and is_browser(self.hwnd):
-                    # A video never stands still: 5 s for "loading the video page", twice. An upload does look the same, so the next wait takes its whole time.
+                if (not self.waits or not what and not seconds) and is_browser(self.hwnd):
+                    # A video never stands still: 5 s for "loading the video page", twice. An upload does look the same, so the next wait takes its whole time,
+                    # when it says what for. Real: "pause it" was done 5 s late, after a second wait for nothing in particular.
                     loaded_at = (loaded_at or time.time()) if page_events.loading(self.hwnd) is False else None
                     if loaded_at and time.time() - loaded_at >= WAIT_STILL:
                         self.calm = None
@@ -3381,6 +3392,11 @@ class Task:
 
     did_it = False  # voice mode: the last answer is of a task that was done, as far as can be told
     waits, reloaded = 0, ()  # waits one after another, with nothing done between; the pages loaded again already
+
+    @staticmethod
+    def talking():
+        """Voice mode puts its own here: whether the user is saying something now."""
+        return False
 
     def after_wait(self, result):
         """A second wait on a page that doesn't change: Gemini gets the page's words, whatever its picture shows. A page with none is
@@ -3868,26 +3884,33 @@ class Task:
                         "its name from open_apps, or leave it out of keep when it's none of these.", "open_apps": apps}
             staying.update(same)
         if what == "everything" and not getattr(self, "keep_told", False):
+            # Real: "close all tabs" closed every window there was. Said once, and only where it makes a difference.
+            going = [h for h in about if h not in staying]
+            others = sorted({window_app(about[h]) for h in going if not is_browser(h)})[:6]
+            tabs = f" It closes {', '.join(others)} too, not only the browser. Did they mean their tabs or pages? Then what is tabs." \
+                if others and any(is_browser(h) for h in going) else ""
             # An app the request names, in a request to close everything, is nearly always the one that stays.
             named = sorted({window_app(a) for h, a in about.items() if h not in staying and len(window_app(a)) > 2
                             and re.search(rf"(?<!\w){re.escape(window_app(a).casefold())}(?!\w)", self.prompt.casefold())})
-            if named:
+            if named or tabs:
                 self.keep_told = True
-                agent.log_line(f"FAST nothing closed yet: the request names {', '.join(named)[:80]}")
-                return {"ok": False, "error": f"Nothing closed yet: the request names {', '.join(named)}. Does it have to stay open? Then call again "
-                        "with it in keep. If it has to close too, call again as before."}
+                agent.log_line(f"FAST nothing closed yet: {'the request names ' + ', '.join(named)[:80] if named else 'is it only the tabs?'}")
+                return {"ok": False, "error": "Nothing closed yet." + (f" The request names {', '.join(named)}. Does it have to stay open? Then call again "
+                        "with it in keep." if named else "") + tabs + " If all of it has to close, call again as before."}
         every = [h for h in every if h not in staying]
         if what == "front":
             front = self.hwnd if usable(self.hwnd) and self.hwnd in every else front_window()
             chosen = [front] if front else []
         elif what == "app":
             chosen = of_app(every, name)
+        elif what == "tabs":
+            chosen = [h for h in every if is_browser(h)]
         elif what == "agents":
             chosen = [h for h in every if h in chrome_agents.left_open()]
         elif what == "everything":
             chosen = every
         else:
-            return {"ok": False, "error": "what is front, app, agents or everything."}
+            return {"ok": False, "error": "what is front, app, tabs, agents or everything."}
         if not chosen:
             apps = sorted({window_app(desktop_apps.describe(h)) for h in every})[:15]
             return {"ok": False, "error": (f"No window of '{name}' is open" if what == "app" else "No window the agents opened is open" if what == "agents" else "No window is open") + ". If it's a page in a "
@@ -4111,10 +4134,20 @@ class Task:
         agent.log_line(f"FAST held: the page is answering the last Enter | {name}")
         return ANSWERED
 
-    def settle(self, name, args, title_before):
+    def untouched(self):
+        """Whether nothing was pressed, typed or clicked since the step began, by nobody."""
+        return self.touch is not None and self.touch == touches()
+
+    touch = None  # touches() as this step began
+
+    def settle(self, name, args, title_before, worked=True):
         """After an action, before Gemini sees the fresh frame. In a browser, a click or Enter may load a new page:
         if the title changes within PAGE_START it did, and the page gets PAGE_DRAW to show up. Once Gemini acted on
         the old page (clicked a result that hadn't loaded yet) because the frame came 0.2 s after Enter."""
+        if not worked and (getattr(agent.TASK, "declined", None) or not self.part and self.untouched()):
+            # Refused before anything was done, or the user said no: 0.2 to 1.7 s for a page that nothing was asked of.
+            self.entered, self.unanswered, agent.TASK.watch_from = None, False, None
+            return None
         time.sleep(SETTLE)
         entered, self.entered, self.unanswered = self.entered, None, False
         loads = name == "click" or (name == "type_text" and args.get("enter")) or (
@@ -5852,7 +5885,10 @@ class Task:
             wrong_type = (self.saved_already(path) or self.save_type_wrong(path)) if agent.is_save_dialog(where) else ""
             if wrong_type:
                 return {"ok": False, "error": wrong_type}
-            saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
+            # "keep" adds to what's there, so it knows that it's this file. Real: "write that in the Notepad too" was refused first, 4 s. Not while a file the
+            # request names is still to be made: then it may be that one's text.
+            same_file = args.get("same_file") is True or args.get("over") == "keep" and not self.files_to_make()
+            saved = "" if same_file else self.saved_document(into, item if into else None)
             if saved and (getattr(self, "rewriting", None) == (self.hwnd, saved) or getattr(self, "wipe_told", None) == (self.hwnd, saved)
                           and desktop_apps.anything_selected(self.hwnd)):
                 agent.log_line(f"FAST the text of '{saved[:60]}' is replaced: all of it was selected on purpose")
@@ -5862,7 +5898,7 @@ class Task:
                 agent.log_line(f"FAST a change in '{saved[:60]}': the cursor was put there for it")
                 self.rewriting = self.hwnd, saved
                 saved = ""
-            elif args.get("same_file") is True and not into:
+            elif same_file and not into:
                 self.rewriting = self.hwnd, self.saved_document()
             if saved:
                 agent.log_line(f"FAST typing refused: the document is already saved as {saved[:60]}")
@@ -6874,7 +6910,7 @@ class Task:
             if item["kind"] != "button" and any(i is item for i in items):
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is in there more than once. Give each "
                         "different thing's own name and number from the newest list."}
-            if agent.risky_click(item["name"], self.click_kind(item)):
+            if agent.risky_click(item["name"], self.click_kind(item)) or spot.get("final") is True and item["kind"] not in agent.TEXT_BOXES:
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
             items.append(item)
@@ -7465,7 +7501,7 @@ IN_BROWSER = ("Nothing done: the window in front is a browser, and there this te
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
 NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. {how} Only what they asked "
-                 "about: never open a Settings page, or another project or account, to look for it. Did they ask only about this one page, window "
+                 "about: never open a site's settings, or another project or account, to look for it. Did they ask only about this one page, window "
                  "or shop? Then call done again. " + "{honest}")
 HONEST = "Say you couldn't find it, and where you looked: never that it isn't public or doesn't exist, unless a page says so."
 FIND_OUT = "Not on the pages you opened? Call done with missing true now: urPal then finds out where it can be seen and opens it for you."
@@ -8866,6 +8902,7 @@ def run(prompt, emit, voice=False, part=""):
             pieces.expecting = card_ear.expected
             pieces.playing = lambda: bool(getattr(getattr(getattr(microphone, "mic", None), "without_pc", None), "playing", False))
             pieces.on_soft = lambda: answers.card or live.text(SOFT_NOTE)
+            task.talking = lambda: bool(pieces) and pieces.talking()  # ends a wait: "pause it" was heard, and it went on waiting for the page
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
             pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
@@ -9623,7 +9660,7 @@ def run(prompt, emit, voice=False, part=""):
                 with task.sending:
                     task.busy, task.hold = True, False
                 began, before, title_before, worked_in = time.time(), front_window(), task.title(), task.hwnd
-                task.acted_at = began
+                task.acted_at, task.touch = began, touches()
                 if "gemini deciding" not in STEP:
                     STEP["gemini deciding"] = began - asked
                 try:
@@ -9640,7 +9677,7 @@ def run(prompt, emit, voice=False, part=""):
                             # Not for agents and after a plan (they read the whole page's words), nor after a final button.
                             task.rush = name == "click" and not (thoughts or part or thinking) and call is calls[-1] and bool(worked_ok(result)) \
                                 and not agent.RISKY_CLICK.search(f"{args.get('name') or ''} {result.get('clicked') or ''}")
-                            late = task.settle(name, args, title_before)
+                            late = task.settle(name, args, title_before, isinstance(result, dict) and bool(result.get("ok")))
                             if name == "open_url" and isinstance(result, dict) and result.get("ok"):
                                 task.landed.setdefault(site_page(str(args.get("url") or "")), site_page(ui_tree.document_url(task.hwnd) or "none"))
                         result = late or result
@@ -9803,6 +9840,8 @@ def run(prompt, emit, voice=False, part=""):
                     if closeup is None:
                         in_frame[0] = None if saved else looks()  # after a saved picture the window itself follows at once
                     send("frame", png)
+                    if closeup is None and not saved:
+                        agent.TASK.unchecked_typing = False  # it sees what it typed: the next click on Send was held back every time, 2 s, to show it that
                 send("answer", responses)
             if pieces and pieces.talking():
                 pieces.carry_on()

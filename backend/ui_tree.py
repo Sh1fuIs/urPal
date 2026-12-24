@@ -447,6 +447,7 @@ def _read(hwnd):
 
 WOKEN = set()       # windows whose app was given the time to build its full list (Chromium/Electron apps build it lazily)
 WAKE_TRIES, WAKE_GAP = 6, 0.4
+TITLE_BAR = 64  # pixels at the top of an app without a title bar of its own that may hold its close and minimize buttons
 
 
 def _once(hwnd, wait):
@@ -469,6 +470,16 @@ def _asleep(items):
     return any(item["kind"] == "document" for item in items) and len(items) < 15
 
 
+def _page_things(items):
+    """What's listed inside the page itself, below where an app keeps its own buttons (close, minimize): an app that's asleep lists none of it."""
+    page = max((item["rect"] for item in items if item["kind"] == "document"), key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), default=None)
+    if not page:
+        return set()
+    top = page[1] + max(TITLE_BAR, (page[3] - page[1]) // 10)
+    return {(item["kind"], item["name"], tuple(item["rect"])) for item in items if item["kind"] != "document" and item["name"]
+            and page[0] <= item["rect"][0] and top <= item["rect"][1] < page[3]}
+
+
 def controls(hwnd, wait=WAIT):
     """The window's buttons, fields, links, list items and text, top to bottom: [{"kind", "name", "value",
     "password", "enabled", "rect": (left, top, right, bottom) in screen pixels}]. [] if Windows can't say in time."""
@@ -477,8 +488,11 @@ def controls(hwnd, wait=WAIT):
         for _ in range(WAKE_TRIES):
             if not _asleep(items):
                 break
+            before = _page_things(items)
             time.sleep(WAKE_GAP)
             items = _once(hwnd, wait)
+            if before and before == _page_things(items):
+                break  # a small page, there and done (which profile to open): it was waited for as if asleep, 2.4 s
         # Its app was asked now, whatever came of it. A page with only a few things on it (a sign-in, a video, a picture)
         # looks just like one that's asleep: it was waited for again, 2.4 s, on every look.
         WOKEN.add(hwnd)
@@ -517,6 +531,7 @@ class Last(threading.local):
     """How this task's last press went. Each agent has its own: with one for all, an agent could read the other's."""
     miss = ""   # why it couldn't be done without the mouse, for the log
     press = ""  # what it was: "press" (a button, link), "select" (a list's row) or "focus" (a text box)
+    turns = 0   # how often this thread pressed something, or tried to
 
 
 LAST = Last()
@@ -526,6 +541,7 @@ KEYBOARD = None
 
 
 def _turn():
+    LAST.turns += 1
     return KEYBOARD or contextlib.nullcontext()
 
 
