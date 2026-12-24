@@ -40,6 +40,7 @@ import mic
 import card_ear
 import drawing
 import last_look
+import picture_facts
 
 HOST = "generativelanguage.googleapis.com"
 PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -85,6 +86,7 @@ MARKS_KEPT = 5  # lists remembered: Gemini may click a number from the one befor
 CLOSE = 110  # 0-1000 grid: a close-up reaches this far on each side of Gemini's guess
 SLOW_CONNECT, SLOW_SEND = 3.0, 2.0  # seconds: a session is ready in about 0.8, and sending takes almost nothing. Longer: the connection is slow
 SLOW_PATIENCE = 2.0  # seconds more before a quiet Gemini is told to go on, once the connection was slow in this task
+FRESH_AGAIN = 10  # actions done since the last fresh session: those before it don't count any more
 RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or closes, before normal urPal takes over
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
@@ -2511,7 +2513,8 @@ class Task:
         saved = self.saved_picture()
         self.emit("status", label="Checking it")
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
-        wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}", saved[1] if saved else self.picture())
+        wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}",
+                               saved[1] if saved else self.picture(), saved[0] if saved else "")
         if wrong is None:
             self.looked = self.done, last_look.MOST, False  # it isn't asked again
             return "" if times else self.review()
@@ -3940,6 +3943,13 @@ class Task:
                 text = text.lstrip("\n")
         return "", text, False
 
+    def saved_here(self, shown):
+        """The document this window shows is one this task saved itself: 'shapes' of shapes.png, when Windows hides the endings. Nothing old about it."""
+        if not shown or getattr(self, "places_of", None) is not self.done:
+            return False
+        names = {os.path.basename(p).casefold() for p in self.places}
+        return shown.casefold() in names | {os.path.splitext(n)[0] for n in names}
+
     def file_with(self, text):
         """The file this task saved that holds just this text already; "" when there's none, or when the request still wants a file that isn't there."""
         if getattr(self, "places_of", None) is not self.done or self.files_named():
@@ -4714,8 +4724,8 @@ class Task:
                 self.hwnd = not_its_popup(desktop_apps.find(result["window"])) or self.hwnd
                 point_at(self.emit, self.hwnd, "Opened " + str(args.get("name") or "the app")[:40])
                 shown = shown_document(desktop_apps.describe(self.hwnd)["title"]) if usable(self.hwnd) else ""
-                if os.path.splitext(shown)[1] or shown and shown.casefold() != str(args.get("name") or "").casefold() \
-                        and not shown.casefold().startswith(("untitled", "new ")) and program_of(self.hwnd) in DOCUMENT_APPS:
+                if not self.saved_here(shown) and (os.path.splitext(shown)[1] or shown and shown.casefold() != str(args.get("name") or "").casefold()
+                                                   and not shown.casefold().startswith(("untitled", "new ")) and program_of(self.hwnd) in DOCUMENT_APPS):
                     # Paint came back on the last test's picture, blue background and all, and the new shapes went on it.
                     result = noting(result, OPENED_ON.format(doc=shown[:60]))
                     self.old_doc, self.old_doc_told = self.hwnd, False
@@ -5193,8 +5203,16 @@ class Task:
             area = getattr(self, "canvas", None)
             if area and all(on_area({"x": x, "y": y}, area) for x, y in ends):
                 self.drawn = (self.hwnd, self.done, ends)
+                try:
+                    shows = "" if (ui_tree.focus_info() or {}).get("text") else picture_facts.drawn(after, self.look_wide)  # a text box: nothing drawn yet
+                except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
+                    shows = ""
+                if shows:
+                    agent.log_line(f"FAST drawn | {shows}")
+                    result = noting(result, f"In the picture there now: {shows}.")
         return result
 
+    look_wide = 0  # how many pixels across the last drag_look() is
     drawn, picks = None, ()  # (window, task, the drag's ends) of what was drawn last and still is selected; (window, kind, width, height) of what was clicked
     dotted = None  # the task in which a click on the empty canvas drew something: a brush, nothing to put down
 
@@ -5250,6 +5268,7 @@ class Task:
             right, bottom = desktop_apps.screen_point(self.hwnd, x2 + DRAG_MARGIN, y2 + DRAG_MARGIN)
             if right <= left or bottom <= top:
                 return b""
+            self.look_wide = min(DRAG_LOOK_WIDTH, right - left)
             return agent.window_sample(self.hwnd, DRAG_LOOK_WIDTH, (left, top, right - left, bottom - top))
         except Exception:  # noqa: BLE001 - can't look: the drag isn't judged
             return b""
@@ -5738,7 +5757,7 @@ class Task:
             if blocked:
                 return {"ok": False, "error": blocked}
             result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt)
-            if result.get("check") == agent.NO_CHANGE:
+            if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
                 self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
         items = agent.visible_controls(self.hwnd) or []
@@ -5762,7 +5781,7 @@ class Task:
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
                     "and y on the 0-1000 grid for where you see it." + self.alike(label)}
-        if not self.closeup and (self.title(), label.casefold()) in self.missed:
+        if not self.closeup and (self.title(), label.casefold()) in self.missed and not self.on_canvas(seen_x, seen_y):
             # Four close-ups of one product that wasn't there took 15 s: the same aim by eye doesn't get better.
             return {"ok": False, "error": f"Not clicked: aiming at '{label}' by eye has already hit nothing here. Don't aim at it again. "
                     "It isn't where you think: take something from the newest on_screen list by its number, scroll to it, or go on with "
@@ -5777,6 +5796,11 @@ class Task:
             result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt)
             return dict(result, clicked=f"unconfirmed: clicked where you guessed '{label[:60]}'")
         return self.close_up(seen_x, seen_y, label)
+
+    def on_canvas(self, x, y):
+        """In the picture itself, where any spot can be meant: a click there for the text, then one for the paint."""
+        area = getattr(self, "canvas", None)
+        return bool(area) and on_area({"x": x, "y": y}, area)
 
     def alike(self, label):
         """What the newest list has that shares most of the words: Gemini's short name for a product is rarely the page's."""
@@ -7105,7 +7129,7 @@ def run(prompt, emit, voice=False, part=""):
     caption, last_words, is_muted, mute_looked = "", 0, "", 0
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
-    restarts, aloud = 0, 0  # aloud: how many times in a row Gemini said something where a tool call belonged
+    restarts, aloud, fresh_at = 0, 0, 0  # aloud: how many times in a row Gemini said something where a tool call belonged
     spoken_answer = ""  # what Gemini said in place of an answer before anything was done
     unwritten = ""  # what it said out loud and was asked to write out, until it does something
     lost = []  # why the session is gone, when something couldn't be sent to it
@@ -7430,9 +7454,11 @@ def run(prompt, emit, voice=False, part=""):
                     agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'}"
                                    f"{'; screen changing' if changing else ''})")
                     quiet = 0 if changing and nudges < NUDGE_CAP else quiet + 1
+                    if restarts and len(task.done) >= fresh_at + FRESH_AGAIN:
+                        restarts = 0
                     if quiet > QUIET_LIMIT and not voice and restarts < RESTARTS:
                         try:
-                            live, restarts, quiet, asked = restart(live, "went quiet"), restarts + 1, 0, time.time()
+                            live, restarts, quiet, asked, fresh_at = restart(live, "went quiet"), restarts + 1, 0, time.time(), len(task.done)
                         except (OSError, ConnectionError, ValueError) as error:
                             if resting:
                                 live, acted, quiet, asked = hand_back(live, GO_ON), True, 0, time.time()
@@ -7491,9 +7517,11 @@ def run(prompt, emit, voice=False, part=""):
                 asked, quiet, said, turn_over = time.time(), 0, "", False
                 continue
             if "_closed" in message:
+                if restarts and len(task.done) >= fresh_at + FRESH_AGAIN:
+                    restarts = 0
                 if restarts < RESTARTS:
                     try:
-                        live, restarts, quiet, asked = restart(live, f"closed ({message['_closed'][:80]})"), restarts + 1, 0, time.time()
+                        live, restarts, quiet, asked, fresh_at = restart(live, f"closed ({message['_closed'][:80]})"), restarts + 1, 0, time.time(), len(task.done)
                         continue
                     except (OSError, ConnectionError, ValueError) as error:
                         if resting:

@@ -258,6 +258,16 @@ class TheLastLook(Helped):
         self.assertEqual((asked, len(held)), (1, 1))
         self.assertIn("Look it over", held[0])
 
+    def test_the_picture_goes_along_with_its_size(self):
+        png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + (640).to_bytes(4, "big") + (480).to_bytes(4, "big") + b"\x08\x02"
+        asked = []
+        with patch.object(agents, "ask", side_effect=lambda *a: asked.append(a) or {}):
+            LOOK("draw a house", "1. x", "", "Paint", png, "haus.png")
+            LOOK("draw a house", "1. x", "", "Paint", b"jpeg")
+        self.assertIn("haus.png as it was saved, 640 x 480 pixels", asked[0][2])
+        self.assertEqual(asked[0][-1], png)
+        self.assertNotIn("as it was saved", asked[1][2])
+
     def test_what_comes_of_an_answer(self):
         part = lambda right: {"part": "2029.pdf moved", "shows": "still in Neu", "right": right}  # noqa: E731
         self.start(patch.object(agent, "log_line"))
