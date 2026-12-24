@@ -65,7 +65,8 @@ STEP_TEXT, LONG_STEP = 600, 120  # characters of a typed text a step is remember
 VERSION_WORDS, VERSION_SHARE, JOINT = 8, 0.7, 5  # words a text has at least to have versions, the part of it a new version has too; letters typed over again at a join
 REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
-QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
+NUDGE_AGAIN = 2.0  # seconds an answer to a nudge gets. One came every second: each cut off the answer to the one before, 14 s long, whenever Google needed over a second
+QUIET_LIMIT = 4  # nudges in a row with nothing done (one that got no answer at all counts twice): Live has stalled, normal urPal takes over
 SPOKEN_WAIT = 4  # seconds for an answer that was said to come again, written out
 FIRST_WAIT = 12  # seconds for the first action after the request
 THINK_QUIET = 8.0  # seconds without an action from a thinking session. It decides in 1.5 to 4; one that stays silent longer was
@@ -375,7 +376,8 @@ SYSTEM = (
     "A short request usually continues the last one (\"search core\" after \"open YouTube\" means search YouTube; "
     "\"the second one\" means in the results on screen): read it with the recent conversation and the window in front. "
     "Never send a call twice to be sure; wait for its result. "
-    "A request often has several parts: do every one, in the order asked, and skip none. Before calling done, go "
+    "A request often has several parts: do every one, in the order asked, and skip none. A rule that picks things (every name with an r in it, "
+    "all but the cheapest) is held against each of them, one by one; which letters a word has, you see when you spell it: p-e-a-r. Before calling done, go "
     "through the parts and check each one is done on screen; if one couldn't be done, say which in the reply. "
     "Never call done just because an action went through (ok only means it was sent): first check the newest frame "
     "and title_now that the result is really there (the video is open, the text is in the box, the page changed). "
@@ -2531,6 +2533,7 @@ class Task:
         shown = PICTURE_SHOWN.format(name=self.to_show[0]) if self.to_show else ""
         return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now() + shown)
 
+    put_right = None, ""  # (this task's actions, what its last look said is wrong and how to put it right)
     looked = None  # (this task's actions, how many times a session that thinks looked it over, whether it found something)
 
     def last_look(self):
@@ -2547,6 +2550,7 @@ class Task:
             self.looked = self.done, last_look.MOST, False  # it isn't asked again
             return "" if times else self.review()
         self.looked = self.done, times + 1, bool(wrong)
+        self.put_right = self.done, wrong.casefold()
         return wrong
 
     def work_roots(self):
@@ -4175,6 +4179,10 @@ class Task:
                 wrong_type = self.save_type_wrong(step.get("text")) if step.get("text") else ""
                 if wrong_type:
                     return {"ok": False, "error": wrong_type}
+        if len(steps) > 1 and steps[1].get("text") and str(steps[0].get("keys") or "").replace(" ", "").casefold() == "ctrl+n" \
+                and program_of(self.hwnd) == "explorer.exe" and not agent.is_save_dialog(self.title()):
+            agent.log_line("FAST keyboard refused: ctrl+n and a text, with File Explorer in front")
+            return {"ok": False, "error": NOTHING_TO_WRITE_IN}
         for step, following in zip(steps, steps[1:]):
             if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and FILE_EXTENSION.search(
                     first_line(str(following.get("text") or "")).strip().strip('"')) and not getattr(self, "folder_told", False):
@@ -4267,7 +4275,10 @@ class Task:
         opens = bool(step.get("enter")) or any(opens_something(c) for c in str(step.get("keys") or "").casefold().split(","))
         if not opens:
             return ""
-        to_type, began = not following.get("keys"), time.time()
+        # Pasting on a new page or a new line writes there too: ctrl+n went to a message ("Cannot find c.txt"), the paste after it was held, and copying began again.
+        pastes = str(following.get("keys") or "").replace(" ", "").casefold().split(",")[0] in PASTE_KEYS and desktop_apps.document_box(self.hwnd) \
+            and str(step.get("keys") or "").replace(" ", "").casefold() in ("", "ctrl+n", "enter", "return")
+        to_type, began = not following.get("keys") or bool(pastes), time.time()
         if to_type and front_window() == self.hwnd and (step.get("text") or str(step.get("keys") or "").strip().casefold() in (
                 "enter", "return") and self.state() == before) and self.in_document():
             # A new line in a document: nothing is meant to open. A typed line with its Enter was waited on for 1.5 s and
@@ -4629,7 +4640,8 @@ class Task:
             self.rewriting = None  # finished again: what's typed next may be for another file
         if any(tuple(combo) == ("ctrl", "a") for combo in combos):
             saved = self.saved_document()
-            if saved and getattr(self, "wipe_told", None) != (self.hwnd, saved):
+            told_to = bool(saved) and self.put_right[0] is self.done and saved.casefold() in self.put_right[1]  # its last look said to change that file
+            if saved and not told_to and getattr(self, "wipe_told", None) != (self.hwnd, saved):
                 # Back in a.txt, ctrl+a and a paste put a path where 'alpha' was: a finished file, emptied. Told once: a
                 # file the task is meant to rewrite (index.txt with the right list) goes through on a second ctrl+a.
                 self.wipe_told = (self.hwnd, saved)
@@ -6584,6 +6596,9 @@ STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "
 ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
+PASTE_KEYS = ("ctrl+v", "ctrl+shift+v", "shift+insert")
+NOTHING_TO_WRITE_IN = ("Nothing done: File Explorer is in front, and ctrl+n there only opens another window of it, with nothing to write in. Open the app to write "
+                       "in first (open_app), then give these steps again.")
 NOTICES_MOST = 20  # messages in the way of a new document that are closed one after another, each in a moment
 DIALOG_SHOWS = 5.0  # seconds a dialog gets to be shown once it has switched its window off (1.2 on a slow PC, for a Save window)
 SAVE_SHOWS = 0.4  # seconds a saved file gets to be on the disk; only waited for when it isn't
@@ -7631,7 +7646,7 @@ def run(prompt, emit, voice=False, part=""):
     waiting_pieces = None  # voice mode: the microphone rests while the agents work
     pieces, piece_heard = None, 0  # voice mode: the user's words on their way to Gemini, and the piece heard last
     reply, handover, said, quiet, heard, listening, turn, ended = None, None, "", 0, "", None, 0, ""
-    quiet_messages, turn_over, last_look, nudges = 0, False, "", 0
+    quiet_messages, turn_over, last_look, nudges, cut = 0, False, "", 0, False  # cut: urPal's own words cut Gemini's turn off
     caption, last_words, is_muted, mute_looked = "", 0, "", 0
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
@@ -7947,11 +7962,11 @@ def run(prompt, emit, voice=False, part=""):
                         emit("status", label="Listening")
                         continue
                     handover = "Gemini Live didn't start on the task"
-                elif acted and silent - (SLOW_PATIENCE if task.slow else 0) > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over or quiet
-                                         else THINK_QUIET + 1 if thinking else NUDGE_SILENT):
+                elif acted and silent - (SLOW_PATIENCE if task.slow else 0) > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over
+                                         else NUDGE_AGAIN * (2 if thinking else 1) if quiet else THINK_QUIET + 1 if thinking else NUDGE_SILENT):
                     # Gemini takes about a second to decide: a nudge at 1 s interrupted it, and it answered both (the
-                    # same action twice). Only a turn it ended without acting, or a long silence, gets one; once it
-                    # hasn't answered a nudge, the next ones come every second, so a stall is found as fast as before.
+                    # same action twice). Only a turn it ended without acting, or a long silence, gets one, and the next one
+                    # leaves that one time to be answered. A stall is found as fast as ever: silence counts twice.
                     # A screen that's changing (an upload's progress, a page loading) means Gemini is waiting for it,
                     # not stalled: a Reddit video upload was taken for a stall and the task given up.
                     seen_now = task.look()
@@ -7960,7 +7975,7 @@ def run(prompt, emit, voice=False, part=""):
                     nudges += 1
                     agent.log_line(f"FAST nudge after {silent:.1f}s ({'turn ended without an action' if turn_over else 'silence'}"
                                    f"{'; screen changing' if changing else ''})")
-                    quiet = 0 if changing and nudges < NUDGE_CAP else quiet + 1
+                    quiet = 0 if changing and nudges < NUDGE_CAP else quiet + (1 if turn_over else 2)
                     if restarts and len(task.done) >= fresh_at + FRESH_AGAIN:
                         restarts = 0
                     if quiet > QUIET_LIMIT and not voice and restarts < RESTARTS:
@@ -7981,7 +7996,7 @@ def run(prompt, emit, voice=False, part=""):
                     else:
                         send("text", f"Look at the newest frame. Carry on with the task: {task.job()} If it's finished, call "
                                   f"done.\n\non_screen:\n{task.listing()}")
-                        asked = time.time()
+                        asked, told_on, turn_over = time.time(), time.time(), False  # a new turn begins
                 continue
             for took_back in (message.get("toolCallCancellation") or {}).get("ids") or []:
                 if took_back in given:  # a sound came right then: Gemini doesn't know it's done, and asks for it again (a video paused, then on again)
@@ -8106,8 +8121,11 @@ def run(prompt, emit, voice=False, part=""):
                 pieces.answering()
             if not calls:
                 quiet_messages += 1
-                # The empty turn that CARRY_ON cuts off isn't Gemini stopping: it's deciding on the next step.
-                turn_over = turn_over or bool(content.get("turnComplete") and time.time() - told_on > CUT_OFF)
+                # The turn that CARRY_ON or a nudge cuts off isn't Gemini stopping: it's deciding on the next step. Cut off by a sound, with nothing said by
+                # urPal just before, it is: then it's asked to go on at once.
+                cut = cut or bool(content.get("interrupted")) and time.time() - told_on < NUDGE_AGAIN
+                if content.get("turnComplete"):
+                    turn_over, cut = turn_over or not cut and time.time() - told_on > CUT_OFF, False
                 if pieces and content.get("interrupted"):
                     said = ""  # words about half a sentence: not the answer
                 if pieces and content.get("turnComplete"):
@@ -8695,7 +8713,7 @@ def run(prompt, emit, voice=False, part=""):
                 send("text", CARRY_ON)
                 told_on = time.time()
             agent.log_line(step_line(time.time() - asked, quiet_messages))
-            turn_over, nudges, last_look = False, 0, b""
+            turn_over, nudges, last_look, cut = False, 0, b"", False
             STEP.clear()
             quiet_messages = 0
             asked, acted, quiet, said = time.time(), True, 0, ""

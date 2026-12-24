@@ -305,6 +305,104 @@ class ThePageLostTheCursor(FastSetup):
         self.assertLess(time.time() - began, 1.0)
 
 
+class PastingIsWriting(FastSetup):
+    def ready(self, step, following, page, now, notices=(), before=None):
+        """What ready() says after `step`, the keys it pressed again, and the seconds it took. now: what the window shows once a key was pressed again."""
+        task, pressed, began = live_mode.Task("copy the address into a new note", quiet), [], time.time()
+        task.hwnd = WINDOW
+        old, left = before or (WINDOW, "ivy.txt - Writer", "OK", (0, 0, 5, 5), live_mode.BUTTON), list(notices)
+        with patch.object(task, "clear_notice", side_effect=lambda: left.pop(0) if left else ""), patch.object(live_mode, "STEP_OPENS", 0.3), \
+             patch.object(live_mode, "STEP_CHANGES", 0.1), patch.object(task, "state", side_effect=lambda: now if pressed or not notices else old), \
+             patch.object(task, "act", side_effect=lambda name, args: pressed.append(args["keys"]) or {"ok": True}), patch.object(agent, "log_line"), \
+             patch.object(task, "title", return_value=now[1]), patch.object(task, "in_document", return_value=False), \
+             patch.object(desktop_apps, "document_box", return_value=page), patch.object(desktop_apps, "focus_is_document", return_value=False), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=now[4] == 50030), patch.object(desktop_apps, "control_text", return_value=""):
+            return task.ready(old, step, following, {WINDOW}), pressed, time.time() - began
+
+    def test_a_message_that_took_ctrl_n_is_closed_before_a_paste_too(self):
+        # "Cannot find c.txt": the paste after ctrl+n was held, the address copied a second time, 12 s.
+        new = (WINDOW, "Untitled - Writer", "Page", (0, 0, 5, 5), 50030)
+        told, pressed, _ = self.ready({"keys": "ctrl+n"}, {"keys": "ctrl+v"}, 5, new, ["ivy.txt can't be found"])
+        self.assertEqual((told, pressed), ("", ["ctrl+n"]))
+
+    def test_a_program_without_a_page_isnt_asked_for_a_cursor(self):
+        # A copied picture into a new drawing: there's nothing to type in, and nothing's wrong.
+        told, pressed, _ = self.ready({"keys": "ctrl+n"}, {"keys": "ctrl+v"}, None, (WINDOW, "Untitled - Painter", "Canvas", (0, 0, 9, 9), 50033),
+                                      before=(WINDOW, "ivy.png - Painter", "Canvas", (0, 0, 5, 5), 50033))
+        self.assertEqual((told, pressed), ("", []))
+
+    def test_a_window_that_opened_is_still_looked_at_before_a_paste(self):
+        other = 77
+        with patch.object(live_mode, "front_window", return_value=other), patch.object(live_mode.Task, "keys_go_to"), patch.object(live_mode.Task, "wait_for_dialog"):
+            told, _, _ = self.ready({"keys": "ctrl+s"}, {"keys": "ctrl+v"}, 5, (other, "Save as", "File name:", (0, 0, 5, 5), 50004))
+        self.assertIn("look at it first", told)
+
+
+class NothingToWriteIn(FastSetup):
+    def test_ctrl_n_and_a_text_in_file_explorer_is_told_before_it_opens_another_window(self):
+        for program, steps, goes in (("explorer.exe", [{"keys": "ctrl+n"}, {"text": "roses"}], False), ("explorer.exe", [{"keys": "ctrl+n"}, {"keys": "ctrl+l"}], True),
+                                     ("explorer.exe", [{"keys": "ctrl+shift+n"}, {"text": "roses"}], True), ("writer.exe", [{"keys": "ctrl+n"}, {"text": "roses"}], True)):
+            task = live_mode.Task("write roses down", quiet)
+            task.hwnd = WINDOW
+            with patch.object(live_mode, "program_of", return_value=program), patch.object(task, "title", return_value="Garden"), patch.object(agent, "log_line"), \
+                 patch.object(task, "act", return_value={"ok": True}) as act, patch.object(task, "ready", return_value=""), patch.object(task, "state", return_value=()), \
+                 patch.object(task, "folder_here", return_value=""), patch.object(task, "folder_taken", return_value=""), self.subTest(program, steps=steps):
+                result = task.keyboard(steps)
+                self.assertEqual((result["ok"], act.call_count), (goes, 2 if goes else 0))
+                if not goes:
+                    self.assertIn("open_app", result["error"])
+
+
+class GoOn(FastSetup):
+    """A "carry on" cut off the answer that was coming, its end was taken for a stop, and the next one cut off the answer to this one: 14 s."""
+    CLICK, DONE = call("click", name="Save", x=50, y=50), call("done", reply="Saved.")
+    CUT, ENDED = {"serverContent": {"interrupted": True}}, {"serverContent": {"turnComplete": True}}
+
+    def told(self, *script, **times):
+        """How often it was told to carry on until it was done."""
+        self.controls = [control("button", "Save", 50, 50)]
+        with patch.multiple(live_mode, **{"NUDGE_SILENT": 0.02, "NUDGE_AFTER": 0.02, "NUDGE_AGAIN": 1.5, "CUT_OFF": 0.0, **times}):
+            live = self.fast("save it", [self.CLICK, *script, self.DONE])
+        self.assertEqual(self.finished[-1], "Saved.")
+        return sum("Carry on" in t for t in live.texts)
+
+    def test_the_end_of_the_turn_it_cut_off_is_no_stop(self):
+        self.assertEqual(self.told(*[None] * 8, self.CUT, self.ENDED, *[None] * 12), 1)
+
+    def test_a_turn_that_really_ended_without_a_step_is_told_again_soon(self):
+        self.assertGreaterEqual(self.told(*[None] * 8, self.ENDED, *[None] * 12), 2)
+
+    def test_a_sound_that_cut_it_off_gets_it_going_at_once(self):
+        # Nothing was said by urPal just before: nobody but Gemini can go on, and it won't by itself.
+        self.assertGreaterEqual(self.told(self.CUT, self.ENDED, *[None] * 8, NUDGE_SILENT=9.0), 1)
+
+    def test_real_silence_is_found_as_fast_as_before(self):
+        # Four of them a second apart, or two with two seconds each.
+        self.assertEqual(live_mode.QUIET_LIMIT * 1.0, live_mode.QUIET_LIMIT // 2 * 2.0)
+        first, second = FakeLive([self.CLICK]), FakeLive([self.DONE])
+        self.controls = [control("button", "Save", 50, 50)]
+        with patch.object(live_mode, "NUDGE_SILENT", 0.02), patch.object(live_mode, "Live", side_effect=[first, second]):
+            live_mode.run("save it", quiet)
+        self.assertEqual(sum("Carry on" in t for t in first.texts), live_mode.QUIET_LIMIT // 2)
+        self.assertEqual(self.finished, ["Saved."])
+
+
+class ItWasToldToChangeThatFile(FastSetup):
+    def test_no_second_question_before_a_file_its_check_named(self):
+        for said, asks in (("- list.txt lacks ivy\nto do: add ivy to list.txt", False), ("- the picture has no roof", True), ("", True)):
+            task = live_mode.Task("list the plants", quiet)
+            task.hwnd, task.put_right = WINDOW, (task.done, said)
+            with patch.object(task, "saved_document", return_value="List.txt"), patch.object(task, "foreign_text", return_value=False), patch.object(agent, "log_line"), \
+                 patch.object(desktop_apps, "press", return_value={"ok": True}) as press, patch.object(live_mode, "point_at_focus"), patch.object(live_mode, "is_browser", return_value=False), \
+                 patch.object(live_mode, "card_for", return_value=""), patch.object(live_mode.ui_tree, "focused_box", return_value=None), self.subTest(said):
+                result = task.keys("List.txt - Writer", "ctrl+a", None)
+                self.assertEqual((result["ok"], press.called), (not asks, not asks))
+        task.done = ["a new task"]
+        task.put_right = ([], "list.txt")
+        with patch.object(task, "saved_document", return_value="List.txt"), patch.object(task, "foreign_text", return_value=False), patch.object(agent, "log_line"):
+            self.assertFalse(task.keys("List.txt - Writer", "ctrl+a", None)["ok"])  # what an earlier task's check said counts no more
+
+
 class NotWhereItWasSaved(FastSetup):
     def setUp(self):
         super().setUp()

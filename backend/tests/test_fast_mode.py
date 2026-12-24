@@ -74,7 +74,7 @@ class FastSetup(unittest.TestCase):
     """A Fast task with Gemini, the window and the clicks faked."""
 
     def setUp(self):
-        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "NUDGE_TURN": 0.01, "FIRST_WAIT": 0.3, "SPOKEN_WAIT": 0.1, "FRAME_GAP": 0.005}
+        fast = {"LOOK_FIRST": 0, "SETUP_WAIT": 0.1, "POLL": 0.005, "SETTLE": 0, "NUDGE_AFTER": 0.02, "NUDGE_TURN": 0.01, "NUDGE_AGAIN": 0.03, "FIRST_WAIT": 0.3, "SPOKEN_WAIT": 0.1, "FRAME_GAP": 0.005}
         for name, value in fast.items():
             self.start(patch.object(live_mode, name, value))
         self.start(patch.object(agent, "read_key", return_value="test-key"))
@@ -460,7 +460,7 @@ class FastTask(FastSetup):
     def test_a_session_that_goes_quiet_is_nudged_then_handed_over(self):
         live = self.fast("open downloads", [call("click", name="Downloads", x=80, y=300)])
         nudges = [t for t in live.texts if t.startswith("Look at the newest frame")]
-        self.assertEqual(len(nudges), live_mode.QUIET_LIMIT)
+        self.assertEqual(len(nudges), live_mode.QUIET_LIMIT // 2)  # each had its time to be answered, and got nothing at all
         self.assertIn("stopped answering", self.finished[0])  # no fallback: it stops and says why
         self.assertEqual(self.normal, [])
 
@@ -1800,7 +1800,7 @@ class VoiceMode(FastSetup):
         self.assertEqual(kept, [("cancel", "Nothing was sent. The text is still there.")])
 
     def test_a_stall_doesnt_turn_voice_off(self):
-        with patch.object(live_mode, "NUDGE_TURN", -1), patch.object(live_mode, "NUDGE_AFTER", -1), patch.object(live_mode, "NUDGE_SILENT", -1), \
+        with patch.object(live_mode, "NUDGE_TURN", -1), patch.object(live_mode, "NUDGE_AFTER", -1), patch.object(live_mode, "NUDGE_SILENT", -1), patch.object(live_mode, "NUDGE_AGAIN", -1), \
                  patch.object(live_mode.mic.Pieces, "awaited", return_value=False), patch.object(live_mode.mic.Pieces, "unheard", return_value=False), \
                  patch.object(live_mode, "screen_moved", return_value=False):
             live, events, kept = self.voice([said("press 1"), call("press", keys="1")] + [None] * (live_mode.QUIET_LIMIT + 1)
