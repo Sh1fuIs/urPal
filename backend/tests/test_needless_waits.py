@@ -12,6 +12,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 import agent  # noqa: E402
 import live_mode  # noqa: E402
+import ui_tree  # noqa: E402
 from test_fast_mode import FastSetup, quiet  # noqa: E402
 
 
@@ -53,6 +54,27 @@ class EnterInAnAppsSearch(FastSetup):
         self.assertLess(self.before_enter("WhatsApp", "whatsapp.root.exe", "Search or start a new chat"), 1.5)
         self.assertGreater(self.before_enter("Slack", "slack.exe", "Search"), 1.0)  # the first chat in the old list is another person
         self.assertEqual(self.before_enter("YouTube - Google Chrome", "chrome.exe", "Search"), 0)
+
+
+class APageWithLittleOnIt(unittest.TestCase):
+    """A sign-in page or a video has fewer than 15 things on it, like an app that hasn't listed its window yet."""
+
+    def looks(self, *lists):
+        lists, waits = list(lists), []
+        with patch.object(ui_tree, "_once", side_effect=lambda hwnd, wait: list(lists.pop(0) if len(lists) > 1 else lists[0])), \
+             patch.object(ui_tree.time, "sleep", side_effect=waits.append), patch.object(ui_tree, "WOKEN", set()):
+            return [(len(ui_tree.controls(5)), round(sum(waits), 1)) for _ in range(4)]
+
+    def things(self, many):
+        return [{"kind": "document" if not n else "button", "name": f"b{n}", "rect": (0, n * 20, 50, n * 20 + 10)} for n in range(many)]
+
+    def test_it_is_waited_for_once(self):
+        few = self.things(6)
+        self.assertEqual(self.looks(few), [(6, 2.4)] * 4)  # the first look only: it was 2.4 s more on each one, 9.6 s in all
+
+    def test_an_app_that_is_waking_up_still_gets_its_time(self):
+        few, all_of_it = self.things(3), self.things(40)
+        self.assertEqual(self.looks(few, few, few, all_of_it), [(40, 1.2)] * 4)
 
 
 if __name__ == "__main__":

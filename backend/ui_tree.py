@@ -238,7 +238,7 @@ def _read(hwnd):
             _release(ptr)
 
 
-WOKEN = set()       # windows whose app has already built its full list (Chromium/Electron apps build it lazily)
+WOKEN = set()       # windows whose app was given the time to build its full list (Chromium/Electron apps build it lazily)
 WAKE_TRIES, WAKE_GAP = 6, 0.4
 
 
@@ -272,8 +272,9 @@ def controls(hwnd, wait=WAIT):
                 break
             time.sleep(WAKE_GAP)
             items = _once(hwnd, wait)
-        if not _asleep(items):
-            WOKEN.add(hwnd)
+        # Its app was asked now, whatever came of it. A page with only a few things on it (a sign-in, a video, a picture)
+        # looks just like one that's asleep: it was waited for again, 2.4 s, on every look.
+        WOKEN.add(hwnd)
     items.sort(key=lambda item: (item["rect"][1] // 8, item["rect"][0]))
     return items
 
