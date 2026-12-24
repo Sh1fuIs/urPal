@@ -12,6 +12,7 @@ from ctypes import wintypes
 import base64
 import collections
 import glob
+import difflib
 import json
 import os
 import queue
@@ -56,6 +57,8 @@ WEB_ADDRESS = re.compile(r"(?i)^(?:https?://|www\.)\S+$|^[\w-]+(?:\.[\w-]+)+(?:[
 ADDRESS_KEYS = {"ctrl+l", "alt+d", "f6", "ctrl+t"}  # a browser's way to its address bar
 MEANS_SEARCH = re.compile(r"(?i)\b(?:search|ask|find|look up)\b")
 GOES_BOX = re.compile(r"(?i)address|search|location|url|file name")
+STEP_TEXT, LONG_STEP = 600, 120  # characters of a typed text a step is remembered with; of a step, from which it's a text and no search
+VERSION_WORDS, VERSION_SHARE, JOINT = 8, 0.7, 5  # words a text has at least to have versions, the part of it a new version has too; letters typed over again at a join
 REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 QUIET_LIMIT = 4  # nudges in a row with nothing done: Live has stalled, normal urPal takes over
@@ -652,7 +655,7 @@ TOOLS = [{"functionDeclarations": [
          "into": {"type": "STRING", "description": "The box to type in, by its label or placeholder. Leave out to "
                   "type where the cursor already is (the box on_screen marks \"has the cursor\")."},
          "enter": {"type": "BOOLEAN", "description": "true to press Enter after typing."},
-         "over": {"type": "STRING", "enum": ["replace", "keep"], "description": "Only when told the box holds text already."},
+         "over": {"type": "STRING", "enum": ["replace", "keep"], "description": "Only when the box or document holds text already: 'replace' puts yours in place of all of it (how to change what you wrote: send the whole new text), 'keep' adds it."},
          "same_file": {"type": "BOOLEAN", "description": "true only to add to or change a document you already saved "
                        "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
@@ -1049,7 +1052,8 @@ class Live:
 
     def frame(self, png):
         self.pictures += 1
-        self.ws.send({"realtimeInput": {"video": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}})
+        kind = "image/jpeg" if png.startswith(b"\xff\xd8") else "image/png"
+        self.ws.send({"realtimeInput": {"video": {"mimeType": kind, "data": base64.b64encode(png).decode()}}})
 
     def answer(self, responses):
         for r in (r for r in responses if r.get("id") == SPOKEN):
@@ -1507,6 +1511,13 @@ def front_window():
             continue
         return hwnd
     return None
+
+
+def not_its_popup(hwnd):
+    """The window itself when hwnd is only a list or menu it has open: that one goes away with the next key."""
+    user32 = desktop_apps.user32
+    owner = user32.GetAncestor(hwnd, 3) if hwnd and user32.GetWindowLongW(hwnd, -20) & NO_ACTIVATE else None  # GA_ROOTOWNER
+    return owner if owner and usable(owner) else hwnd
 
 
 def grid(value):
@@ -1999,6 +2010,9 @@ class Task:
         self.saved_windows = set()  # windows this task pressed ctrl+s in: a Save window's own name (Save clicked) counts too
         self.typed_names = set()  # every line this task typed: a file or folder named so was made by this task
         self.repeat_told = set()  # long texts already typed that Gemini was told about once
+        self.own_boxes = set()  # documents (their boxes in Windows) that held only this task's text when it typed there
+        self.last_keys, self.keys_after = "", None  # the last keys pressed, and how many texts had been typed by then
+        self.filled, self.back_told = {}, set()  # pages with boxes filled in: {page: its tab's name}; those it was brought back to
         self.busy = False  # while an action runs (or waits for the user's approval) no frames are sent
         self.clicked_kind = ""  # what the last click was on: link, button ...; "" when it was only a spot
         self.talked, self.slow = set(), False  # what Pal told the user about already (talk); whether the connection was slow
@@ -2022,6 +2036,8 @@ class Task:
         self.titles = set()  # every title the windows and tabs worked in had during the task: those tabs are ours
         self.lock = threading.Lock()
         self.sending = threading.Lock()  # a live frame is sent, or an action begins: never both at once
+
+    to_show = None  # a picture to look over: (its name, its bytes), sent once in place of the next frame
 
     TOLD_ONCE = ("unsaved_told", "idle_told", "claims_told", "text_told", "unwritten_told", "keep_told", "wipe_told", "folder_told", "path_told",
                  "history_told", "new_told", "failed_last", "failed_told")
@@ -2074,6 +2090,7 @@ class Task:
         if windows is None:
             windows = agent.TASK.windows = {}
         windows[title.casefold()] = self.hwnd
+        agent.TASK.working_in = title, self.hwnd
         self.titles.add(tab_name(title))
         return title
 
@@ -2143,6 +2160,7 @@ class Task:
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
             items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
+            show_choices(items)
             chosen = pick_marks(items, box) if box else []
             self.remember_addresses(items)
             self.note_numbers(" ".join(str(i["name"]) for i in items))
@@ -2403,7 +2421,9 @@ class Task:
             return LOOK_BACK.format(task=" ".join(self.job().split())[:2000], did="; ".join(self.story)[-REVIEW_LENGTH:])
         self.reviewed = self.done
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
-        return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now())
+        self.to_show = self.saved_picture()
+        shown = PICTURE_SHOWN.format(name=self.to_show[0]) if self.to_show else ""
+        return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now() + shown)
 
     def work_roots(self):
         """The top folders, under Documents, Desktop or another known folder, of the places this task saved files in."""
@@ -2508,6 +2528,7 @@ class Task:
             return ""
         roots = self.work_roots()
         lines = []
+        own = {os.path.normcase(p + end) for p in self.places for end in ("", ".txt")}  # saved by this task: shown whole, line by line
         for top in roots[:2]:
             for folder, subs, names in os.walk(top):
                 subs.sort()
@@ -2524,13 +2545,13 @@ class Task:
                     try:
                         if os.path.getsize(full) <= FILE_BYTES:
                             with open(full, encoding="utf-8", errors="replace") as opened:
-                                text = opened.read(FILE_WORDS)
+                                text = opened.read(FILE_WHOLE if os.path.normcase(full) in own else FILE_WORDS)
                         else:
                             text = "(large)"
                     except OSError:
                         text = "(can't read)"
                     shown = os.path.join(os.path.basename(top), where, name) if where != "." else os.path.join(os.path.basename(top), name)
-                    words = " ".join(text.split())
+                    words = "\n".join(" ".join(line.split()) for line in text.strip().splitlines()) if os.path.normcase(full) in own else " ".join(text.split())
                     # Spelled out when short: a model reads "alpha" as one piece and doesn't see the h in it.
                     spelled = f" (spelled {'-'.join(words)})" if 0 < len(words) <= SPELL_UP_TO and not words.startswith("(") else ""
                     lines.append(f"{shown}: {json.dumps(words, ensure_ascii=False)}{spelled}")
@@ -2538,8 +2559,27 @@ class Task:
                     break
         if not lines:
             return ""
-        return (" The files on disk now, each with the start of its text (check every condition of the task against "
+        return (" The files on disk now, each with its text or the start of it (check every condition of the task against "
                 "these, not memory): " + "; ".join(lines[:FILES_SHOWN]) + ".")
+
+    def saved_picture(self):
+        """The newest picture this task saved, as it is on disk: shown once in the look-over in place of the window's own frame, so it costs no
+        extra time. None when there's none, or it's bigger than a frame. Real: two shapes in each other's colours, and "done"."""
+        if getattr(self, "places_of", None) is not self.done:
+            return None
+        found = []
+        for path in self.places:
+            try:
+                if os.path.splitext(path)[1].casefold() in PICTURES and 0 < os.path.getsize(path) <= PICTURE_MOST and os.path.getmtime(path) > self.story_began - 1:
+                    found.append((os.path.getmtime(path), path))
+            except OSError:
+                continue
+        if not found:
+            return None
+        path = max(found)[1]
+        with open(path, "rb") as opened:
+            data = opened.read()
+        return (os.path.basename(path), data) if data.startswith((b"\x89PNG", b"\xff\xd8\xff")) else None
 
     def note_place(self, typed):
         """Keeps where a file is being saved: the path typed, or the folder the Save window shows with that name."""
@@ -3526,6 +3566,100 @@ class Task:
             time.sleep(0.03)
         return False
 
+    def own_page(self, into=""):
+        """What the document with the cursor holds, when it's all this task's own; None for any other box (into names one), for text of the
+        user's, and when Windows can't say."""
+        if not usable(self.hwnd) or program_of(self.hwnd) == "explorer.exe" or agent.is_save_dialog(self.title()):
+            return None
+        info = ui_tree.focus_info() or {}
+        if into and not fits(into, info.get("name") or ""):
+            return None
+        if desktop_apps.focus_is_document(self.hwnd):
+            have = desktop_apps.control_text(self.hwnd)
+        elif info.get("kind") == DOCUMENT_KIND and not is_browser(self.hwnd):  # Word and other editors that draw their own page
+            have = ui_tree.document_text(self.hwnd, 4 * TYPE_MOST) or None
+        else:
+            return None
+        return None if have is None or self.not_ours(have) else have
+
+    def doubled(self, text, over, into):
+        """A text that would stand twice in the document: (why it isn't typed, the text to type, True when nothing more has to be asked).
+        Looks at what this task typed before, so an ordinary text costs a few microseconds and nothing is read. Real: the text, then its end
+        again, then a version of it with other words, then that once more, all under each other in one note."""
+        typed = getattr(self, "typed_all", [])
+        again = len(flat(text)) >= REPEAT_TEXT * 3 // 4 and any(flat(t) == flat(text) for t in typed)
+        versions = [] if again else [t for t in typed if new_version(text, t)]
+        on = not again and not versions and any(joint(t, text) for t in typed[-3:])
+        if not (again or versions or on):
+            return "", text, False
+        have = self.own_page(into)
+        if have is None:
+            return "", text, False
+        wiped = getattr(self, "keys_after", None) == len(typed)  # nothing typed since the last keys
+        if desktop_apps.anything_selected(self.hwnd) or wiped and "ctrl+a" in self.last_keys:
+            return "", text, True  # it takes the place of what's selected
+        holds = flat(have)
+        if over == "replace" and holds == flat(text):
+            agent.log_line(f"FAST not written again: the document says exactly this | {first_line(text)[:60]}")
+            return SAYS_THIS, text, False
+        if over in ("replace", "keep"):
+            return "", text, True
+        if again:
+            if flat(text) in holds:
+                agent.log_line(f"FAST not typed twice: it's in the document already | {first_line(text)[:60]}")
+                return IN_ALREADY + ("" if holds == flat(text) else ENDS.format(end=json.dumps(have[-120:], ensure_ascii=False))), text, False
+            saved = self.file_with(text)
+            if saved and not (not holds and shown_document(self.title()).casefold() in (os.path.basename(saved).casefold(), os.path.splitext(os.path.basename(saved))[0].casefold())):
+                agent.log_line(f"FAST not made twice: {saved[-80:]} holds exactly this text")
+                return FILE_HAS_IT.format(path=saved), text, False
+            return "", text, not holds and wiped and any(k in self.last_keys for k in ("backspace", "delete"))  # it was just taken out: back in
+        still = next((t for t in versions if flat(t) in holds), None)
+        if still:
+            agent.log_line(f"FAST typing held: a version of this text is in the document | {first_line(text)[:60]}")
+            return VERSION_THERE.format(old=json.dumps(" ".join(still.split())[:200], ensure_ascii=False)), text, False
+        size = joint(have, text) if on else 0
+        if size:
+            agent.log_line(f"FAST typing goes on where the document ends: '{first_line(text)[:size][:40]}' was there already")
+            text = text[size:]
+            if have.endswith(("\n", "\r")):
+                text = text.lstrip("\n")
+        return "", text, False
+
+    def file_with(self, text):
+        """The file this task saved that holds just this text already; "" when there's none, or when the request still wants a file that isn't there."""
+        if getattr(self, "places_of", None) is not self.done or self.files_to_make():
+            return ""
+        for path in reversed(self.places[-8:]):
+            for full in (path, path + ".txt"):
+                try:
+                    if os.path.getsize(full) <= FILE_BYTES:
+                        with open(full, encoding="utf-8", errors="replace") as opened:
+                            if flat(opened.read()).lstrip("\ufeff") == flat(text):
+                                return full
+                except OSError:
+                    continue
+        return ""
+
+    def says_this(self, steps):
+        """Why not to do these keyboard steps: they select all and type what the document holds already, word for word. Real: a file that was right was
+        emptied, filled with the same text and saved again, 6 s and a card."""
+        for n, step in enumerate(steps):
+            if str(step.get("keys") or "").replace(" ", "").casefold() not in ("ctrl+a", "ctrl+a,backspace", "ctrl+a,delete"):
+                continue
+            rest = steps[n + 1:]
+            if rest and str(rest[0].get("keys") or "").strip().casefold() in ("backspace", "delete"):
+                rest = rest[1:]
+            words = ""
+            for following in rest:
+                if following.get("keys") and str(following["keys"]).strip().casefold() not in ("enter", "return"):
+                    break
+                words += str(following.get("text") or "")
+            have = self.own_page() if words.strip() else None
+            if have and flat(have) == flat(words):
+                agent.log_line(f"FAST not written again: the document says exactly this | {first_line(words)[:60]}")
+                return SAYS_THIS
+        return ""
+
     def not_ours(self, have):
         """Whether this text holds anything this task didn't type."""
         # Spacing doesn't count: pieces typed one after another run together ("alpha" then "bravo" is "alphabravo"),
@@ -3533,11 +3667,16 @@ class Task:
         # Each line must be made only of pieces this task typed, in any order ("alpha" then "charlie" in one document,
         # with "a.txt" typed in a Save window between them).
         pieces = sorted({"".join(p.split()) for t in getattr(self, "typed_all", []) for p in str(t).splitlines() if p.strip()}, key=len, reverse=True)
+        own = None  # a document this task wrote alone, where a line with a word taken out is still its own ("The" gone, to type "A")
         for line in have.splitlines():
             left = "".join(line.split())
             for piece in pieces:
                 left = left.replace(piece, "")
-            if left:
+            if not left:
+                continue
+            if own is None:
+                own = bool(self.own_boxes) and desktop_apps.text_box(self.hwnd) in self.own_boxes
+            if not own or not any(with_a_hole(flat(line), piece) for piece in pieces):
                 return True
         return False
 
@@ -3621,6 +3760,9 @@ class Task:
                 # Ctrl+L does nothing in a chat app: the address went into its message box, and Enter sent it.
                 return {"ok": False, "error": f"Nothing typed: '{self.title()[:60]}' isn't a web browser, so the address would go into "
                         "that app. Use open_url to open a website."}
+        written_so = self.says_this(steps)
+        if written_so:
+            return {"ok": False, "error": written_so}
         seen, did = {self.hwnd}, []
         for number, step in enumerate(steps):
             typing = not step.get("keys")
@@ -3785,6 +3927,50 @@ class Task:
             return f"{here.scheme}://{here.netloc}{address}" if here.netloc else ""
         return address if re.match(r"(?i)[a-z][a-z0-9+.-]*://", address) else "https://" + address
 
+    def note_filled(self, box, typed_enter):
+        """Keeps which page a box was filled in on, with its tab's name: loaded again, it would be empty. Not a search box, nor what was sent off
+        with Enter. The address is asked once for each page."""
+        if typed_enter or not is_browser(self.hwnd) or is_search_box(box or {}):
+            return
+        tab = tab_name(self.title())
+        if tab and (self.hwnd, tab) not in self.filled.values():
+            page = site_page(address) if (address := ui_tree.document_url(self.hwnd)) else ""
+            if page:
+                self.filled[page] = (self.hwnd, tab)
+
+    def filled_in(self, url):
+        """Instead of loading a page this task filled in: goes back to its tab, or says it's here. None when the page may be loaded: it wasn't filled in,
+        its tab is gone, or it was asked for twice. Real: the form's address typed over another tab, and everything filled in a second time."""
+        page = site_page(url)
+        window, tab = self.filled.get(page, (None, ""))
+        if window != self.hwnd or not window or page in self.back_told:
+            return None
+        self.back_told.add(page)
+        if tab_name(self.title()) == tab:
+            if not self.in_front(page):
+                return None
+            agent.log_line(f"FAST not loaded again: filled in already | {page[:80]}")
+            return {"ok": True, "check": STILL_FILLED}
+        here = tab_name(self.title())
+        if not self.show_tab(tab):
+            return None
+        if tab_name(self.title()) != tab or not self.in_front(page):  # another page of that name: maybe one of the user's
+            self.show_tab(here)
+            agent.log_line(f"FAST the tab that was filled in isn't there any more | {page[:80]}")
+            return {"ok": False, "error": NO_SUCH_TAB}
+        agent.log_line(f"FAST back in the tab that's filled in, nothing loaded | {page[:80]}")
+        point_at(self.emit, self.hwnd, "Back to the page")
+        return {"ok": True, "check": BACK_IN_TAB}
+
+    def show_tab(self, tab):
+        """Shows the browser's one tab of this name; over as soon as its title is there. The strip may add to a name: "Weather - Memory usage - 21 MB"."""
+        if not ui_tree.pick_tab(self.hwnd, lambda name: tab_name(name) == tab or tab_name(name).startswith(tab + " - ")):
+            return False
+        began = time.time()
+        while tab_name(self.title()) != tab and time.time() - began < TAB_WAIT:
+            time.sleep(0.01)
+        return True
+
     def go_to(self, address, link):
         """Types the address into the browser's address bar, letter by letter so the user sees it go (about 0.4 s for a
         GitHub page), and goes there: one step for what took three clicks (Issues, Pull requests, Actions: about 7 s)."""
@@ -3795,6 +3981,9 @@ class Task:
             return {"ok": False, "error": f"No address is known for '{link[:60]}'. Give the address itself, or click it."}
         if SEARCH_ADDRESS.search(url):
             return {"ok": False, "error": "Not for searching: type the words into the site's own search box instead."}
+        kept = self.filled_in(url)
+        if kept:
+            return kept
         title_before = self.title()
         typed = type_address(self.hwnd, url, self.emit)
         if not typed.get("ok"):
@@ -4137,7 +4326,7 @@ class Task:
             agent.log_line(f"FAST back and forth refused | {step_key(name, args)[:60]} -> {away[:60]}")
             return {"ok": False, "error": WENT_ROUND.format(away=away[:80])}
         typed_last, self.typed_last = getattr(self, "typed_last", None), None
-        if name == "type_text" and typed_last and not args.get("into") and typed_last == (self.hwnd, first_line(args.get("text"))):
+        if name == "type_text" and typed_last and not args.get("into") and args.get("over") not in ("replace", "keep") and typed_last == (self.hwnd, first_line(args.get("text"))):
             # Notepad got the whole plan twice: Gemini typed a better version straight after the first, which only
             # adds to what's there.
             return {"ok": False, "error": "Not typed: you just typed text that starts the same way here, so it would "
@@ -4161,6 +4350,9 @@ class Task:
                 # youtube.com, then www.youtube.com: the same page, so no second tab
                 return {"ok": True, "check": "Already open: that's the tab you're working in now. Don't open it "
                         "again; carry on in it."}
+            kept = self.filled_in(url) if usable(self.hwnd) and is_browser(self.hwnd) else None
+            if kept:
+                return kept
             before = front_window()
             was = desktop_apps.describe(before)["title"] if before else ""
             in_chrome = []  # the window urPal's own Chrome window took it in, when the extension opened it
@@ -4178,7 +4370,7 @@ class Task:
         if name == "open_app":
             result = agent.open_app(str(args.get("name") or ""), self.emit, self.prompt)
             if result.get("ok") and result.get("window"):
-                self.hwnd = desktop_apps.find(result["window"]) or self.hwnd
+                self.hwnd = not_its_popup(desktop_apps.find(result["window"])) or self.hwnd
                 point_at(self.emit, self.hwnd, "Opened " + str(args.get("name") or "the app")[:40])
                 shown = shown_document(desktop_apps.describe(self.hwnd)["title"]) if usable(self.hwnd) else ""
                 if os.path.splitext(shown)[1] or shown and shown.casefold() != str(args.get("name") or "").casefold() \
@@ -4293,7 +4485,10 @@ class Task:
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
             same = " ".join(text.split()).casefold()
-            if len(same) >= REPEAT_TEXT and not GOES_SOMEWHERE.match(same) and not GOES_BOX.search(into) and same in {" ".join(t.split()).casefold() for t in getattr(self, "typed_all", [])} \
+            twice, text, fine = self.doubled(text, args.get("over"), into)
+            if twice:
+                return {"ok": False, "error": twice}
+            if not fine and len(same) >= REPEAT_TEXT and not GOES_SOMEWHERE.match(same) and not GOES_BOX.search(into) and same in {" ".join(t.split()).casefold() for t in getattr(self, "typed_all", [])} \
                     and same not in self.repeat_told:
                 # A fresh session after a stall typed a Reddit post's whole body a second time. Asked again, it's typed:
                 # the first time may really not have landed.
@@ -4393,7 +4588,11 @@ class Task:
                 text = file_name_as_shown(text, focus)
             if not into and len(text) > 20:
                 self.typed_last = (self.hwnd, first_line(text))
+            anew = args.get("over") == "replace" and bool(self.own_page(into))  # the task's own document: the whole of it goes for the new text
+            box = None if into and not anew else desktop_apps.text_box(self.hwnd) if desktop_apps.focus_is_document(self.hwnd) else None
             typed_before, self.typed_all = getattr(self, "typed_all", []), getattr(self, "typed_all", []) + [text]
+            if box:
+                self.own_boxes.add(box)  # the user's own text was ruled out above
             if at:
                 point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
             ends = self.typing_ends(text)
@@ -4404,7 +4603,7 @@ class Task:
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             with timed("typing", inner=True):
                 choice = {}
-                result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at,
+                result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at, **({"replace": True} if anew else {}),
                                               decide=self.held_text(text, args.get("over"), tool_before, choice))
             if ends and result.get("ok"):  # it glides along with the words
                 self.emit("pointer", label="Typing " + text[:40], x=ends[1][0], y=ends[1][1])
@@ -4427,6 +4626,7 @@ class Task:
             if result.get("ok"):
                 # The box it typed into; one that couldn't be found by name is the one that has the focus now.
                 self.box = (item if into else None) or ui_tree.focused_box()
+                self.note_filled(self.box, args.get("enter"))
             if result.get("ok") and agent.is_save_dialog(where) and where.strip().casefold().startswith("save"):
                 name = os.path.basename(first_line(text).strip().strip('"'))
                 if name and not os.path.isdir(first_line(text).strip().strip('"')):
@@ -4454,7 +4654,7 @@ class Task:
                     result = self.keys(where, "enter", self.box, typed=True)
             return result
         if name == "press_keys":
-            self.last_keys = str(args.get("keys") or "").replace(" ", "").casefold()
+            self.last_keys, self.keys_after = str(args.get("keys") or "").replace(" ", "").casefold(), len(getattr(self, "typed_all", []))
             return self.keys(where, str(args.get("keys") or ""), typed_into)
         if name == "scroll":
             # "up, seconds:1" was taken as down: the first word decides.
@@ -4508,17 +4708,23 @@ class Task:
     def asked_file_missing(self):
         """The files the request names that this task never typed the name of and that aren't in any place it worked in: "Save
         everything as elements.txt", and it was finished with one fact and no file. Told once."""
-        if getattr(self, "asked_told", None) is self.done or not SAVES.search(self.prompt):
+        if getattr(self, "asked_told", None) is self.done:
             return ""
-        named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.job()) if FILE_EXTENSION.search(m.group(0))}
-        typed = {n for t in self.typed_names for n in (t, t.rsplit("/", 1)[-1])}
-        missing = sorted(n for n in named if n not in typed and FILE_EXTENSION.sub("", n) not in typed
-                         and not any(FILE_EXTENSION.sub("", n) in str(what).casefold() for what in getattr(self, "story", None) or []))
+        missing = self.files_to_make()
         if not missing:
             return ""
         self.asked_told = self.done
         agent.log_line(f"FAST done held: the request names {', '.join(missing)[:80]}, never made or used")
         return ASKED_FILES.format(names=", ".join(f"'{n}'" for n in missing[:4]))
+
+    def files_to_make(self):
+        """The files the request wants written whose names were never typed or used."""
+        if not SAVES.search(self.prompt):
+            return []
+        named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.job()) if FILE_EXTENSION.search(m.group(0))}
+        typed = {n for t in self.typed_names for n in (t, t.rsplit("/", 1)[-1])}
+        return sorted(n for n in named if n not in typed and FILE_EXTENSION.sub("", n) not in typed
+                      and not any(FILE_EXTENSION.sub("", n) in str(what).casefold() for what in getattr(self, "story", None) or []))
 
     def typing_ends(self, text):
         """text_ends for the box that has the keyboard; None when there's none, or Windows can't say."""
@@ -4872,9 +5078,17 @@ class Task:
             names = ui_tree.names_at(x, y)
         except Exception:  # noqa: BLE001 - can't check: click as listed
             return ""
-        if not names or any(fits(item["name"], name) or fits(name, item["name"]) for name in names):
+        if not names or any(fits(item["name"], name) or fits(name, item["name"]) for name in names) or self.shown_in(item, names):
             return ""
         return names[0]
+
+    def shown_in(self, item, names):
+        """Whether the thing at a listed row's spot is the drop-down that shows the row: "Feet" in the box "Input unit" was refused six times, though a
+        click there is just what opens the list."""
+        return any(box.get("kind") == "combobox" and box.get("rect") and item.get("rect") and box["name"] in names
+                   and box["rect"][0] <= (item["rect"][0] + item["rect"][2]) / 2 < box["rect"][2]
+                   and box["rect"][1] <= (item["rect"][1] + item["rect"][3]) / 2 < box["rect"][3]
+                   for marks in self.marks for box in marks.values())
 
     def click_several(self, where, clicks):
         """Several clicks in one call, each through click() with all its checks. Every one is found in the list before
@@ -4890,7 +5104,7 @@ class Task:
                 item = exact[1] if exact else self.marked(int(spot.get("mark")), label)
             except (TypeError, ValueError):
                 item = None
-            if item is None or not fits(label, item["name"]) or other_number(label, item["name"]):
+            if item is None or not fits(label, item["name"]) or other_number(label, item["name"]) or another_thing(label, item):
                 return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
                         "and number exactly as in the newest list."}
             if item["kind"] != "button" and any(i is item for i in items):
@@ -4956,7 +5170,8 @@ class Task:
                 agent.log_line(f"FAST number {number} is '{item['name'][:60]}' but '{label[:60]}' is number "
                                f"{exact[0]}: clicked that")
                 number, item = exact
-            if label and (not fits(label, item["name"]) or other_number(label, item["name"])):
+            shown = item["kind"] == "combobox" and agent._plain(label) == agent._plain(item.get("value"))  # named by what it shows: "Feet" for "Input unit"
+            if label and not shown and (not fits(label, item["name"]) or other_number(label, item["name"]) or another_thing(label, item)):
                 return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
                         "clicked. Find the thing you mean in the newest on_screen list and use its number."}
             self.closeup, self.clicked_kind = None, item.get("kind", "")
@@ -5342,13 +5557,17 @@ LOOK_BACK = ("Before you finish: the task was \"{task}\" What you really did: {d
              "only what these actions really showed.")
 REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you really did: {did}.{files} Go through every part of the "
           "task and find the action that did it, in the window it belongs in: text meant for a picture or a document is done only if it was typed in that app, not as a file's or folder's name. A part with no action isn't done: do it now. Then read each file's text above "
-          "against the task and the folders as they are now: a list of files names exactly the files that are there now, and "
+          "against the task and the folders as they are now, and what each box on screen holds in the new list (a site or an app may have changed what "
+          "was typed): what differs from the task isn't done: a list of files names exactly the files that are there now, and "
           "something written before what it describes was made or moved is out of date: fix it. What is done and saved stays as "
           "it is: never start it over or make it a second time. If nothing is missing, call "
           "done again straight away, and say only what these actions did.")
 # The files as they are on disk at the end, for the look-over: where each one is and what it says. Gemini judged "any
 # file whose text contains h" from memory three times and left a.txt ('alpha') behind each time.
 FILES_SHOWN, FILE_WORDS, FILE_BYTES, SPELL_UP_TO = 40, 60, 20000, 24
+FILE_WHOLE, PICTURES, PICTURE_MOST = 600, {".png", ".jpg", ".jpeg"}, 60_000  # characters of a file this task wrote; bytes of a picture: no more than a frame, so it takes no longer to send
+PICTURE_SHOWN = (" The picture you get with this is {name} as it was saved, not the window: look for each thing the task wants in it (its shape, colour, place "
+                 "and size) and for anything that shouldn't be there.")
 WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 20  # keyboard steps in one call: 13 were sent for test 4's folders, refused, and a turn went by
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
@@ -5374,6 +5593,21 @@ TYPED_IN = {None, 50003, 50004}  # UI Automation's combo box and edit box, or on
 DOCUMENT_KIND = 50030  # UI Automation's Document control type (Word, VS Code, the new Notepad)
 SAVED_DOC = ("Not typed: this document is already saved as '{name}'. Text for another file starts in a new document: press "
              "ctrl+n, then type it there. Only if this text belongs in '{name}' itself, type it again with same_file true.")
+IN_ALREADY = ("Not typed: this exact text is in the document already, so it would stand there twice. Go on with the next step. Really meant to be there "
+              "twice? over 'keep'.")
+ENDS = " The document now ends with: {end}."
+VERSION_THERE = ("Not typed: the document already holds this text with other words: {old}. To change it, send the whole new text of the document with over "
+                 "'replace'. Only if both must stand there, over 'keep'.")
+FILE_HAS_IT = ("Not typed: '{path}' is saved with exactly this text already. Don't make or save it a second time. Is another part of the task left? Do that. "
+               "Nothing left? Call done.")
+SAYS_THIS = ("Nothing done: the document says exactly this already, word for word. Leave it as it is and go on with what's left of the task; nothing "
+             "left? Call done.")
+TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does
+STILL_FILLED = ("You're on that page now, and what you filled in is still there: it wasn't loaded again, that would empty it. Read what the boxes hold in the list. "
+                "Really want it empty? Ask for it once more.")
+BACK_IN_TAB = ("That page was still open in its own tab: you're back in it, with everything you filled in, and nothing was loaded again. Read what the boxes "
+               "hold in the list.")
+NO_SUCH_TAB = "The tab you filled in isn't open any more, and nothing was loaded over this one. Open the page in a new tab with open_url and fill it in there."
 NEW_PAGE_WAIT = 2.0  # seconds at most for the empty document after ctrl+n
 AT_THE_END = ("Not scrolled: this is the very {end} already, as you were told. There's nothing more that way: read what's on screen, scroll the "
               "other way, search the page with find_on_page, or open what you need.")
@@ -5402,6 +5636,59 @@ def fits(want, have):
     return bool(a & b)
 
 
+def another_thing(want, item):
+    """True when the name asked for shares a word with the thing's name and still means something else: each has a word the
+    other doesn't, and no more than half of either is the same ("Close Navigation" is not "Close Calculator"), or they
+    differ in a word at the same place ("Open in new tab", "Open in new window"). Goes by the names alone, so it holds in
+    any language that puts spaces between words. A name that's only shorter, longer or cut off is the same thing, a remark in
+    brackets ("Documents (pinned)") is no part of it, numbers are other_number's, and a click in a text box presses nothing: Gemini calls those what they are ("Search text box")."""
+    kind = str(item.get("kind") or "")
+    if kind in ("textbox", "combobox", "document", "canvas"):
+        return False
+    plain = lambda text: [w for w in (re.sub(r"^\W+|\W+$", "", p) for p in re.sub(r"\([^()]*\)", " ", agent._plain(text)).split()) if w and not re.search(r"\d", w)]  # noqa: E731
+    a, b = [w for w in plain(want) if w != kind], plain(item.get("name"))
+    same = lambda x, y: x == y or min(len(x), len(y)) >= 3 and (x.startswith(y) or y.startswith(x))  # noqa: E731
+    shared = [w for w in a if any(same(w, other) for other in b)]
+    if not shared or len(shared) == len(a) or all(any(same(w, other) for other in a) for w in b):
+        return False
+    return len(shared) * 2 <= min(len(a), len(b)) or len(a) == len(b) and sum(not same(x, y) for x, y in zip(a, b)) == 1
+
+
+def with_a_hole(line, piece):
+    """Whether line is piece with one part taken out, and most of it still there."""
+    if len(line) < max(6, len(piece) / 2) or len(line) >= len(piece):
+        return False
+    front = len(os.path.commonprefix([line, piece]))
+    return front + len(os.path.commonprefix([line[::-1], piece[::-1]])) >= len(line)
+
+
+def flat(text):
+    """A text without its spaces and line ends: an editor changes those, and pieces typed one after another run together."""
+    return "".join(str(text or "").split())
+
+
+def new_version(text, old):
+    """Whether text is old with some words changed: most of old's words are in it, in the same order. Works on words of any language."""
+    if len(text) * 2 < len(old) * VERSION_SHARE:
+        return False
+    new, had = (re.findall(r"\w+", str(t).casefold())[:400] for t in (text, old))
+    if len(had) < VERSION_WORDS or len(set(new) & set(had)) < VERSION_SHARE * len(set(had)):
+        return False
+    return sum(block.size for block in difflib.SequenceMatcher(None, had, new, autojunk=False).get_matching_blocks()) >= VERSION_SHARE * len(had)
+
+
+def joint(have, text):
+    """How many characters at the start of text the document ends with already, when they begin in the middle of a word: "...colour is blue." and
+    then "s blue.\\nReplacements: 4". Nobody types that on purpose; it's a session going on from a text it saw cut off."""
+    have = str(have or "").replace("\r\n", "\n").replace("\r", "\n").rstrip()
+    if not text or not text[0].isalnum():
+        return 0
+    for size in range(min(len(have) - 1, len(text) - 1, 200), JOINT - 1, -1):
+        if have[-size - 1].isalnum() and have.endswith(text[:size]):
+            return size
+    return 0
+
+
 def ranges(numbers):
     """[2, 3, 4, 10] -> "2-4, 10": what follows on without a gap shows as one range. Counting down works too."""
     out, start = [], 0
@@ -5414,6 +5701,7 @@ def ranges(numbers):
     return ", ".join(out)
 
 
+VALUED, HELD_SHOWN = {"textbox", "combobox", "spinner", "slider"}, 60  # kinds of boxes whose value is told; characters of it at most
 # A checkbox's or radio button's state in the list: clicking one again undoes it.
 STATES = {("checkbox", True): " (ticked)", ("checkbox", False): " (not ticked)",
           ("radio", True): " (chosen)", ("radio", False): " (not chosen)"}
@@ -5426,6 +5714,33 @@ def numbers_cut(name):
     rest = name[name.rfind(" ", 0, MARK_NAME) + 1:]
     found = re.findall(r"(?:[$\u20ac\u00a3\u00a5\u20b9]\s?)?(?<![^\W_])\d+(?:[.,]\d+)*(?:\s?[%\u20ac\u20b9])?(?![^\W_])", rest)[:4]
     return f" (its name goes on, with {', '.join(found)})" if found else ""
+
+
+def show_choices(items):
+    """Gives each drop-down without a value of its own the row it shows, which newer Windows apps list as a thing inside it: "Input unit" held "Feet",
+    and nothing said so."""
+    for box in items:
+        if box.get("kind") != "combobox" or box.get("value") or not box.get("rect"):
+            continue
+        left, top, right, bottom = box["rect"]
+        rows = [i for i in items if i.get("kind") in ("listitem", "text") and i.get("rect") and i["name"] and i["name"] != box["name"]]
+        inside = [i for i in rows if left - 4 <= i["rect"][0] and i["rect"][2] <= right + 4 and top - 4 <= i["rect"][1] and i["rect"][3] <= bottom + 4]
+        if any(i["kind"] == "listitem" and i["rect"][0] < right and left < i["rect"][2] and i not in inside
+               and i["rect"][3] > top - (bottom - top) / 2 and i["rect"][1] < bottom + (bottom - top) / 2 for i in rows):
+            continue  # it's open: the rows over and round it are choices, not what it holds
+        if inside and len({i["name"] for i in inside}) == 1:
+            box["value"] = inside[0]["name"]
+            for item in inside:
+                item["shown_in"] = box["name"]
+
+
+def holds(item, name):
+    """What a box in the list holds now, as Windows says: "07" typed into an hour that takes 11 to 21 shows 11, and a small picture of it was
+    all Gemini had to go by. Read with the list already: no extra time."""
+    value = " ".join(str(item.get("value") or "").split()) if item["kind"] in VALUED else ""
+    if not value or item.get("password") or value.casefold() == name.casefold():
+        return ""
+    return f" holds {json.dumps(without_secrets(value)[:HELD_SHOWN], ensure_ascii=False)}"
 
 
 def list_lines(chosen, at=None):
@@ -5452,7 +5767,7 @@ def list_lines(chosen, at=None):
             start = end
             continue
         name = " ".join(item["name"].split())
-        lines.append(f'{n}: {item["kind"]} "{name[:MARK_NAME]}" at {item["x"]},{item["y"]}{numbers_cut(name)}'
+        lines.append(f'{n}: {item["kind"]} "{name[:MARK_NAME]}" at {item["x"]},{item["y"]}{numbers_cut(name)}{holds(item, name)}'
                      + (" (has the cursor)" if n == at else "") + STATES.get((item["kind"], item.get("on")), ""))
         start += 1
     return lines
@@ -5473,14 +5788,16 @@ def pick_marks(items, box=None):
     to bottom in rows, then left to right). Backdrops (the page, the video) and disabled things are left out, and one
     thing Windows lists twice (a link and its text, with the same name in the same place) is listed once."""
     chosen, named = [], {}
-    rows = [item for item in items if item["kind"] in ROWS and item.get("rect")]
+    rows = [item for item in items if item["kind"] in ROWS and item.get("rect") and not item.get("shown_in")]
     for item in sorted(items, key=lambda i: (i["y"] // 15, i["x"])):
         if item["kind"] not in MARKABLE or not item.get("enabled", True) or not " ".join(item["name"].split()):
             continue
         if is_ad(item["name"]) or (item["kind"] == "link" and AD_LINK.search(item.get("value") or "")):
             continue  # an ad: never offered, so never clicked or counted
-        if item["kind"] in agent.TEXT_BOXES and item.get("readonly"):
-            continue  # a box nothing can be typed in (File Explorer's Date modified cell): it only crowds the list
+        if item["kind"] == "textbox" and item.get("readonly"):
+            continue  # a box nothing can be typed in (File Explorer's Date modified cell): it only crowds the list. A drop-down to pick from stays
+        if item.get("shown_in"):
+            continue  # what a closed drop-down shows: told with the box ("Input unit" holds "Feet")
         if item["kind"] in agent.TEXT_BOXES and cell_of(item, rows):
             continue
         rect = item.get("rect")
@@ -5687,12 +6004,29 @@ DOING = {"click": "clicking", "click_several": "clicking", "type_text": "typing"
          "open_url": "opening", "go_to": "opening", "scroll": "scrolling", "find_on_page": "looking for", "drag": "dragging", "wait": "waiting"}
 
 
+def step_words(name, args):
+    """An action as task.done keeps it. Its texts are whole, or shortened in the middle with a note that says so: cut at 120 characters,
+    "My favourite colour i" was all the next session saw, so it typed on from there: "s blue." """
+    def short(value):
+        if isinstance(value, dict):
+            return {key: short(inner) for key, inner in value.items()}
+        if isinstance(value, list):
+            return [short(inner) for inner in value]
+        if not isinstance(value, str) or len(value) <= STEP_TEXT:
+            return value
+        half = STEP_TEXT // 2
+        return f"{value[:half]} [... shortened only in this list: all {len(value)} characters are in ...] {value[-half:]}"
+    return f"{name} {json.dumps(short(args), ensure_ascii=False)}"
+
+
 def is_writing(step):
     """Whether a step of task.done typed words that stay somewhere: anything but one line sent off with Enter, as a search is."""
     tool, _, args = str(step).partition(" ")
     if tool != "type_text":
         return tool in ("keyboard", "paste")
     try:
+        if len(args) > LONG_STEP:
+            return True
         args = json.loads(args)
         return not args.get("enter") or "\n" in str(args.get("text") or "").strip()
     except (ValueError, TypeError, AttributeError):
@@ -6292,6 +6626,7 @@ def run(prompt, emit, voice=False, part=""):
             if task.hwnd:
                 point_at(emit, task.hwnd, "Looking at your screen")
         asked, acted, turn_began = time.time(), False, time.time()
+        agent.waited_on_cards()  # what was asked before this task is no part of it
         allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False  # approvals so far: a send needs a new one
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
         call_words = 0  # voice mode: the last piece with words when that action was done
@@ -6332,6 +6667,8 @@ def run(prompt, emit, voice=False, part=""):
                 kept_back, unsure_of, answered_at, calm_since = None, None, pieces.count if pieces else 0, time.time()
                 emit("status", label="Listening")
             agent.check_stop()
+            # Real: a card was answered after 6.5 minutes, and the task ended right after the yes, for taking too long.
+            turn_began += agent.waited_on_cards()
             if not task.idle and (time.time() - turn_began > MAX_SECONDS or task.attempts >= MAX_ACTIONS):
                 handover = "the task was taking too long in Fast mode"
                 if not voice:
@@ -7049,7 +7386,7 @@ def run(prompt, emit, voice=False, part=""):
                 if worked and thinking:
                     wrote = own_text(name, args, task.prompt) or wrote
                 if worked:
-                    task.done.append(what)
+                    task.done.append(step_words(name, args))
                     task.note_work(name, args)
                     task.trail = task.trail[-3:] + [(worked_in, title_before, step_key(name, args))]
                 if worked or (isinstance(result, dict) and result.get("closeup")):
@@ -7147,12 +7484,13 @@ def run(prompt, emit, voice=False, part=""):
                     if words != read:
                         last["response"]["text"] = read = words
             with timed("taking the frame"):
-                png = closeup or task.picture()
+                saved, task.to_show = task.to_show, None
+                png = closeup or (saved[1] if saved else task.picture())
             task.hold = closeup is not None
             with timed("sending"), slow_net(task, SLOW_SEND):
                 if png:
                     if closeup is None:
-                        in_frame[0] = looks()
+                        in_frame[0] = None if saved else looks()  # after a saved picture the window itself follows at once
                     send("frame", png)
                 send("answer", responses)
             if pieces and pieces.talking():

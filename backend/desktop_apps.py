@@ -523,6 +523,14 @@ def control_text(hwnd):
     return buffer.value
 
 
+def anything_selected(hwnd):
+    """True when text is selected in the box typing goes to in hwnd (typing takes its place); False when none is, or it doesn't say."""
+    box, span = text_box(hwnd), ctypes.c_size_t()
+    if not box or not user32.SendMessageTimeoutW(box, 0x00B0, 0, None, 2, 300, ctypes.byref(span)):  # EM_GETSEL
+        return False
+    return (span.value & 0xFFFF) != (span.value >> 16 & 0xFFFF)
+
+
 def focus_is_document(hwnd):
     """The cursor is in a document (a multi-line text area: Notepad, WordPad, a code editor), not a one-line box
     such as a file name being renamed."""

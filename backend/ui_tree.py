@@ -954,6 +954,59 @@ def document_url(hwnd):
     return str(box.get("url") or "")
 
 
+TAB_THINGS = 400  # parts of a browser's own frame looked through for its tabs, at most
+
+
+def _pick_tab(hwnd, wanted):
+    """The browser's tab that wanted(name) is true for is shown, when there's exactly one. The page itself isn't gone through, only the frame round it."""
+    from ui_focus import _kind
+    auto, root, walker = _automation(), ctypes.c_void_p(), ctypes.c_void_p()
+    found, waiting, looked = [], [], 0
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        _method(auto, 14, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(walker))  # ControlViewWalker
+        waiting = [root] if root else []
+        while waiting and looked < TAB_THINGS:
+            parent = waiting.pop(0)
+            child = ctypes.c_void_p()
+            _method(walker, 4, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, parent, ctypes.byref(child))  # GetFirstChildElement
+            while child:
+                looked += 1
+                kind, following = _kind(child), ctypes.c_void_p()
+                _method(walker, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, child, ctypes.byref(following))  # GetNextSiblingElement
+                if kind == 50019 and wanted(_name(child) or ""):
+                    found.append(child)
+                elif kind in (50030, 50019, 50000, 50004):  # the page, another tab, a button, the address: nothing to look for in there
+                    _release(child)
+                else:
+                    waiting.append(child)
+                child = following
+            if parent is not root:
+                _release(parent)
+        if len(found) != 1:
+            return False
+        return _run(found[0], SELECTION_PATTERN, IID_SELECTION, 3) or _run(found[0], LEGACY_PATTERN, IID_LEGACY, 4)  # Select, else its default action
+    finally:
+        for element in found + [e for e in waiting if e is not root] + [walker, root]:
+            _release(element)
+
+
+def pick_tab(hwnd, wanted):
+    """_pick_tab, given at most PRESS_WAIT seconds. False when it can't."""
+    box = {}
+
+    def go():
+        try:
+            box["done"] = _pick_tab(hwnd, wanted)
+        except (OSError, ValueError, ctypes.ArgumentError):
+            box["done"] = False
+    helper = threading.Thread(target=go, daemon=True, name="urPal pick tab")
+    with _turn():
+        helper.start()
+        helper.join(PRESS_WAIT)
+    return bool(box.get("done"))
+
+
 def shown_text(hwnd, limit, wait):
     """What's in view of the window's document, given at most wait seconds. "" for one that doesn't tell."""
     return document_text(hwnd, limit, True, wait)

@@ -1225,12 +1225,21 @@ def batch_covers(action, title, detail):
 def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
     """Show a card in the island and wait for the user's click. True only if they approved. In agent mode one card at a
     time, and the other agent works on meanwhile."""
-    member = getattr(TASK, "crew", None)
-    with member.asking() if member else contextlib.nullcontext():
-        allowed = ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+    member, shown = getattr(TASK, "crew", None), time.time()
+    try:
+        with member.asking() if member else contextlib.nullcontext():
+            allowed = ask_on_card(action, title, detail, explanation, emit, confirm, app, always_ask, **extra)
+    finally:
+        TASK.card_wait = getattr(TASK, "card_wait", 0) + time.time() - shown
     if allowed:
         TASK.allowed = getattr(TASK, "allowed", 0) + 1  # Fast urPal: nothing was sent in a task where this didn't grow
     return allowed
+
+
+def waited_on_cards():
+    """Seconds this task waited for the user's answer on cards since this was last asked: no part of its own time."""
+    waited, TASK.card_wait = getattr(TASK, "card_wait", 0), 0
+    return waited
 
 
 def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
@@ -1770,7 +1779,11 @@ def target_window(query, emit):
                       "be seen, clicked or typed. Stop now and tell the user to unlock the PC, then ask again. "
                       "Don't try other ways."}
     emit("status", label="Finding " + query[:60])
-    hwnd = desktop_apps.wait_for(query, 0.5) or renamed_window(query) or desktop_apps.wait_for(query, 8)
+    # Fast urPal knows the very window. By name, an open drop-down (a second window of the app) or another window of that name was found, and
+    # the click was measured from its corner: "Yards" chosen, "Feet" pressed.
+    exact = getattr(TASK, "working_in", None)
+    exact = exact[1] if exact and exact[0] == query and desktop_apps.user32.IsWindow(exact[1]) and desktop_apps.user32.IsWindowVisible(exact[1]) else None
+    hwnd = exact or desktop_apps.wait_for(query, 0.5) or renamed_window(query) or desktop_apps.wait_for(query, 8)
     if not hwnd:
         return None, {"ok": False, "error": f"No open window matches '{query}'.",
                       "open_windows": desktop_apps.list_open_windows()}
