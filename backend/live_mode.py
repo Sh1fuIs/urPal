@@ -4114,12 +4114,15 @@ class Task:
         if written_so:
             return {"ok": False, "error": written_so}
         seen, did = {self.hwnd}, []
+        notes = []  # what a step had to say, though it went right
         for number, step in enumerate(steps):
             typing = not step.get("keys")
             what = f"type '{first_line(step['text'])[:40]}'" if typing else str(step["keys"])[:40]
             before = self.state()
             result = self.act("type_text", {"text": step["text"], "enter": bool(step.get("enter"))}) if typing \
                 else self.act("press_keys", {"keys": step["keys"]})
+            if result.get("told"):
+                notes.append(result["told"])
             error = "" if result.get("ok") else result.get("error") or "it didn't work."
             if not error and "NOT pressed" in str(result.get("enter") or ""):
                 did.append(what)
@@ -4137,7 +4140,7 @@ class Task:
                 self.halfway = (self.hwnd, [written(s) for s in steps[:len(did)]])
                 return {"ok": False, "error": f"Stopped at step {number + 1} ({what}): {error} Steps already done, "
                         f"don't repeat them: {', '.join(did) or 'none'}.{self.ends_with() if any(self.halfway[1]) else ''}"}
-        return {"ok": True}
+        return noting({"ok": True}, " ".join(notes)) if notes else {"ok": True}
 
     def ends_with(self):
         """What the document being written in ends with now, for Gemini to see that its text is in; "" when Windows can't say."""
@@ -4595,6 +4598,7 @@ class Task:
                 self.saved_files.add(name)
         pressed = {tuple(c) for c in combos}
         copies = bool(pressed & {("ctrl", "c"), ("ctrl", "x")})
+        taken = self.files_taken() if copies else ""
         clipboard = clipboard_count() if copies else 0
         self.entered = self.before_enter(box) if ("enter",) in pressed else None
         to_end = {("ctrl", "home"): "up", ("ctrl", "end"): "down"}.get(tuple(combos[0])) if len(combos) == 1 else None
@@ -4624,10 +4628,22 @@ class Task:
                 agent.log_line(f"FAST nothing was copied | {text[:40]} in {where[:60]}")
                 return {"ok": False, "error": NOTHING_COPIED}
             self.copied = True
+            if taken:
+                result = noting(result, taken)
         if getattr(self, "copied", False) and ("ctrl", "v") in pressed:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def files_taken(self):
+        """Before ctrl+c or ctrl+x in a list of files: which ones it takes. "down, down, ctrl+x" for two files took the second only, and nothing said so. A few ms."""
+        if program_of(self.hwnd) != "explorer.exe":
+            return ""
+        try:
+            names = ui_tree.selected_now()
+        except Exception:  # noqa: BLE001 - can't tell
+            return ""
+        return "" if not names else f"That took {len(names)} thing{'s' * (len(names) > 1)}: " + ", ".join(f"'{n[:60]}'" for n in names[:12]) + "."
 
     def hour_of_the_day(self, text, into):
         """Why not to type this into the hours of a clock that goes from 0 to 23, once: the request says that hour with PM. "7:30 PM" went in as 07:30, twice."""
@@ -5242,12 +5258,15 @@ class Task:
     def know_tabs(self):
         """The first time this task is in a window: which tabs it has, read in the background. Those were there before."""
         hwnd = self.hwnd
-        if not hwnd or hwnd in self.tabs_there:
+        if not hwnd or hwnd in self.tabs_there or not is_window(hwnd):
             return
         box = self.tabs_there[hwnd] = {"ids": set(), "told": set()}
 
         def go():
-            box["ids"] = {tab for tab, _, _ in ui_tree.frame_tabs(hwnd)}
+            try:
+                box["ids"] = {tab for tab, _, _ in ui_tree._frame_tabs(hwnd)}
+            except (OSError, ValueError, ctypes.ArgumentError):
+                pass  # can't be told: nothing is held
         box["helper"] = threading.Thread(target=go, daemon=True, name="urPal knows the tabs")
         box["helper"].start()
 
@@ -5786,6 +5805,27 @@ class Task:
             return ""
         return names[0]
 
+    def suggestions_away(self, item):
+        """Closes the list of suggestions a text box opened over a listed thing: with Escape, as it takes the keys while it's open. True when it's gone. Real: File
+        Explorer's address was copied, its suggestions stayed open over the folders, and three clicks on "archive" were refused."""
+        x, y = desktop_apps.screen_point(self.hwnd, item["x"], item["y"])
+        user32 = desktop_apps.user32
+
+        def over():
+            top = user32.GetAncestor(user32.WindowFromPoint(desktop_apps.POINT(int(x), int(y))), 2)  # GA_ROOT
+            return bool(top) and top != self.hwnd and desktop_apps.own_popup(top, self.hwnd)
+        try:
+            if not over() or not (ui_tree.focus_info() or {}).get("text"):
+                return False  # a menu, or nothing of this window's: Escape isn't ours to press
+            desktop_apps.press(self.hwnd, [("esc",)])
+            end = time.time() + LIST_CLOSES
+            while over() and time.time() < end:
+                time.sleep(0.02)
+            agent.log_line("FAST closed the suggestions over it")
+            return not over()
+        except Exception:  # noqa: BLE001 - can't: said as before
+            return False
+
     def shown_in(self, item, names):
         """Whether the thing at a listed row's spot is the drop-down that shows the row: "Feet" in the box "Input unit" was refused six times, though a
         click there is just what opens the list."""
@@ -5914,6 +5954,8 @@ class Task:
                     point_at(self.emit, self.hwnd, "Clicked " + item["name"][:60], item["x"], item["y"])
                     agent.log_line(f"PRESSED by name ('{moved[:40]}' covers its spot) | {item['name'][:60]}")
                     return {"ok": True, "clicked": f"number {number}: '{item['name'][:80]}' (by name)"}
+            if moved and self.suggestions_away(item):
+                moved = self.moved_away(item)
             if moved:
                 return {"ok": False, "error": f"Not clicked: the screen changed since that list. '{item['name'][:60]}' "
                         f"isn't at number {number}'s spot any more ('{moved[:60]}' is there now). Find it in the "
@@ -6064,6 +6106,10 @@ def in_view(hwnd, items):
                 continue
         kept.append(item)
     return kept
+
+
+def is_window(hwnd):
+    return bool(ctypes.windll.user32.IsWindow(ctypes.c_void_p(hwnd)))
 
 
 def shown(hwnd, x, y):
@@ -6412,6 +6458,7 @@ SAYS_THIS = ("Nothing done: the document says exactly this already, word for wor
              "left? Call done.")
 TAB_GONE = ("The window is in front, but it shows '{now}': no tab called '{tab}' is open in it any more. Go back to that page with alt+left if it was in this "
             "tab, or open it again.")
+LIST_CLOSES = 0.3  # seconds at most for a list of suggestions to close
 CLOSES_TAB = {("ctrl", "w"), ("ctrl", "f4")}
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does
 STILL_FILLED = ("You're on that page now, and what you filled in is still there: it wasn't loaded again, that would empty it. Read what the boxes hold in the list. "

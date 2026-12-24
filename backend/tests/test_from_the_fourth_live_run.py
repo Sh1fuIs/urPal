@@ -347,6 +347,8 @@ class FilesThatWerentWritten(FastSetup):
     def test_a_tab_from_before_the_task_stays_open(self):
         tabs = [((1,), "todo.txt", False), ((2,), "ideas.txt", True)]
         self.start(patch.object(ui_tree, "frame_tabs", side_effect=lambda hwnd, select=None: list(tabs)))
+        self.start(patch.object(ui_tree, "_frame_tabs", side_effect=lambda hwnd, select=None: list(tabs)))
+        self.start(patch.object(live_mode, "is_window", return_value=True))
         pressed = []
         self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(["+".join(c) for c in combos]) or {"ok": True}))
         task = live_mode.Task("write a poem, save it, close only what you opened", lambda *a, **k: None)
@@ -368,6 +370,30 @@ class FilesThatWerentWritten(FastSetup):
         other = live_mode.Task("close it", lambda *a, **k: None)
         other.hwnd = WINDOW
         self.assertTrue(other.act("press_keys", {"keys": "ctrl+w"})["ok"])                         # a window without tabs
+
+    def test_suggestions_over_a_thing_are_closed_first(self):
+        item = {"kind": "listitem", "name": "beet", "x": 100, "y": 100, "enabled": True}
+        for above, typing, closed in ((77, True, True), (77, False, False), (WINDOW, True, False), (88, True, False)):
+            task, pressed = self.task("open beet"), []
+            task.marks = [{1: item}]
+            shown = [above]
+            with patch.object(desktop_apps, "screen_point", return_value=(5, 6)), patch.object(ui_tree, "focus_info", return_value={"text": typing}), \
+                    patch.object(desktop_apps, "own_popup", side_effect=lambda top, hwnd: top == 77), \
+                    patch.object(desktop_apps, "press", side_effect=lambda hwnd, keys: pressed.append(keys) or shown.__setitem__(0, WINDOW) or {"ok": True}), \
+                    patch.object(desktop_apps, "user32") as user32:
+                user32.GetAncestor.side_effect = lambda *a: shown[0]
+                self.assertEqual(task.suggestions_away(item), closed)
+            self.assertEqual(pressed, [[("esc",)]] if closed else [])                               # a menu, or another app's window: no Escape
+
+    def test_what_was_cut_is_said(self):
+        task = self.task("move the letters with an r")
+        for program, names, said in (("explorer.exe", ["brief.txt"], "took 1 thing: 'brief.txt'."), ("explorer.exe", ["a", "b"], "took 2 things: 'a', 'b'."),
+                                     ("explorer.exe", None, ""), ("notepad.exe", ["a"], "")):
+            with patch.object(live_mode, "program_of", return_value=program), patch.object(ui_tree, "selected_now", return_value=names):
+                self.assertEqual(task.files_taken()[5:], said)
+        with patch.object(task, "act", side_effect=[{"ok": True}, live_mode.noting({"ok": True}, "That took 1 thing: 'b'.")]):
+            got = task.keyboard([{"keys": "down"}, {"keys": "ctrl+x"}])
+        self.assertEqual(live_mode.tell(got, None)["note"], "That took 1 thing: 'b'.")
 
     def test_two_spaces_where_its_text_met_one(self):
         folder = tempfile.mkdtemp()
