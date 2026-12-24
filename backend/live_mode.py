@@ -1999,10 +1999,11 @@ def clipboard_count():
     return desktop_apps.user32.GetClipboardSequenceNumber()
 
 
-def clipboard_files():
-    """True when files were copied or cut last: there's no text to paste then. Nothing is read."""
+def nothing_to_paste():
+    """True when the clipboard has no text and no picture: a file that was cut or copied, or nothing at all, as File Explorer empties it once a cut file
+    is pasted. Nothing is read."""
     has = ctypes.windll.user32.IsClipboardFormatAvailable
-    return bool(has(15)) and not has(13)  # CF_HDROP, CF_UNICODETEXT
+    return not any(has(kind) for kind in (13, 1, 2, 8))  # CF_UNICODETEXT, CF_TEXT, CF_BITMAP, CF_DIB
 
 
 def clipboard_changed(before):
@@ -4607,10 +4608,10 @@ class Task:
             if os.path.splitext(name)[1]:
                 self.saved_files.add(name)
         pressed = {tuple(c) for c in combos}
-        if ("ctrl", "v") in pressed and program_of(self.hwnd) != "explorer.exe" and clipboard_files() and desktop_apps.control_text(self.hwnd) is not None:
+        if ("ctrl", "v") in pressed and program_of(self.hwnd) != "explorer.exe" and nothing_to_paste() and desktop_apps.control_text(self.hwnd) is not None:
             # A path was copied, then a file cut: ctrl+v put nothing on the first line, and the task was called done.
-            agent.log_line("FAST paste refused: files, and a box for text")
-            return {"ok": False, "error": "Not pressed: the clipboard holds a file now, no text, so nothing would come here. Cutting or copying a file took the place of what "
+            agent.log_line("FAST paste refused: no text in the clipboard, and a box for text")
+            return {"ok": False, "error": "Not pressed: there's no text in the clipboard any more, so nothing would come here: cutting or copying a file took the place of what "
                     "was copied before. Type the text here, or copy it again first."}
         copies = bool(pressed & {("ctrl", "c"), ("ctrl", "x")})
         taken = self.files_taken() if copies else ""

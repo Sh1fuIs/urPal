@@ -411,10 +411,15 @@ class FilesThatWerentWritten(FastSetup):
         self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(combos) or {"ok": True}))
         for files, program, text, goes in ((True, "notepad.exe", "", False), (False, "notepad.exe", "", True), (True, "explorer.exe", None, True), (True, "discord.exe", None, True)):
             task = self.task("write the list")
-            with patch.object(live_mode, "clipboard_files", return_value=files), patch.object(live_mode, "program_of", return_value=program), \
+            with patch.object(live_mode, "nothing_to_paste", return_value=files), patch.object(live_mode, "program_of", return_value=program), \
                     patch.object(desktop_apps, "control_text", return_value=text):
                 self.assertEqual(task.act("press_keys", {"keys": "ctrl+v"})["ok"], goes, (files, program))
         self.assertEqual(len(pressed), 3)
+
+    def test_what_can_be_pasted(self):
+        for kinds, nothing in (({13}, False), ({15}, True), (set(), True), ({15, 13}, False), ({2}, False), ({8}, False)):
+            with patch.object(live_mode.ctypes.windll.user32, "IsClipboardFormatAvailable", side_effect=lambda kind: kind in kinds, create=True):
+                self.assertEqual(live_mode.nothing_to_paste(), nothing, kinds)
 
     def test_what_was_cut_is_said(self):
         task = self.task("move the letters with an r")
