@@ -794,8 +794,8 @@ TOOLS = [{"functionDeclarations": [
                        "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'. "
-     "win+d minimizes every window, only when the user asks for that; no other Windows key. The PC's own sound keys work from any window: volumeup and volumedown (2 of 100 "
-     "a press, so press it several times: 'volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
+     "win+d minimizes every window, only when the user asks for that; no other Windows key. The PC's own sound keys work from any window: volumeup and volumedown (one press is "
+     "only 2 of 100, hardly heard: for plain louder or quieter give it 5 times, 'volumeup, volumeup, volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
      "nexttrack, previoustrack.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
