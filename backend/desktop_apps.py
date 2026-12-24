@@ -409,8 +409,13 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         replace = cleaned = True  # the box made something else of it: that went, and the text is pasted
         import agent
         agent.log_line(f"TYPING letter by letter came out wrong in {name[:40]}: pasted instead")
+    if keys.set_clipboard(text) is False:  # another program has the clipboard open (a clipboard manager, a remote desktop)
+        if keys.get_clipboard() != saved:  # it was emptied before that went wrong
+            keys.set_clipboard(saved)
+        # Never ctrl+v then: it would paste what the user copied last, a password maybe, and send it with the next Enter.
+        return {"ok": False, "window": name, "error": "Another program is holding the clipboard, so nothing was typed. "
+                "Try once more; if it happens again, press_keys can type short text."}
     try:
-        keys.set_clipboard(text)
         time.sleep(settle)
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}

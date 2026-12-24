@@ -92,5 +92,27 @@ class CheckingNeverSelectsAPage(unittest.TestCase):
         self.assertTrue(result["verified"])
 
 
+class TheClipboardCantBeUsed(unittest.TestCase):
+    def test_what_the_user_copied_before_is_never_pasted_instead(self):
+        apps, pressed = agent.desktop_apps, []
+        with patch.object(apps, "bring_to_front", return_value=True), \
+             patch.object(apps.keys, "title", return_value="Maya - Chat"), \
+             patch.object(ui_focus, "focus_is_password", return_value=False), \
+             patch.object(ui_focus, "focus_in_text_box", return_value=True), \
+             patch.object(apps, "by_letters", return_value=False), \
+             patch.object(apps.ui_tree, "focused_value", return_value=None), \
+             patch.object(apps.keys, "get_clipboard", return_value="my password"), \
+             patch.object(apps.keys, "open_clipboard", return_value=False), \
+             patch.object(apps.user32, "GetForegroundWindow", return_value=5), \
+             patch.object(apps.keys, "tap", side_effect=lambda *keys: pressed.append(keys)), \
+             patch.object(apps, "control_text", return_value=None), \
+             patch.object(apps, "screenshot_png", return_value=(b"png", False)), \
+             patch.object(apps.time, "sleep"):
+            result = apps.type_into(5, "See you at 6")
+        self.assertNotIn(("ctrl", "v"), pressed)
+        self.assertFalse(result["ok"])
+        self.assertIn("clipboard", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
