@@ -273,7 +273,8 @@ class ThinkingItThrough(FastSetup):
         self.assertEqual(self.finished, ["Written."])
 
     def test_a_task_is_thought_about_three_times_at_most(self):
-        quick = FakeLive([call("type_text", text=self.OWN + f" Version {n}.") for n in range(5)] + [call("done", reply="Done.")])
+        texts = [" ".join(f"{word}{n}" for word in self.OWN.split()) for n in range(5)]  # not one text five times: that is thought about once
+        quick = FakeLive([call("type_text", text=text) for text in texts] + [call("done", reply="Done.")])
         deeper = [FakeLive([call("plan", steps="go on", watch="nothing")]) for _ in range(3)]
         with patch.object(live_mode.Task, "act", return_value={"ok": True}):
             self.assertEqual(self.sessions("write me a plan for the day", quick, *deeper), [False, True, True, True])

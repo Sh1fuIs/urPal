@@ -1,6 +1,7 @@
 """What a drawing is made of, measured from its pixels: which colours, where, and whether each thing is filled or only a line around something else.
 A model that was shown a red outline called it "a filled red rectangle", twice. Nothing is said about a photo: too much is in it."""
 import ctypes
+import re
 from collections import Counter
 from itertools import groupby
 
@@ -329,6 +330,12 @@ def palette(look, width, boxes):
         if not any(near(colour, other) for other in different):
             different.append(colour)
     return shown if len(different) >= 3 else []
+
+
+def mostly(told, points):
+    """True when at least half of these colours are the one that's told in "an area filled with red RGB(237, 28, 36)"."""
+    said = re.search(r"RGB\((\d+), (\d+), (\d+)\)", told)
+    return bool(said) and 2 * sum(near(tuple(map(int, said.groups())), point) for point in points) >= len(points)
 
 
 def empty(look, width, box):

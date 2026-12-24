@@ -608,10 +608,16 @@ def cursor_in_document(hwnd):
 
 
 def page_without_cursor(hwnd):
-    """The one page to write in that a window is made of (Notepad's, WordPad's, an editor's: a third of it or more, not read only), when the keys go to
-    something else in the window or to nothing at all; None otherwise. Well under 1 ms."""
+    """The page of editor_page(), when the keys go to something else in the window or to nothing at all; None otherwise."""
+    page = editor_page(hwnd)
+    return page if page and focused_in(hwnd) != page else None
+
+
+def editor_page(hwnd):
+    """The one page to write in that a window is made of (Notepad's, WordPad's, an editor's: a third of it or more, not read only); None for any other
+    window. Well under 1 ms."""
     page = document_box(hwnd)
-    if not page or focused_in(hwnd) == page or not user32.IsWindowEnabled(page) or user32.GetWindowLongW(page, -16) & 0x0800:  # ES_READONLY
+    if not page or not user32.IsWindowEnabled(page) or user32.GetWindowLongW(page, -16) & 0x0800:  # ES_READONLY
         return None
     whole, part = w.RECT(), w.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(whole)) or not user32.GetWindowRect(page, ctypes.byref(part)):
@@ -651,12 +657,19 @@ def text_in(box):
     return buffer.value
 
 
-def anything_selected(hwnd):
-    """True when text is selected in the box typing goes to in hwnd (typing takes its place); False when none is, or it doesn't say."""
+def selection(hwnd):
+    """(first, last) letter of what's selected in the box typing goes to in hwnd, the same twice when it's only the cursor; None when it doesn't say."""
     box, span = text_box(hwnd), ctypes.c_size_t()
     if not box or not user32.SendMessageTimeoutW(box, 0x00B0, 0, None, 2, 300, ctypes.byref(span)):  # EM_GETSEL
-        return False
-    return (span.value & 0xFFFF) != (span.value >> 16 & 0xFFFF)
+        return None
+    first, last = span.value & 0xFFFF, span.value >> 16 & 0xFFFF
+    return None if first == last == 0xFFFF else (first, last)  # that is its answer for a text too long to say it so
+
+
+def anything_selected(hwnd):
+    """True when text is selected in the box typing goes to in hwnd (typing takes its place); False when none is, or it doesn't say."""
+    span = selection(hwnd)
+    return bool(span) and span[0] != span[1]
 
 
 def focus_is_document(hwnd):

@@ -27,6 +27,8 @@ RULES = (
     "or everything on one line where lines were meant, isn't right either.\n"
     "- When you get what an earlier check said: it was corrected since. What was there before that and is gone now was broken by the correction: that isn't right, and fix begins with taking it back "
     "(ctrl+z in its app until it's as it was). What was looked for once more then and still isn't found is right as 'not found'.\n"
+    "- 'Everything', 'all of it' or 'the results' to be written down is every value the task had looked up, measured or worked out on the way, each with what it is, "
+    "also one that was then only turned into another (the metres as well as the feet). One that's left out is missing.\n"
     "- What a box holds means what the box says: in a clock that goes from 0 to 23 there is no AM or PM, so 07 is seven in the morning.\n"
     "- A list, a count or a sum that was written down is made again from what is there now.\n"
     "- The parts come in an order, and a later one changes what an earlier one made ('type this', then 'replace that in it'): the earlier one is right when what it made is "
