@@ -90,6 +90,7 @@ class FastSetup(unittest.TestCase):
         self.address = ""
         self.start(patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: self.address))  # nor its address
         self.start(patch.object(live_mode.ui_tree, "address_shown", return_value=None))  # nor what the address bar holds
+        self.start(patch.object(live_mode.ui_tree, "frame_tabs", return_value=[]))  # nor its tabs
         self.start(patch.object(live_mode.ui_tree, "range_at", return_value=None))  # nor how far a number box goes
         self.start(patch.object(live_mode.last_look, "look", return_value=None))  # nor a session that thinks
         if not getattr(self, "keep_look", False):

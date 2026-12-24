@@ -1230,6 +1230,76 @@ def address_shown(hwnd):
     return box.get("shown")
 
 
+def _tab_id(element):
+    """The id Windows gives this part of a window for as long as it's there: a tab keeps it whatever page it shows. () when there's none."""
+    array = ctypes.c_void_p()
+    _method(element, 4, ctypes.POINTER(ctypes.c_void_p))(element, ctypes.byref(array))  # GetRuntimeId
+    if not array:
+        return ()
+    try:
+        last, number, found = ctypes.c_long(), ctypes.c_int(), []
+        oleaut32.SafeArrayGetUBound(array, 1, ctypes.byref(last))
+        for n in range(min(last.value + 1, 16)):
+            at = ctypes.c_long(n)
+            oleaut32.SafeArrayGetElement(array, ctypes.byref(at), ctypes.byref(number))
+            found.append(number.value)
+        return tuple(found)
+    finally:
+        oleaut32.SafeArrayDestroy(array)
+
+
+def _frame_tabs(hwnd, select=None):
+    """[(id, name, whether it's the one shown)] of the tabs in a window's own frame, never those inside a page. select: the id of one to go to; then
+    [that tab] when it went there, else []."""
+    from ui_focus import _kind
+    auto, root, walker = _automation(), ctypes.c_void_p(), ctypes.c_void_p()
+    waiting, looked, tabs = [], 0, []
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        _method(auto, 14, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(walker))  # ControlViewWalker
+        waiting = [root] if root else []
+        while waiting and looked < TAB_THINGS:
+            parent = waiting.pop(0)
+            child = ctypes.c_void_p()
+            _method(walker, 4, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, parent, ctypes.byref(child))  # GetFirstChildElement
+            if parent is not root:
+                _release(parent)
+            while child:
+                looked += 1
+                kind, following = _kind(child), ctypes.c_void_p()
+                if kind == 50019:
+                    tab = _tab_id(child), _name(child), _selected(child)
+                    tabs.append(tab)
+                    if select and tab[0] == tuple(select):
+                        waiting.append(child)  # let go of below
+                        return [tab] if _run(child, SELECTION_PATTERN, IID_SELECTION, 3) else []  # Select
+                _method(walker, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, child, ctypes.byref(following))  # GetNextSiblingElement
+                if kind in (50030, 50019, 50000, 50004):  # the page, a tab, a button, the address bar
+                    _release(child)
+                else:
+                    waiting.append(child)
+                child = following
+        return [] if select else tabs
+    finally:
+        for element in [e for e in waiting if e is not root] + [walker, root]:
+            _release(element)
+
+
+def frame_tabs(hwnd, select=None):
+    """_frame_tabs, given at most TEXT_WAIT seconds; [] when it can't be told."""
+    box = {}
+
+    def go():
+        try:
+            box["tabs"] = _frame_tabs(hwnd, select)
+        except (OSError, ValueError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal read tabs")
+    helper.start()
+    helper.join(TEXT_WAIT)
+    return box.get("tabs") or []
+
+
 RANGE = (30049, 30050)  # the least and the most a number box or a slider takes
 
 

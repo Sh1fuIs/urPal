@@ -2091,6 +2091,7 @@ class Task:
         self.failures = 0  # failed in a row
         self.to_save, self.lost_told = set(), 0  # files it means to make, not on the disk when their path was typed
         self.drafts_told, self.chained = set(), False  # (window, text) of the drafts Gemini was told of; typing on in one keyboard call
+        self.left_tabs, self.tabs_before, self.tabs_told = [], set(), set()  # ids: tabs it opened another one from; those there then; ones it was brought back from
         self.opened = set()  # the pages opened in this task (site and path): opening one again only adds a tab
         self.chrome_windows = set()  # urPal's own Chrome windows this task opened through the extension
         self.landed = {}  # where each of them ended up (gmail.com goes on to mail.google.com)
@@ -4478,6 +4479,8 @@ class Task:
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
+        if any(tuple(combo) in SAVE_KEYS or tuple(combo) in STARTS_FRESH for combo in combos):
+            self.rewriting = None  # finished again: what's typed next may be for another file
         if any(tuple(combo) == ("ctrl", "a") for combo in combos):
             saved = self.saved_document()
             if saved and getattr(self, "wipe_told", None) != (self.hwnd, saved):
@@ -4488,6 +4491,7 @@ class Task:
                 return {"ok": False, "error": f"Not pressed: this document is saved as '{saved}', and selecting all would "
                         "replace the whole file. Text for another file goes in a new document (ctrl+n). Only if you mean to "
                         f"replace all of '{saved}' with its new text, press ctrl+a again."}
+            self.rewriting = (self.hwnd, saved) if saved else None
         if is_browser(self.hwnd) and any(frozenset(c) in TAB_KEYS for c in combos) and not TABS_ASKED.search(self.prompt) \
                 and len(getattr(self, "opened", ())) < 2:
             agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")
@@ -4572,6 +4576,7 @@ class Task:
         before = agent.window_sample(self.hwnd) if to_end else b""
         # In an agent's window, Chrome does its own back, forward, reload and next tab itself: no keys, no window to the front.
         done = chrome_agents.key(self.hwnd, text)
+        tab = "" if done else self.leaving_tab(combos)
         if done == "nowhere":
             return {"ok": False, "error": "There's no page before this one. Go on from here: this site's own links and search box."}
         if done:
@@ -4582,6 +4587,8 @@ class Task:
         else:
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
                 result = desktop_apps.press(self.hwnd, combos)
+            if tab and result.get("ok"):
+                result = self.back_to_its_tab(tab, result)
         if to_end and result.get("ok") and before:
             time.sleep(agent.SCROLL_SETTLE)
             if not agent.screen_moved(before, agent.window_sample(self.hwnd)):  # only the cursor in a message box went there
@@ -4596,6 +4603,39 @@ class Task:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def leaving_tab(self, combos):
+        """Before a key that opens a tab or goes to another: the tab it's in now, kept as one of the task's own. Its id, () for any other key. ~25 ms."""
+        pressed = {frozenset(c) for c in combos}
+        goes = bool(pressed & TAB_KEYS) and bool(self.left_tabs)
+        if not is_browser(self.hwnd) or not goes and frozenset(("ctrl", "t")) not in pressed:
+            return ()
+        tabs = ui_tree.frame_tabs(self.hwnd)
+        now = next((tab for tab, _, shown in tabs if shown), ())
+        if now and not goes:
+            if not self.left_tabs:
+                self.tabs_before = {tab for tab, _, _ in tabs}
+            self.left_tabs = [t for t in self.left_tabs if t != now] + [now]
+            return ()
+        return now
+
+    def back_to_its_tab(self, was, result):
+        """After ctrl+tab and the like: when that went to a tab from before this task that the task was never in, the one it left is shown instead; says so.
+        Real: a form was filled, a new tab opened for a search, and ctrl+tab "back" went to another tab with the same form, empty."""
+        end, now, tabs = time.time() + TAB_WAIT, was, []
+        while now == was and time.time() < end:
+            time.sleep(0.03)
+            tabs = ui_tree.frame_tabs(self.hwnd)
+            now = next((tab for tab, _, shown in tabs if shown), ())
+        if not now or now == was or now in self.left_tabs or now not in self.tabs_before or now in self.tabs_told:
+            return result
+        self.tabs_told.add(now)
+        back = next((tab for tab in reversed(self.left_tabs) if tab != was and any(tab == t for t, _, _ in tabs)), None)
+        name = back and next(iter(ui_tree.frame_tabs(self.hwnd, back)), ("", "", ""))[1]
+        if not name:
+            return result
+        agent.log_line("FAST back in the tab it left: that key went to another one, from before this task")
+        return noting(result, f"That went to a tab from before this task, so you're back in the one you left, '{name[:80]}'. If you meant the other one, press it again.")
 
     def open_in_chrome(self, url):
         """With urPal's Chrome extension connected, the page opens in urPal's own Chrome window, in its orange tab group,
@@ -4839,6 +4879,13 @@ class Task:
             self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
+            new_tab = is_browser(self.hwnd) and not chrome_agents.owns(self.hwnd) and own_page(self.hwnd)
+            if new_tab and into:
+                # The search box in the middle of a new tab doesn't say it has the cursor: seven tries, 4 s, nothing typed. The address bar searches the same.
+                if not ui_tree.focused_box():
+                    desktop_apps.press(self.hwnd, desktop_apps.parse_keys("ctrl+l"))
+                agent.log_line(f"FAST typed in the address bar of the new tab, for '{into[:40]}'")
+                into = ""
             same = " ".join(text.split()).casefold()
             twice, text, fine = self.doubled(text, args.get("over"), into)
             if twice:
@@ -4908,9 +4955,13 @@ class Task:
             if wrong_type:
                 return {"ok": False, "error": wrong_type}
             saved = "" if args.get("same_file") is True else self.saved_document(into, item if into else None)
-            if saved and getattr(self, "wipe_told", None) == (self.hwnd, saved) and desktop_apps.anything_selected(self.hwnd):
+            if saved and (getattr(self, "rewriting", None) == (self.hwnd, saved) or getattr(self, "wipe_told", None) == (self.hwnd, saved)
+                          and desktop_apps.anything_selected(self.hwnd)):
                 agent.log_line(f"FAST the text of '{saved[:60]}' is replaced: all of it was selected on purpose")
+                self.rewriting = self.hwnd, saved  # until it's saved: its lines went in one by one, each with a question of its own
                 saved = ""  # asked once at ctrl+a already: a second question here and it never got its right text
+            elif args.get("same_file") is True and not into:
+                self.rewriting = self.hwnd, self.saved_document()
             if saved:
                 agent.log_line(f"FAST typing refused: the document is already saved as {saved[:60]}")
                 return {"ok": False, "error": SAVED_DOC.format(name=saved)}
@@ -5016,6 +5067,8 @@ class Task:
                 if not plain and results_first(self.box, where, program_of(self.hwnd)):
                     with timed("results", inner=True):
                         time.sleep(max(0.0, FIRST_RESULT_WAIT - (time.time() - began)))
+                if new_tab and not GOES_SOMEWHERE.match(same):
+                    desktop_apps.press(self.hwnd, desktop_apps.parse_keys("delete"))  # what the browser added of its own: "httpbin" would open httpbin.org
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box, typed=True)
             return result
@@ -6130,6 +6183,7 @@ WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 20  # keyboard steps in one call: 13 were sent for test 4's folders, refused, and a turn went by
 BUTTON, NOTICE_GOES = 50000, 0.6  # UI Automation's button; seconds a closed message gets to go away
 CHOICES = {"cancel", "no", "yes", "save", "don't save", "don\u2019t save", "retry", "ignore", "abort", "discard", "delete", "replace"}
+SAVE_KEYS = {("ctrl", "s"), ("ctrl", "shift", "s")}
 STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "o")}  # don't depend on what was behind a message
 ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder

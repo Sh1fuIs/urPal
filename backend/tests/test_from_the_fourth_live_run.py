@@ -9,8 +9,10 @@ import _isolate  # noqa: F401
 import agent
 import agents
 import last_look
+import desktop_apps
 import live_mode
 import picture_facts
+import ui_tree
 from test_fast_mode import FastSetup, WINDOW
 
 WHITE, RED, BLUE, GREEN, BLACK = (255, 255, 255), (237, 28, 36), (0, 90, 200), (20, 160, 60), (0, 0, 0)
@@ -122,6 +124,90 @@ class FourthLiveRunTest(FastSetup):
             self.assertEqual(task.saved_here(shown), own, shown)
         task.places_of = None
         self.assertFalse(task.saved_here("karte"))
+
+    def test_a_file_being_rewritten_takes_all_its_lines(self):
+        task, pressed = self.task("put the list in liste.txt"), []
+        self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        self.start(patch.object(live_mode.Task, "saved_document", return_value="liste.txt"))
+        self.start(patch.object(live_mode.Task, "foreign_text", return_value=""))
+        self.start(patch.object(desktop_apps, "anything_selected", return_value=False))
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(combos) or {"ok": True}))
+        self.assertFalse(task.act("type_text", {"text": "Birne"})["ok"])  # may be meant for another file
+        self.assertFalse(task.act("press_keys", {"keys": "ctrl+a"})["ok"])  # asked once
+        self.assertTrue(task.act("press_keys", {"keys": "ctrl+a"})["ok"])
+        for line in ("Apfel", "Kirsche", "Zitrone"):
+            self.assertTrue(task.act("type_text", {"text": line})["ok"], line)
+        task.act("press_keys", {"keys": "ctrl+s"})
+        self.assertFalse(task.act("type_text", {"text": "Etwas ganz anderes"})["ok"])  # finished: asked again
+
+
+class TabsAndNewTabs(FastSetup):
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "is_browser", return_value=True))
+        self.pressed, self.shown = [], 1
+        self.names = {1: "Mein Formular", 2: "Mein Formular", 3: "Wetter"}
+        self.start(patch.object(live_mode, "TAB_WAIT", 0.05))
+        self.start(patch.object(ui_tree, "frame_tabs", side_effect=self.tabs))
+        self.start(patch.object(desktop_apps, "press", side_effect=self.press))
+        self.task = live_mode.Task("fill the form, open a new tab, look the weather up, go back to the tab", lambda *a, **k: None)
+        self.task.hwnd = WINDOW
+
+    def tabs(self, hwnd, select=None):
+        if select:
+            self.shown = select[0]
+            return [(select, self.names[select[0]], False)]
+        return [((n,), name, n == self.shown) for n, name in self.names.items()]
+
+    def press(self, hwnd, combos):
+        self.pressed += ["+".join(c) for c in combos]
+        if combos == [["ctrl", "t"]] or combos == [("ctrl", "t")]:
+            self.shown = max(self.names) + 1
+            self.names[self.shown] = "New Tab"
+        elif "tab" in combos[0]:
+            order = sorted(self.names)
+            self.shown = order[(order.index(self.shown) + (-1 if "shift" in combos[0] else 1)) % len(order)]
+        return {"ok": True}
+
+    def test_back_goes_to_the_tab_it_left(self):
+        self.shown = 2
+        self.task.act("press_keys", {"keys": "ctrl+t"})
+        self.assertEqual(self.shown, 4)
+        got = self.task.act("press_keys", {"keys": "ctrl+tab"})  # round to the first one: the same form, not the one it filled
+        self.assertEqual(self.shown, 2)
+        self.assertIn("the one you left, 'Mein Formular'", got["note"])
+
+    def test_the_other_tab_can_still_be_meant(self):
+        self.shown = 2
+        self.task.act("press_keys", {"keys": "ctrl+t"})
+        for _ in range(2):
+            self.shown = 4
+            self.task.act("press_keys", {"keys": "ctrl+tab"})
+        self.assertEqual(self.shown, 1)
+
+    def test_its_own_tabs_and_tasks_without_a_new_tab_are_left_alone(self):
+        self.task.act("press_keys", {"keys": "ctrl+tab"})
+        self.assertEqual(self.shown, 2)  # no tab of its own: where the key goes
+        self.shown = 3
+        self.task.act("press_keys", {"keys": "ctrl+t"})
+        self.task.act("press_keys", {"keys": "ctrl+t"})
+        got = self.task.act("press_keys", {"keys": "ctrl+shift+tab"})
+        self.assertEqual((self.shown, got.get("note")), (4, None))
+
+    def test_a_new_tabs_box_is_typed_into_through_the_address_bar(self):
+        typed = []
+        self.start(patch.object(agent, "type_in_window", side_effect=lambda where, text, *a, at=None, **k: typed.append((text, at)) or {"ok": True}))
+        for own, focus, into, before in ((True, {"kind": "textbox", "name": "Adresse"}, "Google fragen", []), (True, None, "Google fragen", ["ctrl+l"])):
+            self.pressed.clear()
+            with patch.object(live_mode, "own_page", return_value=own), patch.object(ui_tree, "focused_box", return_value=focus):
+                self.assertTrue(self.task.act("type_text", {"text": f"wetter {len(before)}", "into": into, "enter": True})["ok"])
+            self.assertEqual(self.pressed, before + ["delete", "enter"])  # delete: what the browser added of its own
+            self.assertEqual(typed[-1], (f"wetter {len(before)}", None))
+        self.pressed.clear()
+        with patch.object(live_mode, "own_page", return_value=False), patch.object(ui_tree, "focused_box", return_value=None), \
+                patch.object(agent, "ask_approval", return_value=True):
+            self.task.act("type_text", {"text": "regen", "enter": True})
+        self.assertNotIn("delete", self.pressed)
 
 
 if __name__ == "__main__":

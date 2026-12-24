@@ -96,7 +96,7 @@ class TheRightTextForAFile(Helped):
         task = self.task("write the poem to gedicht.txt")
         self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
         for selected, asked, goes in ((True, True, True), (False, True, False), (True, False, False)):
-            task.wipe_told = (WINDOW, "gedicht.txt") if asked else None
+            task.wipe_told, task.rewriting = (WINDOW, "gedicht.txt") if asked else None, None
             with patch.object(live_mode.Task, "saved_document", return_value="gedicht.txt"), patch.object(desktop_apps, "anything_selected", return_value=selected):
                 self.assertEqual(bool(task.act("type_text", {"text": f"Der Mond {selected}{asked}"})["ok"]), goes)
 
