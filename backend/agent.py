@@ -958,10 +958,11 @@ def open_app(name, emit, prompt):
         similar = [a["Name"] for a in apps if words & set(a["Name"].casefold().split())][:8]
         return {"ok": False, "error": f"No installed app called {name}.", "similar_apps": similar}
     emit("status", label=f"Opening {pick['Name']}")
+    before = windows_now()
     subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
     answer_memory.record_action(prompt, f"Opened {pick['Name']}", {"app": pick["Name"]})
     opened(pick["Name"], "")
-    window = wait_for_window(pick["Name"])
+    window = wait_for_window(pick["Name"], before=before)
     if window:
         # Windows often leaves an app opened by a background program behind the window in use: put it in front.
         shown = bring_up(window["hwnd"])
@@ -1017,9 +1018,23 @@ def real_window(title, app_name):
     return not words
 
 
-def wait_for_window(name, seconds=None):
+OTHER_NAME = 3.0  # seconds a new window stays in front before it's taken for the opened app's, whatever it's called
+
+
+def windows_now():
+    """The windows open now, for wait_for_window; None when Windows can't say."""
+    try:
+        return set(desktop_apps.all_windows())
+    except Exception:  # noqa: BLE001 - the app opens without it, as before
+        return None
+
+
+def wait_for_window(name, seconds=None, before=None):
     """After opening an app, waits for its window (title or program name) to appear; None if it never does. An
-    updater or splash window doesn't count: urPal waits for the real one."""
+    updater or splash window doesn't count: urPal waits for the real one. before: the windows from before it was opened. A new one
+    that stays in front is the app's, though it's called something else: Git Bash's says "MINGW64:/c/Users", 7-Zip's "C:\\", and
+    urPal looked for their names for all 30 s, then said that no window had appeared."""
+    front, front_since = None, 0.0
     words = [w for w in re.findall(r"[a-z0-9]{3,}", name.casefold()) if w not in ("microsoft", "the", "app")]
     queries = [name] + words[:1]
     switch = stopping()
@@ -1036,12 +1051,32 @@ def wait_for_window(name, seconds=None):
                     continue  # "Notepad - Google Search" is a browser tab, not Notepad
                 if real_window(window.get("title", ""), name):
                     return dict(window, hwnd=hwnd)
+        if before is not None:
+            now = new_in_front(before, name)
+            if now != front:
+                front, front_since = now, time.time()
+            elif now and time.time() - front_since >= OTHER_NAME:
+                log_line(f"OPENED {name[:40]}: its window has another name")
+                return dict(desktop_apps.describe(now), hwnd=now)
         if time.time() >= end:
             return None
         if switch is not None and switch.wait(APP_LOOK):
             raise Stopped()
         if switch is None:
             time.sleep(APP_LOOK)
+
+
+def new_in_front(before, name):
+    """The window in front, when it wasn't there before and could be an app's own; else None."""
+    try:
+        hwnd = int(desktop_apps.user32.GetForegroundWindow() or 0)
+        if not hwnd or hwnd in before or hwnd not in desktop_apps.all_windows():
+            return None
+        window = desktop_apps.describe(hwnd)
+        return hwnd if window["title"].strip() and window["app"].casefold() + ".exe" not in BROWSERS \
+            and real_window(window["title"], name) else None
+    except Exception:  # noqa: BLE001 - a window closing mid-look
+        return None
 
 
 # ---- Look before reporting ----------------------------------------------------------------------------------

@@ -88,6 +88,41 @@ class LookingForTheWindow(unittest.TestCase):
         self.assertTrue(waits)
         self.assertLessEqual(max(waits), 0.05)  # it was 0.5
 
+    def opened(self, name, windows, front, seconds=1.0):
+        """What is found, and how long it took. windows: {number: (title, program)}; 1 was there before."""
+        with patch.object(agent.desktop_apps, "find", side_effect=lambda q: next((h for h, (title, app) in windows.items() if q.casefold() in (title + app).casefold()), None)), \
+             patch.object(agent.desktop_apps, "all_windows", return_value=list(windows)), patch.object(agent, "OTHER_NAME", 0.2), \
+             patch.object(agent.desktop_apps, "describe", side_effect=lambda h: dict(zip(("title", "app"), windows[h]))), \
+             patch.object(agent.desktop_apps.user32, "GetForegroundWindow", side_effect=front), patch.object(agent, "stopping", return_value=None):
+            began = time.time()
+            found = agent.wait_for_window(name, seconds, before={1})
+            return found and found["hwnd"], time.time() - began
+
+    def test_an_app_whose_window_has_another_name_isnt_waited_for_to_the_end(self):
+        for name, title, program in (("Git Bash", "MINGW64:/c/Users/Maya", "mintty"), ("7-Zip File Manager", "C:\\Users\\Maya\\", "7zFM"), ("记事本", "Untitled", "notes")):
+            with self.subTest(name):
+                hwnd, took = self.opened(name, {1: ("Inbox", "outlook"), 5: (title, program)}, lambda: 5)
+                self.assertEqual(hwnd, 5)
+                self.assertLess(took, 0.5)  # 30 s, and then "its window hasn't appeared"
+
+    def test_only_a_new_window_that_stays_in_front_counts(self):
+        inbox, other = (1, ("Inbox", "outlook")), (5, ("MINGW64:/", "mintty"))
+        for what, windows, front in (("the user's own", dict([inbox]), lambda: 1), ("one behind", dict([inbox, other]), lambda: 1),
+                                     ("an updater", {5: ("Updater", "setup")}, lambda: 5), ("a page", {5: ("News", "chrome")}, lambda: 5),
+                                     ("one without a name", {5: ("", "splash")}, lambda: 5)):
+            with self.subTest(what):
+                self.assertIsNone(self.opened("Git Bash", windows, front, 0.4)[0])
+
+    def test_the_window_with_the_right_name_still_wins(self):
+        seen, windows = [], {5: ("Loading", "tool")}
+
+        def front():
+            seen.append(1)
+            if len(seen) > 2:
+                windows[6] = ("Git Bash", "mintty")
+            return 5
+        self.assertEqual(self.opened("Git Bash", windows, front)[0], 6)
+
     def test_a_short_look_for_a_window_ends_on_time(self):
         with patch.object(desktop_apps, "find", return_value=None):
             began = time.time()
