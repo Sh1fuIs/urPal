@@ -2188,6 +2188,7 @@ class Task:
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
         self.tabs_there = {}  # window: the tabs it had when this task first came to it
         self.new_windows = set()  # windows that weren't there before this task opened them
+        self.boxes_held = set()  # what the boxes and sliders in its lists held, for found_it()
         self.judged_spot, self.worked_spots = None, []  # the last click looked at; clicks that changed the window
         self.switches_told = set()  # switches it was told about, once each
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
@@ -2346,6 +2347,7 @@ class Task:
             canvas = drawing_area(items, box) if box else None
             self.limits(chosen)
             self.colours(chosen)
+            self.boxes_held.update(str(i["value"])[:HELD_SHOWN] for _, i in chosen if i["kind"] in VALUED and i.get("value") and not i.get("password"))
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
         page = (self.hwnd, self.title())
@@ -3393,6 +3395,28 @@ class Task:
         kept[plain_words(text)] = None
         while len(kept) > WORDS_KEPT:
             kept.pop(next(iter(kept)))
+
+    def found_it(self, text):
+        """True when a text only writes down what the user said and what this task came across: nearly all its words were given or read, and every number. There's nothing
+        to think about in it. Real: a license from a page, four results, the name of a PC went to the session that thinks first, in 20 of 73 tasks, 6 to 37 s each.
+        A long page has most words of a language in it, so there only two in a row count: a post about it is still thought about. A few ms, once for a long text."""
+        kept = [plain_words(t) for t in self.kept[1].values()] if self.kept and self.kept[0] is self.done else []
+        read = [plain_words(f"{self.prompt}\n{self.job()}\n{' '.join(self.boxes_held)}"), *kept, *(t for texts in (self.read_words or {}).values() for t in texts)]
+        short, long = [read[0], *(t for t in read[1:] if len(t) <= SHORT_READ)], [t for t in read[1:] if len(t) > SHORT_READ]
+        words, new = plain_words(text).split(), set()
+        for n, word in enumerate(words):
+            # "names" counts as "name", "moved" as "move": many languages change the ends of their words.
+            look = f" {word} " if len(word) < 5 or re.search(r"\d", word) else f" {word[:max(4, len(word) - 2)]}"
+            if any(look in t for t in short):
+                continue
+            pairs = [f" {' '.join(two)} " for two in (words[max(0, n - 1):n + 1], words[n:n + 2]) if len(two) == 2]
+            if not any(pair in t for pair in pairs for t in long):
+                new.add(word)
+        if any(len(w) > 1 and re.search(r"\d", w) and not any(f" {w} " in t for t in long) for w in new):
+            return False  # a time, a sum or a size nobody showed it
+        # "and", "the" and "of" say nothing about where a text comes from: a short request has hardly any of them.
+        count = lambda some: sum(len(w) > 3 for w in some)  # noqa: E731
+        return count(new) <= (1 - FOUND_SHARE) * count(set(words))
 
     def on_a_page(self, words, places):
         """Whether these words were on a page read in this task, as they are (only spaces and signs may differ)."""
@@ -7026,6 +7050,9 @@ NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
 PROOF_TIMES = 2  # times an answer without proof is sent back; after that it goes out with NOT_CHECKED
 WORDS_KEPT = 40  # readings of one window kept to look the proof up in
+# The part of a note's words that was given or read, to be typed without thinking (notes of facts had 0.71 to 1, a plan, a post, a summary and a mail 0.23 to 0.58);
+# characters of a reading whose single words count.
+FOUND_SHARE, SHORT_READ = 0.7, 3000
 SEEN_IN_FRONT = "It's in '{title}', the window that happened to be in front when the task began: nothing you looked up. "
 
 
@@ -8848,6 +8875,9 @@ def run(prompt, emit, voice=False, part=""):
             # What the agents found is worked out already: writing it down needs no thinking (35 s for a note of three lines).
             if not thought and not voice and not part and not thinking and thoughts < THINK_TURNS and not getattr(task, "answered", False):
                 thought, own = next(((c, t) for c in calls if (t := own_text(c.get("name"), c.get("args") or {}, task.prompt, plan, *weighed))), (None, ""))
+                if own and task.found_it(own):
+                    agent.log_line(f"FAST only what it was given and has read: typed without thinking | {own[:60]}")
+                    thought, own = None, ""
             if thought and may_split and wants_agents and not urged and not voice and not task.done:
                 # Real: "price on amazon.in and on flipkart.com" went to the thinking session, and one agent did it all.
                 urged = True

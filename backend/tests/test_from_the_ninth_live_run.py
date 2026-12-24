@@ -100,6 +100,58 @@ class ThoughtAboutOnce(FastSetup):
         self.assertTrue(live_mode.own_text("type_text", {"text": self.NOTE}, "write me a packing list for the weekend", "1. Look at the weather\nWhat counts: rain", "Dear Tom, " * 12))
 
 
+class NotesOfFacts(FastSetup):
+    """What was given or found is written down at once; what has to be made up is thought about."""
+    PAGE = "Tide times for Whitby\nHigh water 05:42 5.1 m\nLow water 11:58 1.2 m\nHigh water 18:06 5.3 m\nSunset 15:41"
+    NOTE = "Tides in Whitby\nHigh water: 05:42 (5.1 m) and 18:06 (5.3 m)\nLow water: 11:58 (1.2 m)\nSunset: 15:41"
+    LONG = PAGE + "\n" + " ".join(f"The harbour of the town was built in {1700 + n} and the boats that leave it each day bring fish, crab and guests to the old pier." for n in range(40))
+
+    def found(self, text, *read, prompt="write the tides in Whitby down", held=()):
+        task = live_mode.Task(prompt, quiet)
+        task.hwnd = WINDOW
+        for words in read:
+            task.note_numbers(words)
+        task.boxes_held.update(held)
+        return task.found_it(text)
+
+    def test_what_was_read_or_given_is_only_written_down(self):
+        self.assertTrue(self.found(self.NOTE, self.PAGE))
+        self.assertTrue(self.found(self.NOTE, self.LONG))                             # further down a long page, in its words
+        self.assertTrue(self.found("Volume of the call: 64\nMicrophone: Headset\nCamera: off", "Microphone Headset Camera off Volume", prompt="note the settings of the call", held=["64"]))
+        self.assertTrue(self.found("Moved the old invoices into the archive and renamed the newest invoice", prompt="move old invoices to archive, rename the newest"))
+
+    def test_a_number_nobody_showed_it_is_made_up(self):
+        self.assertFalse(self.found(self.NOTE.replace("18:06", "18:31"), self.PAGE))
+        self.assertFalse(self.found(self.NOTE))                                       # it hasn't looked yet
+
+    def test_a_text_of_its_own_is_thought_about_even_about_a_long_page(self):
+        for text in ("Whitby is worth a visit: take a walk along the pier in the morning, eat crab for lunch, and stay until the lights come on.",
+                     "Dear Sam, shall we go to the sea on Sunday? We could walk at low water and be home before it gets dark. Tell me if you like the idea."):
+            for page in (self.PAGE, self.LONG):
+                self.assertFalse(self.found(text, page))
+
+    def test_no_thinking_session_starts_for_such_a_note(self):
+        made, live = [], FakeLive([call("open_app", name="Editor"), call("type_text", text="Tides in Whitby: high water 05:42 and 18:06, low water 11:58, and the sunset is at 15:41 today."),
+                                   call("done", reply="Written.")])
+        self.page = self.PAGE
+
+        def act(task, name, args):
+            task.note_numbers(self.PAGE)
+            return {"ok": True}
+        with patch.object(live_mode, "Live", side_effect=lambda key, voice=False, context="", thinking=False: made.append(thinking) or live), \
+                patch.object(live_mode.Task, "act", autospec=True, side_effect=act) as done:
+            live_mode.run("write down the tides in Whitby and the sunset", quiet)
+        self.assertEqual((made, [c.args[1] for c in done.call_args_list]), ([False], ["open_app", "type_text"]))
+
+    def test_what_a_box_or_slider_holds_is_known(self):
+        self.controls = [dict(control("slider", "Speaker", 500, 300), value="64"), dict(control("textbox", "Code", 500, 400), value="hidden", password=True)]
+        task = live_mode.Task("note the volume", quiet)
+        task.hwnd = WINDOW
+        with patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)), patch.object(live_mode, "in_view", side_effect=lambda hwnd, items: items):
+            task.listing()
+        self.assertEqual(task.boxes_held, {"64"})
+
+
 class WhatIsSelected(FastSetup):
     PAGE = "Three kinds of apples grow in the garden.\r\nAll of them are red."
 
