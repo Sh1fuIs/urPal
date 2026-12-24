@@ -2356,6 +2356,33 @@ class TheLookOverSeesTheRealFiles(unittest.TestCase):
         self.assertIn(os.path.join("agent-test-04", "archive", "2026", "c.txt") + ': "charlie"', shown)
         self.assertIn(os.path.join("agent-test-04", "b-kept.txt") + ': "bravo"', shown)
 
+    def test_the_users_own_files_beside_it_are_not_sent(self):
+        """note.txt saved right in Documents: the starts of the user's own files there went to Gemini, and note.txt didn't."""
+        import tempfile
+        root, before = tempfile.mkdtemp(), time.time() - 3600
+        os.makedirs(os.path.join(root, "Bank"))
+        old = [f"diary {n:02}.txt" for n in range(60)] + [os.path.join("Bank", "account.txt"), "todo.txt", "plan.txt"]
+        for name in old:
+            with open(os.path.join(root, name), "w") as f:
+                f.write("private words")
+            os.utime(os.path.join(root, name), (before, before))
+        os.utime(os.path.join(root, "Bank"), (before, before))
+        os.makedirs(os.path.join(root, "trip"))
+        for name in ("note.txt", os.path.join("trip", "list.txt")):
+            with open(os.path.join(root, name), "w") as f:
+                f.write("milk")
+        task = live_mode.Task("put milk in note.txt, and what's in todo.txt too", lambda *a, **k: None)
+        task.places_of, task.places, task.story_began = task.done, [os.path.join(root, "note.txt")], time.time()
+        task.typed_names.add("plan.txt")
+        with patch.object(agent, "known_folders", return_value={"Documents": root}), \
+             patch.object(os.path, "getctime", side_effect=os.path.getmtime):  # when it was made, on Windows only
+            shown = task.files_now()
+        for name, there in (("note.txt", '"milk"'), (os.path.join("trip", "list.txt"), '"milk"'), ("todo.txt", '"private words"'), ("plan.txt", '"private words"')):
+            self.assertIn(os.path.join(os.path.basename(root), name) + ": " + there, shown)
+        self.assertNotIn("diary", shown)
+        self.assertNotIn("Bank", shown)
+        self.assertIn("60 the user already had there", shown)
+
     def test_nothing_saved_nothing_shown(self):
         task = live_mode.Task("open youtube", lambda *a, **k: None)
         self.assertEqual(task.files_now(), "")

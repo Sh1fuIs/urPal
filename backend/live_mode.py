@@ -2555,10 +2555,17 @@ class Task:
         if getattr(self, "places_of", None) is not self.done:
             return ""
         roots = self.work_roots()
-        lines = []
+        lines, others = [], 0
         own = {os.path.normcase(p + end) for p in self.places for end in ("", ".txt")}  # saved by this task: shown whole, line by line
         for top in roots[:2]:
+            # Saved right in Documents or on the desktop: the other files there are the user's own. The first 40 of them went to
+            # Gemini, each with the start of its text, and this task's file wasn't even among them when its name came later.
+            shared = any(os.path.normcase(top) == os.path.normcase(p) for p in agent.known_folders().values())
             for folder, subs, names in os.walk(top):
+                if shared:
+                    others += sum(not self.has_to_do_with(os.path.join(folder, n)) for n in names)
+                    names = [n for n in names if self.has_to_do_with(os.path.join(folder, n))]
+                    subs[:] = [n for n in subs if self.has_to_do_with(os.path.join(folder, n))]
                 subs.sort()
                 depth = folder[len(top):].count(os.sep)
                 if depth >= 3:
@@ -2566,7 +2573,7 @@ class Task:
                 where = os.path.relpath(folder, top)
                 if where != "." and FILE_EXTENSION.search(os.path.basename(folder)):
                     lines.append(f"{where}\\ is a FOLDER named like a file")
-                if not names and not subs:
+                if not names and not subs and not shared:
                     lines.append(f"{where if where != '.' else os.path.basename(top)}\\ (empty)")
                 for name in sorted(names):
                     full = os.path.join(folder, name)
@@ -2588,7 +2595,18 @@ class Task:
         if not lines:
             return ""
         return (" The files on disk now, each with its text or the start of it (check every condition of the task against "
-                "these, not memory): " + "; ".join(lines[:FILES_SHOWN]) + ".")
+                "these, not memory): " + "; ".join(lines[:FILES_SHOWN])
+                + (f"; and {others} the user already had there, not listed" if others else "") + ".")
+
+    def has_to_do_with(self, path):
+        """Whether this task made or changed this file or folder, or it's named in the request or in what was typed."""
+        name = os.path.basename(path).casefold()
+        if name in self.typed_names or re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", self.prompt.casefold()):
+            return True
+        try:  # changed or made since this task's first action
+            return max(os.path.getmtime(path), os.path.getctime(path)) >= getattr(self, "story_began", 0) - 1
+        except OSError:
+            return False
 
     def saved_picture(self):
         """The newest picture this task saved, as it is on disk: shown once in the look-over in place of the window's own frame, so it costs no
