@@ -1275,7 +1275,7 @@ def is_search_box(box):
 
 
 CHATS = re.compile(r"(?i)whatsapp|messenger|telegram|slack|discord|instagram|teams|signal|\bmessages?\b|\bchats?\b")
-RESULTS_WAIT = 1.4  # seconds from typing to Enter in a search box whose Enter opens the first result
+FIRST_RESULT_WAIT = 1.4  # seconds from typing to Enter in a search box whose Enter opens the first result
 
 
 def results_first(box, title, program):
@@ -4828,7 +4828,7 @@ class Task:
             if result.get("ok") and args.get("enter"):
                 if not plain and results_first(self.box, where, program_of(self.hwnd)):
                     with timed("results", inner=True):
-                        time.sleep(max(0.0, RESULTS_WAIT - (time.time() - began)))
+                        time.sleep(max(0.0, FIRST_RESULT_WAIT - (time.time() - began)))
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box, typed=True)
             return result

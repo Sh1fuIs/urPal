@@ -1,0 +1,59 @@
+"""Waits that did nothing, and steps done twice: found by following whole tasks through the code (December 24). Each test
+here fails on the code before its fix."""
+import ast
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _isolate  # noqa: F401,E402  (first: tests never touch the real urPal data)
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+import agent  # noqa: E402
+import live_mode  # noqa: E402
+from test_fast_mode import FastSetup, quiet  # noqa: E402
+
+
+class NamesGivenTwice(unittest.TestCase):
+    """RESULTS_WAIT stood twice in live_mode.py: 1.4 s before Enter in an app's search box, and 4000 lines further down 4.0 s
+    for a search page's results. Python keeps the last one, so every search in WhatsApp, Slack or Spotify waited 4 s."""
+    KNOWN = {("agent.py", "READ_LIMIT")}  # classic urPal's: its read_files shows 160 characters of a file, not 60,000
+
+    def test_no_setting_has_the_name_of_another_one(self):
+        twice = set()
+        for file in BACKEND.glob("*.py"):
+            seen = set()
+            for node in ast.parse(file.read_text(encoding="utf-8")).body:
+                if isinstance(node, ast.Assign):
+                    names = {n.id for t in node.targets for n in (t.elts if isinstance(t, ast.Tuple) else [t]) if isinstance(n, ast.Name)}
+                elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    names = {node.name}
+                else:
+                    continue
+                twice |= {(file.name, name) for name in names & seen}
+                seen |= names
+        self.assertEqual(twice - self.KNOWN, set())
+
+
+class EnterInAnAppsSearch(FastSetup):
+    def before_enter(self, title, program, name):
+        """Seconds waited between typing in this box and Enter."""
+        waits, task = [], live_mode.Task("find Maya", quiet)
+        with patch.object(live_mode, "program_of", return_value=program), patch.object(live_mode.desktop_apps, "describe", return_value={"title": title, "app": program}), \
+             patch.object(live_mode.desktop_apps, "control_text", return_value=None), patch.object(agent, "type_in_window", return_value={"ok": True}), \
+             patch.object(live_mode.ui_tree, "focused_box", return_value={"kind": "textbox", "name": name}), \
+             patch.object(live_mode.Task, "keys", return_value={"ok": True}), patch.object(live_mode.Task, "more_settings", return_value=[]), \
+             patch.object(live_mode.Task, "still_empty", return_value=[]), patch.object(live_mode.time, "sleep", side_effect=waits.append):
+            task.hwnd = 7
+            self.assertTrue(task.act("type_text", {"text": "Maya", "enter": True})["ok"])
+        return sum(waits)
+
+    def test_the_results_get_a_moment_and_no_more(self):
+        self.assertLess(self.before_enter("WhatsApp", "whatsapp.root.exe", "Search or start a new chat"), 1.5)
+        self.assertGreater(self.before_enter("Slack", "slack.exe", "Search"), 1.0)  # the first chat in the old list is another person
+        self.assertEqual(self.before_enter("YouTube - Google Chrome", "chrome.exe", "Search"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
