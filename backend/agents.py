@@ -1256,7 +1256,7 @@ class Crew:
         chrome_agents.close_left(spare=self.front)  # the last request's windows make room, unless the user has used them since
         chrome_agents.begin()
         if chrome_agents.too_old():  # urPal works on the old way; one line so the user knows why
-            self.emit("status", label="Update urPal's Chrome extension: reload it in chrome://extensions")
+            self.emit("status", label="Chrome has an old urPal extension: load the new one in chrome://extensions")
         self.ears = Ears(self, self.pieces) if self.pieces else None
         try:
             opened = self.open_windows()

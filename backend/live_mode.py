@@ -1360,6 +1360,17 @@ def real_names(folder, items):
     return sorted(found, key=str.casefold)[:NAMES_MOST]
 
 
+def real_in_rows(real, chosen):
+    """The real name in the file's own row too when the name shown looks like it had an ending already: "notes.keep", a .txt, was twice taken for a .keep file
+    although the line above the list said its real name."""
+    for name in real:
+        stem = os.path.splitext(name)[0]
+        if os.path.splitext(stem)[1]:
+            for _, item in chosen:
+                if item["kind"] in agent.ROWS and " ".join(str(item["name"]).split()).casefold() == stem.casefold():
+                    item["shows"] = f"really called {name}"
+
+
 def extensions_hidden():
     """True when File Explorer hides file extensions (Windows' default, "Hide extensions for known file types")."""
     try:
@@ -2464,6 +2475,7 @@ class Task:
             real = real_names(folder, items)
             if real:
                 lines.append("the files' real names (File Explorer hides the endings here): " + ", ".join(real))
+                real_in_rows(real, chosen)
         if not chosen:
             if box and is_browser(self.hwnd):
                 # "Thank you. Your code is KT-4821": a page with words and nothing to click was called still loading, so Gemini

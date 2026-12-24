@@ -220,6 +220,48 @@ class SelfUpdate(unittest.TestCase):
             chrome_bridge._reload_asked[0] = 0
             self.assertTrue(chrome_bridge.outdated("1.4.5"))  # another older copy: it's asked
 
+    def test_an_old_copy_from_another_folder_is_known_at_once(self):
+        # Classic urPal's folder and Fast urPal's are two: Chrome kept the old one's copy, it counted as connected, and Connect Chrome never came up.
+        import chrome_agents
+        now, seen = [1000.0], lambda: (chrome_agents.too_old(), chrome_agents.updating())
+        with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True), \
+             patch.object(chrome_bridge, "_same", set()), patch.object(chrome_bridge, "_running", [""]), patch.object(chrome_bridge, "_last_poll", [0.0]), \
+             patch.object(chrome_bridge, "_reload_asked", [0.0]), patch.object(chrome_bridge, "_polls", [0]), patch.object(chrome_bridge.time, "time", side_effect=lambda: now[0]):
+            def poll(version, after):
+                now[0] += after
+                chrome_bridge.polled(version)
+                return chrome_bridge.outdated(version)
+            self.assertTrue(poll("1.3.1", 0))
+            self.assertEqual(seen(), (False, True))
+            self.assertFalse(poll("1.3.1", 0.02))  # the worker that got the job asks once more before it's gone
+            self.assertEqual(seen(), (False, True))
+            self.assertFalse(poll("1.3.1", 0.3))   # back, and still the old one
+            self.assertEqual(seen(), (True, False))
+            poll("1.4.6", 20)                      # the new one was added: it took the old one's place
+            self.assertEqual(seen(), (False, False))
+            self.assertTrue(poll("1.2.0", 100))    # another old copy, whose worker didn't ask again: the first poll a while later tells
+            self.assertFalse(poll("1.2.0", 1.5))
+            self.assertEqual(seen(), (True, False))
+
+    def test_a_copy_that_a_reload_updates_is_never_called_old(self):
+        import chrome_agents
+        with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True), \
+             patch.object(chrome_bridge, "_same", set()), patch.object(chrome_bridge, "_running", [""]), patch.object(chrome_bridge, "_last_poll", [0.0]), \
+             patch.object(chrome_bridge, "_reload_asked", [0.0]), patch.object(chrome_bridge, "_polls", [0]):
+            for version in ("1.3.1", "1.3.1", "1.4.6"):
+                chrome_bridge.polled(version)
+                chrome_bridge.outdated(version)
+                self.assertFalse(chrome_agents.too_old())
+            self.assertFalse(chrome_agents.updating())
+
+    def test_the_page_is_told_which_it_is(self):
+        import chrome_agents
+        import library
+        for old, updating in ((True, False), (False, True), (False, False)):
+            with patch.object(chrome_agents, "too_old", return_value=old), patch.object(chrome_agents, "updating", return_value=updating):
+                chrome = next(a for a in library.connections()["apps"] if a["id"] == "chrome")
+                self.assertEqual((chrome["old"], chrome["updating"]), (old, updating))
+
     def test_a_newer_copy_is_left_alone(self):
         chrome_bridge._reload_asked[0] = 0
         with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True):

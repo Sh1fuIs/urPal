@@ -22,9 +22,12 @@ def database():
             question_id TEXT PRIMARY KEY, details TEXT NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS contacts (app TEXT, alias TEXT, address TEXT, PRIMARY KEY(app,alias))")
         db.execute("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL UNIQUE)")
-        db.execute("CREATE TABLE IF NOT EXISTS action_history (id INTEGER PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL, details TEXT NOT NULL)")
-        if "created" not in {row[1] for row in db.execute("PRAGMA table_info(action_history)")}:
-            db.execute("ALTER TABLE action_history ADD COLUMN created INTEGER")
+        db.execute("CREATE TABLE IF NOT EXISTS action_history (id INTEGER PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL, details TEXT NOT NULL, created INTEGER)")
+        if "created" not in {row[1] for row in db.execute("PRAGMA table_info(action_history)")}:  # a table from before it had one
+            try:
+                db.execute("ALTER TABLE action_history ADD COLUMN created INTEGER")
+            except sqlite3.OperationalError:
+                pass  # another question asked at the same moment just added it: at a first start the page asks seven at once
         db.execute("""CREATE TABLE IF NOT EXISTS gemini_usage (
             day TEXT NOT NULL, slot TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
             limited TEXT NOT NULL DEFAULT '', PRIMARY KEY(day, slot))""")

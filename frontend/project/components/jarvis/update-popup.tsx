@@ -9,7 +9,13 @@ import { PondCard } from './pond-card'
 export function useUpdate() {
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   useEffect(() => {
-    library<UpdateInfo>('update_check').then(setUpdate).catch(() => {})
+    // Asked again when it fails: it also says which version this is, and Connect Chrome waits for that.
+    let again: number | undefined
+    const ask = (left: number) => {
+      library<UpdateInfo>('update_check').then(setUpdate).catch(() => { if (left) again = window.setTimeout(() => ask(left - 1), 2000) })
+    }
+    ask(3)
+    return () => window.clearTimeout(again)
   }, [])
   return update
 }

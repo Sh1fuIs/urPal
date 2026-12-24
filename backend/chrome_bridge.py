@@ -48,10 +48,22 @@ def folder_version():
 
 
 _running = [""]  # the extension version Chrome said it runs, in its last poll
+_same = set()    # versions that were still the same after the reload they were asked for: that copy comes from another folder
+_polls = [0]     # polls by such a version since it was asked: the worker that got the job sends one more at once, the next is from the copy loaded again
+RELOADED = 1     # seconds after which any poll is
 
 
 def running_version():
     return _running[0]
+
+
+def polled(running):
+    """The extension just asked for a job, running this version. One that asks again after the reload it was told to do is a copy from another folder."""
+    _last_poll[0], _running[0] = time.time(), running
+    if running in _reloads:
+        _polls[0] += 1
+        if _polls[0] > 1 or time.time() - _reload_asked[0] > RELOADED:
+            _same.add(running)
 
 
 def _numbers(version):
@@ -69,13 +81,13 @@ def outdated(running):
     if _reloads.get(running, 0) >= RELOADS:
         return False
     _reloads[running] = _reloads.get(running, 0) + 1
-    _reload_asked[0] = time.time()
+    _reload_asked[0], _polls[0] = time.time(), 0
     return True
 
 
 def reloading():
-    """urPal asked Chrome to load the newer copy in its folder less than a minute ago."""
-    return time.time() - _reload_asked[0] < 60
+    """urPal asked Chrome to load the newer copy in its folder less than a minute ago, and it isn't back as the same old one."""
+    return time.time() - _reload_asked[0] < 60 and _running[0] not in _same
 
 
 class NotConnected(Exception):
@@ -206,8 +218,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/bridge/poll" or not self.allowed():
             return self.reply(403)
-        _last_poll[0] = time.time()
-        _running[0] = self.headers.get("X-urPal-Version", "")
+        polled(self.headers.get("X-urPal-Version", ""))
         if outdated(_running[0]):
             return self.reply(200, {"id": "reload", "cmd": "reload", "args": {}})
         with _held_lock:

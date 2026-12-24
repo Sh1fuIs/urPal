@@ -115,6 +115,17 @@ class FastApp(unittest.TestCase):
         # The window is cut out along the dialog's own round edge: a square one showed dark corners round the card.
         self.assertIn("rounded-[26px]", text("frontend/project/components/jarvis/update-popup.tsx"))
 
+    def test_connect_chrome_comes_for_an_old_copy_and_goes_when_chrome_reports(self):
+        # The extension first reports up to 30 s after urPal starts: a Chrome that was fine got the card at every start, and one with an old copy never.
+        card, page = text("frontend/project/components/jarvis/chrome-connect.tsx"), text("frontend/project/components/jarvis/jarvis-island.tsx")
+        self.assertIn("ok: Boolean(chrome?.ok) && !old && !updating", card)
+        self.assertIn("const wasThere = step === 'ask' && chrome.ok", card)
+        self.assertIn("if (chrome.old || !known) return ask()", card)
+        self.assertIn("setPrefValue(CHROME_OK, 'on')", page)
+        self.assertIn("onDone={chromeIsOk}", page)
+        self.assertRegex("urpal-chrome-ok", r"^urpal-[a-z-]{1,24}$")  # a name the backend keeps (library.set_prefs)
+        self.assertIn("CHROME_OK = 'urpal-chrome-ok'", card)
+
     def test_urpals_own_moving_water_is_not_in_the_pictures_it_takes(self):
         # A page under a pond that never stands still never "finished loading", and the pond hid what's under it.
         launcher, fast = text("backend/Launcher.cs"), text("frontend/project/components/jarvis/fast-mode.tsx")

@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import agent
+import chrome_agents
 import chrome_bridge
 import remote
 import answer_memory
@@ -261,7 +262,8 @@ def connections():
              "detail": f"Opens in {browser}" if browser else "No default browser found"},
             {"id": "chrome", "name": "Chrome", "ok": chrome_bridge.connected(),
              "detail": "Connected · urPal browses in its own background tabs" if chrome_bridge.connected()
-             else "Not connected · urPal uses screenshots instead", "version": chrome_bridge.running_version()},
+             else "Not connected · urPal uses screenshots instead", "version": chrome_bridge.running_version(),
+             "old": chrome_agents.too_old(), "updating": chrome_agents.updating()},  # for the Connect Chrome card
             {"id": "microphone", "name": "Microphone", "ok": False, "detail": "Coming with voice"},
         ],
         "contacts": answer_memory.contacts(),

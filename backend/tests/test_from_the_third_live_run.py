@@ -200,6 +200,12 @@ class FurtherThingsOnTheList(Helped):
         with patch.object(live_mode, "extensions_hidden", return_value=True):
             self.assertEqual(live_mode.real_names(str(folder), rows), ["Rechnung.alt.docx", "Rechnung.pdf"])
             self.assertEqual((live_mode.real_names("", rows), live_mode.real_names("::{645FF040}", rows), live_mode.real_names(str(folder / "x"), rows)), ([], [], []))
+            chosen = list(enumerate(rows, 1))
+            live_mode.real_in_rows(live_mode.real_names(str(folder), rows), chosen)
+            told = live_mode.list_lines(chosen, None)
+            self.assertIn("(really called Rechnung.alt.docx)", told[1])  # it looks like an .alt file
+            self.assertNotIn("really", told[0] + told[2] + told[3])      # these don't look like anything else
+            self.assertEqual(live_mode.plain_names({"name": told[1]})["name"], "Rechnung.alt")
         with patch.object(live_mode, "extensions_hidden", return_value=False):
             self.assertEqual(live_mode.real_names(str(folder), rows), [])
 

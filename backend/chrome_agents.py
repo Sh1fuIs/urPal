@@ -50,6 +50,11 @@ def too_old():
     return chrome_bridge.connected() and bool(running) and running < VERSION and not chrome_bridge.reloading()
 
 
+def updating():
+    """That old copy was told to load the newer one from its folder a moment ago: which of the two it is shows in a second."""
+    return chrome_bridge.connected() and version_of(chrome_bridge.running_version()) < VERSION and chrome_bridge.reloading()
+
+
 def ready():
     """Chrome can take an agent's command now, and its extension knows the agents' commands. A look, never a call."""
     return chrome_bridge.ready() and version_of(chrome_bridge.running_version()) >= VERSION

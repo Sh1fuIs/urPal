@@ -30,7 +30,7 @@ import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { FAST_APP, FAST_ASKED, FAST_NO, FAST_OK, FAST_ON, FastConsent, FastIsland, fastIntroDue, ModePill, useFastLook } from './fast-mode'
 import { PictureCard } from './picture-card'
 import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
-import { CHROME_ASKED, ChromeConnect, chromeAskDue, chromeConnected } from './chrome-connect'
+import { CHROME_ASKED, CHROME_OK, ChromeConnect, chromeAskDue, lookForChrome } from './chrome-connect'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 
 const GREETING_DELAY_MS = 350
@@ -351,14 +351,21 @@ export function JarvisIsland() {
   }
 
   // Connect Chrome: once Fast urPal was agreed to (just now, or before) and the bolts are gone. Shown again after an
-  // update only if it was skipped and Chrome still isn't connected.
+  // update only if it was skipped and Chrome still isn't connected, or when Chrome runs an old copy of the extension.
   useEffect(() => {
     if (!fastApp || !fastOk || fastLoading || !version || introPhase !== 'complete' || chromeChecked.current) return
     chromeChecked.current = true
-    void loadPrefs().then(chromeConnected).then(({ ok }) => {
-      if (chromeAskDue(prefValue, version, ok)) setChromeAsk(true)
-    }).catch(() => {}).finally(() => setChromeKnown(true))
+    void loadPrefs().then(() => {
+      const known = prefValue(CHROME_OK) === 'on'
+      if (known || !chromeAskDue(prefValue, version, false)) setChromeKnown(true) // the voice introduction doesn't wait for Chrome
+      if (chromeAskDue(prefValue, version, false)) void lookForChrome(known, chromeIsOk, () => setChromeAsk(true)).finally(() => setChromeKnown(true))
+    })
   }, [fastApp, fastOk, fastLoading, version, introPhase])
+
+  function chromeIsOk() {
+    setChromeAsk(false)
+    if (prefValue(CHROME_OK) !== 'on') setPrefValue(CHROME_OK, 'on')
+  }
 
   function skipChrome() {
     setChromeAsk(false)
@@ -695,7 +702,7 @@ export function JarvisIsland() {
           {fastCard ? (
             <FastConsent look={fastLook} onCancel={() => setFastAsk(false)} onContinue={enterFast} />
           ) : fastApp && fastOk && chromeAsk && status === 'idle' ? (
-            <ChromeConnect look={fastLook} onSkip={skipChrome} onDone={() => setChromeAsk(false)} frame={mover} />
+            <ChromeConnect look={fastLook} onSkip={skipChrome} onDone={chromeIsOk} frame={mover} />
           ) : fastApp && !fastOk ? (
             // Cancel was pressed: only the orb is left, and it does nothing but bring the card back.
             <div role="button" tabIndex={0} aria-label="Turn on Fast urPal" title="Turn on Fast urPal" className="cursor-pointer rounded-[24px] outline-none focus-visible:ring-2 focus-visible:ring-white"
