@@ -4910,6 +4910,12 @@ class Task:
             return self.click_several(where, args.get("clicks"))
         if name == "type_text":
             text = str(args.get("text") or "")
+            meant = keys_written(text) if text.strip() not in self.prompt else ""
+            if meant == "?":
+                return {"ok": False, "error": f"Not typed: '{text.strip()}' stands for keys, and typed it's only letters in the text. Saving is ctrl+s."}
+            if meant:
+                agent.log_line(f"FAST {meant} pressed: it came as a text to type, '{text.strip()}'")
+                return self.act("press_keys", {"keys": meant})
             if len(text) > TYPE_MOST:  # it was cut at 5,000 and Gemini heard "ok": a letter without its end
                 return {"ok": False, "error": f"Not typed: that's {len(text):,} characters, and {TYPE_MOST:,} go in at once. Type it in parts, one after another, "
                         "each with over 'keep'."}
@@ -6049,6 +6055,23 @@ def plain_names(args):
     if isinstance(args.get("clicks"), list):
         changed["clicks"] = [dict(c, name=plain(c["name"])) if isinstance(c, dict) and "name" in c else c for c in args["clicks"]]
     return dict(args, **changed)
+
+
+def keys_written(text):
+    """The keys a whole text stands for ("^s", "Ctrl + S": "ctrl+s"), "?" for a way of writing them that can't be pressed as one ("%fs"), "" for a text.
+    The thinking session wanted to save and typed ^s into the document five times: 25 s."""
+    text = text.strip()
+    signs = re.fullmatch(r"([\^%+]{1,3})([a-zA-Z]{1,3})", text)
+    if signs and ("^" in signs[1] or "%" in signs[1]):
+        return "+".join([word for sign, word in (("^", "ctrl"), ("%", "alt"), ("+", "shift")) if sign in signs[1]] + [signs[2].lower()]) if len(signs[2]) == 1 else "?"
+    if not re.fullmatch(r"(?i)(?:ctrl|control|alt|shift)(?:\s*\+\s*(?:ctrl|alt|shift))*\s*\+\s*(?:[a-z0-9]|f\d\d?|tab|enter|esc|home|end|del|delete)", text):
+        return ""
+    keys = re.sub(r"\s+", "", text).lower().replace("control", "ctrl")
+    try:
+        desktop_apps.parse_keys(keys)
+    except ValueError:
+        return ""
+    return keys
 
 
 def without_number_0(args):

@@ -257,6 +257,23 @@ class ClocksAndNames(FastSetup):
                 self.assertEqual((boxes[0]["clock"], boxes[1]["clock"]), (True, False))
                 says[100] = None
 
+    def test_keys_that_come_as_a_text_are_pressed(self):
+        for text, keys in (("^s", "ctrl+s"), ("^+s", "ctrl+shift+s"), ("%n", "alt+n"), ("Ctrl + S", "ctrl+s"), ("ctrl+shift+n", "ctrl+shift+n"), ("%fs", "?"),
+                           ("+s", ""), ("s", ""), ("5%", ""), ("C++", ""), ("press ctrl+s to save", ""), ("a^b", ""), ("ctrl", "")):
+            self.assertEqual(live_mode.keys_written(text), keys, text)
+        pressed, typed = [], []
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(["+".join(c) for c in combos]) or {"ok": True}))
+        self.start(patch.object(agent, "type_in_window", side_effect=lambda where, text, *a, **k: typed.append(text) or {"ok": True}))
+        task = live_mode.Task("write a poem", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        self.assertTrue(task.act("type_text", {"text": "^s"})["ok"])
+        self.assertFalse(task.act("type_text", {"text": "%fs"})["ok"])
+        self.assertEqual((pressed, typed), ([["ctrl+s"]], []))
+        task = live_mode.Task("write ^s in the note", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        task.act("type_text", {"text": "^s"})
+        self.assertEqual(typed, ["^s"])
+
     def test_a_line_of_the_list_as_a_name(self):
         plain = live_mode.plain_names
         self.assertEqual(plain({"name": 'radio "Mittel"', "mark": 6}), {"name": "Mittel", "mark": 6})
