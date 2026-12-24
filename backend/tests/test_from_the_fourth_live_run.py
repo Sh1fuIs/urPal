@@ -302,8 +302,13 @@ class FilesThatWerentWritten(FastSetup):
         for browser, steps, refused in ((True, writes, True), (False, writes, False), (True, page, False), (True, [{"keys": "ctrl+n"}, {"text": "wetter"}], False)):
             with patch.object(live_mode, "is_browser", return_value=browser):
                 self.assertEqual(bool(self.task("write my list").file_in_browser(steps)), refused)
+        opened = self.start(patch.object(live_mode.Task, "open_app", return_value={"ok": False, "error": "not there"}))
         with patch.object(live_mode, "is_browser", return_value=True):
-            self.assertIn("is a browser", self.task("write my list").act("keyboard", {"steps": writes})["error"])
+            with patch.object(live_mode.picked_file, "text_app", return_value="Editor"):  # the app for it comes up by itself
+                self.assertEqual(self.task("write my list").act("keyboard", {"steps": writes})["error"], "not there")
+            opened.assert_called_once_with("Editor")
+            with patch.object(live_mode.picked_file, "text_app", return_value=""):
+                self.assertIn("is a browser", self.task("write my list").act("keyboard", {"steps": writes})["error"])
         self.assertEqual(pressed, [])
 
     def test_a_file_that_isnt_there_at_the_end_is_told_once(self):

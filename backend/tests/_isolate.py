@@ -49,6 +49,28 @@ desktop_apps.control_text = lambda *a, **k: None
 desktop_apps.focus_is_document = lambda *a, **k: False
 desktop_apps.urpal_at = lambda *a, **k: None  # nor make the real island dive away
 
+# Nor open a real program, folder or page: a step that began to open its app by itself opened Notepad windows on the user's screen.
+import subprocess  # noqa: E402
+import webbrowser  # noqa: E402
+
+real_popen = subprocess.Popen
+
+
+class _Popen(real_popen):
+    def __init__(self, args, *more, **named):
+        program = args if isinstance(args, str) else str(args[0])
+        if os.path.basename(program).casefold().startswith("explorer"):
+            raise AssertionError(f"This test would open a real window: {args}. Patch what opens it.")
+        super().__init__(args, *more, **named)
+
+
+def _no_page(url, *more, **named):
+    raise AssertionError(f"This test would open a real page: {url}. Patch what opens it.")
+
+
+subprocess.Popen = _Popen
+webbrowser.open = webbrowser.open_new = webbrowser.open_new_tab = _no_page
+
 for _user32 in {id(m.user32): m.user32 for m in (desktop_apps, desktop_keys)}.values():
     for _name in ("keybd_event", "mouse_event", "SendInput", "SetCursorPos"):
         setattr(_user32, _name, lambda *a, **k: 1)

@@ -363,6 +363,102 @@ class TheSameClickAgain(FastSetup):
         self.assertLess(self.clicked("shut", "open", "shut", "open", "shut", "open"), 5)                      # it only opens and closes a list
 
 
+class FromAnotherApp(FastSetup):
+    """A step for the browser or for a text editor, sent while another app is in front, goes there by itself: each took a refusal and two steps more."""
+
+    def setUp(self):
+        super().setUp()
+        self.task = live_mode.Task("look up two trains and note them", quiet)
+        self.task.hwnd, self.did = 5, []
+        self.program = {5: "mail.exe", 6: "chrome.exe", 7: "chrome.exe"}
+        self.start(patch.object(live_mode, "program_of", side_effect=lambda hwnd: self.program.get(hwnd, "")))
+        self.start(patch.object(live_mode, "is_browser", side_effect=lambda hwnd: self.program.get(hwnd) == "chrome.exe"))
+        self.start(patch.object(desktop_apps, "all_windows", return_value=[5, 7, 6]))
+        self.start(patch.object(agent, "bring_up", side_effect=lambda hwnd: self.did.append(("up", hwnd)) or True))
+        self.start(patch.object(live_mode, "type_address", side_effect=lambda hwnd, url, emit: self.did.append((hwnd, url)) or {"ok": True}))
+        self.start(patch.object(live_mode, "LINK_WATCH", 0))
+        self.start(patch.object(live_mode, "GO_TO_DRAW", 0))
+
+    def test_an_address_goes_to_this_tasks_own_browser_window(self):
+        self.task.new_windows.add(6)  # 7 is the user's
+        self.address = "https://trains.example/b"
+        self.assertTrue(self.task.go_to("trains.example/a", "")["ok"])
+        self.assertEqual((self.did, self.task.hwnd), ([("up", 6), (6, "https://trains.example/a")], 6))
+        self.task.hwnd, self.did[:] = 5, []
+        self.assertIn("still open", self.task.go_to("https://trains.example/b", "")["check"])                # nothing loaded again
+        self.assertEqual(self.did, [("up", 6)])
+
+    def test_without_one_it_opens_like_any_site(self):
+        with patch.object(live_mode.Task, "act", side_effect=lambda name, args: self.did.append((name, args)) or {"ok": True}):
+            self.assertTrue(self.task.go_to("trains.example/a", "")["ok"])
+        self.assertEqual(self.did, [("open_url", {"url": "https://trains.example/a"})])
+        self.assertIn("No address", self.task.go_to("", "the second one")["error"])
+
+    def test_a_text_file_is_written_in_the_app_for_it(self):
+        steps = [{"keys": "ctrl+n"}, {"text": "07:10 and 09:40"}, {"keys": "ctrl+s"}, {"text": "C:\\x\\trains.txt", "enter": True}]
+        focus = self.start(patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=False))
+        self.start(patch.object(picked_file, "text_app", side_effect=lambda path: "Editor" if path.endswith(".txt") else ""))
+        self.assertEqual(self.task.writes_in(steps), "Editor")
+        for given in (steps[1:], steps[:2], [steps[0], {"keys": "ctrl+v"}, *steps[2:]], [*steps[:3], {"text": "trains.txt"}], [*steps[:3], {"text": "C:\\x\\trains.docx"}]):
+            self.assertEqual(self.task.writes_in(given), "", given)
+        for said in (True, None):
+            focus.return_value = said  # an editor, or an app that doesn't say
+            self.assertEqual(self.task.writes_in(steps), "")
+        for program in ("explorer.exe", "chrome.exe"):
+            self.program[5] = program
+            self.assertEqual(self.task.writes_in(steps), "Editor")
+
+    def test_which_files_are_plain_text_is_windows_to_say(self):
+        name = picked_file.text_app("C:\\x\\list.txt")
+        self.assertEqual([picked_file.text_app(f"C:\\x\\list{e}") for e in (".png", ".docx", "", ".exe")], [""] * 4)
+        self.assertEqual(picked_file.text_app("a.ini"), name)
+
+    def test_a_program_file_is_the_apps_name(self):
+        with patch.object(agent, "open_app", side_effect=lambda name, *a, **k: self.did.append(name) or {"ok": False, "error": "x"}):
+            for name in ("chrome.exe", "Calc.EXE", "Paint", "node.js", ".exe"):
+                self.task.open_app(name)
+        self.assertEqual(self.did, ["chrome", "Calc", "Paint", "node.js", ".exe"])
+
+    def test_a_whole_line_of_the_list_as_a_name(self):
+        plain = live_mode.plain_names
+        self.assertEqual(plain({"name": 'link "Gold" at 292,933', "mark": 115}), {"name": "Gold", "mark": 115})
+        self.assertEqual(plain({"name": 'combobox "Input unit" at 209,283 holds "Feet"'}), {"name": "Input unit", "x": 209, "y": 283})
+        self.assertEqual(plain({"name": '7: button "Up to "work" (Alt + Up)" at 9,12 (has the cursor)', "x": 1, "y": 2}), {"name": 'Up to "work" (Alt + Up)', "x": 1, "y": 2})
+        for name in ('Meeting "Gold" at 10,30', 'link to "Gold" at 292,933', "Gold at 292,933"):
+            self.assertEqual(plain({"name": name}), {"name": name})
+
+
+class BoxesOverAList(FastSetup):
+    """A form in a pop-up over a list ("New issue" over the issues, a new mail over the inbox): its boxes were taken for cells of the rows behind it, weren't told, and Enter in
+    one asked "Send ...?"."""
+    ROWS = [dict(control("listitem", f"Mail {n}", 500, 200 + 40 * n), rect=(100, 180 + 40 * n, 900, 220 + 40 * n)) for n in range(12)]
+    PAGE = dict(control("document", "Inbox", 500, 500), rect=(0, 0, 1000, 1000))
+
+    def box(self, name, x1, y1, x2, y2):
+        return dict(control("textbox", name, (x1 + x2) // 2, (y1 + y2) // 2), rect=(x1, y1, x2, y2))
+
+    def listed(self, *items):
+        return [i["name"] for _, i in live_mode.pick_marks(list(items), (0, 0, 1000, 1000)) if i["kind"] == "textbox"]
+
+    def test_they_are_told(self):
+        form = [self.box("To", 400, 262, 700, 298), self.box("Subject", 400, 305, 700, 335), self.box("Text", 400, 350, 700, 640)]
+        self.assertEqual(self.listed(self.PAGE, *self.ROWS, *form), ["To", "Subject", "Text"])
+        self.assertEqual(self.listed(self.PAGE, *self.ROWS, self.box("Quantity", 800, 185, 860, 215)), ["Quantity"])  # one in the row itself, as in a basket
+
+    def test_a_cell_of_a_file_list_still_isnt(self):
+        cells = [self.box("Name", 100, 181, 300, 219), self.box("Mail 1", 100, 221, 300, 259)]  # the second is a rename box: it has its file's name
+        self.assertEqual(self.listed(*self.ROWS, *cells), ["Mail 1"])
+        self.assertEqual(self.listed(*self.ROWS, self.box("New name", 200, 190, 600, 290)), ["New name"])                    # over two rows: no cell of either
+
+    def test_enter_in_the_title_is_held_when_the_text_box_below_is_tall(self):
+        task = live_mode.Task("write to Ann, don't send it", quiet)
+        task.hwnd, task.marks_for = WINDOW, WINDOW
+        for text, form in ((self.box("Text", 400, 350, 700, 990), True), (self.box("Text", 400, 700, 700, 990), False), (self.box("Text", 750, 350, 990, 990), False)):
+            task.marks = [dict(enumerate([self.box("Subject", 400, 305, 700, 335), text], 1))]
+            with patch.object(live_mode, "is_browser", return_value=True):
+                self.assertEqual(task.in_form(task.marks[0][1]), form, text["rect"])
+
+
 class ByItsNameAlone(FastSetup):
     """A click without a number is the same as one with it, when the thing is in the list: a file clicked by its name couldn't be renamed after, it "wasn't clicked"."""
 

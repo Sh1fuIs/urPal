@@ -154,6 +154,13 @@ class DragsByName(Helped):
         self.assertEqual(drags, [])
         self.assertIn("list has changed", result["error"])
 
+    def test_both_ends_by_name_alone(self):
+        self.new = [control("listitem", "Bericht", 450, 340), control("listitem", "Archiv", 600, 340), control("listitem", "Archiv", 600, 700), control("listitem", "Alt", 700, 340)]
+        self.assertEqual(self.go(name="Bericht", to_name="Alt")[1], [((450, 340), (700, 340))])
+        result, dragged = self.go(name="Bericht", to_name="Archiv")  # two are called that
+        self.assertEqual((dragged, "the end is missing" in result["error"]), ([], True))
+        self.assertIn("the start is missing", self.go(name="move it", to_name="Alt")[0]["error"])
+
     def test_words_that_say_what_a_drag_does_leave_the_number_alone(self):
         self.new = [control("slider", "Lautstärke", 450, 340), control("button", "Stumm", 600, 340)]
         self.assertEqual(self.go(name="louder", mark=1, to_x=520, to_y=340)[1], [((450, 340), (520, 340))])

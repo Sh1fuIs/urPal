@@ -377,7 +377,8 @@ SYSTEM = (
     "A short request usually continues the last one (\"search core\" after \"open YouTube\" means search YouTube; "
     "\"the second one\" means in the results on screen): read it with the recent conversation and the window in front. "
     "Never send a call twice to be sure; wait for its result. "
-    "A request often has several parts: do every one, in the order asked, and skip none. A rule that picks things (every name with an r in it, "
+    "A request often has several parts: do every one, in the order asked, and skip none. Where they say in which place to read something, open that place and read "
+    "it there, also when you think you see it already. A rule that picks things (every name with an r in it, "
     "all but the cheapest) is held against each of them, one by one; which letters a word has, you see when you spell it: p-e-a-r. Before calling done, go "
     "through the parts and check each one is done on screen; if one couldn't be done, say which in the reply. "
     "Never call done just because an action went through (ok only means it was sent): first check the newest frame "
@@ -2957,6 +2958,7 @@ class Task:
         """agent.open_app(), in the right one of its windows. An app this task opened before and left since: that window again, with nothing started. Else the
         new window it opens (0.3 to 0.7 s). The one that was open already was taken before, after 0.1 s: a picture of the user's own to draw on, or ctrl+n and
         2 s to leave it, and the new window came up in the way a moment later."""
+        name = re.sub(r"(?i)(?<=\w)\.exe$", "", name.strip())  # "chrome.exe", "calc.exe": the Start menu has them without
         folder = drive_path(name)
         if folder and on_disk(folder) is not None:  # a folder by its path: File Explorer, and straight there, or as near to it as there is
             result = self.open_app("File Explorer")
@@ -4547,6 +4549,22 @@ class Task:
                 return IN_BROWSER
         return ""
 
+    def writes_in(self, steps):
+        """The app a new text file is to be written in, when these steps are for one and the window in front can't: a browser, File Explorer, or no text box has the cursor
+        here (the Store, Settings). "" when they're for this window. Real: ctrl+n went to each of those, 2 to 3 s and a refusal, before Notepad was opened."""
+        if self.part or len(steps) < 4 or keys_of(steps[0]) != "ctrl+n" or not steps[1].get("text") or agent.is_save_dialog(self.title()):
+            return ""
+        path = next((str(s["text"]).strip().strip('"') for was, s in zip(steps, steps[1:]) if keys_of(was) in SAVES_WITH and s.get("text")), "")
+        if not WHOLE_PATH.match(path) or "\n" in path:
+            return ""
+        if program_of(self.hwnd) != "explorer.exe" and not is_browser(self.hwnd) and ui_focus.focus_in_text_box() is not False \
+                and (ui_tree.focus_info() or {}).get("kind") != 50003:  # a combo box, as in Calculator: nothing to write a page in either
+            return ""
+        app = picked_file.text_app(path)
+        if app:
+            agent.log_line(f"FAST a text file to write, and it can't be here: in {app[:40]} | {self.title()[:40]}")
+        return app
+
     def in_its_app(self, app, steps):
         """A step list for another app than the one in front: that app first. Written in Notepad from Calculator or the Store, ctrl+n went to those, and it took
         three calls and 3 s more. None once it's there, else what went wrong."""
@@ -4584,7 +4602,7 @@ class Task:
             # {"text": "alpha", "keys": "ctrl+shift+v"}: only the keys were pressed, and the text was lost without a word.
             return {"ok": False, "error": f"Nothing done: step {both} has both keys and text. Each step is one or the other: "
                     "split it into two steps, in the order you mean."}
-        wrong = self.in_its_app(app, steps)
+        wrong = self.in_its_app(app or self.writes_in(steps), steps)
         if wrong:
             return wrong
         if len(steps) > 1 and keys_of(steps[0]) == "ctrl+n" and self.hwnd in self.new_windows and desktop_apps.document_box(self.hwnd) and desktop_apps.control_text(self.hwnd) == "":
@@ -4894,13 +4912,20 @@ class Task:
     def go_to(self, address, link):
         """Types the address into the browser's address bar, letter by letter so the user sees it go (about 0.4 s for a
         GitHub page), and goes there: one step for what took three clicks (Issues, Pull requests, Actions: about 7 s)."""
-        if not (self.hwnd and is_browser(self.hwnd)):
-            return {"ok": False, "error": "go_to works in a browser window. Open the site with open_url first."}
+        away = not (self.hwnd and is_browser(self.hwnd))
         url = self.address_of(address, link)
         if not url:
             return {"ok": False, "error": f"No address is known for '{link[:60]}'. Give the address itself, or click it."}
         if SEARCH_ADDRESS.search(url):
             return {"ok": False, "error": "Not for searching: type the words into the site's own search box instead."}
+        if away:  # another app is in front: back to this task's own browser window, or a new one. It was refused, and going back took two steps more.
+            its = None if self.part else next((h for h in desktop_apps.all_windows() if h in self.new_windows | self.chrome_windows and usable(h) and is_browser(h)), None)
+            if not its or not agent.bring_up(its):
+                return self.act("open_url", {"url": url})
+            self.hwnd = its
+            agent.log_line("FAST back in the browser window of this task")
+            if site_page(ui_tree.document_url(its) or "") == site_page(url):
+                return {"ok": True, "went": url[:200], "check": "It was still open: this is that page as you left it, not loaded again."}
         kept = self.filled_in(url)
         if kept:
             return kept
@@ -6065,6 +6090,9 @@ class Task:
                     first = f"'{tool['name'][:60]}' was picked first, as it's the tool you named for this drag. "
                 agent.log_line(f"FAST drag: number {args[mark]} isn't at the {end} {at} given with it: used the spot{', with that tool' if tool else ''}")
                 args = dict(args, **{mark: None})
+            if args.get(mark) in (None, "") and None in at:  # by its name alone, when just one thing is called that
+                called = self.named_exactly(what if end == "start" else str(args.get("to_name") or ""))
+                args = dict(args, **{mark: called[0]}) if called else args
             if args.get(mark) not in (None, ""):
                 try:
                     item = self.meant_by(int(args[mark]), what if end == "start" else str(args.get("to_name") or ""), end)
@@ -6595,6 +6623,9 @@ class Task:
                 return down <= FORM_NEAR and abs(other["x"] - one["x"]) <= 2 * FORM_NEAR
             a, b = one.get("rect"), other.get("rect")
             under = min(a[2], b[2]) > max(a[0], b[0]) if a and b else abs(other["x"] - one["x"]) < FORM_NEAR
+            between = abs(a[1] + a[3] - b[1] - b[3]) / 2 if a and b else 0
+            if between:  # from edge to edge: the middle of a tall box for the text is far from the title above it
+                down = down * max(0, max(a[1], b[1]) - min(a[3], b[3])) / between
             return under and down <= FORM_NEAR
         # From one part to the next: between the e-mail address and the notes there can be sizes to choose, things to tick and a time.
         reached, left = [mine] if mine else [], [i for i in parts if i is not mine]
@@ -7062,15 +7093,20 @@ def other_number(want, have):
 
 
 KINDS_LISTED = set(ui_tree.KINDS.values())
-LISTED = re.compile(r"""^\W*([a-z]{4,14})\s+(["'])(.+)\2\s*$""", re.S)  # radio "Medium": a line of the list, copied whole
+# radio "Medium", or link "Gold" at 292,933: a line of the list, copied whole
+LISTED = re.compile(r"""^\W*(?:\d+:\s*)?([a-z]{4,14})\s+(["'])(.+?)\2(?:\s+at\s+(\d{1,4}),(\d{1,4})\b.*)?\s*$""", re.S)
 
 
 def plain_names(args):
-    """The names of things without the kind the list puts before them: 'radio "Medium"' was looked for as it stands, and not found, three times in a row."""
+    """The names of things without the kind the list puts before them, nor the place after them: 'radio "Medium"' was looked for as it stands, and not found, three
+    times in a row."""
     def plain(value):
         listed = LISTED.match(value) if isinstance(value, str) else None
         return listed[3] if listed and listed[1] in KINDS_LISTED else value
     changed = {k: plain(args[k]) for k in ("name", "into", "to_name") if k in args}
+    listed = LISTED.match(args["name"]) if isinstance(args.get("name"), str) and not {"mark", "x", "to_name"} & set(args) else None
+    if listed and listed[1] in KINDS_LISTED and listed[4]:
+        changed.update(x=int(listed[4]), y=int(listed[5]))  # of several called the same, the one at that place
     if isinstance(args.get("clicks"), list):
         changed["clicks"] = [dict(c, name=plain(c["name"])) if isinstance(c, dict) and "name" in c else c for c in args["clicks"]]
     return dict(args, **changed)
@@ -7774,7 +7810,8 @@ def pick_marks(items, box=None):
     away = other_months(items)
     if away:
         items = [item for item in items if id(item) not in away]
-    rows = [item for item in items if item["kind"] in ROWS and item.get("rect") and not item.get("shown_in")]
+    # On a page a box in a row, or in a pop-up over a list, is one to type in: "New issue" over the list of issues was taken for cells of it, and its boxes weren't told.
+    rows = [] if any(item["kind"] == "document" for item in items) else [item for item in items if item["kind"] in ROWS and item.get("rect") and not item.get("shown_in")]
     for item in sorted(items, key=lambda i: (i["y"] // 15, i["x"])):
         if item["kind"] not in MARKABLE or not item.get("enabled", True) or not " ".join(item["name"].split()):
             continue
@@ -7867,10 +7904,12 @@ def cell_of(box, rows):
     rect = box.get("rect")
     if not rect:
         return False
-    cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
     own = agent._plain(box["name"])
-    return any(r["rect"][0] <= cx < r["rect"][2] and r["rect"][1] <= cy < r["rect"][3] and agent._plain(r["name"]) != own
-               for r in rows)
+    return any(r["rect"][0] - CELL_OUT <= rect[0] and rect[2] <= r["rect"][2] + CELL_OUT and r["rect"][1] - CELL_OUT <= rect[1] and rect[3] <= r["rect"][3] + CELL_OUT
+               and agent._plain(r["name"]) != own for r in rows)
+
+
+CELL_OUT = 6  # pixels a cell may stick out of its row
 
 
 def near_named(items, label, x, y):

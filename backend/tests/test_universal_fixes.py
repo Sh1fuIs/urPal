@@ -2102,7 +2102,6 @@ class GoingStraightToAPage(unittest.TestCase):
         self.assertEqual(typed, ["github.com/python/cpython/pulls"])
 
     def test_what_it_wont_do(self):
-        self.assertIn("browser", self._go("github.com/x", browser=False)[0]["error"])
         self.assertIn("search box", self._go("www.youtube.com/results?search_query=python")[0]["error"])  # searching stays by hand
         self.assertIn("No address", self._go(link="Settings")[0]["error"])                      # never made up
         result, typed, _, _ = self._go("github.com/x", focus=False)                            # the cursor isn't in the address bar

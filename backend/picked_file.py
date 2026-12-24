@@ -22,6 +22,22 @@ GO_WAIT, GO_LOOK = 2.5, 0.02  # seconds a folder gets to open (0.05 to 0.16 on t
 INVISIBLE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")  # "‎400 x 300‏" comes wrapped in these
 
 
+def text_app(path):
+    """The name of the app Windows opens plain text files with ("Notepad", "Editor"), when path is one by its ending; else "". Under 10 ms."""
+    shell = ctypes.windll.shlwapi
+    ending, kind = os.path.splitext(path)[1], ctypes.c_int()
+
+    def app(of):
+        name, size = ctypes.create_unicode_buffer(260), ctypes.c_uint(260)
+        return name.value if not shell.AssocQueryStringW(0, 4, of, None, name, ctypes.byref(size)) else ""  # its name as the Start menu has it
+    try:
+        plain = ending and not shell.AssocGetPerceivedType(ctypes.c_wchar_p(ending), ctypes.byref(kind), ctypes.byref(ctypes.c_int()), None) and kind.value == 1
+        writes = app(".txt")
+        return writes if plain or ending and app(ending) == writes else ""
+    except (OSError, AttributeError):
+        return ""
+
+
 class DISPPARAMS(ctypes.Structure):
     _fields_ = [("args", ctypes.POINTER(VARIANT)), ("names", ctypes.c_void_p), ("count", ctypes.c_uint),
                 ("named", ctypes.c_uint)]
