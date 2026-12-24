@@ -216,6 +216,16 @@ class Split(FastSetup):
         self.assertIn("Do only this, with that answer: write it in Notepad", second.texts[0])
         self.assertIn("the answer is: A is cheaper.", second.texts[0])
 
+    def test_the_last_answer_tells_what_the_agents_found(self):
+        # "I have saved the license type and copyright line": what they are, and that the other part's text wasn't sent, was never told.
+        self.controls = [control("button", "Go", 100, 100)]
+        found = "Der Zug fährt um 14:05 von Gleis 7. Das Formular ist ausgefüllt, aber nicht abgeschickt."
+        for last, told in (("Es steht in notiz.txt.", f"{found}\nEs steht in notiz.txt."), (f"{found} Es steht in notiz.txt.", f"{found} Es steht in notiz.txt.")):
+            self.finished.clear()
+            first = FakeLive([call("split", parts=PARTS, after_in="Notepad", after="write it in Notepad", notes=False)])
+            self.task(first, FakeLive([call("click", name="Go", x=100, y=100), call("done", reply=last)]), answer=(found, "Orange: 14:05"))
+            self.assertEqual(self.finished, [told])
+
     def test_nothing_after_is_nothing(self):
         for where, after in (("", "compare them and tell the user"), ("None", "tell the user"), ("", ""), (None, None), ("Notepad", ""), ('""', "x")):
             self.finished.clear()
@@ -419,6 +429,16 @@ class Together(FastSetup):
         self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
+
+    def test_what_an_agent_only_noted_goes_along_with_its_report(self):
+        # "I have identified the license type", and which one it is stood only in its note for the other: the step after them searched Google for it.
+        orange = FakeLive([call("share", note="The ferry leaves at 6:40 from pier 3"), call("share", note="B is closed"), call("done", reply="I found the ferry. B is closed.")])
+        reports = self.crew([orange], [FakeLive([call("done", reply="B: 950")])], notes=True)[1]
+        self.assertIn("I found the ferry. B is closed. (It noted while working: The ferry leaves at 6:40 from pier 3)\n", reports)  # not what the report says itself
+        self.assertIn("6:40 from pier 3", self.asked[0])  # for the one answer too
+        with patch.object(agents, "ask", side_effect=OSError("gone")):  # and when it can't be put together
+            orange = FakeLive([call("share", note="The ferry leaves at 6:40"), call("done", reply="I found the ferry.")])
+            self.assertIn("6:40", self.crew([orange], [FakeLive([call("done", reply="B: 950")])], notes=True)[0])
 
     def talk(self, orange, pink, meanings, when=0.1):
         """The crew works while the user says something: each meaning is what Gemini makes of one sentence."""

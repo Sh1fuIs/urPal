@@ -238,8 +238,9 @@ BEST = {"type": "NUMBER", "description": "When the lowest price is asked for: th
         "Otherwise 0."}
 FOUND_ON = {"type": "STRING", "description": "The name of what you report on, as its own page writes it, with model, version and size. Empty "
             "when you found nothing."}
-ASKED_FOR = {"type": "STRING", "description": "The name of the one thing your part is about, exactly as your part gives it (a model with its "
-             "version, a person, a place). Empty when it names none, only a kind of thing (a cheap mouse, hotels)."}
+ASKED_FOR = {"type": "STRING", "description": "Only when your part is about one certain product, person, place or work: its name, exactly as your part gives it "
+             "(a model with its version). Empty for everything else: a kind of thing (a cheap mouse, hotels), facts or a text to read on a page, a file, "
+             "a form to fill in."}
 HOLDS = 2  # times a report goes back for options that weren't looked at
 CLOSING_KEYS = re.compile(r"\bctrl\+(shift\+)?w\b|\bctrl\+f4\b")
 STAYS_OPEN = ("Not done: every page and tab you open stays open, the user looks at them later. For another page use open_url; to go back "
@@ -544,6 +545,7 @@ class Member:
         self.found_sites = set()  # pages the search step found when its own site didn't have it: it may go to those sites too
         self.held = 0  # reports that went back for options it hadn't looked at
         self.other, self.other_told = "", False  # the thing it reports on, when that isn't the one its part names
+        self.noted = []  # what it told the others while working
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
@@ -817,6 +819,7 @@ class Member:
             return {"ok": False, "error": STAYS_OPEN}
         if name == "share":
             self.crew.board.add(self.name, args.get("note"))
+            self.noted.append(" ".join(str(args.get("note") or "").split())[:600])
             agent.log_line(f"AGENT {self.name} shared: {str(args.get('note'))[:150]}")
             return {"ok": True}
         if name == "wait_for_note":
@@ -902,6 +905,7 @@ class Member:
         agent.TASK.crew, agent.TASK.stop, began = self, stop, time.time()
         self.changed()  # it starts over with it: nothing to be told again
         self.failed = self.other = self.reply = ""
+        self.noted = []  # its part again, changed: what it noted before was about something else
 
         def emit(kind, **fields):
             if kind == "pointer":
@@ -933,6 +937,13 @@ class Member:
         self.say("Done: " + report)
         self.crew.board.add(self.name, ("couldn't start yet: " if self.failed else "finished: ") + report)
         self.reply = report  # last: an agent that waits for a note goes on without it as soon as this one is done
+
+    def whole(self):
+        """Its report, with what it noted for the others and left out of it. Real: "I have identified the license type and the copyright line", and what they are stood
+        only in its note: the step after the agents was told they weren't found, and searched Google for them."""
+        told = words_of(self.reply)
+        left_out = [note for note in self.noted if not words_of(note) <= told]
+        return self.reply + (f" (It noted while working: {'; '.join(left_out)})" if left_out else "")
 
 
 def in_words(name, args):
@@ -1331,7 +1342,7 @@ class Crew:
             self.cooled = True
             return live_mode.cool_down(), "Nothing: Gemini's limit was reached before they could start."
         self.emit("status", label="Putting it together", joined=True)  # the pill under the island makes room for the answer
-        reports = "\n".join(f"{m.name} ({m.part['task']}): {m.reply}" for m in self.members)
+        reports = "\n".join(f"{m.name} ({m.part['task']}): {m.whole()}" for m in self.members)
         try:
             later = f"\n\nOnly give the answer that was found. One step of the request hasn't been done yet and comes next, so don't mention it, neither as done nor as missing: {self.after}" if self.after else ""
             reply = str(ask(FINISHER, FINISH, f"The request: {self.request()}\n\nThe reports:\n{reports}{later}", "low").get("reply") or "")
@@ -1348,6 +1359,6 @@ class Crew:
     def unjoined(self):
         """The reports when they couldn't be put together, each with whose it is: "It's 79,900. It's 77,999." didn't say which shop was which."""
         if len(self.members) == 1:
-            return self.members[0].reply
+            return self.members[0].whole()
         return "\n".join(f"{m.name} ({' '.join(str(m.part['task']).split())[:80]}): "
-                         + ("couldn't finish this part." if m.failed or m.reply == "Stopped." else m.reply) for m in self.members)
+                         + ("couldn't finish this part." if m.failed or m.reply == "Stopped." else m.whole()) for m in self.members)

@@ -555,6 +555,7 @@ SPLIT_LAST = (" Before the first step of every new spoken request, decide on you
 SPLIT_BEFORE = ("Not yet: agents come first. Are there two sites, places or things in this, or is it something to look up where two places "
                 "are better than one? Then call split now. If it can't be split: steps on the screen (files, folders, apps), however many, "
                 "you just do now yourself, without think; call think again only for writing, planning or working something out.")
+TOLD_ALREADY = 0.7  # this much of what the agents found is in the last answer: it isn't said twice
 AFTER_AGENTS = ("Two agents have looked everything up. What they found:\n{reports}\n\nChecked against each other, the answer is: {answer}\n\n"
                 "That part is finished: don't look anything up or check it again. Leave their windows and tabs open: the user looks at them "
                 "later. Do only this, with that answer: {left}\nWhat they found is the only truth, also where the line above or an earlier "
@@ -6596,7 +6597,7 @@ class Task:
         def empty(items):
             return [i["name"] for i in items if i["kind"] == "textbox" and not str(i.get("value") or "").strip() and not is_search_box(i)
                     and said(i["name"]) not in ("", name) and f" {said(i['name'])} " in asked]
-        listed = list(self.marks[-1].values()) if self.marks and getattr(self, "marks_for", None) == self.hwnd else []
+        listed = self.list_with(box)
         # No button to send it with under the first box: nothing that Enter would send ("press Enter after each one").
         if listed and not empty(listed):
             return []
@@ -6618,12 +6619,39 @@ class Task:
         only_shows = kind in ("tabitem", "treeitem") or kind in ROWS and not is_browser(self.hwnd) and FILE_EXTENSION.search(str(item.get("name") or "").strip())
         return "link" if only_shows else kind
 
+    def with_found(self, reply):
+        """The answer after agents had worked, with what they found in front when it leaves that out. Real: "I have saved the license type and the copyright line", and the
+        user read neither what they are, nor that the title had been typed and not sent. Compared letter by letter, in threes, so it holds in every language."""
+        found, self.by_agents = str(getattr(self, "by_agents", "") or ""), ""
+
+        def threes(text):
+            text = " ".join(str(text).casefold().split())
+            return {text[k:k + 3] for k in range(len(text) - 2)}
+        there = threes(found)
+        return reply if not there or len(there & threes(reply)) >= TOLD_ALREADY * len(there) else f"{found}\n{reply}"
+
+    def list_with(self, box):
+        """What a box's form is judged by: Gemini's newest list, or the window as it is now when that box isn't in it. "New issue" opened a moment after the list was made,
+        its title was typed with Enter, and nothing knew that this was a form. The look takes about 0.15 s, only then, and stays for a second; Gemini's numbers stay too."""
+        listed = list(self.marks[-1].values()) if self.marks and getattr(self, "marks_for", None) == self.hwnd else []
+        name = agent._plain(box.get("name"))
+        if not name or is_composer(box) or box.get("kind") not in (None, "textbox") or any(i["kind"] == "textbox" and agent._plain(i["name"]) == name for i in listed):
+            return listed
+        at, window, there = getattr(self, "looked_now", (0, None, []))
+        if window != self.hwnd or time.time() - at > 1:
+            try:
+                there = [i for _, i in pick_marks(in_view(self.hwnd, agent.visible_controls(self.hwnd) or []), desktop_apps.visible_rect(self.hwnd))]
+            except Exception:  # noqa: BLE001 - a window that can't be listed: what Gemini's list shows has to do
+                there = []
+            self.looked_now = time.time(), self.hwnd, there
+        return there or listed
+
     def in_form(self, box):
         """This box is one of several to fill in on a web page, so Enter in it sends them all. Seen from where the boxes are in the list Gemini
         has, not from their names: any language, and nothing is asked of Windows."""
-        if not box or is_search_box(box) or not self.marks or getattr(self, "marks_for", None) != self.hwnd or not is_browser(self.hwnd):
+        if not box or is_search_box(box) or not is_browser(self.hwnd):
             return False
-        parts = [i for i in self.marks[-1].values() if i["kind"] in FORM_PARTS and not (i["kind"] == "textbox" and is_search_box(i))]
+        parts = [i for i in self.list_with(box) if i["kind"] in FORM_PARTS and not (i["kind"] == "textbox" and is_search_box(i))]
         name = agent._plain(box.get("name"))
         mine = next((i for i in parts if i["kind"] == "textbox" and agent._plain(i["name"]) == name), None)
 
@@ -8709,6 +8737,7 @@ def run(prompt, emit, voice=False, part=""):
         round_of, rounds = None, 0  # the last call as it was sent, and how many times in a row with nothing changed by it
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
+                reply = task.with_found(reply)
                 drawing.noted(task.pages_read())
                 emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
                 task.did_it = False
@@ -9146,7 +9175,7 @@ def run(prompt, emit, voice=False, part=""):
                     if left:  # what comes after the agents' parts (write it in Notepad): done here, with what they found
                         agent.log_line(f"FAST the agents are done; what's left: {left[:160]}")
                         reply, plan = None, AFTER_AGENTS.format(reports=reports, answer=reply, left=left)
-                        task.answered = True
+                        task.answered, task.by_agents = True, found
                         task.carry = after  # only what has a place to go: "and then open Claude" is done by opening it
                         task.done.append("looked everything up on the web, every page of it (the results are in the plan)")
                         emit("status", label="Doing the rest", agents=0)
@@ -9655,4 +9684,4 @@ def run(prompt, emit, voice=False, part=""):
     if part:
         return reply  # the agent's report: the main agent makes the one answer
     drawing.noted(task.pages_read())
-    return agent.finish(prompt, reply, emit)
+    return agent.finish(prompt, task.with_found(reply), emit)

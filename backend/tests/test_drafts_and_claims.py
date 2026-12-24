@@ -593,7 +593,7 @@ class NoTimeLost(FastSetup):
         with patch.object(agents, "areas", return_value=[(0, 0, 960, 1040), (960, 0, 960, 1040)]), \
              patch.object(live_mode, "Live", side_effect=[first, second]) as made:
             live_mode.run("compare them and note it down", quiet)
-        self.assertEqual((made.call_count, self.finished), (2, ["It's in Notepad."]))
+        self.assertEqual((made.call_count, self.finished), (2, ["Flipkart has them.\nIt's in Notepad."]))
 
     def test_a_files_path_is_no_text_and_a_file_that_isnt_there_isnt_saved(self):
         path = r"C:\nowhere-at-all\AirPods Comparison.txt"

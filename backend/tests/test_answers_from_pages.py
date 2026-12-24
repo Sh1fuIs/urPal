@@ -147,9 +147,11 @@ class RightWindow(unittest.TestCase):
 
 class Agents(unittest.TestCase):
     def test_reports_that_cant_be_joined_say_whose_they_are(self):
-        crew = agents.Crew.__new__(agents.Crew)
-        crew.members = [types.SimpleNamespace(name="Pip", part={"task": "price on Amazon"}, reply="It's 79,900.", failed=""),
-                        types.SimpleNamespace(name="Dot", part={"task": "price on Flipkart"}, reply="Stopped.", failed="")]
+        crew, crew.members = agents.Crew.__new__(agents.Crew), []
+        for name, shop, reply in (("Pip", "Amazon", "It's 79,900."), ("Dot", "Flipkart", "Stopped.")):
+            member = agents.Member.__new__(agents.Member)
+            member.name, member.part, member.reply, member.failed, member.noted = name, {"task": f"price on {shop}"}, reply, "", []
+            crew.members.append(member)
         self.assertEqual(crew.unjoined(), "Pip (price on Amazon): It's 79,900.\nDot (price on Flipkart): couldn't finish this part.")
 
     def test_a_last_note_is_never_missed(self):

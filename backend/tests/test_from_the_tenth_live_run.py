@@ -450,6 +450,27 @@ class BoxesOverAList(FastSetup):
         self.assertEqual(self.listed(*self.ROWS, *cells), ["Mail 1"])
         self.assertEqual(self.listed(*self.ROWS, self.box("New name", 200, 190, 600, 290)), ["New name"])                    # over two rows: no cell of either
 
+    def test_a_form_that_opened_after_the_list_was_made(self):
+        # The list was the inbox's; "New mail" came up a moment later with the cursor in its first box, and "Hello" with Enter brought the card that sends.
+        form = [self.box("Subject", 400, 305, 700, 335), self.box("Text", 400, 350, 700, 640), dict(control("button", "Send", 450, 660), rect=(400, 645, 500, 675))]
+        for box, now, held, looks in ((form[0], form, True, 1), (form[0], form[:1], False, 1),                  # a form; one box alone isn't one
+                                      (dict(form[0], name="Type a message to Ann"), form, False, 0),            # a chat: its Enter keeps its card
+                                      (dict(form[0], name="Search mail"), form, False, 0), (dict(form[0], name=""), form, False, 0)):
+            task = live_mode.Task("write to Ann, don't send it", quiet)
+            task.hwnd, task.marks_for, task.marks = WINDOW, WINDOW, [dict(enumerate(self.ROWS, 1))]
+            numbers = dict(task.marks[0])
+            with patch.object(live_mode, "is_browser", return_value=True), patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 1000)), \
+                 patch.object(live_mode, "in_view", side_effect=lambda hwnd, items: items), \
+                 patch.object(agent, "visible_controls", return_value=[self.PAGE, *self.ROWS, *now]) as look:
+                self.assertEqual(task.would_send(box), held, box["name"])
+                task.in_form(box)
+                self.assertEqual(look.call_count, looks, box["name"])  # asked twice in one second: looked once
+            self.assertEqual(task.marks, [numbers])                    # Gemini's own list and its numbers stay
+        task.marks = [dict(enumerate(form, 1))]
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(agent, "visible_controls") as look:
+            self.assertTrue(task.in_form(form[0]))
+        look.assert_not_called()                                       # it's in the list: nothing is asked of Windows
+
     def test_enter_in_the_title_is_held_when_the_text_box_below_is_tall(self):
         task = live_mode.Task("write to Ann, don't send it", quiet)
         task.hwnd, task.marks_for = WINDOW, WINDOW
