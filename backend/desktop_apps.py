@@ -250,7 +250,8 @@ def wait_for_paste(hwnd, text, before, held=None):
         read = lambda _: ui_tree.focused_value()  # noqa: E731
         before = held
     end = time.time() + PASTE_WAIT
-    if before is None or not text.strip() or holds(before, text):
+    # A classic box tells every change in it: one that comes after ctrl+v is the paste, also when it held these words before. "A" typed in a text with an a in it took 0.6 s.
+    if before is None or not text.strip() or read is not control_text and holds(before, text):
         time.sleep(PASTE_WAIT)
         return
     while time.time() < end:
@@ -413,7 +414,9 @@ def letters_into(hwnd, text, name, replace, held):
         keys.tap("ctrl", "end")
     result = {"window": keys.title(hwnd), "ok": True, "verified": seen is not None and holds(seen, text)}
     if seen is not None and not result["verified"]:
-        if before is not None and not before.strip() and not silent:
+        import file_dialog
+        # A Save window puts a name in its box itself, also a moment after it opened: nothing of the user's is in there, so it's done again like an empty one.
+        if before is not None and not silent and (not before.strip() or text_box(hwnd) and text_box(hwnd) == file_dialog.save_name_box(hwnd)):
             return None
         return dict(result, ok=False, error="Typed, but the box doesn't show all of it. Look at the screenshot before going on.")
     if seen is None:

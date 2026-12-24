@@ -62,8 +62,9 @@ class TheirOwnWords(FastSetup):
 
     def test_the_check_at_the_end_gets_it_as_a_fact(self):
         note = live_mode.held_note(RIGHT.replace("theatre", "theater"), SIGN)
-        self.assertIn("'centre' is 'center' here (2 times)", note)
-        self.assertIn("'theatre' is 'theater' here", note)
+        self.assertIn("3 of its words are changed here, 1. 'theatre' is 'theater' (before 'in'); 2. 'centre' is 'center'", note)
+        self.assertIn("Nothing in the task names 'theatre'", note)
+        self.assertNotIn("names 'centre'", note)
         self.assertEqual(live_mode.held_note("Milk\nEggs", SIGN), "")
         folder = Path(tempfile.mkdtemp())
         (folder / "sign.txt").write_text(RIGHT.replace("theatre", "theater"), encoding="utf-8")

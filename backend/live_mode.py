@@ -397,7 +397,8 @@ SYSTEM = (
     "something that can't be undone: then don't click around, say in words what you understood and ask. "
     "In a Save or Open window, don't click through folders: type the whole path into the File name box (the folder "
     "path from 'The user's folders' below, then the file name) with enter. A new folder the user named for it is made "
-    "with that, so don't make it first. Only Save and Open windows: in File Explorer itself, never type a path, double-click the folder. "
+    "with that, so don't make it first. In File Explorer itself every folder is one step away: type_text its whole path there, with no click in the address bar "
+    "and no ctrl+l before it, or open_app with that path when File Explorer isn't open yet. One that's in the list you can double-click. "
     "To open a file whose exact name you weren't told, never make a name up: type the folder's path "
     "with enter, then pick the file from the ones listed. Never close apps or windows on your own, also not when you are done: "
     "leave them open. Only when the user asks to close something, do it with close_windows (never alt+f4 or a window's Close "
@@ -680,12 +681,40 @@ def not_asked_for(changed, text, prompt):
     return left if len(left) <= max(1, len(A_WORD.findall(text)) // 8) else []
 
 
+def word_changes(text, theirs):
+    """[(what stands in their text, what is here for it, the word after it), ...], one for each change and in order, for a copy of their text; what comes before or after it isn't counted."""
+    old, new = A_WORD.findall(theirs)[:400], A_WORD.findall(text)[:2000]
+    codes, found = difflib.SequenceMatcher(None, [w.casefold() for w in old], [w.casefold() for w in new], autojunk=False).get_opcodes(), []
+    for n, (what, a1, a2, b1, b2) in enumerate(codes):
+        more = (b2 - b1) - (a2 - a1)
+        if n == len(codes) - 1 and more > 0:
+            b2 -= more  # their text ends here
+        elif n == 0 and more > 0:
+            b1 += more
+        pairs = [(old[a1 + i], new[b1 + i], b1 + i) for i in range(a2 - a1)] if a2 - a1 == b2 - b1 else [(" ".join(old[a1:a2]), " ".join(new[b1:b2]), b2 - 1)]
+        found += [(a, b, " ".join(new[at + 1:at + 2])) for a, b, at in pairs if a != b]
+    return found
+
+
 def held_note(text, prompt):
-    """For a file with a text of theirs in it: which of their words are spelled otherwise now, as a fact for the check at the end; "" for any other file."""
-    changed = collections.Counter(changed_words(text, prompt))
-    return " [held word by word against the text given in the task: " + ", ".join(
-        f"'{theirs}' is '{typed}' here{f' ({times} times)' if times > 1 else ''}" for (theirs, typed), times in changed.most_common(12)) + (
-        ". A word that was changed though they didn't ask for that isn't right]") if changed else ""
+    """For a file with a text of theirs in it: every word that is another one there, numbered, as a fact for the check at the end; "" for any other file. It counted three
+    changes where there were four, because "'colour' is 'color' (2 times)" was one entry of three, and a file that was right was changed."""
+    for given in IN_QUOTES.finditer(prompt):
+        theirs = next(g for g in given.groups() if g)
+        if held_against(text, theirs)[0] < max(COPY_WORDS, COPY_SHARE * min(len(A_WORD.findall(t)) for t in (theirs, text))):
+            continue
+        changes, left = word_changes(text, theirs), not_asked_for(changed_words(text, prompt), text, prompt)
+        if not changes:
+            return " [held word by word against the text given in the task: every word of it is here as given]"
+        return (f" [held word by word against the text given in the task, counted and certain: {len(changes)} of its words {'is' if len(changes) == 1 else 'are'} changed here, "
+                + "; ".join(f"{n}. " + (f"'{a}' is " + (f"'{b}'" if b else "gone") if a else f"'{b}' is new") + (f" (before '{after}')" if after else "")
+                            for n, (a, b, after) in enumerate(changes[:CHANGES_TOLD], 1))
+                + (f"; and {len(changes) - CHANGES_TOLD} more" if len(changes) > CHANGES_TOLD else "") + ". Every other word is as given"
+                + "".join(f". Nothing in the task names '{a}': making it '{b}' wasn't asked for and isn't right" for a, b in left) + "]")
+    return ""
+
+
+CHANGES_TOLD = 20  # changed words told one by one
 
 
 def own_text(name, args, prompt, *known):
@@ -816,7 +845,7 @@ TOOLS = [{"functionDeclarations": [
     {"name": "open_url", "description": "Open a website that isn't open yet, in a new browser tab. Not for searching or moving around a site that's already open: do that by hand.",
      "parameters": {"type": "OBJECT", "properties": {"url": {"type": "STRING", "description": "The full https address."}},
                     "required": ["url"]}},
-    {"name": "open_app", "description": "Open an installed app by name, e.g. File Explorer, Settings, Notepad.",
+    {"name": "open_app", "description": "Open an installed app by name, e.g. File Explorer, Settings, Notepad. Or a folder, by its whole path.",
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "switch_window", "description": "Go to a window used earlier in this task, by its title or app "
      "name (the browser after Calculator, say), or to any other open app, by the app's name. Use this, not alt+tab or alt+left, to change windows.",
@@ -2109,6 +2138,9 @@ def clipboard_changed(before):
     return True
 
 
+GOES_ELSEWHERE = {"open_app", "open_url", "go_to", "switch_window"}  # steps that are told with the window they lead to
+
+
 def in_short(name, args):
     """One action in a few words: "keyboard: f2, 'b-kept', enter"."""
     if name == "keyboard":
@@ -2148,14 +2180,44 @@ def step_key(name, args):
     return ""
 
 
+def on_disk(path):
+    """"folder", "file" or "" for a path that leads nowhere; None when Windows doesn't say in DISK_WAIT (a drive that sleeps or is gone)."""
+    box = []
+    helper = threading.Thread(target=lambda: box.append("folder" if os.path.isdir(path) else "file" if os.path.exists(path) else ""), daemon=True, name="urPal looks for a path")
+    helper.start()
+    helper.join(DISK_WAIT)
+    return box[0] if box else None
+
+
+def drive_path(text):
+    """The whole path this text is, on a drive of this PC; "" for any other text."""
+    path = os.path.expandvars(str(text or "").strip().strip('"').strip())
+    return os.path.normpath(path) if re.match(r"[A-Za-z]:[\\/]", path) and "\n" not in path else ""
+
+
+def joined_keys(steps, in_box):
+    """Keyboard steps where keys that only move the cursor or select, one after another, are one step. Each had a pause after it for the app to show what it did: "delete"
+    three times took 0.6 s. Nothing opens with these, so one pause at the end is enough. Deleting keys only where text is written (in_box): elsewhere they take away what's selected,
+    and the question about that has to come with the right thing selected."""
+    joined, plain = [], False
+    for step in steps:
+        keys = [c for c in re.split(r"[,\s]+", str(step.get("keys") or "").strip().casefold()) if c]
+        was, plain = plain, bool(keys) and all(re.fullmatch(r"(?:(?:ctrl|shift)\+)*(\w+)", c) and (
+            c.split("+")[-1] in MOVES_CURSOR or in_box and c.split("+")[-1] in ("delete", "backspace")) for c in keys)
+        if was and plain:
+            joined[-1] = dict(joined[-1], keys=f"{joined[-1]['keys']},{step['keys']}")
+        else:
+            joined.append(step)
+    return joined
+
+
 def explorer_path_typing(hwnd, where, text, into=""):
-    """Typing a folder path into File Explorer itself (its address bar) instead of double-clicking the folder: 2.6 s a
-    time against 0.5 s, and easy to get wrong. Save and Open windows are left alone: there one full path replaces
-    clicking through folders."""
+    """Typing where to go into File Explorer itself (its address bar). A whole path of a folder is opened at once (typed_folder); for anything else a click is quicker and
+    safer. Save and Open windows are left alone: there one full path replaces clicking through folders."""
     if agent.is_save_dialog(where) or program_of(hwnd) != "explorer.exe":
         return False
     plain = " ".join(str(text or "").casefold().split())
-    return bool(GOES_SOMEWHERE.match(plain) or re.search(r"(?i)address", str(into or "")))
+    return bool(drive_path(text) or GOES_SOMEWHERE.match(plain) or re.search(r"(?i)address", str(into or "")))
 
 
 class Task:
@@ -2478,15 +2540,16 @@ class Task:
     places_of, places, place_told = None, (), None  # where this task's files were saved, and the task told about one
     story_of, story, reviewed = None, (), None  # this task's actions in short, and the task already looked over
 
-    def tell_story(self, name, args, worked, error=""):
+    def tell_story(self, name, args, worked, error="", title_before=""):
         """Keeps each action in a few words for review(). self.done is a new list for every task (voice mode runs
-        several), so a story that belongs to another list is an old task's."""
+        several), so a story that belongs to another list is an old task's. title_before: of the window it was done in; ctrl+w that closed
+        the last tab of its own window was told as done in the window behind it, the user's, and the check wanted that one back."""
         if self.story_of is not self.done:
             self.story_of, self.story, self.story_place = self.done, [], None
             self.story_began = time.time()  # this task's first action: files older than it aren't this task's
         if worked:
             # Which window, when it changes: 'agent-test-05' typed as a folder's name read as the picture's text done.
-            place = str(self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
+            place = str(title_before if title_before and name not in GOES_ELSEWHERE else self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
             said = in_short(name, args)
             if place and place != getattr(self, "story_place", None) and name != "done":
                 said, self.story_place = f"[in {place}] {said}", place
@@ -2864,6 +2927,10 @@ class Task:
         """agent.open_app(), in the right one of its windows. An app this task opened before and left since: that window again, with nothing started. Else the
         new window it opens (0.3 to 0.7 s). The one that was open already was taken before, after 0.1 s: a picture of the user's own to draw on, or ctrl+n and
         2 s to leave it, and the new window came up in the way a moment later."""
+        folder = drive_path(name)
+        if folder and on_disk(folder):  # a folder by its path: File Explorer, and straight there
+            result = self.open_app("File Explorer")
+            return (self.typed_folder(folder) or result) if result.get("ok") and program_of(self.hwnd) == "explorer.exe" else result
         want, own = name.casefold().strip(), self.apps_opened[1] if self.apps_opened and self.apps_opened[0] is self.done else {}
         self.apps_opened, self.new_app = (self.done, own), None
         back = next((h for h in reversed(own) if own[h] == want and desktop_apps.user32.IsWindow(h)), None)
@@ -4286,6 +4353,74 @@ class Task:
         names = {os.path.basename(p).casefold() for p in self.places}
         return shown.casefold() in names | {os.path.splitext(n)[0] for n in names}
 
+    def saved_lines(self):
+        """The lines of the file this window shows, when this task saved it: opened again, that's still its own text. [] for any other document. Real: a number was to
+        be changed in the report it had just saved, and four tries were refused as the user's own text."""
+        shown = shown_document(self.title())
+        if not self.saved_here(shown):
+            return []
+        for path in reversed(self.places):
+            for full in (path, path + ".txt"):
+                if shown.casefold() in (os.path.basename(full).casefold(), os.path.splitext(os.path.basename(full))[0].casefold()):
+                    try:
+                        if os.path.getsize(full) <= FILE_BYTES:
+                            with open(full, encoding="utf-8", errors="replace") as opened:
+                                return [line for line in opened.read().lstrip("\ufeff").splitlines() if line.strip()]
+                    except OSError:
+                        continue
+        return []
+
+    def typed_folder(self, text):
+        """What comes of a whole path typed in File Explorer: that folder is opened in its window at once, and the address bar isn't needed. None for any other text, while a file or a
+        folder is being named, and when Windows can't say in time. Refused before, a folder was clicked to through every one on the way: 10 to 15 s in a task with a few places."""
+        path = drive_path(text)
+        if not path or self.naming_folder():
+            return None
+        what = on_disk(path)
+        if what is None or not desktop_apps.bring_to_front(self.hwnd):
+            return None
+        folder = path if what == "folder" else os.path.dirname(path)
+        while not what and folder != os.path.dirname(folder) and not os.path.isdir(folder):
+            folder = os.path.dirname(folder)
+        name, began = os.path.basename(folder) or folder, time.time()
+        bar = next((i for i in (self.marks[-1] if self.marks else {}).values() if agent._plain(i["name"]) in ADDRESS_BAR), None)
+        point_at(self.emit, self.hwnd, f"Opening {name[:40]}", *((bar["x"], bar["y"]) if bar else ()))
+        if not picked_file.go(self.hwnd, folder):
+            agent.log_line(f"FAST File Explorer didn't go straight to a folder ({time.time() - began:.1f} s) | {folder[-80:]}")
+            return None
+        agent.log_line(f"FAST went straight to a folder in {(time.time() - began) * 1000:.0f} ms{'' if what == 'folder' else ', the nearest to the path given'} | {folder[-80:]}")
+        if what == "folder":
+            return {"ok": True, "opened": f"the folder {folder}"}
+        if what:
+            return {"ok": True, "opened": f"the folder {folder}", "check": f"That path is a file. Its folder is open now: double-click '{os.path.basename(path)}' in the list to open it."}
+        return {"ok": False, "error": NO_SUCH_FOLDER.format(path=path, near=folder)}
+
+    def naming_folder(self):
+        """A new folder's name box is open: ctrl+shift+n came last, and the keys go to a box. Going elsewhere now would leave a "New folder" behind."""
+        if time.time() - getattr(self, "new_folder_at", 0) >= NEW_FOLDER_FOR:
+            return False
+        focus = ui_tree.focus_info()
+        return focus is None or focus.get("kind") in TYPED_IN
+
+    def straight_there(self, steps):
+        """Keyboard steps in File Explorer with a folder's path in them: ctrl+l before it and Enter after it are left out, since the path alone opens the folder and Enter
+        would open what's selected in it."""
+        if program_of(self.hwnd) != "explorer.exe" or agent.is_save_dialog(self.title()):
+            return steps
+        there, gone = [], False
+        for step in steps:
+            keys = str(step.get("keys") or "").replace(" ", "").casefold()
+            before = str(there[-1].get("keys") or "").replace(" ", "").casefold() if there else ""
+            if step.get("text") and drive_path(step["text"]) and before not in NAMES_SOMETHING:
+                if before in ADDRESS_KEYS:
+                    there.pop()
+                there.append({"text": step["text"]})
+                gone = True
+            elif not (gone and keys in ("enter", "return")):
+                there.append(step)
+                gone = False
+        return there
+
     def file_with(self, text):
         """The file this task saved that holds just this text already; "" when there's none, or when the request still wants a file that isn't there."""
         if getattr(self, "places_of", None) is not self.done or self.files_named():
@@ -4330,8 +4465,9 @@ class Task:
         # and a guard that joined them with a space called the task's own text the user's.
         # Each line must be made only of pieces this task typed, in any order ("alpha" then "charlie" in one document,
         # with "a.txt" typed in a Save window between them).
-        pieces = sorted({"".join(p.split()) for t in getattr(self, "typed_all", []) for p in str(t).splitlines() if p.strip()}, key=len, reverse=True)
-        own = None  # a document this task wrote alone, where a line with a word taken out is still its own ("The" gone, to type "A")
+        saved = self.saved_lines()
+        pieces = sorted({"".join(p.split()) for t in [*getattr(self, "typed_all", []), *saved] for p in str(t).splitlines() if p.strip()}, key=len, reverse=True)
+        own = True if saved else None  # a document this task wrote alone, where a line with a word taken out is still its own ("The" gone, to type "A")
         for line in have.splitlines():
             left = "".join(line.split())
             for piece in pieces:
@@ -4411,6 +4547,7 @@ class Task:
                  and not steps[n + 1].get("text") and steps[n + 1].get("keys") and WHOLE_PATH.match(str(s["text"]).strip().strip('"'))
                  and str(steps[n + 1]["keys"]).replace(" ", "").casefold() == "ctrl+shift+n"
                  and os.path.isdir(str(s["text"]).strip().strip('"')) else s for n, s in enumerate(steps)]
+        steps = self.straight_there(steps)
         if agent.is_save_dialog(self.title()):
             # Only typing before anything else is pressed is in this Save window for sure.
             for step in steps:
@@ -4447,6 +4584,7 @@ class Task:
         written_so = self.says_this(steps)
         if written_so:
             return {"ok": False, "error": written_so}
+        steps = joined_keys(steps, bool(desktop_apps.text_box(self.hwnd)))
         seen, did = {self.hwnd}, []
         notes = []  # what a step had to say, though it went right
         for number, step in enumerate(steps):
@@ -4564,7 +4702,8 @@ class Task:
                     placed = True
                     if self.cursor_in_page() and desktop_apps.control_text(self.hwnd) == "":
                         break  # the new page was there, only without the cursor
-                if said or half and not retried and now[:2] == before[:2]:
+                writes = said or before[4] in TYPED_IN | {DOCUMENT_KIND} or desktop_apps.document_box(self.hwnd)
+                if said or half and not retried and writes and now[:2] == before[:2]:  # not twice where nothing is written (Settings): that's no message in the way
                     retried, began, looked = retried + 1, time.time(), False  # the new one gets the whole time too: it was given up the moment it was pressed
                     if said:
                         self.hwnd = front_window() or self.hwnd
@@ -5405,8 +5544,11 @@ class Task:
                 agent.log_line("FAST typing refused: a card number or key the request doesn't give")
                 return {"ok": False, "error": "Not typed: that holds a card number or an access key, and urPal never types "
                         "those unless the user wrote them in this request. Leave that box for the user and say so."}
-            self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
+            shown = self.typed_folder(text) if explorer_path_typing(self.hwnd, where, text, into) else None
+            if shown:
+                return shown
+            self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             if not into:
                 self.cursor_in_page()
             at = None
@@ -5433,13 +5575,12 @@ class Task:
                 return {"ok": False, "error": "Not typed: you already typed this exact text earlier in this task. Look at "
                         "the window: if it's there, don't type it again, go on with the next step. Only if it really "
                         "isn't there, type it again."}
-            if explorer_path_typing(self.hwnd, where, text, into) and not getattr(self, "path_told", False):
+            if explorer_path_typing(self.hwnd, where, text, into) and not getattr(self, "path_told", False) and not (drive_path(text) and self.naming_folder()):
                 # Told once: test 5 was refused twice in Documents' 100+ items and spent 30 steps sorting and scrolling.
                 self.path_told = True
                 agent.log_line(f"FAST typing refused: a path in File Explorer | {first_line(text)[:60]}")
-                return {"ok": False, "error": "Not typed: in File Explorer, go to a folder by double-clicking it in the "
-                        "list (Documents is open_app 'Documents'), not by typing its path: clicks are faster and safer. To copy "
-                        "a folder's path, open that folder first, then ctrl+l, ctrl+c."}
+                return {"ok": False, "error": "Not typed: File Explorer goes to a folder by its whole path (C:\\...), or by double-clicking it in the list "
+                        "(Documents is open_app 'Documents'). A website opens with open_url. To copy a folder's path, open that folder first, then ctrl+l, ctrl+c."}
             path = text.strip().strip('"')
             if re.match(r"(?i)[a-z]:[\\/][^\n]+\.\w{1,5}$", path) and path.casefold() not in self.prompt.casefold():
                 if agent.is_save_dialog(where) and not os.path.exists(path):
@@ -5539,6 +5680,8 @@ class Task:
                     return {"ok": True, "check": "The name is in its box already, so it wasn't typed again."}
                 self.named_last = first_line(text).strip()
                 text = file_name_as_shown(text, focus)
+            if args.get("enter"):
+                self.new_folder_at = 0  # named with this Enter: a path typed next is where to go
             unread = "" if GOES_BOX.search(into) or agent.is_save_dialog(where) else self.unread_numbers(text)
             if unread:
                 return {"ok": False, "error": unread}
@@ -7137,6 +7280,9 @@ ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 PASTE_KEYS = ("ctrl+v", "ctrl+shift+v", "shift+insert")
+NO_SUCH_FOLDER = ("There's no '{path}'. The nearest folder that's there, '{near}', is open now. Meant to be made? ctrl+shift+n, its name and enter make a folder in there. Else look "
+                  "for the right one in the list.")
+DISK_WAIT = 1.0  # seconds a path gets to be looked up
 NOTHING_TO_WRITE_IN = ("Nothing done: File Explorer is in front, and ctrl+n there only opens another window of it, with nothing to write in. Open the app to write "
                        "in first (open_app), then give these steps again.")
 NOTICES_MOST = 20  # messages in the way of a new document that are closed one after another, each in a moment
@@ -9167,7 +9313,7 @@ def run(prompt, emit, voice=False, part=""):
                                f"({time.time() - began:.1f}s, waited {began - asked:.1f}s)")
                 task.attempts += 1
                 task.failed_last = None if outcome == "close-up sent" or worked else (what, outcome)
-                task.tell_story(name, args, worked, (result or {}).get("error") if isinstance(result, dict) else "")
+                task.tell_story(name, args, worked, (result or {}).get("error") if isinstance(result, dict) else "", title_before)
                 if worked and thinking:
                     wrote = own_text(name, args, task.prompt) or wrote
                 if worked:
