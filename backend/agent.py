@@ -925,9 +925,12 @@ def warm_start_apps():
 
 
 def _read_start_apps():
-    script = "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
-    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                         timeout=30, creationflags=NO_WINDOW).stdout
+    # In UTF-8: by itself PowerShell answers in the PC's old console letters, which Python reads as others ("Калькулятор"
+    # and "Éditeur" came out as other words, and one "ü" lost the whole list: then no app could be opened at all).
+    script = ("try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }; "
+              "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, encoding="utf-8", errors="replace",
+                         timeout=30, creationflags=NO_WINDOW).stdout.lstrip("\ufeff")
     apps = json.loads(out or "[]")
     return [apps] if isinstance(apps, dict) else apps
 
