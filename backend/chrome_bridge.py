@@ -211,7 +211,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(204)
             return
         try:
-            self.reply(200, {"id": job["id"], "cmd": job["cmd"], "args": job["args"]})
+            # until: past it urPal does it another way, so the page must not do it any more (background.js, start)
+            self.reply(200, {"id": job["id"], "cmd": job["cmd"], "args": job["args"], "until": job["until"]})
         except OSError:  # the poll went away just now: the job waits for the next one
             _again(job)
             return

@@ -63,6 +63,17 @@ class Bridge(unittest.TestCase):
         self.assertEqual(answer, {"ok": True, "tab": 7})
         self.assertTrue(chrome_bridge.connected())
 
+    def test_the_extension_is_told_when_it_is_too_late(self):
+        # It looks at this right before it types or presses (background.js, start): without it a page that was busy for
+        # two seconds still typed, after urPal had pasted the same text.
+        chrome_bridge._last_poll[0] = time.time()
+        asker = threading.Thread(target=chrome_bridge.call, args=("type_in", 0.6), kwargs={"text": "Hi"})
+        asker.start()
+        status, job = request("GET", "/bridge/poll", EXT)
+        asker.join()
+        self.assertEqual((status, job["cmd"], job["args"]), (200, "type_in", {"text": "Hi"}))
+        self.assertAlmostEqual(job["until"], time.time(), delta=0.4)  # the moment urPal gave up
+
     def test_an_expired_job_is_never_run(self):
         chrome_bridge._last_poll[0] = time.time()
         self.assertFalse(chrome_bridge.call("click", timeout=0.3, tab=1, ref="e1")["ok"])
