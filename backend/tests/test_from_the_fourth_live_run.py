@@ -66,7 +66,7 @@ class PictureFactsTest(unittest.TestCase):
         picture = canvas()
         for x in range(20, 80, 6):
             box(picture, x, 40, x + 3, 43, BLACK, BLACK)
-        self.assertIn("small marks (letters, dots) from (20, 40) to (77, 42)", picture_facts.facts(png(picture)))
+        self.assertIn("small marks (letters, dots), most of them in RGB(0, 0, 0), from (20, 40) to (77, 42)", picture_facts.facts(png(picture)))
 
     def test_nothing_is_said_about_a_photo_or_what_isnt_a_picture(self):
         photo = [[((x * 7919 + y * 104729) % 256, (x * 31 + y * 17) % 256, (x * y) % 256) for x in range(160)] for y in range(120)]

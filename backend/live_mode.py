@@ -5642,11 +5642,18 @@ class Task:
         """Drags from one spot to another. An end given by number is checked like a click on it; the user's own tabs
         are left alone, and dropping something in a bin asks first, like the Delete key."""
         what, ends = " ".join(str(args.get("name") or "drag").split())[:80], []
-        onto = ""
+        onto = first = ""
         for mark, x, y, end in (("mark", "x", "y", "start"), ("to_mark", "to_x", "to_y", "end")):
             at = (grid(args.get(x)), grid(args.get(y)))
             if args.get(mark) not in (None, "") and None not in at and self.stray_number(args[mark], what, at, end):
-                agent.log_line(f"FAST drag: number {args[mark]} isn't at the {end} {at} given with it: used the spot")
+                tool = self.tool_meant(args[mark], what, at) if end == "start" else None
+                if tool and not tool["on"]:
+                    picked = self.click(where, {"mark": args[mark], "name": tool["name"]})
+                    if not picked.get("ok"):
+                        return dict(picked, error=f"Not dragged: '{tool['name'][:60]}' has to be picked first, and that didn't work. {picked.get('error') or ''}")
+                    self.tell_story("click", {"name": tool["name"]}, True)
+                    first = f"'{tool['name'][:60]}' was picked first, as it's the tool you named for this drag. "
+                agent.log_line(f"FAST drag: number {args[mark]} isn't at the {end} {at} given with it: used the spot{', with that tool' if tool else ''}")
                 args = dict(args, **{mark: None})
             if args.get(mark) not in (None, ""):
                 try:
@@ -5691,10 +5698,12 @@ class Task:
             agent.log_line(f"FAST drag refused: the same drag drew nothing, nothing picked since | {ends}")
             return {"ok": False, "error": SAME_DRAG.format(picked=picked or "nothing")}
         point_at(self.emit, self.hwnd, "Dragging: " + what[:50], *ends[0])
-        self.drawn = None
         area = getattr(self, "canvas", None)
         if area and not all(on_area({"x": x, "y": y}, area) for x, y in ends):
             area = None
+        if area and self.takes_hold(ends[0], what) and self.let_go(area, what):
+            first += self.once(LET_GO)
+        self.drawn = None
         whole = self.area_look(area) if area and abs((ends[0][0] - ends[1][0]) * (ends[0][1] - ends[1][1])) < WHOLE_SHARE / 2 * (area[2] - area[0]) * (area[3] - area[1]) else b""
         before = self.drag_look(ends)
         result = desktop_apps.drag(self.hwnd, *ends)
@@ -5715,24 +5724,46 @@ class Task:
                         "the start is on the thing (or the canvas) itself, then drag again."}
             if whole and self.changed_share(whole, area) >= WHOLE_SHARE:
                 agent.log_line("FAST one drag changed most of the picture: a fill tool")
-                return noting(result, POURED.format(picked=picked or "nothing yet"))
+                return noting(result, first + POURED.format(picked=picked or "nothing yet"))
             if area:
-                self.drawn = (self.hwnd, self.done, ends)
                 try:
-                    shows = "" if (ui_tree.focus_info() or {}).get("text") else picture_facts.drawn(after, self.look_wide)  # a text box: nothing drawn yet
+                    low = [min(a, b) - DRAG_MARGIN for a, b in zip(*ends)]
+                    path = [tuple((at - lowest) / (abs(b - a) + 2 * DRAG_MARGIN) for at, lowest, a, b in zip(end, low, *ends)) for end in ends]
+                    shows = "" if (ui_tree.focus_info() or {}).get("text") else picture_facts.drawn(after, self.look_wide, path, before)  # a text box: nothing yet
                 except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
                     shows = ""
+                self.drawn = (self.hwnd, self.done, ends, shows)
                 if shows:
                     agent.log_line(f"FAST drawn | {shows}")
-                    hint = ONLY_OUTLINE if shows.startswith("only a line") and self.fill_told is not self.done else ""
-                    self.fill_told = self.done if hint else self.fill_told
-                    result = noting(result, f"In the picture there now: {shows}.{hint}")
-        return result
+                    hint = ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else ""
+                    result = noting(result, f"{first}In the picture there now: {shows}.{self.once(hint)}")
+        return noting(result, first.strip()) if first and result.get("ok") and not result.get("told") else result
 
-    fill_told = None  # the task that was told how a shape gets filled
+    def tool_meant(self, number, what, at):
+        """The tool a drag in the picture is to be made with, when the number given for its start is that button's: "Rectangle", 20, from one spot of the canvas to
+        another. The number was dropped and the drag made with the brush that was in use: a line from corner to corner, and three repairs of it. Only one that has
+        the name the drag was given: "draw the red rectangle" also came with the number of the colour black."""
+        try:
+            item = self.marked(int(number), what)
+        except (TypeError, ValueError):
+            return None
+        words = [set(re.findall(r"\w+", agent._plain(text))) for text in ((item or {}).get("name") or "", what)]
+        if not item or not words[0] or not words[0] <= words[1] or not self.on_canvas(*at) or on_area(item, self.canvas) or item["kind"] not in TOOLS_ARE:
+            return None
+        return dict(item, on=item.get("on") is True or self.last_pick().endswith(f"'{item['name'][:60]}'"))  # an app can leave out which one is in use
+
+    hints_given = None, ()  # the task, and the hints it got
+
+    def once(self, hint):
+        """The hint the first time in a task, "" after that: what it says is known by then."""
+        if self.hints_given[0] is not self.done:
+            self.hints_given = self.done, set()
+        given = hint in self.hints_given[1]
+        self.hints_given[1].add(hint)
+        return "" if given else hint
 
     look_wide = 0  # how many pixels across the last drag_look() is
-    drawn, picks = None, ()  # (window, task, the drag's ends) of what was drawn last and still is selected; (window, kind, width, height) of what was clicked
+    drawn, picks = None, ()  # (window, task, the drag's ends, what it is) of what was drawn last and still is selected; (window, kind, width, height) of what was clicked
     dotted = None  # the task in which a click on the empty canvas drew something: a brush, nothing to put down
 
     def put_down(self, item):
@@ -5747,21 +5778,32 @@ class Task:
         self.picks = [*self.picks, (self.hwnd, item.get("kind"), *size)][-20:]
         if not again or not self.drawn or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done:
             return ""
+        return PUT_DOWN if self.let_go(area, item.get("name")) else ""
+
+    def takes_hold(self, start, what):
+        """A drag that starts there would move or stretch what was drawn last, as an app still holds it: an oval beside another one squashed that one flat, and so
+        would eyes in a face, or a line from where the last one ended. Not when moving it is what the drag is for, nor after an area was selected (no shape there)."""
+        if not self.drawn or not self.drawn[3] or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done or getattr(self, "picked_last", False) or MOVES.search(what):
+            return False
+        return all(min(a, b) - 2 * DRAG_MARGIN <= at <= max(a, b) + 2 * DRAG_MARGIN for at, a, b in zip(start, *self.drawn[2]))
+
+    def let_go(self, area, then):
+        """Clicks an empty spot of the canvas, so that what was drawn last isn't selected any more; True when that was done."""
         ends, self.drawn = self.drawn[2], None
         if (ui_tree.focus_info() or {}).get("text"):
-            return ""  # writing in the picture
+            return False  # writing in the picture
         spot, empty = self.empty_spot(area, ends)
         if not spot or not desktop_apps.click(self.hwnd, *spot).get("ok"):
-            return ""
-        agent.log_line(f"FAST put down what was drawn, with a click on the empty canvas at {spot}, before the next pick | {str(item.get('name'))[:40]}")
+            return False
+        agent.log_line(f"FAST put down what was drawn, with a click on the empty canvas at {spot}, before the next | {str(then)[:40]}")
         if self.drag_look([spot, spot]) != empty:
             time.sleep(DRAG_LATE)
             if self.drag_look([spot, spot]) != empty:  # a brush: its dot goes again
                 self.dotted = self.done
                 desktop_apps.press(self.hwnd, desktop_apps.parse_keys("ctrl+z"))
                 agent.log_line("FAST that drew a dot: taken back")
-                return ""
-        return PUT_DOWN
+                return False
+        return True
 
     def empty_spot(self, area, ends):
         """A spot of the canvas with nothing on it, away from the last drag, and how it looks; (None, b"") when there's none."""
@@ -5838,7 +5880,7 @@ class Task:
             shows = picture_facts.drawn(self.drag_look(ends), self.look_wide)
         except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
             shows = ""
-        if not shows.startswith("an area"):
+        if not shows.startswith(("an area", "a shape")):
             return result
         self.drawn = None  # it's down: no click on the empty canvas before the next pick, which would pour colour on it
         agent.log_line(f"FAST that click made | {shows}")
@@ -6506,9 +6548,11 @@ CANVAS_AT = ("from x {0} to {2} and from y {1} to {3}, as places in this window 
              "pixels.")
 DRAG_LATE = 0.2
 PUT_DOWN = " (after a click on the empty canvas, so what you drew before keeps its look)"
+LET_GO = "What you drew before was put down first, with a click on the empty canvas: it was still held, and this drag would have moved or stretched it. "
 DRAG_MARGIN, DRAG_LOOK_WIDTH = 10, 400  # around a drag, on the 0-1000 grid; pixels across its look, at most
 HANDLE, EDGE = 12, 20  # screen pixels the drawing area stays inside the canvas's edge; places around it that count as that edge
 RESIZES = re.compile(r"(?i)resiz|handle|\bcrop|(bigger|larger|smaller|wider|taller) canvas|canvas (size|bigger|larger|smaller|wider|taller)")
+MOVES = re.compile(RESIZES.pattern + r"|\bmov(e|ing)\b|\bstretch")
 NOT_SETTINGS = re.compile(r"(?i)\b(message|comment|reply|post|chat|amount|pay\w*|price|password|pin|code|otp|to|recipient|subject)\b")
 
 
@@ -6678,6 +6722,8 @@ WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on 
                  "that shape's own outline.")
 POURED = ("That drag changed most of the picture at once: a fill tool is still in use, and it poured colour over the background. Press ctrl+z now. What you clicked last "
           "({picked}) didn't pick the tool you meant: pick it again, and check that it's the one in use before you drag.")
+TOOLS_ARE = {"button", "splitbutton", "radio", "listitem", "menuitem", "tabitem", "custom", "checkbox"}
+NOT_A_SHAPE = " If you meant a shape (a rectangle, an oval), its tool wasn't in use: press ctrl+z, pick that tool, then drag again."
 ONLY_OUTLINE = (" Should it be filled? Then don't draw it again: pick the fill tool (the paint bucket) and click inside it. A 'solid fill' set for shapes paints their "
                 "inside with the app's second colour, not with the one you picked.")
 DOCUMENT_APPS = {"mspaint.exe", "notepad.exe", "wordpad.exe", "winword.exe", "excel.exe", "powerpnt.exe"}

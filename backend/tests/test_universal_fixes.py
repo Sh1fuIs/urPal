@@ -1479,6 +1479,18 @@ class UniversalFixes(unittest.TestCase):
                 self.assertEqual(ui._press(5, 5), "Calls" if used else None)
             self.assertEqual(did, [used] if used else [])
 
+    def test_one_of_a_row_in_a_newer_app_gets_a_real_click(self):
+        # Paint's Select said it was the one in use, and the next drag still drew with the brush. In a page or an older app the press does it.
+        ui = agent.ui_tree
+        for framework, pressed in (("XAML", None), ("Chrome", "Select"), ("Win32", "Select")):
+            with patch.object(ui, "_automation"), patch.object(ui, "_method", return_value=lambda *a: None), patch.object(ui, "_pattern", return_value=True), \
+                 patch("ui_focus._kind", return_value=50013), patch.object(ui, "_framework", return_value=framework), \
+                 patch.object(ui, "_enabled", return_value=True), patch.object(ui, "_name", return_value="Select"), \
+                 patch.object(ui, "_release"), patch.object(ui.ctypes, "c_void_p", return_value=True), \
+                 patch.object(ui.ctypes, "byref"), patch.object(ui.ctypes, "POINTER"), patch.object(ui.LAST, "miss", ""):
+                self.assertEqual(ui._press(5, 5), pressed, framework)
+                self.assertEqual(ui.LAST.miss == ui.ON_OFF, pressed is None)
+
     def test_words_that_describe_another_row_are_not_the_thing_itself(self):
         # File Explorer's Home: the grey "Documents" under a recent file only says where it is. Clicking it opened the file.
         row = lambda kind, name, top: {"kind": kind, "name": name, "value": "", "password": False, "enabled": True, "rect": (10, top, 90, top + 10)}

@@ -10,6 +10,7 @@ BUSY = 60  # bigger things than this many: a photo or a screenshot
 BACKGROUND = 0.3  # of the picture in one colour, at least
 THING = 0.03  # of the picture's width or height, at least: smaller ones are marks (letters, dots)
 MOST = 8  # things told, at most
+SOLID, AREA = 0.75, 0.35  # filled: this much of each row between its ends, and of its box (a triangle has half, a line from corner to corner a tenth)
 
 
 def pixels(data):
@@ -51,8 +52,9 @@ def pixels(data):
 
 
 def things(width, height, blue, green, red):
-    """(the background's colour, [thing], [small mark]): each {"box": (x1, y1, x2, y2), "colour": (r, g, b), "count", "filled", "middle"}, biggest first;
-    None when it isn't a drawing. A thing is every pixel of about one colour that touches."""
+    """(the background's colour, [thing], [small mark]): each {"box": (x1, y1, x2, y2), "colour": (r, g, b), "count", "filled", "share", "middle"}, biggest first;
+    None when it isn't a drawing. A thing is every pixel of about one colour that touches. middle: the colour of what it goes all around, None for a line that
+    goes around nothing; share: how much of what lies between its ends has its colour."""
     coarse = bytes(v >> 5 for v in range(256))
     keys = [bytes(map(lambda b, g, r: 0 if (b, g, r) == (0, 0, 0) else (b << 5 | g << 2 | r >> 1) or 1,
                       *(p[y * width:(y + 1) * width].translate(coarse) for p in (blue, green, red)))) for y in range(height)]
@@ -92,6 +94,8 @@ def things(width, height, blue, green, red):
         box = one["box"]
         box[0], box[2], box[3] = min(box[0], x1), max(box[2], x2), y
         one["count"] += x2 - x1
+        ends = one.setdefault("rows", {}).setdefault(y, [x1, x2, x2 - x1])
+        ends[0], ends[1] = min(ends[0], x1), max(ends[1], x2)
         spot = y * width + (x1 + x2) // 2
         one["seen"][red[spot], green[spot], blue[spot]] += x2 - x1
     for one in found.values():
@@ -99,6 +103,10 @@ def things(width, height, blue, green, red):
     base = max(found, key=lambda n: found[n]["count"])
     if found[base]["count"] < BACKGROUND * width * height:
         return None
+    # The background is what lies along the picture's edge: a rectangle's inside can be the bigger one.
+    edge = {n for n, one in found.items() if one["box"][0] == 0 or one["box"][1] == 0 or one["box"][2] == width or one["box"][3] == height - 1}
+    around = max(edge, key=lambda n: found[n]["count"])
+    base = around if found[around]["count"] >= 0.1 * width * height else base
     ground, big, small = found[base]["colour"], [], []
     rows = {}
     for number, run in enumerate(runs):
@@ -113,13 +121,21 @@ def things(width, height, blue, green, red):
             continue
         across, down = (x1 + x2) // 2, (y1 + y2) // 2
         middle = next(whose[n] for n in rows[down] if runs[n][1] <= across < runs[n][2])
-        one["filled"] = one["count"] >= 0.6 * (x2 - x1) * (y2 - y1 + 1)
-        one["middle"] = found[middle]["colour"] if middle != number else None
+        one["share"] = one["count"] / sum(b - a for a, b, _ in one["rows"].values())
+        one["wide"] = one["count"] >= AREA * (x2 - x1) * (y2 - y1 + 1)
+        one["filled"] = one["wide"] and one["share"] >= SOLID
+        one["wide"] = one["filled"] or one["wide"] and not only_line([first for _, _, first in one["rows"].values()], one["count"], x2 - x1, y2 - y1 + 1)
+        one["middle"] = found[middle]["colour"] if middle != number and middle not in edge else None
         if near(one["colour"], ground):
             continue  # the inside of an outline, told with the outline
         big.append(one)
     if len(big) > BUSY:
         return None
+    for one in big:  # a rectangle with a line across it has its own line in the middle, and still goes around something
+        if not one["wide"] and one["middle"] is None:
+            (x1, y1, x2, y2) = one["box"]
+            holes = [found[n] for n in found if n not in edge and near(found[n]["colour"], ground) and found[n]["count"] >= 0.1 * (x2 - x1) * (y2 - y1)]
+            one["middle"] = next((h["colour"] for h in holes if x1 < h["box"][0] and y1 < h["box"][1] and h["box"][2] < x2 and h["box"][3] < y2), None)
     return ground, sorted(big, key=lambda t: -(t["box"][2] - t["box"][0]) * (t["box"][3] - t["box"][1] + 1)), [t for t in small if not near(t["colour"], ground)]
 
 
@@ -145,9 +161,22 @@ def told(thing, step=1):
     where = f"from ({x1}, {y1}) to ({x2}, {y2}): "
     if thing["filled"]:
         return f"{where}an area filled with {rgb(thing['colour'])}"
+    if thing["wide"]:
+        return f"{where}{NOT_SOLID.format(rgb(thing['colour']), thing['share'])}"
     if thing["middle"] is None:
-        return f"{where}a line or open shape in {rgb(thing['colour'])}"
+        return f"{where}{A_LINE.format(rgb(thing['colour']))}"
     return f"{where}only a line in {rgb(thing['colour'])}, not filled: its middle is {rgb(thing['middle'])}"
+
+
+A_LINE = "a line in {}, not a closed shape"
+NOT_SOLID = "a shape in {}, not solid: {:.0%} of it has that colour"
+
+
+def only_line(firsts, count, wide, high):
+    """True when there's no more of a colour than a line of one thickness all around has. firsts: how long it is at the start of each row. A small shape's line
+    alone covers half of it, and isn't a filling that was left half done."""
+    thick = sorted(firsts)[len(firsts) // 4]
+    return count <= 1.2 * 2 * thick * (wide + high - 2 * thick)
 
 
 def facts(data):
@@ -166,33 +195,82 @@ def facts(data):
     lines = [f"background {rgb(ground)}", *(told(t, step) for t in big[:MOST])]
     if len(big) > MOST:
         lines.append(f"and {len(big) - MOST} smaller things")
-    if small:
-        x1, y1, x2, y2 = (f(t["box"][n] for t in small) * step for n, f in enumerate((min, min, max, max)))
-        lines.append(f"small marks (letters, dots) from ({x1}, {y1}) to ({x2}, {y2})")
+    # The specks a repair had left in a rectangle were taken for the black text, which was gone.
+    on = [any(b["box"][0] <= t["box"][0] and b["box"][1] <= t["box"][1] and t["box"][2] <= b["box"][2] and t["box"][3] <= b["box"][3] for b in big) for t in small]
+    for inside in (False, True):
+        marks = [t for t, its in zip(small, on) if its == inside]
+        if marks:
+            x1, y1, x2, y2 = (f(t["box"][n] for t in marks) * step for n, f in enumerate((min, min, max, max)))
+            most = Counter()
+            for mark in marks:
+                most[mark["colour"]] += mark["count"]
+            lines.append(f"small marks (letters, dots), most of them in {rgb(most.most_common(1)[0][0])}, from ({x1}, {y1}) to ({x2}, {y2}){', on or in one of the things above' * inside}")
     return "\n".join(f"- {line}" for line in lines)
 
 
-def drawn(look, width):
-    """What a dragged area shows now, in a few words; "" when it's nothing clear. look: an agent.window_sample() width pixels across. By how much there is of each
-    colour, not by what touches: the dashed frame an app puts around a new shape cuts its line into pieces. A frame alone, or a thin stroke, is too little."""
+def drawn(look, width, path=None, before=b""):
+    """What a dragged area shows now, in a few words; "" when it's nothing clear. look: an agent.window_sample() width pixels across; before: the same one before the
+    drag, so only what's new counts; path: where the mouse went, ((x, y), (x, y)) from 0 to 1 across and down the look. Only the colour there's most of is measured,
+    by how much of it there is and not by what touches: an app puts a dashed frame, little squares and a handle to turn it by on a new shape, and they cut its line."""
     n = len(look) // 3
     if not n or not width or n % width:
         return ""
-    points = list(zip(look[2 * n:], look[n:2 * n], look[:n]))
+    points, height = list(zip(look[2 * n:], look[n:2 * n], look[:n])), n // width
     ground = Counter(points[:width] + points[-width:] + points[::width] + points[width - 1::width]).most_common(1)[0][0]
-    empty, height = [ground] * width, n // width
-    rows = [y for y in range(height) if points[y * width:(y + 1) * width] != empty]
-    columns = [x for x in range(width) if points[x::width] != [ground] * height]
-    if len(rows) < 8 or len(columns) < 8:
+    new = points if len(before) != len(look) else [p if p != q else ground for p, q in zip(points, zip(before[2 * n:], before[n:2 * n], before[:n]))]
+    seen = Counter(new).most_common(200)
+    groups = sorted(((sum(count for c, count in seen if near(c, one)), one) for one, _ in seen[:9] if not near(one, ground)), reverse=True)
+    colour = next((c for c, _ in seen if groups and near(c, groups[0][1])), ground)
+    like = {c for c, _ in seen if groups and near(c, colour)}
+    much = sum(count for c, count in seen if c in like)
+    # On a small shape the black squares can be more than its own line: with two colours that could be it, none is named.
+    sure = all(near(one, colour) or count < (0.1 if max(colour) - min(colour) <= 24 else 0.7) * much for count, one in groups)
+    has = [[x for x, p in enumerate(new[y * width:(y + 1) * width]) if p in like] for y in range(height)]
+    rows = [row for row in has if row]
+    if len(rows) < 8:
         return ""
-    top, bottom, left, right = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
-    seen = Counter(points)
-    colour = next((c for c, _ in seen.most_common(6) if not near(c, ground)), None)
-    much = sum(count for c, count in seen.items() if colour and near(c, colour))
-    if much < 0.8 * 2 * (right - left + bottom - top):
+    top, bottom = next(y for y in range(height) if has[y]), next(y for y in range(height, 0, -1) if has[y - 1])
+    left, right = min(row[0] for row in rows), max(row[-1] for row in rows) + 1
+    wide, high = right - left, bottom - top
+    if wide < 8 or high < 8 or much < 0.5 * (wide + high):
         return ""
-    down, across = (bottom - top) // 5, (right - left) // 5
+    down, across = high // 5, wide // 5
     middle = Counter(p for y in range(top + 2 * down, bottom - 2 * down) for p in points[y * width + left + 2 * across:y * width + right - 2 * across]).most_common(1)[0][0]
-    if near(middle, colour):
-        return f"an area filled with {rgb(colour)}" if much >= 0.5 * (right - left) * (bottom - top) else ""
-    return f"only a line in {rgb(colour)}, not filled: its middle is {rgb(middle)}"
+    if much >= AREA * wide * high:
+        share = much / sum(row[-1] + 1 - row[0] for row in rows)
+        if share >= SOLID:
+            return f"an area filled with {rgb(colour)}" if near(middle, colour) else ""
+        if not only_line([next((n for n in range(1, len(row)) if row[n] != row[n - 1] + 1), len(row)) for row in rows], much, wide, high):
+            return NOT_SOLID.format(rgb(colour), share)
+    # Only what goes all around its middle can be filled: a line from corner to corner was called "not filled", and a tool to fill it with was looked for.
+    met = missed = 0
+    steps = max(wide, high) // 2 + 1
+    for ray in range(RAYS):
+        side, at = divmod(ray, RAYS // 4)
+        at = 2 * (at + 0.5) / (RAYS // 4) - 1
+        dx, dy = ((at, -1), (1, at), (-at, 1), (-1, -at))[side]
+        hidden = False  # behind one of the little squares
+        for step in range(steps + 1):
+            far = (0.3 + 0.75 * step / steps) / 2
+            x, y = round(left + wide / 2 + dx * far * wide), round(top + high / 2 + dy * far * high)
+            if not (0 <= x < width - 1 and 0 <= y < height):
+                continue
+            spot = new[y * width + x]
+            if spot in like or new[y * width + x + 1] in like:
+                met += 1
+                break
+            hidden = hidden or not near(spot, ground)
+        else:
+            missed += not hidden
+    if met >= RAYS // 4 and missed <= RAYS // 13:
+        return "" if near(middle, colour) else f"only a line{f' in {rgb(colour)}' * sure}, not filled: its middle is {rgb(middle)}"
+    if path:
+        (x1, y1), (x2, y2) = path
+        spots = [(round((x1 + (x2 - x1) * n / 40) * width), round((y1 + (y2 - y1) * n / 40) * height)) for n in range(4, 37)]
+        on = sum(any(0 <= y + b < height and 0 <= x + a < width and new[(y + b) * width + x + a] in like for a in (-1, 0, 1) for b in (-1, 0, 1)) for x, y in spots)
+        if on >= 0.9 * len(spots):
+            return A_LINE.format(rgb(colour))
+    return ""
+
+
+RAYS = 40  # directions looked in from the middle of what was drawn

@@ -592,7 +592,8 @@ def select_also(x, y):
 
 
 # An on/off button of a newer Windows app has no plain press (Invoke), only "toggle", which flips how it's reported and
-# nothing else: Paint's Fill said it was pressed and the Oval tool stayed. Those get a real click.
+# nothing else: Paint's Fill said it was pressed and the Oval tool stayed. Those get a real click. So does one of a row of which one is on (a radio button): Paint's
+# Select said it was the one, and the next drag still drew with the brush.
 ON_OFF = "an on/off button, which only a real click works"
 
 
@@ -653,6 +654,9 @@ def _press(x, y, double=False):
                     LAST.miss = f"disabled {kind}"
                     return None
                 name = _name(element) or "the button"
+                if kind == 50013 and _framework(element) == "XAML":
+                    LAST.miss = ON_OFF
+                    return None
                 if kind in INVOKABLE:
                     pattern = _pattern(element, INVOKE_PATTERN, IID_INVOKE)
                     if pattern:
