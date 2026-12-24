@@ -1,6 +1,6 @@
 # urPal privacy policy
 
-_Last updated: 23 December 2026_
+_Last updated: 24 December 2026_
 
 urPal is a free, open-source assistant for Windows. It runs on your PC with your own Google Gemini API key. **urPal has no servers and no accounts, and it collects no analytics or telemetry.** The maker of urPal never receives your data.
 
@@ -22,7 +22,7 @@ urPal only contacts outside services to do what you asked, or for the optional f
 
 | Service | What is sent | When |
 |---|---|---|
-| **Google Gemini API** (with your own key) | Your request, the recent conversation, and the result of each step, including the output of commands you approved. When urPal looks at a window, a screenshot of **that window only** is sent. In voice mode, the pieces of sound in which somebody speaks are sent too, sometimes to a second Gemini model that writes the words down. Once Fast urPal has answered, your question, the answer and the lines of the page it came from (without keys and card numbers) go to a second short session, which decides whether to draw a picture. | Every task |
+| **Google Gemini API** (with your own key) | Your request, the recent conversation, and the result of each step, including the output of commands you approved. When urPal looks at a window, a screenshot of **that window only** is sent, with the names of its buttons and boxes, what the boxes hold (never a password) and the words on its page. In voice mode, the pieces of sound in which somebody speaks are sent too, sometimes to a second Gemini model that writes the words down. Once Fast urPal has answered, your question, the answer and the lines of the page it came from (without keys and card numbers) go to a second short session, which decides whether to draw a picture. When Fast urPal has saved files in a task, it checks its work at the end: your request, the steps, a picture of the window or of a picture it saved, and the names and the start of the text of the files in the folder it saved to are sent. Right in Documents, on the desktop or in another folder of Windows' own, it's only the files the task made, changed or named. | Every task |
 | **Websites you research or open** | Normal web requests, like any browser | When a task looks something up |
 | **DuckDuckGo** | Search words only. Fast urPal tries to leave out names that are yours, like your app or channel | When Fast urPal can't find an answer on the pages it opened, or when your Gemini key can't search the web itself |
 | **wttr.in** (weather) | Your internet address, which shows roughly your city | About every 30 minutes, while weather is on. Turn it off in Settings → Weather |

@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.3.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -58,6 +58,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 
 - ⚡ **Live, not turn-by-turn.** It watches the window it's working in and acts as it goes, instead of stopping to take a screenshot and think after every step.
 - 🎯 **Clicks by name, not by guessing.** Windows tells it what each button is called, what type it is and exactly where it sits. [See how](#how-it-clicks-fast-and-hits-the-right-button).
+- ✅ **Checks its own work.** After a longer task it looks again before it says "Done": every part of what you asked, against what's really there. What's wrong gets fixed first. [See how](#how-it-checks-its-work).
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
@@ -161,6 +162,19 @@ You ask *why it rains* or *where your salary goes*. urPal answers as fast as bef
 - **Nothing waits for it.** In our tests the drawing began about 2 s after the answer. If you ask the next thing, it's dropped at once.
 - **It goes away when you speak,** when you close it, or after a minute and a half.
 
+## How it checks its work
+
+<img src="docs/media/fast-checks.png" width="100%" alt="The same drawing request in 0.3.0 and 0.4.0: first a blue outline and a black ellipse, now a filled red rectangle and a blue ellipse">
+
+<sub>Two real pictures from Microsoft Paint, made from the same request.</sub>
+
+Before urPal says "Done" after a longer task, a second Gemini session that thinks gets your request, the steps, the saved files and a picture. It goes through everything you asked, one part after another.
+
+- **Something looks wrong?** Another look decides whether it really is, so good work isn't "fixed". Then urPal puts it right and checks again.
+- **Drawings are measured:** which shape, which colour, filled or not, how big.
+- **Your own tabs, windows and files from before** are not part of it.
+- **It takes about 4 seconds** (3 to 7 in our runs), and only after 10 steps or more. No answer? Then urPal looks its work over by itself.
+
 ## Safety built in
 
 - ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you say yes. For what can't be undone, only a click counts as yes.
@@ -194,6 +208,42 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.4.0
+
+**It checks its own work**
+- **Longer tasks get a second look before "Done".** What's wrong gets fixed first. [See how](#how-it-checks-its-work).
+- **Our 12 long test tasks:** 0.3.0 got 4 right, now it's 11. The last one stops and asks before it deletes files.
+
+**Long tasks**
+- **Forms are filled in one go.** 7:30 PM goes in as 19:30 on a 24-hour clock, and Enter in a box doesn't send a half-filled form.
+- **Paint comes out right.** urPal knows the palette's real colours and measures what it drew.
+- **Files and folders:** it goes straight to a folder, knows the file endings Windows hides, and waits for a slow Save window.
+- **Lists that say something is picked when it isn't,** like the units in Calculator, work now.
+- **Settings are read with their labels,** so the device's name isn't mixed up with its model.
+- **After two agents, the answer tells what they found,** not only "I saved it".
+
+**Typing**
+- **Fixed: typing could replace text that was already there.** Some pages and boxes say they're empty when they aren't. In 0.2.0 to 0.3.0, typing there could wipe what was in them.
+- **Never your last copy.** When another program blocked the clipboard, urPal could paste what you had copied last. Now it types nothing and says so.
+- **German, French and other keyboards:** signs and digits come out right.
+- **Notepad keeps your words as they are.** Its autocorrect is paused while urPal types.
+- **What urPal types no longer fills up Win+V.**
+
+**Connect Chrome**
+- **An old urPal extension is noticed.** It counted as connected, so the card never came up. Now the card shows how to add the new one.
+- **Connected before? You aren't asked again.**
+- **No text typed twice** when a page in Chrome answers late, and the extension isn't told to reload every minute any more.
+
+**Faster**
+- **Searching in an app** takes 1.4 s instead of 4 s from the first letter to Enter, and 0.5 s in a new browser tab.
+- **Typed tasks start up to 0.3 s sooner.**
+- **Apps whose window has another name,** like Git Bash, are found in about 3 s instead of 30 s.
+- **A few seconds without Wi-Fi no longer end the task,** and a busy Gemini gets more time.
+
+**Privacy and languages**
+- **Fixed: other files went along by mistake.** In 0.1.8 to 0.3.0, when a longer task saved a file right in Documents or on the desktop, the start of up to 40 other files there was sent to Gemini too. Now it's only what the task made, changed or named.
+- **Apps are found on PCs that aren't in English.** On some of them, no app could be opened.
 
 ## What's new in 0.3.0
 
