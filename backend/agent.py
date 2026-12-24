@@ -935,7 +935,7 @@ def _read_start_apps():
     return [apps] if isinstance(apps, dict) else apps
 
 
-def open_app(name, emit, prompt):
+def open_app(name, emit, prompt, wait=None):
     want = name.casefold().strip()
     if not want:
         return {"ok": False, "error": "No app name given."}
@@ -944,7 +944,7 @@ def open_app(name, emit, prompt):
     close = sorted((a for a in apps if want in a["Name"].casefold()), key=lambda a: len(a["Name"]))
     pick = (exact or close or [None])[0]
     if pick is None and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
-        return open_app_fresh(name, emit, prompt)  # installed since the list was read? read it again once
+        return open_app_fresh(name, emit, prompt, wait)  # installed since the list was read? read it again once
     if pick is None:
         folder = FOLDERS.get(want) or (str(Path.home() / name.strip()) if (Path.home() / name.strip()).is_dir() else "")
         if folder and "/" not in name and "\\" not in name:
@@ -962,7 +962,7 @@ def open_app(name, emit, prompt):
     subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
     answer_memory.record_action(prompt, f"Opened {pick['Name']}", {"app": pick["Name"]})
     opened(pick["Name"], "")
-    window = wait_for_window(pick["Name"], before=before)
+    window = (wait or wait_for_window)(pick["Name"], before=before)
     if window:
         # Windows often leaves an app opened by a background program behind the window in use: put it in front.
         shown = bring_up(window["hwnd"])
@@ -978,9 +978,9 @@ FOLDERS = {"documents": "shell:Personal", "my documents": "shell:Personal", "dow
            "videos": "shell:My Video"}
 
 
-def open_app_fresh(name, emit, prompt):
+def open_app_fresh(name, emit, prompt, wait=None):
     start_apps(fresh=True)
-    return open_app(name, emit, prompt)
+    return open_app(name, emit, prompt, wait)
 
 
 def bring_up(hwnd):
@@ -2184,6 +2184,25 @@ def window_sample(hwnd, width=SAMPLE_WIDTH, rect=None):
         return b""
 
 
+CLOSE_WIDTH, SMALL_CHANGE = 4 * SAMPLE_WIDTH, 8  # a look four times as close; places of it that changed: 17 to 450 for a colour or tool picked in Paint, 0 or 1 for nothing
+
+
+def close_look(hwnd):
+    """window_sample(), with the same look four times as close kept on it (.close). One picture for both, so it takes no longer."""
+    close = window_sample(hwnd, CLOSE_WIDTH)
+    size = len(close) // 3
+    if not isinstance(close, Colours) or not size or size % CLOSE_WIDTH:
+        return close  # a window narrower than that: it's as close as can be
+    look = Colours(b"".join(close[at:at + CLOSE_WIDTH:4] for colour in range(3) for at in range(colour * size, (colour + 1) * size, 4 * CLOSE_WIDTH)))
+    look.close, look.still = close, False
+    return look
+
+
+def small_change(before, after):
+    """A colour or a tool was picked: a few small places are different, in a window where nothing at all was between two looks before the click."""
+    return getattr(before, "still", False) and hasattr(after, "close") and pixels_moved(before.close, after.close)[0] >= SMALL_CHANGE
+
+
 SPOT = 16  # pixels: the middle of the thing pressed
 
 
@@ -2217,13 +2236,16 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
     the page changed after the press (`since`) is enough: it comes within about 0.01 s, the picture only once it shows. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
     # In a run of clicks the next one follows: a short look. BEEF on a number pad took 4.3 s, a second of waiting a letter.
-    end = time.time() + (SERIES_CHECK if getattr(TASK, "series", False) else PRESS_CHECK)
+    began = time.time()
+    end = began + (SERIES_CHECK if getattr(TASK, "series", False) else PRESS_CHECK)
     waited = False
     while True:
         if page_answered(hwnd, since):
             return False
-        after = window_sample(hwnd)
+        after = close_look(hwnd) if hasattr(before, "close") else window_sample(hwnd)
         if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
+            return False
+        if time.time() - began < SCROLL_SETTLE and small_change(before, after):  # later it's the thing's own tip that shows
             return False
         if time.time() >= end:
             # The app may only be slow: a second click would undo the first. Asked if it's there, a busy app answers
@@ -3004,7 +3026,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
             return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
     # One look: the same-spot check, and the browser press check. A double-click needs it only where something was
     # clicked before (27 ms), so opening folder after folder pays nothing.
-    look = window_sample(hwnd) if not double or clicked_here(exe or window, int(x), int(y), window) else b""
+    look_at = close_look if getattr(TASK, "close_looks", False) and exe not in BROWSERS else window_sample
+    look = look_at(hwnd) if not double or clicked_here(exe or window, int(x), int(y), window) else b""
     spot = same_spot(exe or window, x, y, look, window)
     if spot:
         return with_screenshot(hwnd, spot, 0.2)
@@ -3019,7 +3042,10 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     before = look if check else b""
     small = spot_look(hwnd, x, y) if before else None
     # A video or an animation: the window changes by itself, so only the thing's own change says something.
-    moving = bool(before) and screen_moved(before, window_sample(hwnd))
+    second = look_at(hwnd) if before else b""
+    moving = bool(before) and screen_moved(before, second)
+    if hasattr(before, "close"):
+        before.still = before.close == getattr(second, "close", None)
     doubt = ""
     dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
     TASK.dead_press, ui_tree.LAST.press = None, ""

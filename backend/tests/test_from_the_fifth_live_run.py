@@ -456,7 +456,7 @@ class NotWhereItWasSaved(FastSetup):
             with self.subTest(keys), patch.object(agent, "press_keys", return_value={"ok": True}), patch.object(desktop_apps, "press", return_value={"ok": True}), \
                     patch.object(self.task, "title", return_value="Save as"):
                 self.task.keys("Save as", keys, None)
-            self.assertEqual(self.task.saving and self.task.saving[2], then)
+            self.assertEqual(self.task.saving and bool(self.task.saving[2]), then)
 
 
 class TheWindowInFrontAlready(FastSetup):

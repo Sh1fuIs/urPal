@@ -64,7 +64,9 @@ class FindingOnAPage(unittest.TestCase):
         self.assertEqual((typed, keys, pressed), ([], [], []))
 
     def test_what_it_wont_do(self):
-        self.assertIn("browser", self._find("x", browser=False)[0]["error"])
+        with patch.object(live_mode.ui_tree, "lines", return_value=["Ink", "Paper"]):                 # an app's window: looked for in that, no keys
+            result, typed, keys, pressed = self._find("headphone jack", browser=False, page="")
+        self.assertEqual((result["ok"], typed, keys, pressed), (False, [], [], []))
         self.assertIn("Give the word", self._find("  ")[0]["error"])
         result, typed, keys, _ = self._find("warranty", focus=False)                          # the find bar didn't take the cursor
         self.assertEqual((result["ok"], typed, keys), (False, [], [("escape",)]))

@@ -312,7 +312,7 @@ class LookedAt(FastSetup):
         text = "Pack:\r\n- passport\r\n- charger\r\n- " + "socks, " * 20 + "umbrella"
         _, said = self.review_of("list.csv", text.encode())
         self.assertIn("umbrella", said)
-        self.assertIn("passport\\n- charger", said)
+        self.assertIn('passport" 3 "- charger"', said)
 
     def test_the_saved_picture_goes_along_once(self):
         data = b"\xff\xd8\xff" + b"picture"

@@ -187,6 +187,37 @@ def _on_screen_only(auto, condition):
     return both
 
 
+def _condition(auto, prop, wanted, flags=None):
+    """prop == wanted, for a search: a truth value, a number, or a text (flags: 1 in any case, 2 as a part of it). The caller releases it."""
+    value, made = VARIANT(), ctypes.c_void_p()
+    if isinstance(wanted, bool):
+        value.vt, value.val = 11, 0xFFFF if wanted else 0  # VT_BOOL
+    elif isinstance(wanted, int):
+        value.vt, value.val = 3, wanted  # VT_I4
+    else:
+        value.vt, value.val = 8, _bstr(wanted) or 0  # VT_BSTR
+    try:
+        if flags is None:
+            _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(auto, prop, value, ctypes.byref(made))  # CreatePropertyCondition
+        else:
+            _method(auto, 24, ctypes.c_int, VARIANT, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(auto, prop, value, flags, ctypes.byref(made))  # ...Ex
+        return made
+    finally:
+        if value.vt == 8 and value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+
+
+def _both(auto, one, other):
+    """one AND other; both are given away."""
+    made = ctypes.c_void_p()
+    try:
+        _method(auto, 25, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, one, other, ctypes.byref(made))  # CreateAndCondition
+        return made
+    finally:
+        _release(one)
+        _release(other)
+
+
 def _item(element):
     """What controls() says of one thing, from what was read with it; None for a container, and for what isn't on screen."""
     kind = KINDS.get(_number(element, CONTROL_TYPE), "")
@@ -1352,6 +1383,107 @@ def document_text(hwnd, limit=8000, shown=False, wait=None):
     helper.start()
     helper.join(TEXT_WAIT if wait is None else wait)
     return box.get("text") or ""
+
+
+# ---- What an app's window holds that isn't in view -----------------------------------------------------------------
+# An app of Windows' own hands over its whole page, also the part one has to scroll to: Settings' About page is 145 things in 35 ms. Only what was
+# in view was read, and the Windows edition, further down that page, was "not found" after 11 scrolls.
+LINES_MOST = 1500  # things looked through for their words, at most
+SCROLL_ITEM, IID_SCROLL_ITEM = 10017, "{B488300F-D015-4F19-9C29-BB595E3645EF}"
+
+
+def _lines(hwnd, below):
+    """The words of what's in the window, one line for each thing, in the window's own order; below: only its plain text that isn't in view."""
+    auto = _automation()
+    root, request, condition, found = ctypes.c_void_p(), None, None, ctypes.c_void_p()
+    count, lines = ctypes.c_int(), []
+    if below and _is_web(hwnd) or _dialog_inside(auto, hwnd):
+        return []  # a web page's text is read as one (document_text), and a dialog is all in view
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return []
+        request = _cache_request(auto)
+        _method(request, 11, ctypes.c_int)(request, 0)  # put_AutomationElementMode(None): cached values only
+        if below:
+            condition = _both(auto, _condition(auto, OFFSCREEN, True), _condition(auto, CONTROL_TYPE, 50020))
+        else:
+            condition = ctypes.c_void_p()
+            _method(auto, 18, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(condition))  # ControlViewCondition
+        _method(root, 8, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            root, DESCENDANTS, condition, request, ctypes.byref(found))  # FindAllBuildCache
+        if found:
+            _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+        for index in range(min(count.value, LINES_MOST)):
+            element = ctypes.c_void_p()
+            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
+            try:
+                if not below and KINDS.get(_number(element, CONTROL_TYPE), "") not in USEFUL:
+                    continue
+                line = " ".join(_text(element, NAME).split())
+                if line and (below or line != (lines or [None])[-1]):  # a button and the text on it: one
+                    lines.append(line)
+            finally:
+                _release(element)
+        return lines
+    finally:
+        for ptr in (found, condition, request, root):
+            _release(ptr)
+
+
+def lines(hwnd, below=False, wait=None):
+    """_lines, given at most TEXT_WAIT seconds (or wait): [] for an app that doesn't answer in time."""
+    box = {}
+
+    def go():
+        try:
+            box["lines"] = _lines(hwnd, below)
+        except (OSError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal read lines")
+    helper.start()
+    helper.join(TEXT_WAIT if wait is None else wait)
+    return box.get("lines") or []
+
+
+def _bring_in_view(hwnd, words, nth):
+    """Scrolls the nth thing (from 1) in the window with just these words as its name to where it shows. True when Windows says it did."""
+    auto = _automation()
+    root, condition, found, count = ctypes.c_void_p(), None, ctypes.c_void_p(), ctypes.c_int()
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return False
+        condition = _condition(auto, NAME, words)
+        _method(root, 6, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(root, DESCENDANTS, condition, ctypes.byref(found))  # FindAll
+        if found:
+            _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+        if count.value < nth:
+            return False
+        element = ctypes.c_void_p()
+        _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, nth - 1, ctypes.byref(element))
+        try:
+            return bool(_run(element, SCROLL_ITEM, IID_SCROLL_ITEM, 3))  # ScrollIntoView
+        finally:
+            _release(element)
+    finally:
+        for ptr in (found, condition, root):
+            _release(ptr)
+
+
+def bring_in_view(hwnd, words, nth=1):
+    """_bring_in_view, given at most PRESS_WAIT seconds."""
+    box = {}
+
+    def go():
+        try:
+            box["done"] = _bring_in_view(hwnd, words, nth)
+        except (OSError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal bring in view")
+    helper.start()
+    helper.join(PRESS_WAIT)
+    return bool(box.get("done"))
 
 
 def press_named(hwnd, name, x, y, rows=False):
