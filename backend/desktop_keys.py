@@ -185,13 +185,18 @@ def send_letters(text):
             user32.SendInput(len(raw), ctypes.byref(events), ctypes.sizeof(_INPUT))
 
 
+# Page up and down, end, home, the arrows, insert and delete. Without this mark Windows takes them for the number pad's own
+# (NumLock is on for most people), and lets go of shift for each: "shift+down" moved the cursor and selected nothing.
+EXTENDED = {*range(0x21, 0x29), 0x2D, 0x2E}
+
+
 def tap(*keys):
-    codes = [(VK[k], user32.MapVirtualKeyW(VK[k], 0)) for k in keys]
-    for code, scan in codes:
-        user32.keybd_event(code, scan, 0, 0)
+    codes = [(VK[k], user32.MapVirtualKeyW(VK[k], 0), 1 if VK[k] in EXTENDED else 0) for k in keys]  # KEYEVENTF_EXTENDEDKEY
+    for code, scan, mark in codes:
+        user32.keybd_event(code, scan, mark, 0)
         time.sleep(0.02)
-    for code, scan in reversed(codes):
-        user32.keybd_event(code, scan, KEYUP, 0)
+    for code, scan, mark in reversed(codes):
+        user32.keybd_event(code, scan, KEYUP | mark, 0)
         time.sleep(0.02)
 
 
