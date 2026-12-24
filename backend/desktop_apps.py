@@ -669,6 +669,18 @@ def selection(hwnd):
     return None if first == last == 0xFFFF else (first, last)  # that is its answer for a text too long to say it so
 
 
+def selected_text(hwnd):
+    """What's selected in the box typing goes to in hwnd, and the letter right before and after it: (before, text, after); None when nothing is, or it doesn't say."""
+    box, span = text_box(hwnd), selection(hwnd)
+    have = text_in(box) if span and span[0] < span[1] else None
+    if not have:
+        return None
+    if "rich" in class_name(box).casefold():  # it counts a line's end as one letter
+        have = have.replace("\r\n", "\n")
+    first, last = span
+    return have[first - 1:first] if first else "", have[first:last], have[last:last + 1]
+
+
 def anything_selected(hwnd):
     """True when text is selected in the box typing goes to in hwnd (typing takes its place); False when none is, or it doesn't say."""
     span = selection(hwnd)

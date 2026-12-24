@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import _isolate  # noqa: F401
 import agent
@@ -250,6 +250,238 @@ class NoWaitForWhatIsThere(unittest.TestCase):
                     patch.object(desktop_apps, "PASTE_WAIT", 0.03), patch.object(desktop_apps.keys, "title", return_value="Save as"):
                 result = desktop_apps.letters_into(5, "report.txt", "Save as", False, None)
             self.assertEqual(result is None, again)
+
+
+class StepsForAnApp(FastSetup):
+    """A step list for an app that isn't in front opens it first: a note written from Calculator took three calls, and ctrl+n went to Calculator."""
+
+    def setUp(self):
+        super().setUp()
+        self.task = live_mode.Task("note the total in total.txt", quiet)
+        self.task.hwnd, self.did, self.page_holds = 5, [], ""
+        self.start(patch.object(live_mode, "app_has", side_effect=lambda hwnd, name: 2 * (hwnd == 6)))
+        self.start(patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True))
+        self.start(patch.object(desktop_apps, "document_box", side_effect=lambda hwnd: 7 if hwnd == 6 else None))
+        self.start(patch.object(desktop_apps, "control_text", side_effect=lambda hwnd: self.page_holds if hwnd == 6 else None))
+        self.start(patch.object(live_mode.Task, "ready", return_value=""))
+        self.start(patch.object(live_mode, "front_window", side_effect=lambda: self.task.hwnd))
+        self.start(patch.object(live_mode.Task, "act", side_effect=lambda name, args: self.did.append(args.get("keys") or args["text"]) or {"ok": True}))
+        self.steps = [{"keys": "ctrl+n"}, {"text": "Total: 12"}, {"keys": "ctrl+s"}, {"text": "C:\\x\\total.txt", "enter": True}]
+
+    def opens(self, to, ok=True):
+        def open_app(task, name):
+            task.hwnd = to
+            task.new_windows.add(to)
+            return {"ok": ok, "opened": name} if ok else {"ok": False, "error": "No installed app called that."}
+        self.opened = Mock(side_effect=lambda name: open_app(self.task, name))
+        self.start(patch.object(live_mode.Task, "open_app", self.opened))
+
+    def test_it_comes_up_first_and_its_empty_page_is_used(self):
+        self.opens(6)
+        self.assertTrue(self.task.keyboard(self.steps, "Notes")["ok"])
+        self.assertEqual(self.did, ["Total: 12", "ctrl+s", "C:\\x\\total.txt"])                                 # no second empty page
+        self.page_holds, self.did[:] = "Total: 12", []
+        self.assertTrue(self.task.keyboard(self.steps, "Notes")["ok"])
+        self.assertEqual((self.did[0], self.opened.call_count), ("ctrl+n", 1))                              # in front already, with a text in it
+
+    def test_nothing_is_typed_when_it_doesnt_come(self):
+        self.opens(5)
+        self.assertIn("didn't come to the front", self.task.keyboard(self.steps, "Notes")["error"])
+        self.opens(6, ok=False)
+        self.assertIn("No installed app", self.task.keyboard(self.steps, "Notes")["error"])
+        self.assertEqual(self.did, [])
+
+    def test_the_users_own_window_in_front_is_the_one_they_mean(self):
+        self.opens(9)
+        self.task.hwnd, self.page_holds = 6, "their notes"
+        self.assertTrue(self.task.keyboard(self.steps, "Notes")["ok"])
+        self.assertEqual((self.did[0], self.opened.call_count), ("ctrl+n", 0))
+
+    def test_a_file_left_without_enter_is_saved_before_the_next(self):
+        path = lambda n: f"C:\\x\\{n}.txt"  # noqa: E731
+        typed = []
+        with patch.object(live_mode.Task, "act", side_effect=lambda name, args: typed.append((args.get("keys") or args["text"], args.get("enter"))) or {"ok": True}):
+            self.task.keyboard([{"text": "one"}, {"keys": "ctrl+s"}, {"text": path(1)}, {"keys": "ctrl+n"}, {"text": "two"}, {"keys": "ctrl+s"}, {"text": path(2)}])
+            self.assertEqual([t for t in typed if t[0].startswith("C:")], [(path(1), True), (path(2), True)])
+            self.assertEqual([e for t, e in typed if t in ("one", "two")], [False, False])
+            for steps, enter in (([{"keys": "ctrl+s"}, {"text": path(3)}], False), ([{"keys": "ctrl+s"}, {"text": path(3)}, {"keys": "tab"}], False),
+                                 ([{"keys": "ctrl+s"}, {"text": "a line of text"}, {"keys": "ctrl+n"}], False), ([{"keys": "F12"}, {"text": "plan.docx"}, {"keys": "ctrl + w"}], True)):
+                typed.clear()
+                self.task.keyboard(steps)
+                self.assertEqual(typed[1][1], enter, steps)
+
+    def test_a_forms_boxes_go_in_one_call(self):
+        got = []
+        self.task.chained = False
+        with patch.object(live_mode.Task, "act", side_effect=lambda name, args: got.append((args["text"], args.get("into"), self.task.chained)) or {"ok": True}):
+            self.assertTrue(self.task.keyboard([{"text": "Ann", "into": "First name"}, {"text": "Lee", "into": "Last name"}, {"text": " Junior"}])["ok"])
+        self.assertEqual(got, [("Ann", "First name", False), ("Lee", "Last name", False), (" Junior", None, True)])
+        self.assertEqual(live_mode.in_short("keyboard", {"steps": [{"text": "Ann", "into": "First name"}]}), "keyboard: 'Ann' into 'First name'")
+
+    def test_it_is_told_as_done_in_that_app(self):
+        with patch.object(live_mode.Task, "title", return_value="total.txt - Notes"):
+            self.task.tell_story("keyboard", {"app": "Notes", "steps": [{"text": "Total: 12"}]}, True, "", "Calculator")
+        self.assertEqual(self.task.story, ["[in Notes] keyboard: 'Total: 12'"])
+
+
+def seen(kind, name, x, y):
+    """control(), with the place it takes on screen."""
+    return dict(control(kind, name, x, y), rect=(x - 50, y - 15, x + 50, y + 15))
+
+
+class SeveralClicks(FastSetup):
+    def test_text_boxes_are_left_out_unless_the_last(self):
+        self.start(patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)))
+        self.controls = [seen("textbox", "Name", 300, 200), seen("textbox", "Street", 300, 300), seen("radio", "Large", 300, 400), seen("checkbox", "Candles", 300, 500),
+                         seen("textbox", "Note", 300, 600)]
+        live = self.fast("order a cake", [call("click_several", clicks=[{"mark": n, "name": i["name"]} for n, i in enumerate(self.controls, 1)]), call("done", reply="Done.")])
+        self.assertEqual([c[0] for c in self.clicks], ["Large", "Candles", "Note"])
+        self.assertIn("a text box needs none: Name; Street", str(live.answers))
+
+
+class TheSameClickAgain(FastSetup):
+    """A third click on one name is refused when the first two led nowhere, not when each showed something new."""
+
+    def clicked(self, *pages, times=5):
+        self.controls, after = [seen("button", "Continue", 500, 600), seen("text", pages[0], 500, 500)], iter(pages[1:])
+
+        def click(where, x, y, label, double, emit, prompt, **k):
+            self.clicks.append(label)
+            self.controls = [self.controls[0], seen("text", next(after, pages[-1]), 500, 500)]
+            return {"ok": True}
+        with patch.object(agent, "click_in_window", side_effect=click), patch.object(live_mode, "REPEAT_GAP", 0), \
+                patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)):
+            self.fast("go through the messages", [call("click", mark=1, name="Continue")] * times + [call("done", reply="All read.")])
+        return len(self.clicks)
+
+    def test_one_message_after_another(self):
+        self.assertEqual(self.clicked("Cannot find a", "Cannot find b", "Cannot find c", "Cannot find d", "Cannot find e", "All closed"), 5)
+
+    def test_nothing_new_to_see(self):
+        self.assertLess(self.clicked("Pick a day"), 5)
+        self.clicks.clear()
+        self.assertLess(self.clicked("shut", "open", "shut", "open", "shut", "open"), 5)                      # it only opens and closes a list
+
+
+class ByItsNameAlone(FastSetup):
+    """A click without a number is the same as one with it, when the thing is in the list: a file clicked by its name couldn't be renamed after, it "wasn't clicked"."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 800)))
+        self.start(patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)))
+        self.controls = [seen("listitem", "plan", 300, 200), seen("listitem", "budget", 300, 240), seen("button", "Rename", 500, 60), seen("button", "Close", 980, 12)]
+        self.task = live_mode.Task("rename plan to plan-2 and put budget beside it", quiet)
+        self.task.hwnd = WINDOW
+        self.task.listing()
+
+    def test_a_file_is_remembered_as_clicked(self):
+        for args in ({"name": "plan"}, {"name": "plan", "x": 305, "y": 205}, {"name": "plan", "mark": 1}):
+            self.task.picked = None
+            self.assertTrue(self.task.act("click", args)["ok"])
+            self.assertEqual(self.task.picked, (WINDOW, self.task.title()), args)
+        with patch.object(ui_tree, "selected_now", return_value=["plan"]):
+            self.assertEqual(self.task.wrong_rename(), "")
+
+    def test_a_second_one_is_added_when_told(self):
+        self.task.act("click", {"name": "plan"})
+        with patch.object(ui_tree, "select_also", return_value=True) as added:
+            self.assertIn("selected too", self.task.act("click", {"name": "budget", "also": True})["clicked"])
+        self.assertEqual((added.call_count, len(self.clicks)), (1, 1))
+
+    def test_the_checks_are_the_same(self):
+        with patch.object(ui_tree, "selected_now", return_value=["plan", "budget"]):
+            self.assertIn("2 things are selected", self.task.act("click", {"name": "Rename"})["error"])
+        self.assertEqual(self.task.act("click", {"name": "Close"})["error"], live_mode.CLOSE_REFUSED)
+        self.assertEqual(self.clicks, [])
+
+    def test_what_isnt_in_the_list_yet_is_still_clicked(self):
+        self.controls = [*self.controls, seen("button", "Details", 700, 300)]
+        self.assertEqual(self.task.act("click", {"name": "Details"})["clicked"], "by name")
+
+
+class SmallThings(FastSetup):
+    def setUp(self):
+        super().setUp()
+        self.task = live_mode.Task("tidy up", quiet)
+        self.task.hwnd = WINDOW
+
+    def test_a_word_typed_over_another_keeps_the_space_after_it(self):
+        for text, selected, want in (("A", ("", "The ", "c"), "A "), ("plums", (" ", "cherries ", "a"), "plums "), ("A ", ("", "The ", "c"), "A "), ("now.", (" ", "today.", ""), "now."),
+                                     ("A", ("", "The ", ""), "A"), ("A", ("", "The ", "\n"), "A"), ("red", ("e", " big", " "), " red"), ("x", ("a", " ", "b"), "x"), ("A", None, "A"), ("", ("", "The ", "c"), "")):
+            self.assertEqual(live_mode.beside_words(text, selected), want, (text, selected))
+
+    def test_what_is_selected_and_beside_it(self):
+        with patch.object(desktop_apps, "text_box", return_value=7), patch.object(desktop_apps, "text_in", return_value="one\r\ntwo three"):
+            for kind, span, want in (("RichEditD2DPT", (4, 8), ("\n", "two ", "t")), ("Edit", (5, 9), ("\n", "two ", "t")), ("Edit", (0, 3), ("", "one", "\r")), ("Edit", (2, 2), None)):
+                with patch.object(desktop_apps, "class_name", return_value=kind), patch.object(desktop_apps, "selection", return_value=span):
+                    self.assertEqual(desktop_apps.selected_text(1), want)
+
+    def test_a_window_that_goes_with_its_last_tab_is_said(self):
+        there = {"now": True}
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: there.update(now=False) or {"ok": True}))
+        self.start(patch.object(desktop_apps.user32, "IsWindow", side_effect=lambda hwnd: there["now"]))
+        self.start(patch.object(live_mode.Task, "not_its_tab", return_value=""))
+        self.start(patch.object(live_mode, "front_window", return_value=99))
+        self.start(patch.object(desktop_apps, "describe", side_effect=lambda hwnd: {"title": "their diary - Editor" if hwnd == 99 else "mine.txt - Editor", "app": "editor"}))
+        told = self.task.keys("mine.txt - Editor", "ctrl+w", None)["told"]
+        self.assertIn("its window closed with it", told)
+        self.assertIn("'their diary - Editor' is in front now; it isn't part of this task", told)
+        there["now"] = True
+        self.task.new_windows.add(99)
+        self.assertNotIn("isn't part", self.task.keys("mine.txt - Editor", "ctrl+w", None)["told"])
+
+    def test_a_rename_with_nothing_selected_is_said_at_once(self):
+        self.start(patch.object(ui_tree, "selected_now", return_value=[]))
+        with patch.object(live_mode, "program_of", return_value="explorer.exe"):
+            self.assertEqual(self.task.wrong_rename(), live_mode.NOTHING_SELECTED)
+        with patch.object(live_mode, "program_of", return_value="sheets.exe"):
+            self.assertEqual(self.task.wrong_rename(), "")                              # f2 opens a cell there
+
+    def test_going_from_folder_to_folder_by_hand_is_told_once(self):
+        titles = iter(["one", "two", "three", "four", "five"])
+        now = {"title": "zero"}
+        self.start(patch.object(live_mode.Task, "title", side_effect=lambda: now["title"]))
+        self.start(patch.object(picked_file, "look", return_value=("", "C:\\work\\letters")))
+        program = self.start(patch.object(live_mode, "program_of", return_value="explorer.exe"))
+
+        def step(name, moves=True):
+            was = now["title"]
+            now["title"] = next(titles) if moves else was
+            return self.task.by_hand(name, was)
+        self.assertEqual([bool(step("click")), bool(step("press_keys", moves=False)), bool(step("click")), bool(step("keyboard")), bool(step("click"))], [False, False, False, True, False])
+        self.task.done, program.return_value, titles = [], "browser.exe", iter("abc")
+        self.assertEqual([step("click"), step("click")], ["", ""])
+
+    def test_a_search_in_a_new_tab_stays_a_search(self):
+        self.start(patch.object(live_mode, "is_browser", return_value=True))
+        self.start(patch.object(live_mode, "own_page", return_value=True))
+        self.start(patch.object(ui_tree, "focused_box", return_value={"kind": "textbox", "name": "Address and search bar"}))
+        did = []
+        self.start(patch.object(agent, "type_in_window", side_effect=lambda where, text, *a, **k: did.append(text) or {"ok": True}))
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: did.append("+".join(combos[0])) or {"ok": True}))
+        self.start(patch.object(live_mode.Task, "keys", side_effect=lambda where, text, *a, **k: did.append(text) or {"ok": True}))
+        for text, enter, want in (("bakery", False, ["bakery", "delete"]), ("bakery", True, ["bakery", "delete", "enter"]), ("https://bakery.example", False, ["https://bakery.example"])):
+            did.clear()
+            self.task.act("type_text", {"text": text, "into": "Search", **({"enter": True} if enter else {})})
+            self.assertEqual(did, want)
+
+    def test_an_hour_in_the_evening_on_a_site_that_opens_at_eleven(self):
+        boxes = [dict(control("spinner", name, x, 100), range=r) for name, x, r in (("Hours", 100, (11.0, 21.0)), ("Minutes", 120, (0.0, 59.0)))]
+        task = live_mode.Task("a cake at 7:30 PM", quiet)
+        task.hwnd = WINDOW
+        task.limits(list(enumerate(boxes, 1)))
+        task.marks = [dict(enumerate(boxes, 1))]
+        self.assertIn("goes from 11 to 21 and has no AM or PM", said := task.hour_of_the_day("7", "Hours"))
+        self.assertTrue(said.endswith("type 19."))
+
+    def test_a_folders_path_that_isnt_there_is_no_apps_name(self):
+        self.start(patch.object(agent, "open_app", side_effect=lambda name, *a, **k: {"ok": True, "opened": name, "window": "Home - File Explorer"}))
+        self.start(patch.object(desktop_apps, "find", return_value=WINDOW))
+        self.start(patch.object(live_mode, "program_of", return_value="explorer.exe"))
+        with patch.object(live_mode.Task, "typed_folder", autospec=True, return_value={"ok": False, "error": "There's no such folder."}) as typed:
+            self.assertEqual(self.task.act("open_app", {"name": "C:\\no such\\folder here"})["error"], "There's no such folder.")
+        self.assertEqual(typed.call_args.args[1], "C:\\no such\\folder here")
 
 
 if __name__ == "__main__":

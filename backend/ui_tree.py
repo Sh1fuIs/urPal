@@ -22,6 +22,7 @@ READ_ONLY = 30046  # a value that can't be changed: File Explorer's Date modifie
 # Whether a checkbox is ticked and a radio button chosen: Paint's "Maintain aspect ratio" was clicked twice, on and
 # off again, because the list didn't say which it was.
 TOGGLE_STATE, IS_SELECTED = 30086, 30079
+LEAST, MOST = 30049, 30050  # how far a number box goes
 DESCENDANTS = 4
 
 KINDS = {50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox", 50004: "textbox", 50005: "link",
@@ -47,7 +48,7 @@ class RECT(ctypes.Structure):
 def _cache_request(auto):
     request = ctypes.c_void_p()
     _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
-    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED):
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED, LEAST, MOST):
         _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
     return request
 
@@ -86,6 +87,17 @@ def _state(element, kind):
         return None if state not in (0, 1) else state == 1
     value = _cached_variant(element, IS_SELECTED)
     return (value.val & 0xFFFF == 0xFFFF) if value.vt == 11 else None
+
+
+def _limits(element):
+    """(least, most) that a number box takes; None for one without limits. Read with the list: asked afterwards, Chrome says nothing about the hours in a time field."""
+    limits = []
+    for prop in (LEAST, MOST):
+        value = _cached_variant(element, prop)
+        if value.vt != 5:  # not a number
+            return None
+        limits.append(struct.unpack("<d", struct.pack("<Q", value.val & 0xFFFFFFFFFFFFFFFF))[0])
+    return tuple(limits) if limits[0] < limits[1] < 1e9 else None
 
 
 def _bounds(element):
@@ -242,6 +254,8 @@ def _item(element):
         state = _number(element, TOGGLE_STATE)
         if state in (0, 1):
             item["on"] = state == 1
+    elif kind == "spinner":
+        item["range"] = _limits(element)
     return item
 
 
@@ -1337,36 +1351,6 @@ def frame_tabs(hwnd, select=None):
     helper.start()
     helper.join(TEXT_WAIT)
     return box.get("tabs") or []
-
-
-RANGE = (30049, 30050)  # the least and the most a number box or a slider takes
-
-
-def range_at(x, y):
-    """(least, most) that the number box at screen pixel (x, y) takes, or None: no limits, another kind of thing, or Windows can't say. Under a ms."""
-    from ui_focus import POINT, _kind, _parent
-    element, limits = ctypes.c_void_p(), []
-    try:
-        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)), ctypes.byref(element))
-        for _ in range(3):  # the text in the box, then the box
-            if not element or _kind(element) == 50016:
-                break
-            parent = _parent(element)
-            _release(element)
-            element = parent
-        if not element or _kind(element) != 50016:
-            return None
-        for prop in RANGE:
-            value = VARIANT()
-            _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
-            if value.vt != 5:  # not a number
-                return None
-            limits.append(struct.unpack("<d", struct.pack("<Q", value.val & 0xFFFFFFFFFFFFFFFF))[0])
-        return tuple(limits) if limits[0] < limits[1] < 1e9 else None
-    except OSError:
-        return None
-    finally:
-        _release(element)
 
 
 def shown_text(hwnd, limit, wait):

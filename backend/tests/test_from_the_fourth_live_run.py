@@ -250,13 +250,11 @@ class ClocksAndNames(FastSetup):
 
     def test_what_a_box_said_before_still_holds(self):
         task = live_mode.Task("at 8:15 PM", lambda *a, **k: None)
-        task.hwnd, says = WINDOW, {100: (0.0, 23.0), 200: None}
-        with patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), patch.object(ui_tree, "range_at", side_effect=lambda x, y: says[x]):
-            for _ in range(2):
-                boxes = [{"kind": "spinner", "name": n, "x": x, "y": 100} for n, x in (("Stunden", 100), ("Minuten", 200))]
-                task.limits(list(enumerate(boxes, 1)))
-                self.assertEqual((boxes[0]["clock"], boxes[1]["clock"]), (True, False))
-                says[100] = None
+        task.hwnd = WINDOW
+        for says in ((0.0, 23.0), None):
+            boxes = [{"kind": "spinner", "name": n, "x": x, "y": 100, "range": r} for n, x, r in (("Stunden", 100, says), ("Minuten", 200, None))]
+            task.limits(list(enumerate(boxes, 1)))
+            self.assertEqual((boxes[0]["clock"], boxes[1]["clock"]), (True, False))
 
     def test_keys_that_come_as_a_text_are_pressed(self):
         for text, keys in (("^s", "ctrl+s"), ("^+s", "ctrl+shift+s"), ("%n", "alt+n"), ("Ctrl + S", "ctrl+s"), ("ctrl+shift+n", "ctrl+shift+n"), ("%fs", "?"),

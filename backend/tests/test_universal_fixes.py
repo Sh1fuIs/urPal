@@ -2169,7 +2169,7 @@ class WrittenOnceAndInTheRightPlace(unittest.TestCase):
              patch.object(task, "keyboard", return_value={"ok": True}) as keyboard:
             task.halfway = (5, ["a.txt"])
             task.act("keyboard", {"steps": [{"text": "a.txt", "enter": True}, {"text": "c.txt"}]})
-            keyboard.assert_called_once_with([{"text": "c.txt"}])
+            keyboard.assert_called_once_with([{"text": "c.txt"}], "")
             task.halfway = (5, ["a.txt"])
             self.assertIn("not typed again", task.act("type_text", {"text": "a.txt"})["check"])
 

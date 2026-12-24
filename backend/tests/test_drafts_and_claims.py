@@ -617,7 +617,7 @@ class NoTimeLost(FastSetup):
         with patch.object(task, "keyboard", return_value={"ok": True}) as keyboard:
             task.hwnd = 7
             task.act("keyboard", {"keys": "ctrl+s"})
-        keyboard.assert_called_once_with([{"keys": "ctrl+s"}])
+        keyboard.assert_called_once_with([{"keys": "ctrl+s"}], "")
 
 
 class SmoothBubble(unittest.TestCase):

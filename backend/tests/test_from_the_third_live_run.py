@@ -162,12 +162,12 @@ class DragsByName(Helped):
 class FurtherThingsOnTheList(Helped):
     def test_a_clock_says_that_it_goes_to_23(self):
         ranges = {100: (0, 23), 200: (0, 59), 300: (1, 12), 400: None}
-        self.start(patch.object(ui_tree, "range_at", side_effect=lambda x, y: ranges[x]))
-        self.start(patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)))
         boxes = [dict(control("spinner", name, x, 100), value="07") for name, x in (("Stunde", 100), ("Minute", 200), ("Monat", 300), ("Menge", 400))]
         task = self.task("x")
 
         def lines(*items):
+            for item in items:
+                item["range"] = ranges[item["x"]]
             task.limits(list(enumerate(items, 1)))
             return live_mode.list_lines(list(enumerate(items, 1)))
         said = lines(*boxes)
@@ -179,6 +179,10 @@ class FurtherThingsOnTheList(Helped):
         ranges[200] = None
         self.assertIn("a 24-hour clock", lines(dict(boxes[0]), dict(boxes[1]))[0])
         self.assertNotIn("clock", lines(dict(boxes[0]), dict(boxes[1], y=400))[0])
+        ranges[100], ranges[200] = (11, 21), (0, 59)                                   # a site that takes orders from 11:00 to 21:00
+        self.assertIn("(takes 11 to 21, a 24-hour clock", lines(dict(boxes[0]), dict(boxes[1]))[0])
+        ranges[100], ranges[200] = (1, 20), None                                       # up to 20 adults, and beside it any number of children
+        self.assertNotIn("clock", lines(dict(boxes[0], name="Erwachsene"), dict(boxes[1], name="Kinder"))[0])
 
     def test_file_explorer_tells_the_endings_it_hides(self):
         folder = Path(tempfile.mkdtemp(prefix="urpal-names-"))

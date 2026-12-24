@@ -103,7 +103,7 @@ SLOW = 1.5  # seconds: a part of one action that takes longer is logged by name,
 REPEAT_GAP = 0.4
 # Clicks on the same named thing in a row before the next one is refused: Google Maps' "Search" was clicked 6 times
 # with nothing changing (30 s lost). Pressing a key twice (44) still works; press_keys is for more.
-SAME_CLICKS = 2
+SAME_CLICKS, SAME_MOST = 2, 20  # clicks on one name in a row with nothing new to see, and at most
 RESTART_TRIES, RESTART_GAP = 3, 2.0  # a refused fresh session is tried once more before normal urPal takes over  # seconds: the same action again sooner than this after it was done is Gemini repeating itself
 SEARCH_START = 1.5  # after Enter, which nearly always loads something (a search): longer, so the results are seen
 # After Enter in an ordinary box (a name, a title): nothing loading and nothing changed by then, so Gemini goes on. It waited
@@ -359,10 +359,11 @@ SYSTEM = (
     "Everything without a shortcut is clicked by name: links, options, seats, files and folders. A file or folder in a "
     "list: one click selects it, to copy, rename or delete it or see its details; double true opens it. Never open those with Enter: it acts on whatever happens to be selected, often not "
     "the thing you mean; only if clicking it did nothing may you select it and use Enter. Press Enter only right after typing something. "
-    "To make text files, open Notepad and do each file in one keyboard call: ctrl+n, its text, ctrl+s, its full path with "
+    "To make text files, do each file in one keyboard call with app Notepad: ctrl+n, its text, ctrl+s, its full path with "
     "enter, and leave it open; that's quicker than File Explorer's New menu. Rename with f2, never by saving a copy. "
     "To type into a box, give "
-    "its name in type_text's into (it's clicked first), with enter true to search or confirm. on_screen starts with a cursor "
+    "its name in type_text's into (it's clicked first), with enter true to search or confirm. The text boxes of a form all go in one keyboard "
+    "call, each a step with text and into. on_screen starts with a cursor "
     "line saying where typing goes now, and marks that box \"has the cursor\". When a box with the cursor has just "
     "appeared (the name box after New > Folder or New > Text Document, a rename, a box a page put the cursor in), "
     "type straight into it with type_text and no into: its text is highlighted, so what you type replaces it; never "
@@ -792,13 +793,16 @@ TOOLS = [{"functionDeclarations": [
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
      "tells you if one doesn't work. Examples: a new folder in File Explorer: keys ctrl+shift+n, text inbox with "
-     "enter. A new text file from Notepad: keys ctrl+n, text hello, keys ctrl+s, text C:\\full\\path\\note.txt with enter. "
+     "enter. A new text file, app Notepad: keys ctrl+n, text hello, keys ctrl+s, text C:\\full\\path\\note.txt with enter. "
+     "A form: text Ann into First name, text Lee into Last name. "
      "Saving into a folder that doesn't exist yet, from any app: keys ctrl+s, text C:\\full\\path with enter (goes there), keys "
      "ctrl+shift+n, text inbox with enter, keys enter (opens it, always needed), text note.png with enter.",
      "parameters": {"type": "OBJECT", "properties": {"steps": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
          "keys": {"type": "STRING", "description": "A shortcut or key, like ctrl+s. Give keys or text, not both."},
          "text": {"type": "STRING", "description": "Text to type where the cursor is."},
-         "enter": {"type": "BOOLEAN", "description": "With text: press Enter after it."}}}}}, "required": ["steps"]}},
+         "into": {"type": "STRING", "description": "With text: the box it goes in, by its label (it's clicked first)."},
+         "enter": {"type": "BOOLEAN", "description": "With text: press Enter after it."}}}},
+         "app": {"type": "STRING", "description": "The app these steps are for, when another one is in front now: it's opened first."}}, "required": ["steps"]}},
     {"name": "wait", "description": "Wait while something on screen finishes (an upload, a page or app loading, "
      "processing). Returns as soon as the window stops changing, or after the seconds given (5 if none, at most 30); "
      "wait again if it isn't done. Use this, not silence, when you're waiting.",
@@ -2147,7 +2151,7 @@ def in_short(name, args):
         steps = [s for s in args.get("steps") or [] if isinstance(s, dict)]
         return "keyboard: " + ", ".join(
             str(s["keys"])[:30] if s.get("keys") else f"'{' '.join(str(s.get('text') or '').split())[-70:]}'"
-            + (" enter" if s.get("enter") else "") for s in steps)
+            + (f" into '{str(s['into'])[:40]}'" if s.get("into") else "") + (" enter" if s.get("enter") else "") for s in steps)
     if name == "click_several":
         return "click " + ", ".join(f"'{str(c.get('name'))[:40]}'" for c in args.get("clicks") or [] if isinstance(c, dict))
     what = args.get("text") or args.get("keys") or args.get("name") or args.get("url") or args.get("direction") or ""
@@ -2178,6 +2182,30 @@ def step_key(name, args):
         label = " ".join(str(args.get("name") or "").split()).casefold()
         return "" if not label or GOES_BACK.match(label) else "click " + label
     return ""
+
+
+def beside_words(text, selected):
+    """text with the space it needs where it takes the place of selected words: ctrl+shift+right takes the space after a word along, and "A" typed over "The " made
+    "Acolour", taken back and tried again four times, 8 s. selected: desktop_apps.selected_text."""
+    before, words, after = selected or ("", "", "")
+    if not words.strip() or not text.strip():
+        return text
+    if words[-1] == " " and after.strip() and not text[-1].isspace():
+        text += " "
+    if words[0] == " " and before.strip() and not text[0].isspace():
+        text = " " + text
+    return text
+
+
+def keys_of(step):
+    """The keys of a keyboard step as they're compared: "ctrl+s"; "" for a text."""
+    return str(step.get("keys") or "").replace(" ", "").casefold()
+
+
+def names_file(text):
+    """A text that is a file's name or its whole path, and nothing else."""
+    text = str(text or "").strip().strip('"')
+    return "\n" not in text and bool(FILE_EXTENSION.search(text) or WHOLE_PATH.match(text))
 
 
 def on_disk(path):
@@ -2448,13 +2476,15 @@ class Task:
         return "\n".join(lines)
 
     def limits(self, chosen):
-        """How far the number boxes in the list go, with each: 7 typed for 7:30 PM was half past seven in the morning, in a clock that goes to 23."""
-        boxes = [item for _, item in chosen if item["kind"] == "spinner"][:RANGES_MOST]
+        """Which number boxes in the list are the hours of a clock without AM or PM: 7 typed for 7:30 PM was half past seven in the morning."""
+        boxes = [item for _, item in chosen if item["kind"] == "spinner"]
         for item in boxes:
-            known = self.hwnd, item["name"]  # Chrome doesn't answer for a box that was just clicked: what it said before still holds
-            item["range"] = self.ranges[known] = ui_tree.range_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"])) or self.ranges.get(known)
-        for item, beside in zip(boxes, [*boxes[1:], None]):  # the minutes right beside it: Chrome doesn't always say how far those go
-            item["clock"] = bool(beside) and item["range"] == (0, 23) and beside["range"] in (None, (0, 59)) and abs(beside["y"] - item["y"]) < SAME_ROW * 2
+            known = self.hwnd, item["name"]  # one that was just clicked doesn't always tell: what it said before still holds
+            item["range"] = self.ranges[known] = item.get("range") or self.ranges.get(known)
+        for item, beside in zip(boxes, [*boxes[1:], None]):  # the minutes right beside it. A site can take less than the whole day: 11 to 21
+            least, most = item["range"] or (0, 0)
+            item["clock"] = bool(beside) and abs(beside["y"] - item["y"]) < SAME_ROW * 2 and (
+                0 <= least and 12 < most <= 23 and beside["range"] == (0, 59) or item["range"] == (0, 23) and not beside["range"])
 
     def colours(self, chosen):
         """The colour each thing in a palette shows, told with its name: Paint's blue is called "Indigo", and for "a blue ellipse" its "Blue-grey" was picked, twice.
@@ -2549,7 +2579,7 @@ class Task:
             self.story_began = time.time()  # this task's first action: files older than it aren't this task's
         if worked:
             # Which window, when it changes: 'agent-test-05' typed as a folder's name read as the picture's text done.
-            place = str(title_before if title_before and name not in GOES_ELSEWHERE else self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
+            place = str(title_before if title_before and name not in GOES_ELSEWHERE and not args.get("app") else self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
             said = in_short(name, args)
             if place and place != getattr(self, "story_place", None) and name != "done":
                 said, self.story_place = f"[in {place}] {said}", place
@@ -2928,7 +2958,7 @@ class Task:
         new window it opens (0.3 to 0.7 s). The one that was open already was taken before, after 0.1 s: a picture of the user's own to draw on, or ctrl+n and
         2 s to leave it, and the new window came up in the way a moment later."""
         folder = drive_path(name)
-        if folder and on_disk(folder):  # a folder by its path: File Explorer, and straight there
+        if folder and on_disk(folder) is not None:  # a folder by its path: File Explorer, and straight there, or as near to it as there is
             result = self.open_app("File Explorer")
             return (self.typed_folder(folder) or result) if result.get("ok") and program_of(self.hwnd) == "explorer.exe" else result
         want, own = name.casefold().strip(), self.apps_opened[1] if self.apps_opened and self.apps_opened[0] is self.done else {}
@@ -4517,7 +4547,23 @@ class Task:
                 return IN_BROWSER
         return ""
 
-    def keyboard(self, steps):
+    def in_its_app(self, app, steps):
+        """A step list for another app than the one in front: that app first. Written in Notepad from Calculator or the Store, ctrl+n went to those, and it took
+        three calls and 3 s more. None once it's there, else what went wrong."""
+        if not app or self.part or app_has(self.hwnd, app):
+            return None
+        was, opened = self.hwnd, self.open_app(app)
+        if not opened.get("ok"):
+            return opened
+        if self.hwnd == was:  # these steps aren't for the window that was in front
+            return {"ok": False, "error": f"Nothing typed: {app} didn't come to the front. Open it with open_app, then do these steps without app."}
+        end = time.time() + (STEP_CHANGES if steps[0].get("keys") else STEP_OPENS)
+        while time.time() < end and not ui_focus.focus_in_text_box():  # its page is there before its cursor is
+            agent.check_stop()
+            time.sleep(STEP_LOOK)
+        return None
+
+    def keyboard(self, steps, app=""):
         """Several keyboard steps in one call. Each one goes through act(), so every check and approval card is the
         same as for a single key press or typing; the first that fails stops the rest. Making a folder took three
         Gemini turns (New, Folder, the name), and a task with many files ran out of actions."""
@@ -4538,6 +4584,11 @@ class Task:
             # {"text": "alpha", "keys": "ctrl+shift+v"}: only the keys were pressed, and the text was lost without a word.
             return {"ok": False, "error": f"Nothing done: step {both} has both keys and text. Each step is one or the other: "
                     "split it into two steps, in the order you mean."}
+        wrong = self.in_its_app(app, steps)
+        if wrong:
+            return wrong
+        if len(steps) > 1 and keys_of(steps[0]) == "ctrl+n" and self.hwnd in self.new_windows and desktop_apps.document_box(self.hwnd) and desktop_apps.control_text(self.hwnd) == "":
+            steps = steps[1:]  # the app has just come up for this task with an empty page: one more would only leave this one behind
         not_here = self.file_in_browser(steps)
         if not_here:
             return {"ok": False, "error": not_here}
@@ -4547,6 +4598,10 @@ class Task:
                  and not steps[n + 1].get("text") and steps[n + 1].get("keys") and WHOLE_PATH.match(str(s["text"]).strip().strip('"'))
                  and str(steps[n + 1]["keys"]).replace(" ", "").casefold() == "ctrl+shift+n"
                  and os.path.isdir(str(s["text"]).strip().strip('"')) else s for n, s in enumerate(steps)]
+        # A file's name left without Enter, with steps for the document after it: the Save window stayed open and took them, 5 s.
+        named = [n for n, s in enumerate(steps) if n and s.get("text") and not s.get("keys") and not s.get("enter") and keys_of(steps[n - 1]) in SAVES_WITH and names_file(s["text"])]
+        if any(n + 1 < len(steps) and keys_of(steps[n + 1]) in DONE_WITH_IT for n in named):
+            steps = [dict(s, enter=True) if n in named and (n + 1 == len(steps) or keys_of(steps[n + 1]) in DONE_WITH_IT) else s for n, s in enumerate(steps)]
         steps = self.straight_there(steps)
         if agent.is_save_dialog(self.title()):
             # Only typing before anything else is pressed is in this Save window for sure.
@@ -4591,7 +4646,10 @@ class Task:
             typing = not step.get("keys")
             what = f"type '{first_line(step['text'])[:40]}'" if typing else str(step["keys"])[:40]
             before = self.state()
-            result = self.act("type_text", {"text": step["text"], "enter": bool(step.get("enter"))}) if typing \
+            into = {"into": step["into"]} if step.get("into") else {}
+            if into:
+                self.chained = False  # another box: what it holds isn't from this call
+            result = self.act("type_text", {"text": step["text"], "enter": bool(step.get("enter")), **into}) if typing \
                 else self.act("press_keys", {"keys": step["keys"]})
             if result.get("told"):
                 notes.append(result["told"])
@@ -5192,8 +5250,11 @@ class Task:
         elif pressed == {("enter",)} and desktop_apps.new_lines(self.hwnd, len(combos)):
             result = {"ok": True}  # the key would have made the app correct the word before it: Notepad wrote "Charlie" for "charlie"
         else:
+            closing = self.title() if pressed & CLOSES_TAB else ""
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
                 result = desktop_apps.press(self.hwnd, combos)
+            if closing and result.get("ok"):
+                result = self.closed_with_it(closing, result)
         if tab and result.get("ok"):
             result = self.back_to_its_tab(tab, result)
         if to_end and result.get("ok") and before:
@@ -5212,6 +5273,34 @@ class Task:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def closed_with_it(self, title, result):
+        """After ctrl+w: when that was the last tab its window goes too, and another one is in front. Real: that was an old Notepad window, and the file just closed was
+        looked for in there, four steps."""
+        end = time.time() + WINDOW_GOES
+        while time.time() < end and desktop_apps.user32.IsWindow(self.hwnd) and self.title() == title:
+            time.sleep(STEP_LOOK)
+        if desktop_apps.user32.IsWindow(self.hwnd):
+            return result
+        front = front_window()
+        return noting(result, LAST_TAB + ("" if not front or front in self.new_windows else NOT_THIS_TASKS.format(title=desktop_apps.describe(front)["title"][:80])))
+
+    def by_hand(self, name, title_before):
+        """Said once in a task, when it goes from folder to folder by hand in File Explorer: that any of them is one step away. Else ""."""
+        title = self.title()
+        moved = name in ("click", "press_keys", "keyboard") and title != title_before and program_of(self.hwnd) == "explorer.exe" and not agent.is_save_dialog(title)
+        self.folders_gone = self.folders_gone + 1 if moved else 0
+        if self.folders_gone < 2 or self.folders_told is self.done:
+            return ""
+        self.folders_told = self.done
+        here = picked_file.look(self.hwnd, title)[1]
+        return FOLDERS_BY_HAND.format(here=here) if here and os.path.isabs(here) else ""
+
+    folders_gone, folders_told = 0, None
+
+    def shows(self):
+        """What the window shows, by its newest list: the same once more after a click, and the click led nowhere."""
+        return self.title(), self.texts_seen, frozenset((i["name"], str(i.get("value") or ""), i.get("on")) for i in (self.marks[-1] if self.marks else {}).values())
 
     def click_went_somewhere(self):
         """Before a step: the click before it isn't counted against its spot when the window is another one or looks different since. Going back to a folder to open
@@ -5243,7 +5332,7 @@ class Task:
         return "" if not names else f"That took {len(names)} thing{'s' * (len(names) > 1)}: " + ", ".join(f"'{n[:60]}'" for n in names[:12]) + "."
 
     def hour_of_the_day(self, text, into):
-        """Why not to type this into the hours of a clock that goes from 0 to 23, once: the request says that hour with PM. "7:30 PM" went in as 07:30, twice."""
+        """Why not to type this into the hours of a 24-hour clock, once: the request says that hour with PM. "7:30 PM" went in as 07:30, twice."""
         hour = re.fullmatch(r"\s*0?(\d{1,2})\s*", text)
         clocks = [i for i in (self.marks[-1] if self.marks else {}).values() if i.get("clock")]
         if not hour or not clocks or not 1 <= int(hour[1]) <= 11:
@@ -5260,9 +5349,11 @@ class Task:
         if not box or (box["name"], int(hour[1])) in self.hours_told:
             return ""
         self.hours_told.add((box["name"], int(hour[1])))
-        agent.log_line(f"FAST typing held: {said[0]} in a clock that goes to 23")
-        return (f"Not typed: '{box['name'][:60]}' goes from 0 to 23 and has no AM or PM, so {hour[1]} is in the morning. {said[0].strip()} is {int(hour[1]) + 12} there: "
-                f"type {int(hour[1]) + 12}.")
+        agent.log_line(f"FAST typing held: {said[0]} in a 24-hour clock")
+        least, most = box.get("range") or (0, 23)
+        outside = "" if int(hour[1]) + 12 <= most else " (it may not take that: then say so)"
+        return (f"Not typed: '{box['name'][:60]}' goes from {least:g} to {most:g} and has no AM or PM, so {hour[1]} is in the morning. {said[0].strip()} is {int(hour[1]) + 12} "
+                f"there: type {int(hour[1]) + 12}{outside}.")
 
     def leaving_tab(self, combos):
         """Before a key that opens a tab or goes to another: the tab it's in now, kept as one of the task's own. Its id, () for any other key. ~25 ms."""
@@ -5494,7 +5585,7 @@ class Task:
             steps = args.get("steps") if args.get("steps") or getattr(self, "only_writes", False) else [{k: args[k] for k in ("keys", "text", "enter") if k in args}]
             # {"keys": "ctrl+s"} alone
             try:
-                return self.keyboard(steps)
+                return self.keyboard(steps, " ".join(str(args.get("app") or "").split())[:60])
             finally:
                 self.chained = False
         self.into_dialog()
@@ -5691,6 +5782,8 @@ class Task:
             part = bool(page) and self.over_part(text, page)
             anew = bool(page) and not part  # the task's own document: the whole of it goes for the new text
             box = None if into and not anew else desktop_apps.text_box(self.hwnd) if desktop_apps.focus_is_document(self.hwnd) else None
+            if box and not anew:
+                text = beside_words(text, desktop_apps.selected_text(self.hwnd))
             typed_before, self.typed_all = getattr(self, "typed_all", []), getattr(self, "typed_all", []) + [text]
             if box:
                 self.own_boxes.add(box)  # the user's own text was ruled out above
@@ -5711,6 +5804,9 @@ class Task:
             if result.get("draft"):  # nothing typed: the next try isn't a repeat
                 self.typed_last, self.typed_all = None, typed_before
                 return result
+            if new_tab and result.get("ok") and not GOES_SOMEWHERE.match(same):
+                # What the browser added of its own goes, whether Enter comes now or in the next step: a search for "httpbin" opened the form on httpbin.org again, empty.
+                desktop_apps.press(self.hwnd, desktop_apps.parse_keys("delete"))
             if not result.get("ok") and str(result.get("error", "")).startswith("No text box has the cursor"):
                 self.typed_last, self.typed_all = None, typed_before  # the same: Google's search was refused twice as "already typed"
             if result.get("ok") and part:
@@ -5757,8 +5853,6 @@ class Task:
                 if not plain and results_first(self.box, where, program_of(self.hwnd)) and not desktop_apps.editor_page(self.hwnd):
                     with timed("results", inner=True):
                         time.sleep(max(0.0, FIRST_RESULT_WAIT - (time.time() - began)))
-                if new_tab and not GOES_SOMEWHERE.match(same):
-                    desktop_apps.press(self.hwnd, desktop_apps.parse_keys("delete"))  # what the browser added of its own: "httpbin" would open httpbin.org
                 with timed("enter", inner=True):
                     result = self.keys(where, "enter", self.box, typed=True)
             return result
@@ -6320,6 +6414,9 @@ class Task:
                 else ui_tree.selected_now()
         except Exception:  # noqa: BLE001 - can't tell: let it be
             return ""
+        if names == [] and program_of(self.hwnd) == "explorer.exe" and not agent.is_save_dialog(self.title()):
+            agent.log_line("FAST rename refused: nothing is selected")
+            return NOTHING_SELECTED
         if not names:
             return ""
         if len(names) > 1:
@@ -6626,11 +6723,14 @@ class Task:
             return dict(result, clicked="; ".join(i["name"][:60] for i in items)) if result.get("ok") else result
         # Files clicked one after another: each click lets go of the one before. Three were clicked, cut and pasted, and only the last one was moved.
         together = len(items) > 1 and program_of(self.hwnd) == "explorer.exe" and all(i["kind"] in agent.ROWS for i in items)
-        unsure = []  # nothing on screen changed after these
+        unsure, unneeded = [], []  # nothing on screen changed after these; text boxes, left again by the next click
         did, before, agent.TASK.series_from = [], (front_window(), self.title()), time.time()
         try:
             for at, item in enumerate(items):
                 agent.check_stop()
+                if item["kind"] == "textbox" and at + 1 < len(items):  # a form's four boxes clicked before typing: 1.4 s for nothing, twice
+                    unneeded.append(item["name"][:60])
+                    continue
                 agent.TASK.series = at + 1 < len(items)  # the waits after a click (a download, the new frame) once, at the end
                 number = next((n for n, i in self.marks[-1].items() if i is item), None)
                 result = self.click(where, dict({"mark": number, "name": item["name"]}, **({"also": True} if together and at else {})) if number is not None
@@ -6638,7 +6738,7 @@ class Task:
                 error = "" if result.get("ok") else result.get("error") or "it didn't work."
                 if not error:
                     did.append(item["name"][:60])
-                    if result.get("check") in (agent.RETRY, agent.NO_CHANGE):
+                    if result.get("check") in (agent.RETRY, agent.NO_CHANGE) and item["kind"] != "textbox":  # only its cursor shows
                         unsure.append(item["name"][:60])
                     if at + 1 < len(items) and (front_window(), self.title()) != before:
                         error = "the window or page changed after it. Look at the newest frame."
@@ -6649,10 +6749,11 @@ class Task:
         finally:
             agent.TASK.series, agent.TASK.series_from = False, None
         out = {"ok": True, "clicked": "; ".join(did) + (" (all of them selected together)" if together else "")}
+        says = [f"Not clicked, a text box needs none: {'; '.join(unneeded)}. Type in all of them with one keyboard call, a step with text and into for each."] if unneeded else []
         if unsure:
-            out["check"] = (f"Nothing on screen changed after clicking: {'; '.join(unsure)}. Look at the newest frame: click "
-                            "only the ones that really aren't done, one at a time.")
-        return out
+            says.append(f"Nothing on screen changed after clicking: {'; '.join(unsure)}. Look at the newest frame: click "
+                        "only the ones that really aren't done, one at a time.")
+        return dict(out, check=" ".join(says)) if says else out
 
     def a_switch(self, item):
         """What to say, once, instead of clicking a switch that stands next to a thing of the same name that opens it. Windows' Settings has a row
@@ -6789,6 +6890,12 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"])
             if blocked:
                 return {"ok": False, "error": blocked}
+            # In the numbered list too: the same as by its number then, with every check of it. A file clicked by its name alone wasn't remembered as clicked, so
+            # its rename was refused, and a second one with also true let go of the first. One click in seven comes without a number.
+            same = next((n for n, i in (self.marks[-1] if self.marks and self.marks_for == self.hwnd else {}).items() if (i["kind"], i["name"]) == (item["kind"], item["name"])
+                         and max(abs(i["x"] - item["x"]), abs(i["y"] - item["y"])) < SAME_ROW), None)
+            if same is not None:
+                return self.click(where, dict(args, mark=same, name=item["name"][:120]))
             shows = {"kind": "link"} if self.click_kind(item) == "link" != item.get("kind") else {}
             put = "" if double else self.put_down(item)
             result = (None if double else self.by_shortcut(where, item)) or agent.click_in_window(
@@ -7280,6 +7387,13 @@ ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
 PASTE_KEYS = ("ctrl+v", "ctrl+shift+v", "shift+insert")
+SAVES_WITH = {"ctrl+s", "ctrl+shift+s", "f12"}
+DONE_WITH_IT = {"ctrl+n", "ctrl+t", "ctrl+w", "ctrl+f4", "alt+f4", "ctrl+o", "ctrl+shift+s"}  # shortcuts that mean nothing while a Save window is open
+WINDOW_GOES = 0.5  # seconds a window gets to close after ctrl+w
+LAST_TAB = "That was its last tab, so its window closed with it."
+NOT_THIS_TASKS = " '{title}' is in front now; it isn't part of this task, so leave it as it is. Nothing left to do? Call done."
+FOLDERS_BY_HAND = "Quicker from here on: any folder opens in one step. type_text its whole path in this window ({here} and what's below or beside it), instead of going there folder by folder."
+NOTHING_SELECTED = "Not pressed: nothing is selected here, so there's nothing to rename. Click the file or folder first, then f2."
 NO_SUCH_FOLDER = ("There's no '{path}'. The nearest folder that's there, '{near}', is open now. Meant to be made? ctrl+shift+n, its name and enter make a folder in there. Else look "
                   "for the right one in the list.")
 DISK_WAIT = 1.0  # seconds a path gets to be looked up
@@ -7446,7 +7560,6 @@ def ranges(numbers):
 
 
 A_CLOCK = ", a 24-hour clock without AM or PM: 7 PM is 19"
-RANGES_MOST = 12  # number boxes asked how far they go, at most: under a ms each
 FOLDER_MOST, NAMES_MOST = 2000, 40  # files looked at in a folder for their endings; of them told
 VALUED, HELD_SHOWN = {"textbox", "combobox", "spinner", "slider"}, 60  # kinds of boxes whose value is told; characters of it at most
 # A checkbox's or radio button's state in the list: clicking one again undoes it.
@@ -8541,7 +8654,7 @@ def run(prompt, emit, voice=False, part=""):
         allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False  # approvals so far: a send needs a new one
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
         call_words = 0  # voice mode: the last piece with words when that action was done
-        streak_on, streak = "", 0  # the named thing clicked last, and how many times in a row
+        streak_on, streak, streak_shows = "", 0, set()  # the named thing clicked last, how many times in a row, and what the window showed before each
         round_of, rounds = None, 0  # the last call as it was sent, and how many times in a row with nothing changed by it
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
@@ -9121,7 +9234,9 @@ def run(prompt, emit, voice=False, part=""):
                 if name != "done":
                     last_call, held = None, None
                 aim = str(args.get("name") or "").strip().lower() if name == "click" else ""
-                if aim and aim == streak_on and streak >= SAME_CLICKS:
+                shows = task.shows() if aim else None
+                # "Next" in a calendar, "OK" for one message after another: each led somewhere, as long as the window shows something it didn't before.
+                if aim and aim == streak_on and streak >= SAME_CLICKS and (shows in streak_shows or streak >= SAME_MOST):
                     agent.log_line(f"FAST same click refused | {aim[:60]} x{streak}")
                     responses.append({"id": call.get("id"), "name": name, "response": {
                         "ok": False, "error": f"Not clicked: '{args.get('name')}' was just clicked {streak} times in a "
@@ -9286,7 +9401,7 @@ def run(prompt, emit, voice=False, part=""):
                             result = dict(result, enter=ENTER_QUIET)
                         with timed("finding the window in front"):
                             moved = task.follow(before)
-                        holds = task.what_was_saved() if isinstance(result, dict) and result.get("ok") else ""
+                        holds = " ".join(filter(None, (task.what_was_saved(), task.by_hand(name, title_before)))) if isinstance(result, dict) and result.get("ok") else ""
                         if holds:
                             result = noting(result, " ".join(filter(None, (result.get("told"), holds))))
                 except (agent.Stopped, ConnectionError, HTTPError):  # Stop, the island closed, or Gemini's own limit: the whole task ends
@@ -9298,6 +9413,7 @@ def run(prompt, emit, voice=False, part=""):
                     task.busy = False
                 worked = isinstance(result, dict) and result.get("ok")
                 # Only clicks that worked make a streak: a retry of a failed one is left to FAIL_STOP.
+                streak_shows = {shows, *(streak_shows if aim == streak_on else ())} if aim and worked else set()
                 streak_on, streak = (aim, streak + 1 if aim == streak_on else 1) if aim and worked else ("", 0)
                 if worked and voice:
                     given[call.get("id")] = key
