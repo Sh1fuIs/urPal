@@ -65,19 +65,20 @@ def _read(hwnd, title):
                 folder = ask(view, "Folder")
                 if not title.startswith(ask(folder, "Title") or "\0"):
                     continue  # another tab of the same window
+                path = ask(ask(folder, "Self"), "Path") or ""
                 picked = ask(view, "SelectedItems")
                 count = ask(picked, "Count") or 0
                 if count != 1:
-                    return f"{count} things" if count else ""
+                    return f"{count} things" if count else "", path
                 item = ask(picked, "Item", 0)
                 name = ask(item, "Name") or ""
                 if ask(item, "IsFolder"):
-                    return f'folder "{name}"'  # its details mean counting everything in it: slow
+                    return f'folder "{name}"', path  # its details mean counting everything in it: slow
                 about = INVISIBLE.sub("", ask(folder, "GetDetailsOf", item, -1) or "")
-                return f'"{name}"' + "".join("; " + " ".join(line.split()) for line in about.splitlines() if line.strip())[:300]
+                return f'"{name}"' + "".join("; " + " ".join(line.split()) for line in about.splitlines() if line.strip())[:300], path
             except OSError:
                 continue  # not a folder window (or one just closing)
-        return ""
+        return "", ""
     finally:
         for thing in reversed(held):
             _release(thing)
@@ -85,8 +86,13 @@ def _read(hwnd, title):
 
 
 def selected(hwnd, title):
-    """'"shapes.png"; Item type: PNG File; Dimensions: 400 x 300; Size: 1.15 KB' for the one file selected in the File
-    Explorer window hwnd, "2 things" for more, "" for none or if Windows doesn't say in time."""
+    """What's selected there: the first half of look()."""
+    return look(hwnd, title)[0]
+
+
+def look(hwnd, title):
+    """(what's selected, the folder's path) in the File Explorer window hwnd: '"shapes.png"; Item type: PNG File; Dimensions: 400 x 300; Size: 1.15 KB' for
+    one file, "2 things" for more, "" for none or if Windows doesn't say in time."""
     box = []
 
     def go():
@@ -97,4 +103,4 @@ def selected(hwnd, title):
     helper = threading.Thread(target=go, daemon=True, name="urPal selected file")
     helper.start()
     helper.join(WAIT)
-    return box[0] if box else ""
+    return box[0] if box else ("", "")

@@ -1032,8 +1032,8 @@ FINISHER = ("You are the main agent. Your agents finished their parts of the use
             "Not found is said as not found (\"I didn't find it in Amazon's search results\"), never as not available or not sold there.")
 
 
-def ask(system, tool, words, thinking, wait=20):
-    """One question to a Live session of its own, answered with the one tool within `wait` seconds: its arguments."""
+def ask(system, tool, words, thinking, wait=20, png=None):
+    """One question (with a picture) to a Live session of its own, answered with the one tool within `wait` seconds: its arguments."""
     live = live_mode.Live.__new__(live_mode.Live)
     live.ws, live.inbox = live_mode.Socket(agent.read_key("api_key.txt")), live_mode.queue.Queue()
     config = {"responseModalities": ["AUDIO"], **({"thinkingConfig": {"thinkingLevel": thinking}} if thinking else {})}
@@ -1045,6 +1045,9 @@ def ask(system, tool, words, thinking, wait=20):
         first = live.next(live_mode.SETUP_WAIT) or {}
         if "setupComplete" not in first:
             raise ConnectionError(first.get("_closed", "no answer"))
+        if png:
+            live.pictures = 0
+            live.frame(png)
         live.text(words)
         end, ended = time.time() + wait, False
         while time.time() < end:

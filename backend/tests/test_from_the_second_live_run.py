@@ -42,14 +42,17 @@ class APartOfAForm(AForm):
 
 
 class TheNewTabPage(AForm):
-    def ask(self, address):
+    def ask(self, address, bar=None):
         self.address, self.pressed[:], self.cards[:] = address, [], []
+        self.start(patch.object(ui_tree, "address_shown", return_value=bar))
         task = self.open_page("look it up", box("Ask Bing or type here", 400, kind="combobox"))
         task.act("type_text", {"into": "Ask Bing or type here", "text": "tide times", "enter": True})
         return len(self.cards)
 
     def test_a_search_there_needs_no_card_and_the_same_box_on_a_site_does(self):
         self.assertEqual([self.ask(a) for a in ("edge://newtab/", "chrome://new-tab-page/", "https://chat.example.com/newtab", "")], [0, 0, 1, 1])
+        # Chrome says no address for that page: then the address bar decides, and one that can't be read is no proof.
+        self.assertEqual([self.ask("", bar) for bar in ("", "chat.example.com", None)], [0, 1, 1])
 
 
 class ItsOwnDocument(Helped):

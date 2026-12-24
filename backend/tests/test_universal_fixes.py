@@ -1311,11 +1311,11 @@ class UniversalFixes(unittest.TestCase):
         self.assertFalse(settings(now=("Chat",)))                # the box has closed since it was listed
 
     def test_a_selected_file_comes_with_its_details(self):
-        with patch.object(live_mode.picked_file, "_read", return_value='"a.png"; Dimensions: 400 x 300'):
+        with patch.object(live_mode.picked_file, "_read", return_value=('"a.png"; Dimensions: 400 x 300', "C:\\x")):
             self.assertIn("400 x 300", live_mode.picked_file.selected(5, "x"))
         with patch.object(live_mode.picked_file, "_read", side_effect=OSError("closing")):
             self.assertEqual(live_mode.picked_file.selected(5, "x"), "")
-        with patch.object(live_mode.picked_file, "_read", side_effect=lambda *a: time.sleep(1) or "late"), \
+        with patch.object(live_mode.picked_file, "_read", side_effect=lambda *a: time.sleep(1) or ("late", "")), \
              patch.object(live_mode.picked_file, "WAIT", 0.02):
             self.assertEqual(live_mode.picked_file.selected(5, "x"), "")  # a slow drive isn't waited for
 

@@ -5,6 +5,7 @@ Apps that draw everything themselves (games, video) have nothing to list; then t
 import contextlib
 import re
 import ctypes
+import struct
 import threading
 import time
 
@@ -1174,6 +1175,89 @@ def pick_tab(hwnd, wanted, last=False):
         helper.start()
         helper.join(PRESS_WAIT)
     return bool(box.get("done"))
+
+
+def _address_shown(hwnd):
+    """What a browser's address bar holds: the first box in the frame round the page. None when there's none."""
+    from ui_focus import _kind
+    auto, root, walker, value = _automation(), ctypes.c_void_p(), ctypes.c_void_p(), VARIANT()
+    waiting, looked = [], 0
+    try:
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        _method(auto, 14, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(walker))  # ControlViewWalker
+        waiting = [root] if root else []
+        while waiting and looked < TAB_THINGS:
+            parent = waiting.pop(0)
+            child = ctypes.c_void_p()
+            _method(walker, 4, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, parent, ctypes.byref(child))  # GetFirstChildElement
+            if parent is not root:
+                _release(parent)
+            while child:
+                looked += 1
+                kind, following = _kind(child), ctypes.c_void_p()
+                if kind == 50004:
+                    waiting.append(child)
+                    _method(child, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(child, VALUE, ctypes.byref(value))
+                    if value.vt != 8:  # not a text
+                        return None
+                    return ctypes.wstring_at(ctypes.c_void_p(value.val)) if value.val else ""
+                _method(walker, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, child, ctypes.byref(following))  # GetNextSiblingElement
+                if kind in (50030, 50019, 50000):  # the page, a tab, a button
+                    _release(child)
+                else:
+                    waiting.append(child)
+                child = following
+        return None
+    finally:
+        if value.vt == 8 and value.val:
+            oleaut32.SysFreeString(ctypes.c_void_p(value.val))
+        for element in [e for e in waiting if e is not root] + [walker, root]:
+            _release(element)
+
+
+def address_shown(hwnd):
+    """_address_shown, given at most TEXT_WAIT seconds. None when it can't be told."""
+    box = {}
+
+    def go():
+        try:
+            box["shown"] = _address_shown(hwnd)
+        except (OSError, ValueError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal read address bar")
+    helper.start()
+    helper.join(TEXT_WAIT)
+    return box.get("shown")
+
+
+RANGE = (30049, 30050)  # the least and the most a number box or a slider takes
+
+
+def range_at(x, y):
+    """(least, most) that the number box at screen pixel (x, y) takes, or None: no limits, another kind of thing, or Windows can't say. Under a ms."""
+    from ui_focus import POINT, _kind, _parent
+    element, limits = ctypes.c_void_p(), []
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(3):  # the text in the box, then the box
+            if not element or _kind(element) == 50016:
+                break
+            parent = _parent(element)
+            _release(element)
+            element = parent
+        if not element or _kind(element) != 50016:
+            return None
+        for prop in RANGE:
+            value = VARIANT()
+            _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
+            if value.vt != 5:  # not a number
+                return None
+            limits.append(struct.unpack("<d", struct.pack("<Q", value.val & 0xFFFFFFFFFFFFFFFF))[0])
+        return tuple(limits) if limits[0] < limits[1] < 1e9 else None
+    except OSError:
+        return None
+    finally:
+        _release(element)
 
 
 def shown_text(hwnd, limit, wait):
