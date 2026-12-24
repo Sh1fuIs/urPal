@@ -186,6 +186,159 @@ def _on_screen_only(auto, condition):
     return both
 
 
+def _item(element):
+    """What controls() says of one thing, from what was read with it; None for a container, and for what isn't on screen."""
+    kind = KINDS.get(_number(element, CONTROL_TYPE), "")
+    if kind in AREAS and CANVAS.search(_text(element, NAME)):
+        kind = "canvas"
+    if kind not in USEFUL and kind != "canvas" or _flag(element, OFFSCREEN):
+        return None
+    left, top, right, bottom = _bounds(element)
+    if right - left < 2 or bottom - top < 2:
+        return None
+    name = _text(element, NAME)
+    password = _flag(element, PASSWORD)
+    value = "" if password else _text(element, VALUE)
+    if not name and not value and kind not in ("textbox", "document"):
+        return None
+    item = {"kind": kind, "name": name, "value": value, "password": password,
+            "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
+            "readonly": _flag(element, READ_ONLY)}
+    if kind in ("checkbox", "radio"):
+        item["on"] = _state(element, kind)
+    return item
+
+
+def _is_web(hwnd):
+    """A browser's window, or an app's that is a web page (Chrome, Edge, Electron apps): Windows' newer dialogs are never in there."""
+    name = ctypes.create_unicode_buffer(64)
+    ctypes.windll.user32.GetClassNameW(ctypes.c_void_p(hwnd), name, 64)
+    return name.value.startswith(("Chrome_", "Mozilla"))
+
+
+# ---- A dialog inside an app's own window ---------------------------------------------------------------------------
+# Windows' newer apps draw their dialogs inside their window. A list in one that holds the same thing more than once (the empty places for
+# one's own colours, in Paint) has no end: each names itself, or an earlier one, as the next. Asked for all at once, the app went round in
+# there for minutes, frozen ("Not Responding"), and the task with it. Such a window is gone through one thing at a time, and a list is left
+# as soon as one comes back.
+CHILDREN = 2
+IS_DIALOG = 30174  # Windows' own mark for a dialog: the same in every app and language
+DRAWN_IN = ("DesktopChildSiteBridge", "DesktopWindowContentBridge", "Windows.UI.Core.CoreWindow")  # the windows such apps draw in; others have none
+DIALOG_DEPTH, DIALOG_LOOK, DIALOG_IN = 2, 60, 8  # how deep a dialog is looked for in one, among how many things, and in how many of them
+HOLDERS = {50032, 50033}  # window, pane: what a dialog can be in
+ROW_KINDS = {50007, 50024, 50029}  # list item, tree item, data item
+DEEPEST = 60
+
+
+def _next(walker, step, element, request=None):
+    """The first thing in element (step 4) or the one after it (step 6); None when there's none."""
+    found = ctypes.c_void_p()
+    if request:
+        _method(walker, step + 6, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, element, request, ctypes.byref(found))
+    else:
+        _method(walker, step, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(walker, element, ctypes.byref(found))
+    return found if found else None
+
+
+def _drawn_in(hwnd):
+    """The windows inside this one that one of Windows' newer apps draws in. 0.02 ms; none in a browser, Word or an older app."""
+    found, name = [], ctypes.create_unicode_buffer(100)
+    user32 = ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(child, _):
+        ctypes.windll.user32.GetClassNameW(ctypes.c_void_p(child), name, 100)
+        if name.value.endswith(DRAWN_IN) and user32.IsWindowVisible(ctypes.c_void_p(child)):
+            found.append(child)
+        return True
+    user32.EnumChildWindows(ctypes.c_void_p(hwnd), each, None)
+    return found
+
+
+def _dialog_inside(auto, hwnd):
+    """Whether a dialog is open inside this window, drawn by the app itself: 2 to 8 ms in an app that draws its own, else none."""
+    windows = [] if _is_web(hwnd) else _drawn_in(hwnd)
+    if not windows:
+        return False
+    condition, request, level = ctypes.c_void_p(), ctypes.c_void_p(), []
+    try:
+        _method(auto, 18, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(condition))  # ControlViewCondition
+        _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
+        for prop in (CONTROL_TYPE, IS_DIALOG):
+            _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
+        for window in windows[:DIALOG_IN]:
+            element = ctypes.c_void_p()
+            _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, window, ctypes.byref(element))  # ElementFromHandle
+            level.append(element)
+        for _ in range(DIALOG_DEPTH):
+            parents, level = level, []
+            try:
+                for parent in filter(None, parents):
+                    found, count = ctypes.c_void_p(), ctypes.c_int()
+                    _method(parent, 8, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                        parent, CHILDREN, condition, request, ctypes.byref(found))  # FindAllBuildCache
+                    try:
+                        if found:
+                            _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+                        for index in range(min(count.value, DIALOG_LOOK)):
+                            child = ctypes.c_void_p()
+                            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(child))
+                            if _flag(child, IS_DIALOG):
+                                _release(child)
+                                return True
+                            if len(level) < DIALOG_IN and _number(child, CONTROL_TYPE) in HOLDERS:
+                                level.append(child)
+                            else:
+                                _release(child)
+                    finally:
+                        _release(found)
+            finally:
+                for element in parents:
+                    _release(element)
+        return False
+    except OSError:  # a Windows that doesn't know the mark, or an app that doesn't answer
+        return False
+    finally:
+        for element in level:
+            _release(element)
+        _release(request)
+        _release(condition)
+
+
+def _one_by_one(auto, root, request, most):
+    """Everything in this window, each with what request asks for, without going round in a list that names an earlier row as the next.
+    The one that asked must be done with a thing before it takes the next."""
+    walker, given = ctypes.c_void_p(), 0
+    _method(auto, 14, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(walker))  # ControlViewWalker
+    levels = [(_next(walker, 4, root, request), {})]  # the thing to go on with at each level, and the rows that were there
+    kept = []
+    try:
+        while levels:
+            element, rows = levels.pop()
+            if not element:
+                continue
+            kept.append(element)
+            if _number(element, CONTROL_TYPE) in ROW_KINDS:
+                key = _bounds(element), _text(element, NAME)
+                same = ctypes.c_int()
+                if key in rows:
+                    _method(auto, 3, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int))(auto, rows[key], element, ctypes.byref(same))  # CompareElements
+                    if same.value:
+                        continue  # the list goes round from here
+                rows.setdefault(key, element)
+            yield element
+            given += 1
+            if given >= most:
+                return
+            levels.append((_next(walker, 6, element, request), rows))
+            if len(levels) < DEEPEST:
+                levels.append((_next(walker, 4, element, request), {}))
+    finally:
+        for element in kept + [element for element, _ in levels if element]:
+            _release(element)
+        _release(walker)
+
+
 def _read(hwnd):
     auto = _automation()
     root, request, condition, found = ctypes.c_void_p(), None, ctypes.c_void_p(), ctypes.c_void_p()
@@ -195,6 +348,12 @@ def _read(hwnd):
         if not root:
             return []
         request = _cache_request(auto)
+        if _dialog_inside(auto, hwnd):
+            for element in _one_by_one(auto, root, request, MAX_ELEMENTS):
+                item = _item(element)
+                if item:
+                    items.append(item)
+            return items
         _method(auto, 18, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(condition))  # ControlViewCondition
         if FAST_SCAN:
             # Only on-screen things, read from the cache alone: Windows skips the rest of a long page instead of
@@ -211,25 +370,9 @@ def _read(hwnd):
             element = ctypes.c_void_p()
             _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
             try:
-                kind = KINDS.get(_number(element, CONTROL_TYPE), "")
-                if kind in AREAS and CANVAS.search(_text(element, NAME)):
-                    kind = "canvas"
-                if kind not in USEFUL and kind != "canvas" or _flag(element, OFFSCREEN):
-                    continue
-                left, top, right, bottom = _bounds(element)
-                if right - left < 2 or bottom - top < 2:
-                    continue
-                name = _text(element, NAME)
-                password = _flag(element, PASSWORD)
-                value = "" if password else _text(element, VALUE)
-                if not name and not value and kind not in ("textbox", "document"):
-                    continue
-                item = {"kind": kind, "name": name, "value": value, "password": password,
-                        "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
-                        "readonly": _flag(element, READ_ONLY)}
-                if kind in ("checkbox", "radio"):
-                    item["on"] = _state(element, kind)
-                items.append(item)
+                item = _item(element)
+                if item:
+                    items.append(item)
             finally:
                 _release(element)
         return items
@@ -792,6 +935,36 @@ _bstr = ctypes.windll.oleaut32.SysAllocString
 _bstr.argtypes, _bstr.restype = [ctypes.c_wchar_p], ctypes.c_void_p
 
 
+def _all_of(root, condition, found, most):
+    """The first things in the window that fit the condition, each for the caller to release."""
+    _method(root, 6, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+        root, DESCENDANTS, condition, ctypes.byref(found))  # FindAll
+    count = ctypes.c_int()
+    if found:
+        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
+    for index in range(min(count.value, most)):
+        element = ctypes.c_void_p()
+        _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
+        yield element
+
+
+def _picked(auto, root, prop, wanted, most=20):
+    """_all_of for a window with a dialog inside: the first things whose name, or kind, is the one wanted."""
+    request, found = _cache_request(auto), []
+    things = _one_by_one(auto, root, request, MAX_ELEMENTS)
+    try:
+        for element in things:
+            if (_text if prop == NAME else _number)(element, prop) == wanted:
+                _method(element, 1)(element)  # AddRef: the caller releases it
+                found.append(element)
+                if len(found) >= most:
+                    break
+        return found
+    finally:
+        things.close()
+        _release(request)
+
+
 def _press_named(hwnd, name, x, y, rows=False):
     """Presses the control named exactly `name` in hwnd, the one nearest screen pixel (x, y), found by its name in
     the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved."""
@@ -806,16 +979,8 @@ def _press_named(hwnd, name, x, y, rows=False):
             return None
         _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
             auto, NAME, value, ctypes.byref(condition))  # CreatePropertyCondition
-        _method(root, 6, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
-            root, DESCENDANTS, condition, ctypes.byref(found))  # FindAll
-        if not found:
-            return None
-        count = ctypes.c_int()
-        _method(found, 3, ctypes.POINTER(ctypes.c_int))(found, ctypes.byref(count))
         best, best_gap = None, None
-        for index in range(min(count.value, 20)):
-            element = ctypes.c_void_p()
-            _method(found, 4, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(found, index, ctypes.byref(element))
+        for element in _picked(auto, root, NAME, name) if _dialog_inside(auto, hwnd) else _all_of(root, condition, found, 20):
             kind = _kind(element)
             # rows: a web page's list rows too (a search box's suggestions), whose default action is a click. Not in
             # File Explorer, where a row's default action opens it.
@@ -893,8 +1058,11 @@ def _document_text(hwnd, limit, shown=False):
             return ""
         _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
             auto, CONTROL_TYPE, kind, ctypes.byref(condition))  # CreatePropertyCondition
-        _method(root, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
-            root, DESCENDANTS, condition, ctypes.byref(found))  # FindFirst
+        if _dialog_inside(auto, hwnd):
+            found = (_picked(auto, root, CONTROL_TYPE, 50030, 1) or [None])[0]
+        else:
+            _method(root, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                root, DESCENDANTS, condition, ctypes.byref(found))  # FindFirst
         pattern = _pattern(found, TEXT_PATTERN, IID_TEXT) if found else None
         if not pattern:
             return ""
@@ -958,8 +1126,8 @@ def document_url(hwnd):
 TAB_THINGS = 400  # parts of a browser's own frame looked through for its tabs, at most
 
 
-def _pick_tab(hwnd, wanted):
-    """The browser's tab that wanted(name) is true for is shown, when there's exactly one. The page itself isn't gone through, only the frame round it."""
+def _pick_tab(hwnd, wanted, last=False):
+    """The browser's tab that wanted(name) is true for is shown, when there's exactly one (last: of several, the one furthest along). The page itself isn't gone through, only the frame round it."""
     from ui_focus import _kind
     auto, root, walker = _automation(), ctypes.c_void_p(), ctypes.c_void_p()
     found, waiting, looked = [], [], 0
@@ -984,21 +1152,21 @@ def _pick_tab(hwnd, wanted):
                 child = following
             if parent is not root:
                 _release(parent)
-        if len(found) != 1:
+        if not found or len(found) > 1 and not last:
             return False
-        return _run(found[0], SELECTION_PATTERN, IID_SELECTION, 3) or _run(found[0], LEGACY_PATTERN, IID_LEGACY, 4)  # Select, else its default action
+        return _run(found[-1], SELECTION_PATTERN, IID_SELECTION, 3) or _run(found[-1], LEGACY_PATTERN, IID_LEGACY, 4)  # Select, else its default action
     finally:
         for element in found + [e for e in waiting if e is not root] + [walker, root]:
             _release(element)
 
 
-def pick_tab(hwnd, wanted):
+def pick_tab(hwnd, wanted, last=False):
     """_pick_tab, given at most PRESS_WAIT seconds. False when it can't."""
     box = {}
 
     def go():
         try:
-            box["done"] = _pick_tab(hwnd, wanted)
+            box["done"] = _pick_tab(hwnd, wanted, last)
         except (OSError, ValueError, ctypes.ArgumentError):
             box["done"] = False
     helper = threading.Thread(target=go, daemon=True, name="urPal pick tab")

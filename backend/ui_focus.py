@@ -36,6 +36,10 @@ class POINT(ctypes.Structure):
 
 CLSID_CUIAutomation = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
 IID_IUIAutomation = "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"
+CLSID_CUIAutomation8, IID_IUIAutomation2 = "{e22ad333-b25f-460c-83d0-0581107395c9}", "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"
+# How long Windows waits for an app to answer one question, in milliseconds. By itself it's 20 s: with a frozen app in front, one look at
+# it took 74 s, the next 137 s, and the task was over. More than the 2 s a press may take (ui_tree.PRESS_WAIT), so that one isn't cut short.
+ANSWER_LIMIT = 3000
 LOCAL = threading.local()
 
 
@@ -55,8 +59,14 @@ def _automation():
     if auto is None:
         ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED; an "already initialised" result is fine
         auto = ctypes.c_void_p()
-        ole32.CoCreateInstance(ctypes.byref(GUID(CLSID_CUIAutomation)), None, 1,
-                               ctypes.byref(GUID(IID_IUIAutomation)), ctypes.byref(auto))
+        try:
+            ole32.CoCreateInstance(ctypes.byref(GUID(CLSID_CUIAutomation8)), None, 1,
+                                   ctypes.byref(GUID(IID_IUIAutomation2)), ctypes.byref(auto))
+            _method(auto, 63, ctypes.c_ulong)(auto, ANSWER_LIMIT)  # put_TransactionTimeout
+        except OSError:  # Windows 7: without the limit
+            auto = ctypes.c_void_p()
+            ole32.CoCreateInstance(ctypes.byref(GUID(CLSID_CUIAutomation)), None, 1,
+                                   ctypes.byref(GUID(IID_IUIAutomation)), ctypes.byref(auto))
         LOCAL.auto = auto
     return auto
 

@@ -1105,12 +1105,14 @@ SEARCH_BOX = re.compile(r"(?i)\b(?:search|find|filter|query|look ?up|address|url
 # Enter in it sent a form that wasn't to be sent, with no card.
 A_DETAIL = re.compile(r"(?i)\b(?:address|url|location|path|zoom)\b")
 AN_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+FORM_PARTS = {"textbox", "checkbox", "radio", "spinner", "combobox", "slider"}
 FORM_NEAR = 250  # how far above or below, on the 0-1000 grid, another box still belongs to the same form
 # A box whose words go to someone. WhatsApp's is called "Type a message to Asha": "to" alone made it a search box, and two
 # messages went out without a card. Only a box that says search or find first is let off ("Search messages").
 COMPOSER = re.compile(r"(?i)\b(?:messages?|reply|comments?|compose|write|post|caption|tweet|ask|send|say|chat|status|prompt|"
                       r"type (?:a|your|something|here)|what's)\b")
 SEARCHES = re.compile(r"(?i)^\W*(?:search|find|filter|look ?up)\b")
+NEW_TAB = re.compile(r"(?i)^(?!https?:|file:)[a-z-]+:/*(?:newtab|new-tab-page|startpage)\b")  # the browser's own page, by its address in any language
 # Told after a click that changed nothing on screen (a menu that doesn't open from a click, a dead button).
 NOTHING_CHANGED = ("Nothing on screen changed after that click. Don't click it again: try another way, like typing "
                    "the name into its box and picking it from the list, or using the keyboard (Enter, arrow keys).")
@@ -2185,6 +2187,11 @@ class Task:
         place. Numbers drawn on the frames didn't work: Live shrinks the video and Gemini misread them (it asked for
         83 again and again); text it reads reliably. The numbers are remembered to click the exact thing."""
         canvas, items = None, []
+        if self.hwnd and desktop_apps.user32.IsHungAppWindow(self.hwnd):  # microseconds; asking it for its things would only wait for nothing
+            with self.lock:
+                self.marks, self.canvas, self.app_words, self.document = [], None, None, ""
+            agent.log_line(f"FAST the app doesn't answer | {self.title()[:60]}")
+            return FROZEN
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
             items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
@@ -2198,8 +2205,8 @@ class Task:
             box, chosen = None, []
         page = (self.hwnd, self.title())
         self.document = ""
-        self.app_words = None if is_browser(self.hwnd) else (page, "\n".join(filter(None, [self.document_words(items, page[1])] + [
-            " ".join(str(i["name"]).split()) for i in sorted(items, key=lambda i: (i["y"], i["x"])) if i["kind"] == "text"])))
+        self.app_words = None if is_browser(self.hwnd) else (page, "\n".join(filter(None, [self.document_words(items, page[1])]
+                         + text_rows(items, {" ".join(str(i["name"]).split()) for _, i in chosen}))))
         with self.lock:
             if page != getattr(self, "marks_page", page):
                 self.marks = []  # a new page or window: numbers from the old one would click something else
@@ -3174,8 +3181,14 @@ class Task:
             return {"ok": False, "error": f"Windows wouldn't bring '{title}' to the front."}
         self.hwnd = hwnd
         point_at(self.emit, hwnd, "Switched to " + title[:40])
-        agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms")
-        return {"ok": True, "window_now": desktop_apps.describe(hwnd)["title"]}
+        now, tab = tab_name(self.title()), tab_name(title)
+        elsewhere = by_title and is_browser(hwnd) and now != tab and not (now and (now in want or want in now))
+        shown_now = self.show_tab(tab, last=True) if elsewhere else False
+        agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms" + (", its tab too" if shown_now else ""))
+        result = {"ok": True, "window_now": self.title()}
+        if elsewhere and not shown_now:
+            result["check"] = TAB_GONE.format(tab=tab[:80], now=now[:80])
+        return result
 
     def loses_work(self, name, args):
         """True when this click or key answers a question about unsaved work with "Don't save", and the user didn't ask for that. Real:
@@ -3864,7 +3877,7 @@ class Task:
                 continue
             if own is None:
                 own = bool(self.own_boxes) and desktop_apps.text_box(self.hwnd) in self.own_boxes
-            if not own or not any(with_a_hole(flat(line), piece) for piece in pieces):
+            if not own or not any(with_a_hole(flat(line), piece) or reworked(left, piece) or reworked(flat(line), piece) for piece in pieces):
                 return True
         return False
 
@@ -4155,9 +4168,10 @@ class Task:
         point_at(self.emit, self.hwnd, "Back to the page")
         return {"ok": True, "check": BACK_IN_TAB}
 
-    def show_tab(self, tab):
-        """Shows the browser's one tab of this name; over as soon as its title is there. The strip may add to a name: "Weather - Memory usage - 21 MB"."""
-        if not ui_tree.pick_tab(self.hwnd, lambda name: tab_name(name) == tab or tab_name(name).startswith(tab + " - ")):
+    def show_tab(self, tab, last=False):
+        """Shows the browser's one tab of this name; over as soon as its title is there. The strip may add to a name: "Weather - Memory usage - 21 MB".
+        last: of several called the same, the one furthest along, as new tabs open at the end."""
+        if not ui_tree.pick_tab(self.hwnd, lambda name: tab_name(name) == tab or tab_name(name).startswith(tab + " - "), **({"last": True} if last else {})):
             return False
         began = time.time()
         while tab_name(self.title()) != tab and time.time() - began < TAB_WAIT:
@@ -4390,6 +4404,8 @@ class Task:
         form = bool(box) and ("enter",) in {tuple(c) for c in combos} and (
             self.in_form(box) or bool(AN_EMAIL.fullmatch(str((getattr(agent.TASK, "typed", None) or [""])[-1]).strip())))
         why = card_for(combos, box, program_of(self.hwnd), typed, form)
+        if why == MAY_SEND and [tuple(c) for c in combos] == [("enter",)] and is_browser(self.hwnd) and NEW_TAB.match(ui_tree.document_url(self.hwnd)):
+            why = ""  # nothing on that page goes to anybody: "Ask Google" on it searches
         if why == MAY_SEND and (agent.is_save_dialog(self.title()) or box and self.settings_box(box)):
             why = ""  # in a Save window Enter names a folder or a file
         if not why and answers_dialog(combos) and agent.dialog_asks_loss(self.hwnd, self.title()):
@@ -4555,13 +4571,17 @@ class Task:
                 return kept
             before = front_window()
             was = desktop_apps.describe(before)["title"] if before else ""
+            if self.opened_in != self.reply_number or not self.reply_number:
+                # Gemini gets the picture and the words of each page before its next reply. "Look at it first", with a tool this mode doesn't
+                # have, was the answer three times over when the next page was opened.
+                agent.TASK.unseen = []
             in_chrome = []  # the window urPal's own Chrome window took it in, when the extension opened it
             result = agent.open_in_browser(url, urlsplit(url).netloc or "web page", self.emit, self.prompt,
                                            chrome=None if self.part else lambda link: in_chrome.append(self.open_in_chrome(link)) or in_chrome[0])
             if isinstance(result, dict) and result.get("ok"):
                 browser = in_chrome[0] if in_chrome and in_chrome[0] else self.browser_after_open(before, was)
                 if browser:
-                    self.hwnd = browser
+                    self.hwnd, self.opened_in = browser, self.reply_number
                     self.opened.add(page)
                     point_at(self.emit, browser, "Opened " + (urlsplit(url).netloc or "the page"))
                 else:
@@ -5280,25 +5300,44 @@ class Task:
             agent.log_line(f"FAST Enter held: the request names boxes that are still empty | {', '.join(more)[:80]}")
         return more
 
+    opened_in = None  # the reply in which a page was opened last
     reply_number = 0  # which of Gemini's replies is being carried out: what one reply asks for was all decided before any of it was done
+
+    def click_kind(self, item):
+        """The kind of thing a click is on, for the card: a tab, a folder in a tree, or a file in a list only gets shown or picked, whatever it's
+        called, just as a link only goes to its page. The tab of "report.txt" was asked about as if it reported somebody."""
+        kind = str(item.get("kind") or "")
+        only_shows = kind in ("tabitem", "treeitem") or kind in ROWS and not is_browser(self.hwnd) and FILE_EXTENSION.search(str(item.get("name") or "").strip())
+        return "link" if only_shows else kind
 
     def in_form(self, box):
         """This box is one of several to fill in on a web page, so Enter in it sends them all. Seen from where the boxes are in the list Gemini
         has, not from their names: any language, and nothing is asked of Windows."""
         if not box or is_search_box(box) or not self.marks or getattr(self, "marks_for", None) != self.hwnd or not is_browser(self.hwnd):
             return False
-        boxes = [i for i in self.marks[-1].values() if i["kind"] == "textbox" and not is_search_box(i)]
+        parts = [i for i in self.marks[-1].values() if i["kind"] in FORM_PARTS and not (i["kind"] == "textbox" and is_search_box(i))]
         name = agent._plain(box.get("name"))
-        mine = next((i for i in boxes if agent._plain(i["name"]) == name), None)
+        mine = next((i for i in parts if i["kind"] == "textbox" and agent._plain(i["name"]) == name), None)
 
-        def beside(other):
-            down = abs(other["y"] - mine["y"])
+        def beside(one, other):
+            down = abs(other["y"] - one["y"])
             if down < 15:
                 return True  # First name and Last name, side by side
-            a, b = mine.get("rect"), other.get("rect")
-            under = min(a[2], b[2]) > max(a[0], b[0]) if a and b else abs(other["x"] - mine["x"]) < FORM_NEAR
+            if one["kind"] != "textbox" or other["kind"] != "textbox":
+                return down <= FORM_NEAR and abs(other["x"] - one["x"]) <= 2 * FORM_NEAR
+            a, b = one.get("rect"), other.get("rect")
+            under = min(a[2], b[2]) > max(a[0], b[0]) if a and b else abs(other["x"] - one["x"]) < FORM_NEAR
             return under and down <= FORM_NEAR
-        return bool(mine) and any(beside(i) for i in boxes if i is not mine)
+        # From one part to the next: between the e-mail address and the notes there can be sizes to choose, things to tick and a time.
+        reached, left = [mine] if mine else [], [i for i in parts if i is not mine]
+        while reached:
+            one = reached.pop()
+            near = [i for i in left if beside(one, i)]
+            if any(i["kind"] == "textbox" for i in near):
+                return True
+            left = [i for i in left if not any(i is n for n in near)]
+            reached += near
+        return False
 
     def would_send(self, box):
         """Enter asked for along with the typing, in a box of a form: held. It was only meant to finish the box, and "do NOT press Submit" was in
@@ -5330,6 +5369,9 @@ class Task:
             names = ui_tree.names_at(x, y)
         except Exception:  # noqa: BLE001 - can't check: click as listed
             return ""
+        number, there = number_of(item["name"]), [n for n in map(number_of, names) if n is not None]
+        if number is not None and there and number not in there:
+            return str(there[0])  # another day, a calendar that moved on: names this short always seemed to fit
         if not names or any(fits(item["name"], name) or fits(name, item["name"]) for name in names) or self.shown_in(item, names):
             return ""
         return names[0]
@@ -5362,7 +5404,7 @@ class Task:
             if item["kind"] != "button" and any(i is item for i in items):
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is in there more than once. Give each "
                         "different thing's own name and number from the newest list."}
-            if agent.risky_click(item["name"], item.get("kind", "")):
+            if agent.risky_click(item["name"], self.click_kind(item)):
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
             items.append(item)
@@ -5477,7 +5519,7 @@ class Task:
             self.picked = (self.hwnd, self.title()) if row else None
             self.picked_at = (item["x"], item["y"]) if row else None
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
-                                           double, self.emit, self.prompt, kind=item.get("kind", ""))
+                                           double, self.emit, self.prompt, kind=self.click_kind(item))
             if dropped and result.get("ok"):
                 result = dict(result, check=ONLY_THIS_ONE)
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'")
@@ -5494,6 +5536,8 @@ class Task:
                 self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
         items = agent.visible_controls(self.hwnd) or []
+        away = other_months(items)
+        items = [i for i in items if id(i) not in away] if away else items
         item, why = agent.find_named(items, label) if label else (None, "missing")
         seen_x, seen_y = grid(args.get("x")), grid(args.get("y"))
         if item is None and label and why in ("missing", "several"):
@@ -5504,8 +5548,9 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"])
             if blocked:
                 return {"ok": False, "error": blocked}
+            shows = {"kind": "link"} if self.click_kind(item) == "link" != item.get("kind") else {}
             result = (None if double else self.by_shortcut(where, item)) or agent.click_in_window(
-                where, item["x"], item["y"], label, double, self.emit, self.prompt)
+                where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows)
             return dict(result, clicked="by name") if result.get("ok") else result
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
@@ -5881,6 +5926,8 @@ FILE_HAS_IT = ("Not typed: '{path}' is saved with exactly this text already. Don
                "Nothing left? Call done. The user wants this same text in another file too? over 'keep'.")
 SAYS_THIS = ("Nothing done: the document says exactly this already, word for word. Leave it as it is and go on with what's left of the task; nothing "
              "left? Call done.")
+TAB_GONE = ("The window is in front, but it shows '{now}': no tab called '{tab}' is open in it any more. Go back to that page with alt+left if it was in this "
+            "tab, or open it again.")
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does
 STILL_FILLED = ("You're on that page now, and what you filled in is still there: it wasn't loaded again, that would empty it. Read what the boxes hold in the list. "
                 "Really want it empty? Ask for it once more.")
@@ -5939,6 +5986,21 @@ def with_a_hole(line, piece):
         return False
     front = len(os.path.commonprefix([line, piece]))
     return front + len(os.path.commonprefix([line[::-1], piece[::-1]])) >= len(line)
+
+
+def reworked(line, piece):
+    """Whether most of line is piece's own words, some of them changed: after "Replace all", a word corrected, the text aligned anew. Real: a text of
+    urPal's own counted as the user's after that, so it couldn't be cleared or gone on with. Bits of a few characters are compared, in any language."""
+    a, b = line.casefold(), piece.casefold()
+    size = 5 if len(b) > 60 else 3
+    if len(a) < 2 * size:
+        return False
+    bits = [a[i:i + size] for i in range(len(a) - size + 1)]
+    had = {b[i:i + size] for i in range(len(b) - size + 1)}
+    return sum(bit in had for bit in bits) >= len(bits) * REWORKED
+
+
+REWORKED = 0.6  # this much of a line's bits were in the text as typed
 
 
 def flat(text):
@@ -6062,11 +6124,65 @@ def one_thing(a, b):
     return bool(r and s) and min(r[2], s[2]) > max(r[0], s[0]) and min(r[3], s[3]) > max(r[1], s[1])
 
 
+def number_of(name):
+    """The number a thing is called, and nothing else ("29", in any script's digits); None for any other name."""
+    text = re.sub(r"[\u200e\u200f\s]", "", str(name or ""))
+    return int(text) if re.fullmatch(r"\d{1,6}", text) else None
+
+
+def other_months(items):
+    """The ids of a calendar's days of the month before and the one after. They stand in the same sheet under the same numbers: with February
+    open, "29" picked January's. Known by how they run, in any language: up to 28 or more, then from 1 again."""
+    days = {}
+    for item in items:
+        number = number_of(item["name"]) if item["kind"] in DAYS else None
+        if number is not None and 1 <= number <= 31:
+            days.setdefault(item["kind"], []).append((item["y"] // 15, item["x"], number, item))
+    away = set()
+    for run in days.values():
+        if not 28 < len(run) <= 42:
+            continue
+        run.sort(key=lambda day: day[:2])
+        numbers = [day[2] for day in run]
+        if any(b != a + 1 and not (b == 1 and a >= 28) for a, b in zip(numbers, numbers[1:])):
+            continue
+        first = numbers.index(1) if 1 in numbers else None
+        if first is None or numbers[first:first + 28] != list(range(1, 29)):
+            continue
+        after = numbers.index(1, first + 1) if 1 in numbers[first + 1:] else len(numbers)
+        away.update(id(day[3]) for day in run[:first] + run[after:])
+    return away
+
+
+SAME_ROW = 4  # on the 0-1000 grid
+
+
+def text_rows(items, listed):
+    """The words in an app's window, top to bottom. Two that stand side by side are a label and what it's for, one line: "Device name: DESKTOP-4". On
+    lines of their own they came apart, as only new lines are told: the name stood higher up already, so "Device name" came without it, after
+    the maker's name for the PC, and that was taken for it. listed: what's in the on_screen list, with a line of its own there."""
+    lines, texts = [], [i for i in sorted(items, key=lambda i: (i["y"], i["x"])) if i["kind"] == "text"]
+    while texts:
+        size = next((n for n, i in enumerate(texts) if i["y"] - texts[0]["y"] > SAME_ROW), len(texts))
+        row, texts = texts[:size], texts[size:]
+        names = [" ".join(str(i["name"]).split()) for i in sorted(row, key=lambda i: i["x"])]
+        if size == 2 and names[0] != names[1] and not listed & set(names) and all(WORDY.search(n) for n in names) and len(names[0]) <= LABEL:
+            names = [names[0].rstrip(": ") + ": " + names[1]]
+        lines += names
+    return lines
+
+
+LABEL = 60  # characters a label has at most
+
+
 def pick_marks(items, box=None):
     """[(number, control)] for the on_screen list: each thing that can be clicked or typed in, in reading order (top
     to bottom in rows, then left to right). Backdrops (the page, the video) and disabled things are left out, and one
     thing Windows lists twice (a link and its text, with the same name in the same place) is listed once."""
     chosen, named = [], {}
+    away = other_months(items)
+    if away:
+        items = [item for item in items if id(item) not in away]
     rows = [item for item in items if item["kind"] in ROWS and item.get("rect") and not item.get("shown_in")]
     for item in sorted(items, key=lambda i: (i["y"] // 15, i["x"])):
         if item["kind"] not in MARKABLE or not item.get("enabled", True) or not " ".join(item["name"].split()):
@@ -6093,6 +6209,9 @@ def pick_marks(items, box=None):
 
 
 MARKABLE = ui_tree.CLICKABLE | agent.TEXT_BOXES
+DAYS = {"dataitem", "button", "listitem", "link", "text"}  # what a calendar's days can be
+FROZEN = ("this app isn't answering right now (Windows calls it Not Responding): there's nothing to click, and clicks and keys do nothing. Wait 5 seconds "
+          "and look again. Still so after three waits: say with done which app is frozen and how far you got.")
 AGAIN_ASKED = re.compile(r"(?i)\b(new|another|second|two|both)\s+(tab|window)s?\b|\bagain\b|\btwice\b")
 
 
