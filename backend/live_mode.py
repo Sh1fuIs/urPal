@@ -3627,7 +3627,7 @@ class Task:
 
     def file_with(self, text):
         """The file this task saved that holds just this text already; "" when there's none, or when the request still wants a file that isn't there."""
-        if getattr(self, "places_of", None) is not self.done or self.files_to_make():
+        if getattr(self, "places_of", None) is not self.done or self.files_named():
             return ""
         for path in reversed(self.places[-8:]):
             for full in (path, path + ".txt"):
@@ -4719,8 +4719,10 @@ class Task:
 
     def files_to_make(self):
         """The files the request wants written whose names were never typed or used."""
-        if not SAVES.search(self.prompt):
-            return []
+        return self.files_named() if SAVES.search(self.prompt) else []
+
+    def files_named(self):
+        """The files the request names, in any language, whose names were never typed or used."""
         named = {m.group(0).casefold() for m in re.finditer(r"[\w][\w.-]*\.[A-Za-z0-9]{1,5}\b", self.job()) if FILE_EXTENSION.search(m.group(0))}
         typed = {n for t in self.typed_names for n in (t, t.rsplit("/", 1)[-1])}
         return sorted(n for n in named if n not in typed and FILE_EXTENSION.sub("", n) not in typed
@@ -5599,7 +5601,7 @@ ENDS = " The document now ends with: {end}."
 VERSION_THERE = ("Not typed: the document already holds this text with other words: {old}. To change it, send the whole new text of the document with over "
                  "'replace'. Only if both must stand there, over 'keep'.")
 FILE_HAS_IT = ("Not typed: '{path}' is saved with exactly this text already. Don't make or save it a second time. Is another part of the task left? Do that. "
-               "Nothing left? Call done.")
+               "Nothing left? Call done. The user wants this same text in another file too? over 'keep'.")
 SAYS_THIS = ("Nothing done: the document says exactly this already, word for word. Leave it as it is and go on with what's left of the task; nothing "
              "left? Call done.")
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does

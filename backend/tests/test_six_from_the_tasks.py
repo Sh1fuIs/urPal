@@ -236,6 +236,24 @@ class DoneOnce(ADocument):
         self.saved()
         self.assertEqual(self.task.says_this([{"keys": "ctrl+a"}, {"text": self.NEW}]), "")
 
+    def test_a_second_file_asked_for_in_another_language_is_made(self):
+        for prompt in ("Schreib den Text über die Bäckerei in bakery.md und auch in kopie.md", "बेकरी का यह पाठ bakery.md और copy2.md दोनों में लिखो"):
+            self.task = live_mode.Task(prompt, quiet)
+            self.task.hwnd, self.held, self.saved_as = 5, "", "Untitled"
+            self.saved()
+            self.task.typed_names = {"bakery.md"}
+            self.assertEqual(len(self.task.files_named()), 1, prompt)
+            self.assertEqual(self.task.file_with(self.TEXT), "", prompt)
+            self.task.typed_names |= set(self.task.files_named())  # that one is made too: now it's finished
+            self.assertEqual(self.task.file_with(self.TEXT), self.path, prompt)
+
+    def test_a_copy_can_always_be_asked_for(self):
+        self.saved()
+        self.held, self.saved_as = "", "Untitled"
+        self.keys("ctrl+n")
+        self.assertIn("over 'keep'", self.write(self.TEXT)["error"])
+        self.assertTrue(self.write(self.TEXT, over="keep")["ok"])
+
     def test_no_second_file_with_the_same_text(self):
         self.saved()
         self.held, self.saved_as = "", "Untitled"
