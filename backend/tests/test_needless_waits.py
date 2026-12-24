@@ -4,7 +4,7 @@ import ast
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: F401,E402  (first: tests never touch the real urPal data)
@@ -75,6 +75,16 @@ class APageWithLittleOnIt(unittest.TestCase):
     def test_an_app_that_is_waking_up_still_gets_its_time(self):
         few, all_of_it = self.things(3), self.things(40)
         self.assertEqual(self.looks(few, few, few, all_of_it), [(40, 1.2)] * 4)
+
+
+class MessagesToGemini(unittest.TestCase):
+    def test_the_end_of_a_message_never_waits_for_the_answer_to_its_start(self):
+        import socket
+        raw = MagicMock()
+        with patch.object(live_mode.socket, "create_connection", return_value=raw), patch.object(live_mode.drawing, "stop"), \
+             patch.object(live_mode.ssl, "create_default_context", side_effect=OSError("far enough")), self.assertRaises(OSError):
+            live_mode.Socket("key")
+        raw.setsockopt.assert_any_call(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
 
 if __name__ == "__main__":

@@ -239,6 +239,7 @@ class Socket:
         secure = parts.scheme in ("wss", "https")
         port = parts.port or (443 if secure else 80)
         raw = socket.create_connection((parts.hostname, port), timeout=timeout)
+        raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # each frame goes at once, as in live_mode.Socket
         self.sock = tls().wrap_socket(raw, server_hostname=parts.hostname) if secure else raw
         self.lock = threading.Lock()
         self.buffer = b""
