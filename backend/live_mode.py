@@ -2082,6 +2082,7 @@ class Task:
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
+        self.tabs_there = {}  # window: the tabs it had when this task first came to it
         self.switches_told = set()  # switches it was told about, once each
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
         self.marks = []  # the numbers on the last few frames, newest last: [{number: control}]
@@ -4496,6 +4497,10 @@ class Task:
         if banned:
             agent.log_line(f"FAST keys refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": banned}
+        if any(tuple(combo) in CLOSES_TAB for combo in combos):
+            kept = self.not_its_tab()
+            if kept:
+                return {"ok": False, "error": kept}
         if any(tuple(combo) == ("ctrl", "a") for combo in combos) and self.foreign_text():
             agent.log_line(f"FAST wipe refused | {text[:40]} in {where[:60]}")
             return {"ok": False, "error": NOT_YOURS}
@@ -4762,6 +4767,7 @@ class Task:
                     "be in twice. To replace it, press ctrl+a first and then type the new text; if it's already right, "
                     "go on."}
         args = plain_names(without_number_0(args))
+        self.know_tabs()
         if name == "go_to":
             return self.go_to(str(args.get("address") or ""), str(args.get("link") or ""))
         if name == "find_on_page":
@@ -5207,6 +5213,61 @@ class Task:
         self.disk_told = self.done
         agent.log_line(f"FAST done held: not on the disk | {', '.join(missing)[:160]}")
         return NOT_ON_DISK.format(names=", ".join(f"'{p}'" for p in missing[:4]))
+
+    def doubled_space(self):
+        """At the end, once: two spaces in a file this task saved, where a text it typed that ends (or starts) with a space met one that was there already. "The" was
+        taken out and "A " typed before " color". Reads the files it saved, under a ms."""
+        if getattr(self, "places_of", None) is not self.done or getattr(self, "spaces_told", None) is self.done:
+            return ""
+        typed = [str(t) for t in getattr(self, "typed_all", [])]
+        ends = {t.split()[-1] + "  " for t in typed if t.endswith(" ") and t.split()} | {"  " + t.split()[0] for t in typed if t.startswith(" ") and t.split()}
+        ends = {e for e in ends if not any(e in t for t in typed)}
+        for path in self.places[-8:] if ends else ():
+            for full in (path, path + ".txt"):
+                try:
+                    if os.path.getsize(full) > FILE_BYTES:
+                        continue
+                    with open(full, encoding="utf-8", errors="replace") as opened:
+                        text = opened.read()
+                except OSError:
+                    continue
+                found = next((m.group(0) for e in ends for m in re.finditer(r"(?:(?<=\s)|^)\S* {2}\S+", text, re.M) if e.strip() in m.group(0).split() and e in m.group(0)), "")
+                if found:
+                    self.spaces_told = self.done
+                    agent.log_line(f"FAST done held: two spaces | {os.path.basename(full)}: {found[:60]}")
+                    return (f"Not finished: '{found[:80]}' in {os.path.basename(full)} has two spaces in a row: yours came next to one that was there already. Take one out and save "
+                            "that file, nothing else. Then call done.")
+        return ""
+
+    def know_tabs(self):
+        """The first time this task is in a window: which tabs it has, read in the background. Those were there before."""
+        hwnd = self.hwnd
+        if not hwnd or hwnd in self.tabs_there:
+            return
+        box = self.tabs_there[hwnd] = {"ids": set(), "told": set()}
+
+        def go():
+            box["ids"] = {tab for tab, _, _ in ui_tree.frame_tabs(hwnd)}
+        box["helper"] = threading.Thread(target=go, daemon=True, name="urPal knows the tabs")
+        box["helper"].start()
+
+    def not_its_tab(self, name=""):
+        """Why the tab in front (or the one called name) isn't closed, once for each until they're meant: it was open before this task, so it's the user's. "" to go ahead.
+        A task that was told to close only its own closed two others."""
+        there = self.tabs_there.get(self.hwnd)
+        if not there or there.get("meant"):
+            return ""
+        there["helper"].join(TAB_WAIT)
+        now = next(((tab, called) for tab, called, shown in ui_tree.frame_tabs(self.hwnd) if (called == name if name else shown)), None) if there["ids"] else None
+        if not now or now[0] not in there["ids"]:
+            return ""
+        if now[0] in there["told"]:
+            there["meant"] = True  # asked for again: closing these is the task
+            return ""
+        there["told"].add(now[0])
+        agent.log_line("FAST not closed: a tab from before this task")
+        return (f"Not closed: the tab '{now[1][:60]}' was open before this task, so it's the user's own. Leave it as it is and go on. Only if they asked for just that tab to be "
+                "closed, do it again.")
 
     def files_to_make(self):
         """The files the request wants written whose names were never typed or used."""
@@ -5860,6 +5921,11 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"], ads=False)
             if blocked:
                 return {"ok": False, "error": blocked}
+            tab = next((i for i in self.marks[-1].values() if i["kind"] == "tabitem" and i.get("rect") and item.get("rect") and i is not item and item["kind"] == "button"
+                        and i["rect"][0] <= item["rect"][0] and item["rect"][2] <= i["rect"][2] and i["rect"][1] <= item["rect"][1] and item["rect"][3] <= i["rect"][3]), None)
+            kept = self.not_its_tab(tab["name"]) if tab else ""  # the button in a tab closes it
+            if kept:
+                return {"ok": False, "error": kept}
             switch = self.a_switch(item)
             if switch:
                 return {"ok": False, "error": switch}
@@ -6346,6 +6412,7 @@ SAYS_THIS = ("Nothing done: the document says exactly this already, word for wor
              "left? Call done.")
 TAB_GONE = ("The window is in front, but it shows '{now}': no tab called '{tab}' is open in it any more. Go back to that page with alt+left if it was in this "
             "tab, or open it again.")
+CLOSES_TAB = {("ctrl", "w"), ("ctrl", "f4")}
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does
 STILL_FILLED = ("You're on that page now, and what you filled in is still there: it wasn't loaded again, that would empty it. Read what the boxes hold in the list. "
                 "Really want it empty? Ask for it once more.")
@@ -8170,7 +8237,7 @@ def run(prompt, emit, voice=False, part=""):
                 missed = (task.wordless(args, said) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") \
                     or ((task.review() if voice or part else task.last_look()) if name == "done" and not (args.get("missing") is True and task.only_looking()) else "")
                 if name == "done" and not part:
-                    missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() or ("" if args.get("missing") is True else task.not_on_disk()) \
+                    missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() or ("" if args.get("missing") is True else task.not_on_disk() or task.doubled_space()) \
                         or ("" if args.get("missing") is True or getattr(task, "answered", False) else task.unproven(args))
                 if missed:
                     agent.log_line(f"FAST done held after {len(task.done)} actions: {' '.join(missed.split())[:60]}")

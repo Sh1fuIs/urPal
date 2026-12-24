@@ -274,7 +274,7 @@ class TheLastLook(Helped):
         real = last_look.look.__wrapped__ if hasattr(last_look.look, "__wrapped__") else LOOK
         for answer, said in (({"checked": [part(True)], "fix": ""}, ""), ({"checked": [part(True), part(False)], "fix": "Move 2029.pdf"}, "Move 2029.pdf"),
                              ({"checked": [part(True)], "fix": "Make it nicer"}, ""), ({}, None), (ConnectionError("closed"), None)):
-            with patch.object(agents, "ask", side_effect=[answer]):
+            with patch.object(agents, "ask", side_effect=[answer, ConnectionError("no second opinion")]):
                 got = real("sort them", "1. x", "", "Explorer")
             self.assertEqual(got if not said else said in got, said if not said else True, answer)
 

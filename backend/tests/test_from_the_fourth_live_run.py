@@ -1,5 +1,6 @@
 """What the first runs on the third round's build showed (24 December 2026): a red outline taken for a filled rectangle by the last look, clicks on the canvas
 refused after one that changed nothing, the task's own picture called an old file."""
+import os
 import shutil
 import struct
 import tempfile
@@ -317,6 +318,71 @@ class FilesThatWerentWritten(FastSetup):
         self.assertEqual(self.task("Write the prices and save them to Documents\\markt\\preise.txt.").not_on_disk(), "")
         for other in ("Open Documents\\alt.txt and read it to me", "Save the prices", "make a folder Documents\\markt2"):
             self.assertEqual(self.task(other).not_on_disk(), "", other)
+
+    def test_a_second_opinion_on_what_isnt_right(self):
+        first = {"checked": [{"part": "gray to grey", "shows": "'greyhound' and 'Gray Street'", "right": False}, {"part": "close own tabs", "shows": "todo.txt is open", "right": False},
+                             {"part": "saved", "shows": "a.txt", "right": True}], "fix": "Change Gray Street. Close todo.txt."}
+        point = lambda wrong: {"task_says": "x", "there": "y", "wrong": wrong}  # noqa: E731
+        for second, said, unsaid in (({"points": [point(False), point(False)], "fix": ""}, "", "Gray Street"),                      # neither: it goes through
+                                     ({"points": [point(True), point(False)], "fix": "Make it Grey Street."}, "Make it Grey Street.", "todo.txt"),
+                                     ({"points": [point(True), point(True)], "fix": ""}, "Close todo.txt.", "saved"),
+                                     (ConnectionError("no quota"), "Close todo.txt.", "saved"), ({}, "Close todo.txt.", "saved")):
+            asked = []
+
+            def ask(rules, tool, words, *rest, answers=[first, second]):
+                asked.append((tool["name"], words))
+                answer = answers[len(asked) - 1]
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            with patch.object(agents, "ask", side_effect=ask):
+                got = LAST_LOOK("replace every gray with grey", "1. x", "", "Notepad")
+            self.assertEqual([name for name, _ in asked], ["verdict", "sure"])
+            self.assertIn("todo.txt is open", asked[1][1])
+            self.assertTrue(got == "" if not said else said in got, got)
+            self.assertNotIn(unsaid, got)
+        with patch.object(agents, "ask", side_effect=[{"checked": [{"part": "saved", "shows": "a.txt", "right": True}], "fix": ""}]):
+            self.assertEqual(LAST_LOOK("save it", "1. x", "", "Notepad"), "")                                                     # all right: asked once
+
+    def test_a_tab_from_before_the_task_stays_open(self):
+        tabs = [((1,), "todo.txt", False), ((2,), "ideas.txt", True)]
+        self.start(patch.object(ui_tree, "frame_tabs", side_effect=lambda hwnd, select=None: list(tabs)))
+        pressed = []
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(["+".join(c) for c in combos]) or {"ok": True}))
+        task = live_mode.Task("write a poem, save it, close only what you opened", lambda *a, **k: None)
+        task.hwnd = WINDOW
+        task.know_tabs()
+        task.tabs_there[WINDOW]["helper"].join()
+        tabs[:] = [((1,), "todo.txt", False), ((2,), "ideas.txt", False), ((3,), "poem.txt", True)]
+        self.assertTrue(task.act("press_keys", {"keys": "ctrl+w"})["ok"])                          # its own
+        tabs[:] = [((1,), "todo.txt", False), ((2,), "ideas.txt", True)]
+        held = task.act("press_keys", {"keys": "ctrl+w"})
+        self.assertFalse(held["ok"])
+        self.assertIn("'ideas.txt' was open before this task", held["error"])
+        self.assertEqual(pressed, [["ctrl+w"]])
+        self.assertIn("todo.txt", task.not_its_tab("todo.txt"))                                     # by the button in the tab
+        self.assertTrue(task.act("press_keys", {"keys": "ctrl+w"})["ok"])                          # they did mean it
+        tabs[:] = [((1,), "todo.txt", True)]
+        self.assertTrue(task.act("press_keys", {"keys": "ctrl+w"})["ok"])                          # and then the rest too
+        tabs[:] = []
+        other = live_mode.Task("close it", lambda *a, **k: None)
+        other.hwnd = WINDOW
+        self.assertTrue(other.act("press_keys", {"keys": "ctrl+w"})["ok"])                         # a window without tabs
+
+    def test_two_spaces_where_its_text_met_one(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "brief.txt")
+        for text, typed, told in (("Ein  Hund bellt.", ["Der Hund bellt.", "Ein "], "Ein  Hund"), ("Ein Hund bellt.", ["Der Hund bellt.", "Ein "], ""),
+                                  ("a  b", ["a  b"], ""), ("Name  Age", ["x "], ""), ("Der Hund  laut bellt.", ["Der Hund bellt.", " laut"], "Hund  laut")):
+            with open(path, "w", encoding="utf-8") as out:
+                out.write(text)
+            task = self.task("write the letter")
+            task.places, task.places_of, task.typed_all = [path], task.done, typed
+            got = task.doubled_space()
+            self.assertEqual(bool(got), bool(told), text)
+            self.assertIn(told, got)
+            self.assertEqual(task.doubled_space(), "")                                             # once
 
     def test_a_switch_says_so_and_isnt_the_row_that_opens_it(self):
         row = {"kind": "button", "name": "Bluetooth", "x": 860, "y": 378, "enabled": True}
