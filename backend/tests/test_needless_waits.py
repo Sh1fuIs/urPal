@@ -2,6 +2,7 @@
 here fails on the code before its fix."""
 import ast
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,7 +14,7 @@ sys.path.insert(0, str(BACKEND))
 import agent  # noqa: E402
 import live_mode  # noqa: E402
 import ui_tree  # noqa: E402
-from test_fast_mode import FastSetup, quiet  # noqa: E402
+from test_fast_mode import FakeLive, FastSetup, call, quiet  # noqa: E402
 
 
 class NamesGivenTwice(unittest.TestCase):
@@ -54,6 +55,32 @@ class EnterInAnAppsSearch(FastSetup):
         self.assertLess(self.before_enter("WhatsApp", "whatsapp.root.exe", "Search or start a new chat"), 1.5)
         self.assertGreater(self.before_enter("Slack", "slack.exe", "Search"), 1.0)  # the first chat in the old list is another person
         self.assertEqual(self.before_enter("YouTube - Google Chrome", "chrome.exe", "Search"), 0)
+
+
+class TheStartOfATask(FastSetup):
+    """Gemini gets 0.3 s with the picture before it hears the task. The list of things to click was only made after that."""
+
+    def first_message(self, list_takes):
+        """Seconds between the first picture and the task."""
+        at, live = {}, FakeLive([call("done", reply="Done.")])
+        frame, text = live.frame, live.text
+        live.frame = lambda png: at.setdefault("picture", time.time()) and frame(png)
+        live.text = lambda words: at.setdefault("task", time.time()) and text(words)
+
+        def listing(task):
+            time.sleep(list_takes if "task" not in at else 0)
+            return "(nothing)"
+        with patch.object(live_mode, "LOOK_FIRST", 0.3), patch.object(live_mode, "Live", return_value=live), \
+             patch.object(live_mode.Task, "listing", listing):
+            live_mode.run("what is this?", quiet)
+        return at["task"] - at["picture"]
+
+    def test_the_list_is_made_during_that_moment_not_after_it(self):
+        for takes, least, most in ((0.2, 0.29, 0.4), (0.0, 0.29, 0.4), (0.45, 0.44, 0.6)):
+            with self.subTest(takes):
+                took = self.first_message(takes)
+                self.assertGreaterEqual(took, least)  # never less than before for the picture
+                self.assertLess(took, most)
 
 
 class APageWithLittleOnIt(unittest.TestCase):

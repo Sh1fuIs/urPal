@@ -6885,9 +6885,9 @@ def run(prompt, emit, voice=False, part=""):
         png = task.picture()  # Gemini has the window in front of it before it hears the task
         if png:
             send("frame", png)
-        reading = None if part else task.read_page()
-        over.wait(LOOK_FIRST)
+        reading, seen_at = None if part else task.read_page(), time.time()
         if voice:
+            over.wait(LOOK_FIRST)
             task.new_words(reading)
             listening = microphone.ready()
             if not listening:
@@ -6908,6 +6908,7 @@ def run(prompt, emit, voice=False, part=""):
             says = task.new_words(reading) if reading or task.document else ""  # what's in front: "what's the price on this page?"
             if says and task.first_look:
                 read = f"\n\n{PAGE_SAYS}{says}"
+            over.wait(max(0.0, LOOK_FIRST - (time.time() - seen_at)))  # only what's left of it: the list was made meanwhile, not after it
             send("text", f"{task.job() if part else with_last(task.job())}\n\non_screen:\n{last_screen}{read}")
             emit("status", label="Looking at your screen")
             if task.hwnd:
