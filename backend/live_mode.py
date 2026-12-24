@@ -2091,6 +2091,7 @@ class Task:
         self.failures = 0  # failed in a row
         self.to_save, self.lost_told = set(), 0  # files it means to make, not on the disk when their path was typed
         self.drafts_told, self.chained = set(), False  # (window, text) of the drafts Gemini was told of; typing on in one keyboard call
+        self.hours_told = set()
         self.left_tabs, self.tabs_before, self.tabs_told = [], set(), set()  # ids: tabs it opened another one from; those there then; ones it was brought back from
         self.opened = set()  # the pages opened in this task (site and path): opening one again only adds a tab
         self.chrome_windows = set()  # urPal's own Chrome windows this task opened through the extension
@@ -4575,8 +4576,8 @@ class Task:
         to_end = {("ctrl", "home"): "up", ("ctrl", "end"): "down"}.get(tuple(combos[0])) if len(combos) == 1 else None
         before = agent.window_sample(self.hwnd) if to_end else b""
         # In an agent's window, Chrome does its own back, forward, reload and next tab itself: no keys, no window to the front.
+        tab = () if self.part else self.leaving_tab(combos)
         done = chrome_agents.key(self.hwnd, text)
-        tab = "" if done else self.leaving_tab(combos)
         if done == "nowhere":
             return {"ok": False, "error": "There's no page before this one. Go on from here: this site's own links and search box."}
         if done:
@@ -4587,8 +4588,8 @@ class Task:
         else:
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
                 result = desktop_apps.press(self.hwnd, combos)
-            if tab and result.get("ok"):
-                result = self.back_to_its_tab(tab, result)
+        if tab and result.get("ok"):
+            result = self.back_to_its_tab(tab, result)
         if to_end and result.get("ok") and before:
             time.sleep(agent.SCROLL_SETTLE)
             if not agent.screen_moved(before, agent.window_sample(self.hwnd)):  # only the cursor in a message box went there
@@ -4603,6 +4604,28 @@ class Task:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def hour_of_the_day(self, text, into):
+        """Why not to type this into the hours of a clock that goes from 0 to 23, once: the request says that hour with PM. "7:30 PM" went in as 07:30, twice."""
+        hour = re.fullmatch(r"\s*0?(\d{1,2})\s*", text)
+        clocks = [i for i in (self.marks[-1] if self.marks else {}).values() if i.get("clock")]
+        if not hour or not clocks or not 1 <= int(hour[1]) <= 11:
+            return ""
+        said = re.search(rf"(?i)(?<![\d:.])0?{int(hour[1])}(?:[:.]\d\d)?\s*p\.?\s?m\b", self.job())
+        morning = re.search(rf"(?i)(?<![\d:.])0?{int(hour[1])}(?:[:.]\d\d)?\s*a\.?\s?m\b", self.job())
+        if not said or morning:
+            return ""
+        if into:
+            box = next((c for c in clocks if fits(into, c["name"])), None)
+        else:
+            left, top, right, bottom = (ui_tree.focus_info() or {}).get("rect") or (0, 0, 0, 0)
+            box = next((c for c in clocks if left <= (at := desktop_apps.screen_point(self.hwnd, c["x"], c["y"]))[0] < right and top <= at[1] < bottom), None)
+        if not box or (box["name"], int(hour[1])) in self.hours_told:
+            return ""
+        self.hours_told.add((box["name"], int(hour[1])))
+        agent.log_line(f"FAST typing held: {said[0]} in a clock that goes to 23")
+        return (f"Not typed: '{box['name'][:60]}' goes from 0 to 23 and has no AM or PM, so {hour[1]} is in the morning. {said[0].strip()} is {int(hour[1]) + 12} there: "
+                f"type {int(hour[1]) + 12}.")
 
     def leaving_tab(self, combos):
         """Before a key that opens a tab or goes to another: the tab it's in now, kept as one of the task's own. Its id, () for any other key. ~25 ms."""
@@ -4719,7 +4742,7 @@ class Task:
             return {"ok": False, "error": "Not typed: you just typed text that starts the same way here, so it would "
                     "be in twice. To replace it, press ctrl+a first and then type the new text; if it's already right, "
                     "go on."}
-        args = without_number_0(args)
+        args = plain_names(without_number_0(args))
         if name == "go_to":
             return self.go_to(str(args.get("address") or ""), str(args.get("link") or ""))
         if name == "find_on_page":
@@ -4742,6 +4765,8 @@ class Task:
                 return kept
             before = front_window()
             was = desktop_apps.describe(before)["title"] if before else ""
+            if not self.part and usable(self.hwnd):
+                self.leaving_tab([("ctrl", "t")])  # it opens in a tab of its own, just like that
             if self.opened_in != self.reply_number or not self.reply_number:
                 # Gemini gets the picture and the words of each page before its next reply. "Look at it first", with a tool this mode doesn't
                 # have, was the answer three times over when the next page was opened.
@@ -4879,7 +4904,10 @@ class Task:
             self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
             at = None
-            new_tab = is_browser(self.hwnd) and not chrome_agents.owns(self.hwnd) and own_page(self.hwnd)
+            new_tab = not self.part and is_browser(self.hwnd) and own_page(self.hwnd)
+            wrong_hour = self.hour_of_the_day(text, into)
+            if wrong_hour:
+                return {"ok": False, "error": wrong_hour}
             if new_tab and into:
                 # The search box in the middle of a new tab doesn't say it has the cursor: seven tries, 4 s, nothing typed. The address bar searches the same.
                 if not ui_tree.focused_box():
@@ -5968,6 +5996,21 @@ def other_number(want, have):
     at the number given. It was clicked; now the name decides."""
     numbers = lambda text: set(re.findall(r"\d+", agent._plain(text)))  # noqa: E731
     return bool(numbers(have)) and bool(numbers(want) - numbers(have))
+
+
+KINDS_LISTED = set(ui_tree.KINDS.values())
+LISTED = re.compile(r"""^\W*([a-z]{4,14})\s+(["'])(.+)\2\s*$""", re.S)  # radio "Medium": a line of the list, copied whole
+
+
+def plain_names(args):
+    """The names of things without the kind the list puts before them: 'radio "Medium"' was looked for as it stands, and not found, three times in a row."""
+    def plain(value):
+        listed = LISTED.match(value) if isinstance(value, str) else None
+        return listed[3] if listed and listed[1] in KINDS_LISTED else value
+    changed = {k: plain(args[k]) for k in ("name", "into", "to_name") if k in args}
+    if isinstance(args.get("clicks"), list):
+        changed["clicks"] = [dict(c, name=plain(c["name"])) if isinstance(c, dict) and "name" in c else c for c in args["clicks"]]
+    return dict(args, **changed)
 
 
 def without_number_0(args):

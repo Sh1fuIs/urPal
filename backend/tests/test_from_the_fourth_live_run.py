@@ -177,6 +177,17 @@ class TabsAndNewTabs(FastSetup):
         self.assertEqual(self.shown, 2)
         self.assertIn("the one you left, 'Mein Formular'", got["note"])
 
+    def test_the_same_in_urpals_own_chrome_window_where_the_extension_changes_tabs(self):
+        self.shown = 2
+        self.task.act("press_keys", {"keys": "ctrl+t"})
+
+        def next_tab(hwnd, keys):
+            self.shown = 1
+            return "next"
+        with patch.object(live_mode.chrome_agents, "key", side_effect=next_tab):
+            self.task.act("press_keys", {"keys": "ctrl+tab"})
+        self.assertEqual(self.shown, 2)
+
     def test_the_other_tab_can_still_be_meant(self):
         self.shown = 2
         self.task.act("press_keys", {"keys": "ctrl+t"})
@@ -208,6 +219,38 @@ class TabsAndNewTabs(FastSetup):
                 patch.object(agent, "ask_approval", return_value=True):
             self.task.act("type_text", {"text": "regen", "enter": True})
         self.assertNotIn("delete", self.pressed)
+
+
+class ClocksAndNames(FastSetup):
+    CLOCK = {1: {"kind": "spinner", "name": "Stunden Abholung", "x": 100, "y": 100, "clock": True}, 2: {"kind": "spinner", "name": "Anzahl", "x": 300, "y": 300}}
+
+    def held(self, prompt, text, into="Stunden Abholung", again=False):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        task.hwnd, task.marks = WINDOW, [self.CLOCK]
+        first = task.hour_of_the_day(text, into)
+        return task.hour_of_the_day(text, into) if again else first
+
+    def test_an_hour_in_the_evening_isnt_typed_as_one_in_the_morning(self):
+        self.assertIn("type 20.", self.held("book a table for 8:15 PM", "08"))
+        self.assertIn("type 15.", self.held("pick it up at 3 p.m.", "3"))
+        for prompt, text, into in (("book it for 8:15 AM", "08", "Stunden Abholung"), ("from 8 am to 8 pm", "8", "Stunden Abholung"), ("at 20:15", "20", "Stunden Abholung"),
+                                   ("at 8:15 PM", "20", "Stunden Abholung"), ("8 of them, at 6 PM", "8", "Anzahl"), ("at 12:30 PM", "12", "Stunden Abholung"),
+                                   ("at 18 pm", "8", "Stunden Abholung"), ("at 8:15 PM", "acht", "Stunden Abholung")):
+            self.assertEqual(self.held(prompt, text, into), "", (prompt, text))
+        self.assertEqual(self.held("book a table for 8:15 PM", "08", again=True), "")  # asked once
+
+    def test_the_box_with_the_cursor_counts_when_none_is_named(self):
+        for rect, held in (((90, 90, 110, 110), True), ((290, 290, 310, 310), False)):
+            with patch.object(ui_tree, "focus_info", return_value={"rect": rect}), patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)):
+                self.assertEqual(bool(self.held("at 8:15 PM", "08", "")), held)
+
+    def test_a_line_of_the_list_as_a_name(self):
+        plain = live_mode.plain_names
+        self.assertEqual(plain({"name": 'radio "Mittel"', "mark": 6}), {"name": "Mittel", "mark": 6})
+        self.assertEqual(plain({"into": 'textbox "Name:"', "text": 'radio "x"'}), {"into": "Name:", "text": 'radio "x"'})
+        self.assertEqual(plain({"clicks": [{"name": "checkbox 'Speck'"}, {"mark": 2}]})["clicks"], [{"name": "Speck"}, {"mark": 2}])
+        for name in ('Say "hello"', "Medium", 'open "file"', 'radio'):
+            self.assertEqual(plain({"name": name})["name"], name)
 
 
 if __name__ == "__main__":
