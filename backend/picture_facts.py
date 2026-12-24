@@ -201,11 +201,18 @@ def facts(data):
         marks = [t for t, its in zip(small, on) if its == inside]
         if marks:
             x1, y1, x2, y2 = (f(t["box"][n] for t in marks) * step for n, f in enumerate((min, min, max, max)))
-            most = Counter()
-            for mark in marks:
-                most[mark["colour"]] += mark["count"]
-            lines.append(f"small marks (letters, dots), most of them in {rgb(most.most_common(1)[0][0])}, from ({x1}, {y1}) to ({x2}, {y2}){', on or in one of the things above' * inside}")
+            lines.append(f"small marks (letters, dots) in {rgb(ink(marks, ground))}, from ({x1}, {y1}) to ({x2}, {y2}){', on or in one of the things above' * inside}")
     return "\n".join(f"- {line}" for line in lines)
+
+
+def ink(marks, ground):
+    """The colour small marks were made with: the one furthest from the background, of a twentieth of them at least. A letter's soft edge has more shades than its
+    middle: by what there was most of, black text was light grey, and it was written twice more."""
+    left = 0.05 * sum(mark["count"] for mark in marks)
+    for mark in sorted(marks, key=lambda m: -max(abs(a - b) for a, b in zip(m["colour"], ground))):
+        left -= mark["count"]
+        if left <= 0:
+            return mark["colour"]
 
 
 def drawn(look, width, path=None, before=b""):

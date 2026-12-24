@@ -229,6 +229,7 @@ PASSWORD_FIELD = ("That box is a password field, so urPal did not type into it. 
 
 
 PASTE_WAIT, PASTE_LOOK = 0.6, 0.02  # seconds: the longest a paste gets to land, and between looks
+SILENT_WAIT = 0.25  # seconds a box gets to show typed letters before it's taken for one that never tells what it holds
 
 
 def holds(box, text):
@@ -394,12 +395,17 @@ def letters_into(hwnd, text, name, replace, held):
     if not arrived:
         return {"ok": False, "error": f"'{name}' lost the keyboard while typing, so only a part may be in the box. Look at it, then type the "
                 "whole text again with over 'replace'."}
-    end, seen = time.time() + PASTE_WAIT, None
+    typed, seen = time.time(), None
     while True:
         seen = control_text(hwnd) if plain is not None else ui_tree.focused_value()
-        if seen is None or holds(seen, text) or time.time() >= end:
+        # Paint's text box and a document written online say they're empty with the letters in them as well. That was taken for text gone wrong: all the box
+        # held was selected and deleted, the user's own page too, and the text pasted in its place.
+        silent = seen is not None and plain is None and not seen.strip()
+        if seen is None or holds(seen, text) or time.time() >= typed + (SILENT_WAIT if silent else PASTE_WAIT):
             break
         time.sleep(PASTE_LOOK)
+    if silent:
+        seen = None
     if document and seen is not None and not same_as(seen, text):
         return None  # it was empty: anything more than the text is garbage
     if seen is None:  # a box Windows can't read out: select all and copy, as after a paste
@@ -407,7 +413,7 @@ def letters_into(hwnd, text, name, replace, held):
         keys.tap("ctrl", "end")
     result = {"window": keys.title(hwnd), "ok": True, "verified": seen is not None and holds(seen, text)}
     if seen is not None and not result["verified"]:
-        if before is not None and not before.strip():
+        if before is not None and not before.strip() and not silent:
             return None
         return dict(result, ok=False, error="Typed, but the box doesn't show all of it. Look at the screenshot before going on.")
     if seen is None:

@@ -6,9 +6,11 @@ from unittest.mock import patch
 
 import _isolate  # noqa: F401
 import agent
+import chrome_agents
 import desktop_apps
 import live_mode
 import picture_facts
+import ui_focus
 import ui_tree
 from test_fast_mode import FastSetup, WINDOW, control, quiet
 from test_from_the_fourth_live_run import BLACK, BLUE, GREEN, RED, WHITE, box, canvas, png, sample
@@ -102,8 +104,75 @@ class WhatAPictureHolds(unittest.TestCase):
             box(picture, x, 30, x + 2, 32, WHITE, WHITE), box(picture, x, 90, x + 3, 93, BLACK, BLACK)
         box(picture, 40, 45, 42, 47, BLUE, BLUE)
         facts = picture_facts.facts(png(picture))
-        self.assertIn("most of them in RGB(0, 0, 0), from (30, 90) to (87, 92)", facts)
+        self.assertIn("in RGB(0, 0, 0), from (30, 90) to (87, 92)", facts)
         self.assertRegex(facts, r"RGB\(0, 90, 200\), from \(40, 45\) to \(42, 46\), on or in one of the things above")
+
+
+    def test_letters_have_the_colour_of_their_middle(self):
+        for ground, colour in ((WHITE, BLACK), (WHITE, RED), (BLACK, WHITE), (BLUE, WHITE)):
+            picture = canvas(ground=ground)
+            soft = [tuple(round(a + (b - a) * part) for a, b in zip(ground, colour)) for part in (0.2, 0.3, 0.45, 0.6)]
+            for x in range(20, 120, 5):  # each letter: a thin middle, and more of its soft edge around it
+                for y in range(50, 58):
+                    picture[y][x] = colour if y % 3 else soft[3]
+                    picture[y][x + 1], picture[y][x + 2] = soft[(x + y) % 3], soft[y % 2]
+            r, g, b = colour
+            self.assertIn(f"small marks (letters, dots) in RGB({r}, {g}, {b}), from (20, 50)", picture_facts.facts(png(picture)))
+
+
+class ABoxThatNeverTells(unittest.TestCase):
+    """Paint's text box, a document written online: they say they're empty whatever is in them. All they held was deleted and the text pasted in its place."""
+
+    def write(self, text, holds="", tells=False, takes=lambda text: text, copies=True, replace=False):
+        """What came of typing it: (the result, what's in there now, the seconds it took, how often it was pasted)"""
+        state, pasted, clock = {"in": holds, "all": False}, [], [0.0]
+
+        def put(words):
+            state.update({"in": ("" if state["all"] else state["in"]) + takes(words), "all": False})
+
+        def tap(*keys):
+            if keys == ("ctrl", "a"):
+                state["all"] = True
+            elif keys == ("backspace",):
+                state.update({"in": "" if state["all"] else state["in"][:-1], "all": False})
+            elif keys == ("ctrl", "end"):
+                state["all"] = False
+            elif keys == ("ctrl", "v"):
+                pasted.append(1)
+                put(text)
+        with patch.object(desktop_apps, "bring_to_front", return_value=True), patch.object(desktop_apps.keys, "title", return_value="App"), \
+                patch.object(ui_focus, "focus_in_text_box", return_value=True), patch.object(ui_focus, "focus_is_password", return_value=False), \
+                patch.object(desktop_apps, "control_text", return_value=None), patch.object(ui_tree, "focused_value", side_effect=lambda: state["in"] if tells else ""), \
+                patch.object(desktop_apps.keys, "tap", side_effect=tap), patch.object(desktop_apps.keys, "send_letters", side_effect=put), \
+                patch.object(desktop_apps.keys, "focused_text", side_effect=lambda: state.update(all=True) or (state["in"] if copies else None) or None), \
+                patch.object(desktop_apps.keys, "set_clipboard"), patch.object(desktop_apps.keys, "get_clipboard", return_value=""), \
+                patch.object(desktop_apps, "screenshot_png", return_value=(b"png", False)), patch.object(chrome_agents, "type_in", return_value=None), \
+                patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=5), patch.object(desktop_apps.time, "time", side_effect=lambda: clock[0]), \
+                patch.object(desktop_apps.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            return desktop_apps.type_into(5, text, replace=replace), state["in"], clock[0], len(pasted)
+
+    def test_what_was_in_it_stays(self):
+        result, now, _, pasted = self.write(" Best wishes", holds="Dear Anna, this took me three days.")
+        self.assertEqual((result["ok"], result["verified"], now, pasted), (True, True, "Dear Anna, this took me three days. Best wishes", 0))
+
+    def test_an_empty_one_gets_the_text_once_and_soon(self):
+        result, now, took, pasted = self.write("agent-test-05")
+        self.assertEqual((result["verified"], now, pasted), (True, "agent-test-05", 0))
+        self.assertLess(took, desktop_apps.TYPE_TIME + desktop_apps.SILENT_WAIT + 0.1)
+
+    def test_nothing_is_deleted_or_typed_twice_when_it_cant_be_checked_or_changed_the_text(self):
+        result, now, _, pasted = self.write("Best wishes", holds="Dear Anna. ", copies=False)
+        self.assertEqual((now, pasted, result["verified"]), ("Dear Anna. Best wishes", 0, False))
+        self.assertIn("screenshot", result["note"])
+        result, now, _, pasted = self.write("teh end", holds="Dear Anna. ", takes=lambda text: text.replace("e", "3"))
+        self.assertEqual((now, pasted, result["ok"]), ("Dear Anna. t3h 3nd", 0, False))
+
+    def test_asked_for_the_old_text_still_goes(self):
+        self.assertEqual(self.write("Best wishes", holds="Dear Anna.", replace=True)[1], "Best wishes")
+
+    def test_a_box_that_tells_is_still_put_right(self):
+        result, now, _, pasted = self.write("lofi beats", tells=True, takes=lambda text: text if len(text) > 5 else text.replace("o", "0"))
+        self.assertEqual((result["ok"], now, pasted), (True, "lofi beats", 1))
 
 
 class DrawingOneThingAfterAnother(FastSetup):
