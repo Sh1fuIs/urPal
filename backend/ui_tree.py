@@ -207,6 +207,10 @@ def _item(element):
             "readonly": _flag(element, READ_ONLY)}
     if kind in ("checkbox", "radio"):
         item["on"] = _state(element, kind)
+    elif kind == "button":  # a switch is a button that says on or off; any other says nothing (2)
+        state = _number(element, TOGGLE_STATE)
+        if state in (0, 1):
+            item["on"] = state == 1
     return item
 
 

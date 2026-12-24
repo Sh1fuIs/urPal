@@ -318,6 +318,47 @@ class FilesThatWerentWritten(FastSetup):
         for other in ("Open Documents\\alt.txt and read it to me", "Save the prices", "make a folder Documents\\markt2"):
             self.assertEqual(self.task(other).not_on_disk(), "", other)
 
+    def test_a_switch_says_so_and_isnt_the_row_that_opens_it(self):
+        row = {"kind": "button", "name": "Bluetooth", "x": 860, "y": 378, "enabled": True}
+        switch, alone = dict(row, x=928, on=False), {"kind": "button", "name": "Airplane mode", "x": 928, "y": 500, "enabled": True, "on": True}
+        lines = live_mode.list_lines([(1, row), (2, switch), (3, alone)])
+        self.assertEqual([line.split(" at ")[1] for line in lines], ["860,378", "928,378 (a switch, off now)", "928,500 (a switch, on now)"])
+        task, clicked = self.task("is bluetooth on?"), []
+        task.marks = [{1: row, 2: switch, 3: alone}]
+        self.start(patch.object(task, "title", return_value="Settings"))
+        self.start(patch.object(task, "moved_away", return_value=""))
+        self.start(patch.object(task, "off_limits", return_value=""))
+        self.start(patch.object(agent, "click_in_window", side_effect=lambda where, x, y, *a, **k: clicked.append((x, y)) or {"ok": True}))
+        held = task.click("Settings", {"mark": 2, "name": "Bluetooth"})
+        self.assertFalse(held["ok"])
+        self.assertIn("off now: a click turns it on", held["error"])
+        self.assertIn("click number 1", held["error"])
+        self.assertEqual(clicked, [])
+        self.assertTrue(task.click("Settings", {"mark": 1, "name": "Bluetooth"})["ok"])         # the row that opens it: at once
+        self.assertTrue(task.click("Settings", {"mark": 3, "name": "Airplane mode"})["ok"])     # nothing else is called that: at once
+        self.assertTrue(task.click("Settings", {"mark": 2, "name": "Bluetooth"})["ok"])         # they do want it switched
+        self.assertEqual(clicked, [(860, 378), (928, 500), (928, 378)])
+
+    def test_next_years_months_are_left_out(self):
+        def sheet(names, wide=100, extra=()):
+            items = [{"kind": "button", "name": name, "x": 100 + 200 * (n % 4), "y": 400 + 130 * (n // 4),
+                      "rect": (200 * (n % 4), 130 * (n // 4), 200 * (n % 4) + wide, 130 * (n // 4) + 60)} for n, name in enumerate(names)]
+            return items + [dict(items[0], name=name, x=280, y=448, rect=(0, 0, 400, 80)) for name in extra]
+        months = "January February March April May June July August September October November December".split()
+        german = "Januar Februar M\u00e4rz April Mai Juni Juli August September Oktober November Dezember".split()
+        for year, first in ((months, {"january"}), (german, {"januar"})):
+            with patch.object(live_mode, "first_months", return_value=first):
+                items = sheet(year + year[:4], extra=["To", "From"])
+                away = live_mode.other_months(items)
+                self.assertEqual([n for n, i in enumerate(items) if id(i) in away], [12, 13, 14, 15])
+                items = sheet(year[8:] + year)                                                 # scrolled: the year before stands first
+                self.assertEqual([n for n, i in enumerate(items) if id(i) in live_mode.other_months(items)], [0, 1, 2, 3])
+                self.assertEqual(live_mode.other_months(sheet(year)), set())
+        with patch.object(live_mode, "first_months", return_value={"january"}):
+            self.assertEqual(live_mode.other_months(sheet(german + german[:4])), set())        # a language this PC doesn't have: as before
+            self.assertEqual(live_mode.other_months(sheet(["Delete", "Edit"] * 8)), set())     # buttons of a list's rows
+        self.assertIn("january", live_mode.first_months())
+
     def test_files_clicked_in_one_go_are_selected_together(self):
         rows = {n: {"kind": "listitem", "name": name, "x": 100, "y": 100 * n} for n, name in ((1, "Apfel"), (2, "Birne"), (3, "Kirsche"))}
         for program, kind, also in (("explorer.exe", "listitem", [None, True, True]), ("chrome.exe", "listitem", [None, None, None]),

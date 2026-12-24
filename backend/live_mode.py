@@ -13,6 +13,7 @@ import base64
 import collections
 import glob
 import difflib
+import functools
 import json
 import os
 import queue
@@ -2081,6 +2082,7 @@ class Task:
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
+        self.switches_told = set()  # switches it was told about, once each
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
         self.marks = []  # the numbers on the last few frames, newest last: [{number: control}]
         self.entered = None  # how the browser looked just before Enter (before_enter); False: Enter was held, not pressed
@@ -5790,6 +5792,23 @@ class Task:
                             "only the ones that really aren't done, one at a time.")
         return out
 
+    def a_switch(self, item):
+        """What to say, once, instead of clicking a switch that stands next to a thing of the same name that opens it. Windows' Settings has a row
+        "Night light" with the switch "Night light" on it: asked only whether it was on, urPal clicked the switch and turned it on."""
+        if item.get("kind") != "button" or item.get("on") is None or not self.marks:
+            return ""
+        name, key = agent._plain(item["name"]), (self.title(), item["name"], item["on"])
+        numbers = [(n, i) for n, i in self.marks[-1].items() if agent._plain(i["name"]) == name]
+        number = next((n for n, i in numbers if i is item), None)
+        opens = next((n for n, i in numbers if i.get("on") is None and i["kind"] in ("button", "link", "listitem")), None)
+        if number is None or opens is None or key in self.switches_told:
+            return ""
+        self.switches_told.add(key)
+        agent.log_line(f"FAST held once: a switch, and number {opens} opens it | {item['name'][:60]}")
+        now, then = ("on", "off") if item["on"] else ("off", "on")
+        return (f"Not clicked: number {number} is the switch of '{item['name'][:60]}', which is {now} now: a click turns it {then}. To look at it or "
+                f"its settings, click number {opens}. Only if they asked to turn it {then}, click number {number} again.")
+
     def click(self, where, args):
         label = " ".join(str(args.get("name") or "").split())[:120]
         double = bool(args.get("double"))
@@ -5841,6 +5860,9 @@ class Task:
             blocked = self.off_limits(item["x"], item["y"], ads=False)
             if blocked:
                 return {"ok": False, "error": blocked}
+            switch = self.a_switch(item)
+            if switch:
+                return {"ok": False, "error": switch}
             if args.get("also") and not double and item.get("kind") in agent.ROWS:
                 added = ui_tree.select_also(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"]))
                 if not added:
@@ -6444,7 +6466,8 @@ FOLDER_MOST, NAMES_MOST = 2000, 40  # files looked at in a folder for their endi
 VALUED, HELD_SHOWN = {"textbox", "combobox", "spinner", "slider"}, 60  # kinds of boxes whose value is told; characters of it at most
 # A checkbox's or radio button's state in the list: clicking one again undoes it.
 STATES = {("checkbox", True): " (ticked)", ("checkbox", False): " (not ticked)",
-          ("radio", True): " (chosen)", ("radio", False): " (not chosen)"}
+          ("radio", True): " (chosen)", ("radio", False): " (not chosen)",
+          ("button", True): " (a switch, on now)", ("button", False): " (a switch, off now)"}
 
 
 def numbers_cut(name):
@@ -6551,7 +6574,43 @@ def other_months(items):
             continue
         after = numbers.index(1, first + 1) if 1 in numbers[first + 1:] else len(numbers)
         away.update(id(day[3]) for day in run[:first] + run[after:])
+    return away | other_years(items)
+
+
+def other_years(items):
+    """The same for a calendar's sheet of months: after December, January to April of the year after, under the same names. "February" picked 2025's
+    with 2024 open. Known by twelve names that begin again, from the month Windows calls the first."""
+    sheets = {}
+    for item in items:
+        rect = item.get("rect")
+        if item["kind"] in DAYS - {"text"} and rect and number_of(item["name"]) is None:
+            sheets.setdefault((item["kind"], (rect[2] - rect[0]) // 4, (rect[3] - rect[1]) // 4), []).append(item)
+    away = set()
+    for sheet in sheets.values():
+        if not 12 < len(sheet) <= 24:
+            continue
+        sheet.sort(key=lambda i: (i["y"] // 15, i["x"]))
+        names = [agent._plain(re.sub("[\u200e\u200f]", "", i["name"])) for i in sheet]
+        first = next((n for n, name in enumerate(names) if name in first_months()), None)
+        if first is None or len(set(names)) != 12 or names[12:] != names[:-12]:
+            continue
+        away.update(id(i) for i in sheet[:first] + sheet[first + 12:])
     return away
+
+
+@functools.lru_cache(maxsize=1)
+def first_months():
+    """What this PC calls the first month, long and short, in the user's language and in Windows' own."""
+    names, words = {"january", "jan"}, agent.ctypes.create_unicode_buffer(80)
+    try:
+        kernel = agent.ctypes.windll.kernel32
+        for language in (0x0400, kernel.GetUserDefaultUILanguage()):  # the user's own, and the one the apps are in
+            for word in (0x38, 0x44):  # LOCALE_SMONTHNAME1, LOCALE_SABBREVMONTHNAME1
+                if kernel.GetLocaleInfoW(language, word, words, 80):
+                    names.add(agent._plain(words.value))
+    except (OSError, AttributeError):
+        pass
+    return names
 
 
 SAME_ROW = 4  # on the 0-1000 grid
