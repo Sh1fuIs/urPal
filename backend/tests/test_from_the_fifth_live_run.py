@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 import _isolate  # noqa: F401
 import agent
+import agents
 import desktop_apps
+import last_look
 import live_mode
 import test_fast_mode
 from test_fast_mode import FakeLive, FastSetup, WINDOW, call, control, quiet
@@ -97,6 +99,62 @@ class StillOpening(unittest.TestCase):
              patch.object(self.task, "title", return_value="Exporter"), patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=[False, False, True, True]):
             self.assertEqual(self.task.ready(before, {"keys": "ctrl+e"}, {"text": "plan.svg"}, {9}), "")
         self.assertEqual(looks[0], 3)
+
+
+class OneByOne(unittest.TestCase):
+    """A rule about many things is held against each of them, and what that finds counts, whatever the verdict on the whole says."""
+    ROW = {"rule": "every bill over 500 goes into Big", "thing": "gas.txt in Bills", "has": "6-1-0: over 500", "fits": True}
+
+    def look(self, rows, *more, right=True):
+        asked, answers = [], [{"actual": "Three bills.", "one_by_one": rows, "checked": [{"part": "bills over 500 moved", "shows": "rent.txt is in Big", "right": right}], "fix": ""}, *more]
+        with patch.object(agents, "ask", side_effect=lambda rules, tool, words, *a: asked.append(words) or answers[len(asked) - 1]), patch.object(agent, "log_line"):
+            return last_look.look("put every bill over 500 into Big", "1. moved rent.txt", " Files: ...", "Big - Files"), asked
+
+    def test_one_that_was_left_behind_is_found_though_the_verdict_was_fine(self):
+        sure = {"points": [{"task_says": "every bill over 500", "there": "gas.txt, 610, in Bills", "wrong": True}], "fix": "move gas.txt into Big"}
+        told, asked = self.look([dict(self.ROW, treated_right=False)], sure)
+        self.assertIn("gas.txt in Bills", told)
+        self.assertIn("move gas.txt into Big", told)
+        self.assertIn("6-1-0", asked[1])  # the second opinion gets what decides it
+
+    def test_the_second_opinion_still_has_the_last_word(self):
+        told, _ = self.look([dict(self.ROW, treated_right=False)], {"points": [{"task_says": "over 500", "there": "gas.txt: 490", "wrong": False}], "fix": ""})
+        self.assertEqual(told, "")
+
+    def test_all_treated_right_or_no_such_rule_is_one_question(self):
+        for rows in ([dict(self.ROW, treated_right=True)], []):
+            told, asked = self.look(rows)
+            self.assertEqual((told, len(asked)), ("", 1))
+
+
+class InADocument(FastSetup):
+    def test_the_lines_end_goes_in_with_its_text(self):
+        # Pressed as a key after it, Enter made Notepad write "Charlie" for "charlie".
+        task, typed = live_mode.Task("write the names down", quiet), []
+        task.hwnd = WINDOW
+        for document, text, enters in ((True, "ivy\n", 0), (False, "ivy", 1)):
+            typed.clear()
+            with patch.object(desktop_apps, "focus_is_document", return_value=document), patch.object(desktop_apps, "text_box", return_value=5), \
+                 patch.object(agent, "type_in_window", side_effect=lambda where, words, *a, **k: typed.append(words) or {"ok": True}), \
+                 patch.object(desktop_apps, "control_text", return_value=""), patch.object(live_mode, "is_browser", return_value=False), \
+                 patch.object(task, "keys", return_value={"ok": True}) as keys, self.subTest(document=document):
+                self.assertTrue(task.act("type_text", {"text": "ivy", "enter": True})["ok"])
+                self.assertEqual((typed, keys.call_count), ([text], enters))
+            task.typed_all, task.typed_last = [], None
+
+    def test_every_message_in_the_way_of_a_new_document_is_closed(self):
+        # Three tabs whose files were gone, each with a message that took ctrl+n: given up after the first, 32 s were lost.
+        task = live_mode.Task("write it down", quiet)
+        task.hwnd = WINDOW
+        old, new = (WINDOW, "ivy.txt - Writer", "OK", (0, 0, 5, 5), live_mode.BUTTON), (WINDOW, "Untitled - Writer", "Page", (0, 0, 5, 5), 50030)
+        messages, pressed = ["ivy.txt can't be found", "oak.txt can't be found", "elm.txt can't be found"], []
+        with patch.object(task, "clear_notice", side_effect=lambda: messages.pop(0) if messages else ""), patch.object(live_mode, "STEP_OPENS", 0.1), \
+             patch.object(task, "act", side_effect=lambda name, args: pressed.append(args["keys"]) or {"ok": True}), patch.object(agent, "log_line"), \
+             patch.object(task, "state", side_effect=lambda: new if len(pressed) == 3 else old), patch.object(task, "title", return_value="Writer"), \
+             patch.object(task, "in_document", return_value=False), patch.object(desktop_apps, "focus_is_document", return_value=False), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: len(pressed) == 3), patch.object(desktop_apps, "control_text", return_value=""):
+            self.assertEqual(task.ready(old, {"keys": "ctrl+n"}, {"text": "roses"}, {WINDOW}), "")
+        self.assertEqual((pressed, messages), (["ctrl+n"] * 3, []))
 
 
 class NotWhereItWasSaved(FastSetup):

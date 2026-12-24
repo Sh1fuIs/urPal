@@ -16,8 +16,9 @@ RULES = (
     "worked, the files on disk now with their text, what the window in front shows, and a picture: of a saved picture file, else of that window.\n"
     "Take the task apart into every part and condition, in order, and hold each one against what the files, the window and the picture show NOW, not "
     "against what was planned:\n"
-    "- A rule about files or things (any that ..., all that ..., all except ...) is held against every single one, one by one: its name, its text letter "
-    "by letter, its place.\n"
+    "- A rule about files or things (any that ..., all that ..., all except ..., the cheapest) is held against every single one, one by one, also those nothing was done "
+    "with: its name, its text letter by letter, its place. Fill in one_by_one for that before you judge. The words of the task never say which ones fit: what's in each one does.\n"
+    "- A text the task gives in quotes has to be there letter by letter, small and capital ones too.\n"
     "- A picture that was made is judged by what you see in it, never by the actions: each thing's shape, its colour, its inside (filled with that colour, "
     "or white with only a coloured outline: that isn't filled), its place. A colour counts by how it looks: any shade of it is right. What was measured in the file is certain: go by that where it seems "
     "different to you, 'only a line, not filled' above all.\n"
@@ -36,12 +37,20 @@ RULES = (
 VERDICT = {"name": "verdict", "description": "What came of the check.", "parameters": {"type": "OBJECT", "properties": {
     "actual": {"type": "STRING", "description": "First, before judging anything: what is really there. For a picture, every thing in it: its shape, the colour of its "
                "line, the colour inside it, its place; every text. For files, the ones a rule is about, each with whether the rule fits it."},
+    "one_by_one": {"type": "ARRAY", "description": "For each rule of the task that picks things ('any file whose ...', 'all except ...', 'every row that ...'): every single thing "
+                   "it could be about, one entry each, the ones nothing was done with too. Empty when the task has no such rule.", "items": {"type": "OBJECT", "properties": {
+        "rule": {"type": "STRING", "description": "The rule in the task's own words."},
+        "thing": {"type": "STRING", "description": "The file, row or thing, and where it is now."},
+        "has": {"type": "STRING", "description": "What in it decides, copied letter by letter or number by number: 'p-e-a-r: no i in it'."},
+        "fits": {"type": "BOOLEAN", "description": "Whether the rule is about this one, going by 'has'."},
+        "treated_right": {"type": "BOOLEAN", "description": "It fits and what the rule wants was done with it, or it doesn't fit and it was left alone."}},
+        "required": ["rule", "thing", "has", "fits", "treated_right"]}},
     "checked": {"type": "ARRAY", "description": "Every part and condition of the task, in order.", "items": {"type": "OBJECT", "properties": {
         "part": {"type": "STRING", "description": "The part, in a few words."},
         "shows": {"type": "STRING", "description": "What shows it: the file, text, value, colour or action, as given, in a few words."},
         "right": {"type": "BOOLEAN"}}, "required": ["part", "shows", "right"]}},
     "fix": {"type": "STRING", "description": "For each part that isn't right the smallest change that makes it right in what's there already, one "
-            "short line each; '' when all are."}}, "required": ["actual", "checked", "fix"]}}
+            "short line each; '' when all are."}}, "required": ["actual", "one_by_one", "checked", "fix"]}}
 SURE_RULES = (
     "Someone checked a task that was just done on a Windows PC and says some of it isn't right. They are often mistaken, and a wrong correction ruins work that was right. "
     "You get the task in the user's words, the actions that worked, what is there now, and what they say. Decide each point yourself: find the task's own words for it, read "
@@ -101,6 +110,15 @@ def look(task, did, files, screen, png=None, name=""):
     parts = [p for p in got.get("checked") or [] if isinstance(p, dict)]
     wrong = [p for p in parts if p.get("right") is False]
     fix = str(got.get("fix") or "").strip()
+    # "alpha" has an h, its own list said so, and "0 not right" all the same: what it found one by one counts too.
+    each = [p for p in got.get("one_by_one") or [] if isinstance(p, dict)]
+    missed = [p for p in each if p.get("treated_right") is False]
+    if missed and not wrong:
+        wrong = [{"part": f"{p.get('rule')}: {p.get('thing')}", "shows": f"{p.get('has')}; {'it fits' if p.get('fits') else 'it does not fit'}"} for p in missed]
+        fix = fix or "do what each of these rules says for the things named with it, and make everything again that was made from them (a list, a count)"
+    if each:
+        agent.log_line("FAST one by one | " + " | ".join(f"{str(p.get('thing'))[:50]}: {str(p.get('has'))[:50]}, {'fits' if p.get('fits') else 'no'}"
+                                                         f"{'' if p.get('treated_right') is not False else ', NOT treated right'}" for p in each[:12]))
     agent.log_line(f"FAST last look saw | {' '.join(str(got.get('actual') or '').split())[:300]}")
     agent.log_line(f"FAST last look ({time.time() - began:.1f}s): {len(parts)} parts, {len(wrong)} not right" + "".join(
         f" | {str(p.get('part'))[:80]}: {str(p.get('shows'))[:80]}" for p in wrong[:4]) + (f" | to do: {fix[:200]}" if wrong else ""))

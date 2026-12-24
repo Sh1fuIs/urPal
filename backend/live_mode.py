@@ -4279,7 +4279,7 @@ class Task:
             # waited 1.5 s and said "nothing opened to type in" (test 4, twice), then the name went in by type_text.
             return ""
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
-        retried = opening = False
+        retried, opening = 0, False
         # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
         opened_folder = str(step.get("keys") or "").strip().casefold() in ("enter", "return") and before[4] not in TYPED_IN
         while True:
@@ -4301,13 +4301,14 @@ class Task:
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
-            if new and to_type and not retried and time.time() - began >= STEP_OPENS / 2:
+            if new and to_type and retried < NOTICES_MOST and time.time() - began >= STEP_OPENS / 2:
                 # Notepad brought up on a file that had been moved showed "Cannot find c.txt" a moment later, and that
                 # message took ctrl+n, three times in test 4. Closed (only a message with nothing but OK), it's pressed
                 # once more; so is a ctrl+n that changed nothing at all.
+                # Every tab whose file is gone has a message of its own: three of them, one after the other, each took the key.
                 said = self.clear_notice() if now[0] != before[0] or now[4] == BUTTON else ""
-                if said or now[:2] == before[:2]:
-                    retried = True
+                if said or not retried and now[:2] == before[:2]:
+                    retried, began = retried + 1, time.time()  # the new one gets the whole time too: it was given up the moment it was pressed
                     if said:
                         self.hwnd = front_window() or self.hwnd
                     agent.log_line(f"FAST ctrl+n went nowhere{' (a message had it)' if said else ''}: pressed once more")
@@ -5214,6 +5215,9 @@ class Task:
                 self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1])
             elif not at:
                 self.emit("pointer", label="Typing " + text[:40])
+            if args.get("enter") and not at and desktop_apps.focus_is_document(self.hwnd):
+                # In a document Enter is only the line's end, and it goes in with the text: pressed as a key, it made Notepad write "Charlie" for "charlie".
+                args, text = {k: v for k, v in args.items() if k != "enter"}, text + "\n"
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             with timed("typing", inner=True):
                 choice = {}
@@ -6554,6 +6558,7 @@ STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "
 ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
+NOTICES_MOST = 4  # messages in the way of a new document that are closed one after another
 DIALOG_SHOWS = 5.0  # seconds a dialog gets to be shown once it has switched its window off (1.2 on a slow PC, for a Save window)
 SAVE_SHOWS = 0.4  # seconds a saved file gets to be on the disk; only waited for when it isn't
 SAVED_WRONG = ("Not done yet: the file you just saved isn't at {path}. The save went under another name or to another folder, or didn't happen; the window's title is "
