@@ -174,6 +174,8 @@ WAS_DONE = ("Not done yet. Your step before this one, {step}, WAS done: its resu
             "is it already the way their latest words want it (a paused video shows a Play button)? Then don't do this: go on with the rest of their words, or call done. "
             "If not, send this step again; then it's done.")
 NO_WORD = "(urPal: the last sound was no word, only a noise; its \"urPal\" was a mistake. Leave it out and go on with what the user asked before it.)\n"
+QUESTION_ENDS = ("?", "\uff1f", "\u061f")
+ANSWERS_SOON = 20  # seconds after a question of urPal's own in which words are taken for the answer to it, whoever's voice they sound like
 SAID_AGAIN = 60  # seconds in which the same words, or the same step, once more mean that it was the user
 DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
 ASKED_WORDS = ("(urPal: just before, a card asked the user whether they had said this: {words}\nTheir words now: {answer}\nDo those mean yes? Then do what the card says, now; "
@@ -494,7 +496,7 @@ CLOSE_TOOL = {"name": "close_windows", "description": "Close apps or windows, on
          "up, and never as a step the user didn't ask for. It asks each window to close, as its X does, so unsaved work is never lost.",
          "parameters": {"type": "OBJECT", "properties": {
              "what": {"type": "STRING", "enum": ["front", "app", "agents", "everything"], "description": "front: only the window in front (\"close this\", "
-                      "\"close it\"). app: every window of the app in name (\"close Chrome\", \"close all the Chrome windows\"). agents: only the windows "
+                      "\"close it\"). app: every window of the app in name (\"close Chrome\", \"close all the Chrome windows\", \"close all tabs\": the browser). agents: only the windows "
                       "your two agents left open after their last request (\"close them\", \"close those pages\"). everything: every "
                       "open window, only when the user says all windows or all apps."},
              "name": {"type": "STRING", "description": "With app: the app's name, e.g. Google Chrome. One call for each app."},
@@ -768,6 +770,8 @@ TOOLS = [{"functionDeclarations": [
          "closeup_x": {"type": "INTEGER", "description": "After a close-up: the exact spot across the close-up, 0-1000."},
          "closeup_y": {"type": "INTEGER", "description": "After a close-up: the exact spot down the close-up, 0-1000."},
          "double": {"type": "BOOLEAN", "description": "true to double-click: opens a file or folder in a list."},
+         "final": {"type": "BOOLEAN", "description": "true when pressing it sends, posts, pays, orders or deletes something for good, in whatever language its name is "
+                   "(Enviar, Senden, \u092d\u0947\u091c\u0947\u0902): the user is asked first. Leave out for everything else."},
          "also": {"type": "BOOLEAN", "description": "true to select this file as well, keeping the ones already selected: "
                   "click the first file, then each other one with also true, then ctrl+x or ctrl+c."}},
          "required": ["name"]}},
@@ -790,7 +794,9 @@ TOOLS = [{"functionDeclarations": [
                        "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
     {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'. "
-     "win+d minimizes every window, only when the user asks for that; no other Windows key.",
+     "win+d minimizes every window, only when the user asks for that; no other Windows key. The PC's own sound keys work from any window: volumeup and volumedown (2 of 100 "
+     "a press, so press it several times: 'volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
+     "nexttrack, previoustrack.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
@@ -857,10 +863,10 @@ TOOLS = [{"functionDeclarations": [
      "name (the browser after Calculator, say), or to any other open app, by the app's name. Use this, not alt+tab or alt+left, to change windows.",
      "parameters": {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}},
     {"name": "done", "description": "The task is finished, or it can't be done: what to tell the user.",
-     "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING"}, "wrote_in": {"type": "STRING", "description":
+     "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING", "description": "Each thing they asked for: done, or the reply says it wasn't."}, "wrote_in": {"type": "STRING", "description":
          "Only when the reply says you wrote something: the app it's in."}, "missing": {"type": "BOOLEAN", "description":
          "true when something they asked to know or find isn't in your reply, because you didn't find it or a page doesn't show it. Then the reply says you couldn't find it and where you looked, "
-         "never that it isn't public or doesn't exist, unless a page says so. Else false."}, "seen": {"type": "STRING", "description":
+         "never that it isn't public or doesn't exist, unless a page says so. Else false, also when your reply asks the user for something only they can tell (the words to write, who they mean)."}, "seen": {"type": "STRING", "description":
          "When they asked to know or find something: the exact words on the page that say the answer, copied as they are: its number or name with the words beside it that say what it is "
          "(short; for several, the main ones with ... between). Checked against the pages you opened. Nothing looked up: 'nothing'."}},
          "required": ["reply", "missing", "seen"]}},
@@ -1485,9 +1491,18 @@ def answers_dialog(combos):
 MAY_SEND = "Enter may send or post what was typed"
 
 
-def send_words(box):
-    """What the card says before Enter sends: the words themselves and where they go, so a wrong one is seen in time."""
-    typed, name = (getattr(agent.TASK, "typed", None) or [""])[-1], str((box or {}).get("name") or "").strip()
+# Buttons that send or post what a box beside them holds. By the button's own words: a form's Submit is no message. "Comment" alone does with words in
+# its box; without any it only opens the box, so it isn't among agent's final buttons.
+SENDS_WORDS = re.compile(r"(?i)\b(?:send|post|reply|tweet|publish)\b|^comment$")
+BESIDE_ITS_BOX = 200  # pixels a send button is from its box at most
+PRESSED_BY_KEYS = {50000, 50011, 50031}  # UI Automation's button, menu item and split button: Enter and the space bar press them
+OLD_WORDS = ("Not sent: you typed nothing there, so this would send what was in the box before: \"{held}\". If that is exactly what the user wants sent, do it once more. "
+             "If not, type their own words into the box first, with over 'replace': they take the place of the old ones.")
+
+
+def send_words(box, held=""):
+    """What the card says before Enter sends: the words themselves and where they go, so a wrong one is seen in time. held: what the box really holds."""
+    typed, name = held or (getattr(agent.TASK, "typed", None) or [""])[-1], str((box or {}).get("name") or "").strip()
     words = typed if len(typed) <= 300 else typed[:300] + "\u2026"
     return (f"Send \u201c{words}\u201d?" if words else "Press Enter? It may send what's typed.") + (f" It goes into: {name[:80]}." if name else "")
 
@@ -1499,7 +1514,10 @@ HOLDS_TEXT = re.compile(r"[:\"\u201c\u00ab\n]\s*\S.{40,}")  # after a colon, a q
 TEXT_NOT_THERE = ("Not finished: your reply says you wrote a text, but it isn't in the reply and you didn't type it anywhere, so the user can't "
                   "see it. Write it now and call done with the whole text in your reply, after a colon. Name only results you really "
                   "saw on screen, and say what you didn't do.")
-SAYS_SENT = re.compile(r"(?i)\b(?:i(?:'ve| have)?|has been|have been|was|were|is)\s+(?:\w+\s+){0,3}(?:sent|posted|submitted)\b")
+SAYS_SENT = re.compile(r"(?i)\b(?:i(?:['\u2019]ve| have)?|has been|have been|was|were|is)\s+(?:\w+\s+){0,3}(?:sent|posted|submitted)\b|^\W*(?:\w+\s+)?(?:sent|posted)\b")
+# The same said by urPal of itself, which can't be about something that was sent before.
+I_SENT = re.compile(r"(?i)\bi(?:['\u2019]ve| have)?\s+(?:(?!(?:not|never|was|am|can|could|would)\b)\w+\s+){0,3}(?:sent|posted|submitted)\b|^\W*(?:sent|posted)\b")
+UNPROVEN_SEND = " (Careful: urPal asks for your OK before it sends anything, and here it didn't ask. Look whether this really went out.)"
 NOT_DONE = ("Not finished: the last thing you tried did not work: {step} -> {error}\nYour answer doesn't say so. Tell the user what was done and what wasn't, "
             "or do it another way first. If the answer is right as it is, call done again.")
 # An answer that says something didn't work, or asks: it needs no reminder.
@@ -2013,7 +2031,7 @@ def find_places(page, words):
 def weighty(call):
     """A step that must not be decided on a page still changing: the answer, typing, or a final button."""
     args = call.get("args") or {}
-    return call.get("name") in ("done", "type_text", "press_keys", "keyboard") or bool(agent.RISKY_CLICK.search(str(args.get("name") or "")))
+    return call.get("name") in ("done", "type_text", "press_keys", "keyboard") or args.get("final") is True or bool(agent.RISKY_CLICK.search(str(args.get("name") or "")))
 
 
 def shows(clicked, title):
@@ -2316,7 +2334,8 @@ class Task:
     to_show = None  # a picture to look over: (its name, its bytes), sent once in place of the next frame
 
     TOLD_ONCE = ("unsaved_told", "idle_told", "claims_told", "text_told", "unwritten_told", "keep_told", "wipe_told", "folder_told", "path_told",
-                 "history_told", "new_told", "failed_last", "failed_told", "spelled_told")
+                 "history_told", "new_told", "failed_last", "failed_told", "spelled_told", "old_told")
+    old_told = frozenset()  # (window, text) of what was in a box before, said once before it's sent
     spelled_told = frozenset()  # (their word, how it was spelled) for each one that was said before typing
 
     def start_over(self):
@@ -2623,7 +2642,10 @@ class Task:
             self.telling("Finding out where to look")
             import agents  # here, not at the top: agents imports live_mode
             try:
-                self.pages_left = [page for page in agents.where_to_look(notes, self.looked_at()) if page[0] not in self.pages_given]
+                pages = agents.where_to_look(notes, self.looked_at())
+                if pages is None:  # "which comment would you like?" was sent looking for 22 s, and it tried to write one of its own
+                    self.sought = self.listed_only = self.done
+                self.pages_left = [page for page in pages or [] if page[0] not in self.pages_given]
             except (OSError, ConnectionError, ValueError) as error:
                 agent.log_line(f"FIND OUT didn't work ({type(error).__name__}: {str(error)[:100]})")
         if not self.pages_left:
@@ -2672,7 +2694,7 @@ class Task:
         """What it was asked for wasn't found: sent once to where it could be; "" when it was found. Real: a project's views ("not shown
         publicly") are on its Insights page, and its downloads were given up on after the two pages that don't have them. Once more when it
         searched and opened none of the results: it said "not publicly available" after reading only the list."""
-        if args.get("missing") is not True:
+        if args.get("missing") is not True or ONLY_ASKS.fullmatch(str(args.get("reply") or "").strip()):
             return ""
         if self.sought is self.done:
             pages = list(self.been) if self.trail_of is self.done else []
@@ -3317,7 +3339,7 @@ class Task:
         except (TypeError, ValueError):
             limit = WAIT_DEFAULT  # no time given: a short wait (Reddit's page never went still, and 30 s were lost)
         self.emit("status", label=("Waiting for " + what)[:60] if what else "Waiting")
-        began, last, still_since = time.time(), self.look(), time.time()
+        began, last, still_since, loaded_at = time.time(), self.look(), time.time(), None
         if self.calm is not None and not seconds and not what and not screen_moved(self.calm, last):
             return {"ok": True, "waited_seconds": 0, "screen": "stopped changing", "check": ALREADY_STILL}  # three in a row on a page that was there: 6 s
         switch = agent.stopping()
@@ -3329,6 +3351,13 @@ class Task:
             now = self.look()
             if screen_moved(last, now):
                 last, still_since = now, time.time()
+                if not self.waits and is_browser(self.hwnd):
+                    # A video never stands still: 5 s for "loading the video page", twice. An upload does look the same, so the next wait takes its whole time.
+                    loaded_at = (loaded_at or time.time()) if page_events.loading(self.hwnd) is False else None
+                    if loaded_at and time.time() - loaded_at >= WAIT_STILL:
+                        self.calm = None
+                        return {"ok": True, "waited_seconds": round(time.time() - began, 1), "screen": "the page has loaded; something on it keeps moving (a video, an animation)",
+                                "check": "Go on. Waiting for something else on it, an upload say? Then wait again."}
             elif time.time() - still_since >= WAIT_STILL:
                 break
         took = time.time() - began
@@ -3336,6 +3365,19 @@ class Task:
         return {"ok": True, "waited_seconds": round(took, 1),
                 "screen": "stopped changing" if took < limit else "still changing; wait again if it isn't done",
                 **({"check": "It stopped changing: go on, don't wait again for nothing."} if took < limit and not what else {})}
+
+    def sound_keys(self, pressed):
+        """The keyboard's volume and play keys: Windows' own, so they need no window in front and reach what plays in the background. Real: "increase the volume" and
+        "stop the song" were both answered with "I can't"."""
+        self.emit("status", label="Changing the sound" if all("volume" in key for key in pressed) else "Pressing " + pressed[0])
+        for key in pressed[:SOUND_PRESSES]:
+            desktop_apps.keys.tap(key)
+        agent.log_line(f"FAST sound keys | {', '.join(pressed[:SOUND_PRESSES])[:80]}")
+        if not any("volume" in key for key in pressed):
+            return {"ok": True, "check": "Sent to what is playing. Nothing on screen has to change for it."}
+        time.sleep(SOUND_TOLD)
+        now = mic.pc_volume()
+        return {"ok": True, **({"check": f"The PC's volume is {now[0]} of 100 now{', and it is muted' if now[1] else ''}."} if now else {})}
 
     did_it = False  # voice mode: the last answer is of a task that was done, as far as can be told
     waits, reloaded = 0, ()  # waits one after another, with nothing done between; the pages loaded again already
@@ -3700,6 +3742,10 @@ class Task:
         # A title match wins: "Documents - File Explorer" once went to the Confirm Folder Replace dialog, because
         # both belong to explorer. The program alone counts only when no title fits ("the browser", "Calculator").
         found = by_title or by_app or self.open_app_window(want)
+        # A page in another tab: its window has the title of the tab it shows. Real: "switch back to Gmail", open one tab further, took nine steps and 23 s.
+        tab = self.tab_called(name) if not found or not by_title and is_browser(found[-1][1]) else None
+        if tab:
+            return self.to_tab(*tab)
         if not found:
             used = sorted({t for t, h in windows.items() if usable(h)})[:8]
             return {"ok": False, "error": f"No window from this task matches '{name}'.", "windows_used": used}
@@ -3722,11 +3768,45 @@ class Task:
         now, tab = tab_name(self.title()), tab_name(title)
         elsewhere = by_title and is_browser(hwnd) and now != tab and not (now and (now in want or want in now))
         shown_now = self.show_tab(tab, last=True) if elsewhere else False
+        aside = self.tab_called(name) if elsewhere and not shown_now else None
+        if aside:  # its title is another one by now: "Inbox (12)" became "Inbox (13)"
+            return self.to_tab(*aside)
         agent.log_line(f"FAST switched to '{title[:60]}' in {int((time.time() - began) * 1000)} ms" + (", its tab too" if shown_now else ""))
         result = {"ok": True, "window_now": self.title()}
         if elsewhere and not shown_now:
             result["check"] = TAB_GONE.format(tab=tab[:80], now=now[:80])
         return result
+
+    def tab_called(self, name):
+        """(window, the tab's id, its name) of the tab this name means, in the browser windows of this task; None when none is called so, or when it's the one
+        shown already. In a window of the user's only one they spoke of themselves. About 25 ms for each window, only when no window's own title fits."""
+        want, best = tab_key(name), None
+        if len(want) < 3 or want in BROWSER_NAMES:
+            return None
+        own = self.new_windows | self.chrome_windows | set(URPALS_WINDOWS)
+        used = [h for h in dict.fromkeys([self.hwnd, *(getattr(agent.TASK, "windows", None) or {}).values(), *own]) if h and usable(h) and is_browser(h)]
+        asked = set(re.findall(r"\w{3,}", self.prompt.casefold()))
+        for hwnd in used[:TAB_WINDOWS]:
+            for tab, called, shown in ui_tree.frame_tabs(hwnd):
+                has = tab_key(called)
+                fit = 3 if has == want else 2 if want in has else 1 if want.startswith(has) and 2 * len(has) >= len(want) else 0
+                if fit and shown and hwnd == self.hwnd and (best is None or fit >= best[0]):
+                    best = fit, None  # it's in front: nothing to go to
+                elif fit and (best is None or fit > best[0]) and (hwnd in own or asked & set(re.findall(r"\w{3,}", want))):
+                    best = fit, (hwnd, tab, called)
+        return best and best[1]
+
+    def to_tab(self, hwnd, tab, called):
+        """Goes to a tab found by tab_called."""
+        began, before = time.time(), self.title_of(hwnd)
+        if not agent.bring_up(hwnd) or not ui_tree.frame_tabs(hwnd, tab):
+            return {"ok": False, "error": f"The tab '{called[:80]}' couldn't be shown. Open its page again with open_url."}
+        self.hwnd = hwnd
+        while self.title_of(hwnd) == before and time.time() - began < TAB_WAIT:
+            time.sleep(0.01)
+        point_at(self.emit, hwnd, "Switched to " + called[:40])
+        agent.log_line(f"FAST switched to the tab '{called[:60]}' in {int((time.time() - began) * 1000)} ms")
+        return {"ok": True, "window_now": self.title(), "check": "It's this tab of the browser's window."}
 
     def loses_work(self, name, args):
         """True when this click or key answers a question about unsaved work with "Don't save", and the user didn't ask for that. Real:
@@ -5238,10 +5318,19 @@ class Task:
             # Enter in "Confirm Save As" after its Yes click was held: a key answers a dialog just as a click does.
             question = agent.dialog_question(self.hwnd)
             why = f"answers the dialog: {question}" if question else "answers a dialog that replaces or deletes something"
+        if not why and {("enter",), ("space",)} & {tuple(c) for c in combos}:
+            on = ui_tree.focus_info() or {}
+            if on.get("kind") in PRESSED_BY_KEYS and (agent.risky_click(on.get("name")) or SENDS_WORDS.search(str(on.get("name") or ""))):
+                why = f"presses '{str(on['name'])[:60]}'"  # the keyboard is on Send: Enter there is a click on it
+        held = " ".join(str(ui_tree.focused_value() or "").split())[:300] if why == MAY_SEND and is_composer(box) else ""
+        held = "" if held.casefold() == " ".join(str((box or {}).get("name") or "").split()).casefold() else held
+        old = self.old_words(held) if held and not typed else ""
+        if old:
+            return {"ok": False, "error": old}
         if why:
             def look():
                 self.entered = self.before_enter(box, asked=True) if ("enter",) in {tuple(c) for c in combos} else None
-            return agent.press_keys(where, text, send_words(box) if why == MAY_SEND else f"Fast urPal: {why}", self.emit, self.prompt, just_before=look)
+            return agent.press_keys(where, text, send_words(box, held) if why == MAY_SEND else f"Fast urPal: {why}", self.emit, self.prompt, just_before=look)
         agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}")
         self.emit("status", label=f"Pressing {text[:40]}")
         spots = key_spots(combos, list(newest.values()))
@@ -5437,7 +5526,7 @@ class Task:
             return None
         again = next((h for h in (self.hwnd, *reversed(URPALS_WINDOWS)) if h in URPALS_WINDOWS and usable(h)), None)
         if again and not chrome_agents.owns(again):  # urPal's window from an earlier task: its new tab goes there
-            chrome_agents.own(again, URPALS_WINDOWS[again], "urPal", CHROME_COLOUR)
+            chrome_agents.own(again, URPALS_WINDOWS[again], "urPal", CHROME_COLOUR, told=False)
             self.chrome_windows.add(again)
         for hwnd in (self.hwnd, again):
             if hwnd and chrome_agents.owns(hwnd) and usable(hwnd):
@@ -5572,6 +5661,8 @@ class Task:
                     "one is waiting for an answer."}
         if name == "close_windows":
             return self.close_windows(str(args.get("what") or ""), str(args.get("name") or ""), args.get("keep"))
+        if name == "press_keys" and sound_keys(args.get("keys")):
+            return self.sound_keys(sound_keys(args["keys"]))
         special = windows_key(args.get("keys")) if name == "press_keys" else ""
         if special == "all" and not mine():
             return self.minimize_all()
@@ -6826,6 +6917,37 @@ class Task:
                         "only the ones that really aren't done, one at a time.")
         return dict(out, check=" ".join(says)) if says else out
 
+    def words_to_go(self, item):
+        """What a button that sends or posts would send: the text in the box it belongs to, the nearest one; "" when it's no such button, or nothing is in it."""
+        if item.get("kind") in agent.TEXT_BOXES or item.get("kind") == "link" or not item.get("rect") \
+                or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])):
+            return ""
+        left, top, right, bottom = item["rect"]
+        try:
+            now = agent.visible_controls(self.hwnd) or []  # as it is now: a text typed a moment ago isn't in Gemini's list yet
+        except Exception:  # noqa: BLE001 - a window that can't be listed: what Gemini's list shows has to do
+            now = []
+
+        def gap(box):
+            one = box["rect"]
+            return max(one[1] - bottom, top - one[3], 0) + max(one[0] - right, left - one[2], 0) / 4  # over or under it counts more than beside it
+        boxes = [i for i in now or (self.marks[-1].values() if self.marks else ()) if i["kind"] == "textbox" and i.get("rect") and not is_search_box(i)
+                 and not i.get("password") and not is_ad(i["name"]) and gap(i) <= BESIDE_ITS_BOX]
+        box = min(boxes, key=gap, default=None)
+        held = " ".join(str((box or {}).get("value") or "").split())
+        return "" if held.casefold() == " ".join(str((box or {}).get("name") or "").split()).casefold() else held[:300]
+
+    def old_words(self, held):
+        """What to say, once for each text, instead of sending words this task didn't type; "" when it did, or there are none. Real: "say hi to him", and Send was
+        clicked at once: what went out was what had been left in the box before."""
+        plain = held.casefold()
+        typed = [" ".join(str(t).split()).casefold()[:300] for t in [*(getattr(agent.TASK, "typed", None) or []), *getattr(self, "typed_all", [])]]
+        if not held or any(t and (t in plain or plain in t) for t in typed) or (self.hwnd, held) in self.old_told:
+            return ""
+        self.old_told = self.old_told | {(self.hwnd, held)}
+        agent.log_line(f"FAST not sent: the box holds {len(held)} characters this task didn't type")
+        return OLD_WORDS.format(held=held)
+
     def a_switch(self, item):
         """What to say, once, instead of clicking a switch that stands next to a thing of the same name that opens it. Windows' Settings has a row
         "Night light" with the switch "Night light" on it: asked only whether it was on, urPal clicked the switch and turned it on."""
@@ -6846,6 +6968,7 @@ class Task:
     def click(self, where, args):
         label = " ".join(str(args.get("name") or "").split())[:120]
         double = bool(args.get("double"))
+        says = {"says_final": True} if args.get("final") is True else {}  # its name in another language says nothing to agent's list of final buttons
         try:
             number = int(args["mark"]) if args.get("mark") not in (None, "") else None
         except (TypeError, ValueError):
@@ -6876,7 +6999,18 @@ class Task:
                 agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
                 return {"ok": False, "error": CLOSE_REFUSED}
             moved = self.moved_away(item)
-            if moved and not self.off_limits(item["x"], item["y"], ads=False):
+            words = "" if double else self.words_to_go(item)
+            old = self.old_words(words)
+            if old:
+                return {"ok": False, "error": old}
+            if moved and not self.off_limits(item["x"], item["y"], ads=False) and (
+                    words or says or agent.risky_click(item["name"], self.click_kind(item)) or agent.confirms_loss(self.title(), item["name"], self.hwnd)):
+                # A final button gets its card on this way too. Real: WhatsApp's Send was pressed by its name, without one, and an old draft went out.
+                if any(i["name"] == item["name"] for i in agent.visible_controls(self.hwnd) or []):
+                    result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120], double, self.emit, self.prompt, kind=self.click_kind(item),
+                                                   covered=True, words=words, **says)
+                    return dict(result, clicked=f"number {number}: '{item['name'][:80]}' (by name)") if result.get("ok") else result
+            elif moved and not self.off_limits(item["x"], item["y"], ads=False):
                 # Something sits over its spot (an ad's label over a player's buttons): pressed by its exact name.
                 try:
                     pressed = ui_tree.press_named(self.hwnd, item["name"], *desktop_apps.screen_point(
@@ -6932,7 +7066,7 @@ class Task:
             self.picked_at = (item["x"], item["y"]) if row else None
             put = "" if double else self.put_down(item)
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
-                                           double, self.emit, self.prompt, kind=self.click_kind(item))
+                                           double, self.emit, self.prompt, kind=self.click_kind(item), **({"words": words} if words else {}), **says)
             if dropped and result.get("ok"):
                 result = dict(result, check=ONLY_THIS_ONE)
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'{put}")
@@ -6944,7 +7078,7 @@ class Task:
             blocked = self.off_limits(x, y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt)
+            result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
             if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
                 self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
@@ -6987,13 +7121,13 @@ class Task:
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt)
+            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
             return dict(result, clicked=f"unconfirmed: clicked where you guessed '{label[:60]}'")
         if self.plain_spot(seen_x, seen_y):
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt)
+            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
             return dict(result, clicked="at that spot of the picture")
         return self.close_up(seen_x, seen_y, label)
 
@@ -7935,6 +8069,27 @@ def tab_name(title):
     text = re.sub(r"\s+-\s+(google chrome|microsoft\u200b? edge|mozilla firefox|brave|opera)$", "",
                   " ".join(str(title or "").split()), flags=re.I)
     return re.sub(r"^\(\d+\)\s*", "", text).casefold()
+SOUND_PRESSES, SOUND_TOLD = 50, 0.05  # presses in one call at most (2 of 100 each); seconds until Windows tells the new volume
+
+
+def sound_keys(text):
+    """The volume and play keys in what Gemini wants pressed, when it's nothing but those; else []."""
+    try:
+        combos = desktop_apps.parse_keys(str(text or ""))
+    except ValueError:
+        return []
+    return [combo[0] for combo in combos] if all(len(combo) == 1 and combo[0] in desktop_apps.SOUND_KEYS for combo in combos) else []
+
+
+TAB_WINDOWS = 4  # browser windows looked through for a tab at most
+BROWSER_NAMES = {"google chrome", "chrome", "microsoft edge", "edge", "mozilla firefox", "firefox", "brave", "opera", "browser", "the browser"}
+
+
+def tab_key(title):
+    """tab_name without any count in it, wherever it stands: "Inbox (12) - Gmail" is "Inbox (13) - Gmail" a minute later."""
+    return " ".join(re.sub(r"\(\d[\d,.+]*\)", " ", tab_name(title)).split())
+
+
 ROWS = {"listitem", "dataitem"}
 
 
@@ -8731,6 +8886,8 @@ def run(prompt, emit, voice=False, part=""):
         asked, acted, turn_began = time.time(), False, time.time()
         agent.waited_on_cards()  # what was asked before this task is no part of it
         allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False  # approvals so far: a send needs a new one
+        asked_back = 0  # voice mode: when its last answer was a question to the user
+        allowed_first = allowed  # none since then: nothing was sent in this whole session
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
         call_words = 0  # voice mode: the last piece with words when that action was done
         streak_on, streak, streak_shows = "", 0, set()  # the named thing clicked last, how many times in a row, and what the window showed before each
@@ -8762,6 +8919,7 @@ def run(prompt, emit, voice=False, part=""):
                         break
                 may_split, urged, plan, thoughts, split_again = bool(agents_offer()), False, "", 0, False
                 old_answer = " ".join(reply.casefold().split()) if task.done else ""
+                asked_back = time.time() if reply.rstrip(" .!)\"'").endswith(QUESTION_ENDS) else 0
                 reply, heard, said, acted, quiet, task.done = None, "", "", False, 0, []
                 task.attempts, task.failures = 0, 0
                 task.start_over()
@@ -9118,6 +9276,10 @@ def run(prompt, emit, voice=False, part=""):
                 agent.log_line(f"FAST voice: the same once more, so it's the user: done, and not asked again | {task.prompt[:120]}")
                 sure_turn = turn
                 pieces.mine_after_all()
+            if pieces and not acted and sure_turn != turn and wanted and turn_began - asked_back < ANSWERS_SOON and pieces.others(turn_piece):
+                # Real: "What message would you like to send?", "Say hi." It's the answer; short words say too little about whose voice it is, and the card cost 5 s.
+                agent.log_line(f"FAST voice: the answer to its own question, so it's the user | {task.prompt[:80]}")
+                sure_turn = turn
             if pieces and not acted and sure_turn != turn and wanted and pieces.others(turn_piece):
                 # Real: somebody else in the room said something, it was written down as "Play the movie 'urPal'", and three sites were opened to look for it.
                 agent.log_line("FAST voice: another voice than the user's, so they are asked"
@@ -9162,6 +9324,7 @@ def run(prompt, emit, voice=False, part=""):
                     crew = agents.Crew(task.prompt, emit, parts, task.hwnd, after, divided["args"].get("notes") is True, waiting_pieces)
                     crew.keep = divided["args"].get("keep") is True  # set up for the user to use: the agents' windows stay open
                     reply, reports = crew.run() or (None, "")
+                    agent.TASK.allowed = getattr(agent.TASK, "allowed", 0) + getattr(crew, "allowed", 0)  # what they sent with the user's OK was sent
                     task.reports = task.done, reports
                     found = reply
                     left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) \
@@ -9437,6 +9600,10 @@ def run(prompt, emit, voice=False, part=""):
                         and args.get("missing") is not True and not getattr(task, "failed_last", None) and not SAYS_NOT.search(reply)
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
+                    if told_unsent and getattr(agent.TASK, "allowed", 0) == allowed_first and I_SENT.search(reply):
+                        # Real: "I sent it" was held, said again, and shown. The user believed it.
+                        agent.log_line("FAST it says again that it sent something: the user is told to look")
+                        reply += UNPROVEN_SEND
                     if args.get("missing") is True:
                         reply += task.where_looked()
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": True}})

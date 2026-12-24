@@ -48,7 +48,7 @@ class RECT(ctypes.Structure):
 def _cache_request(auto):
     request = ctypes.c_void_p()
     _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
-    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED, LEAST, MOST):
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED, LEAST, MOST, ui_focus.TEXT_EDIT, ui_focus.TAKES_KEYS):
         _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
     return request
 
@@ -235,6 +235,9 @@ def _item(element):
     kind = KINDS.get(_number(element, CONTROL_TYPE), "")
     if kind in AREAS and CANVAS.search(_text(element, NAME)):
         kind = "canvas"
+    made = kind in ("group", "custom") and _flag(element, ui_focus.TEXT_EDIT) and _flag(element, ui_focus.TAKES_KEYS)
+    if made:  # a box the page made by itself. Real: YouTube's comment box was open, and typing into it was refused for half a minute
+        kind = "textbox"
     if kind not in USEFUL and kind != "canvas" or _flag(element, OFFSCREEN):
         return None
     left, top, right, bottom = _bounds(element)
@@ -247,7 +250,9 @@ def _item(element):
         return None
     item = {"kind": kind, "name": name, "value": value, "password": password,
             "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
-            "readonly": _flag(element, READ_ONLY)}
+            "readonly": not made and _flag(element, READ_ONLY)}
+    if made:
+        item["made"] = True  # what it holds is only in the texts inside it: _filled
     if kind in ("checkbox", "radio"):
         item["on"] = _state(element, kind)
     elif kind == "button":  # a switch is a button that says on or off; any other says nothing (2)
@@ -257,6 +262,15 @@ def _item(element):
     elif kind == "spinner":
         item["range"] = _limits(element)
     return item
+
+
+def _filled(items):
+    """The boxes a page made by itself, each with what it holds: the texts inside it, but not the grey words of an empty one."""
+    for box in [item for item in items if item.pop("made", False)]:
+        left, top, right, bottom = box["rect"]
+        held = " ".join(i["name"] for i in items if i["kind"] == "text" and left <= i["rect"][0] and i["rect"][2] <= right and top <= i["rect"][1] and i["rect"][3] <= bottom)
+        box["value"] = "" if held.casefold() == box["name"].casefold() else held
+    return items
 
 
 def _is_web(hwnd):
@@ -403,7 +417,7 @@ def _read(hwnd):
                 item = _item(element)
                 if item:
                     items.append(item)
-            return items
+            return _filled(items)
         _method(auto, 18, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(condition))  # ControlViewCondition
         if FAST_SCAN:
             # Only on-screen things, read from the cache alone: Windows skips the rest of a long page instead of
@@ -425,7 +439,7 @@ def _read(hwnd):
                     items.append(item)
             finally:
                 _release(element)
-        return items
+        return _filled(items)
     finally:
         for ptr in (found, condition, request, root):
             _release(ptr)
@@ -620,6 +634,29 @@ def _framework(element):
     finally:
         if text:
             oleaut32.SysFreeString(text)
+
+
+def pressable_at(x, y):
+    """(name, kind) of what a press at screen pixel (x, y) would press: the button, link or menu item there, or the one around it; ("", "") when
+    there's none, or Windows can't say. Nothing is pressed."""
+    from ui_focus import POINT, _kind, _parent
+    auto, element = _automation(), ctypes.c_void_p()
+    try:
+        _method(auto, 7, POINT, ctypes.POINTER(ctypes.c_void_p))(auto, POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(PRESS_DEPTH):
+            if not element:
+                break
+            kind = _kind(element)
+            if kind in DEFAULT_ACTION or kind in SELECTABLE:
+                return _name(element) or "", KINDS.get(kind, "")
+            parent = _parent(element)
+            _release(element)
+            element = parent
+    except OSError:
+        pass
+    finally:
+        _release(element)
+    return "", ""
 
 
 def _press(x, y, double=False):
@@ -946,6 +983,27 @@ def focus_info():
         _release(element)
 
 
+def _own_text(element):
+    """The text in a box a page made by itself, which has no value of its own; None when it doesn't say."""
+    pattern, whole, text = _pattern(element, TEXT_PATTERN, IID_TEXT), ctypes.c_void_p(), ctypes.c_void_p()
+    if not pattern:
+        return None
+    try:
+        _method(pattern, 7, ctypes.POINTER(ctypes.c_void_p))(pattern, ctypes.byref(whole))  # get_DocumentRange
+        if not whole:
+            return None
+        _method(whole, 12, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(whole, OWN_TEXT, ctypes.byref(text))  # GetText
+        return (ctypes.wstring_at(text) if text else "").replace("\r", "\n").strip("\n\ufffc")
+    finally:
+        if text:
+            oleaut32.SysFreeString(text)
+        _release(whole)
+        _release(pattern)
+
+
+OWN_TEXT = 100000  # characters read of such a box
+
+
 def focused_value():
     """What the box with the keyboard focus holds now, about 3 ms; None when Windows can't say. Only for boxes one types
     in: a web page's own "value" is its address."""
@@ -953,6 +1011,8 @@ def focused_value():
     element, value = ctypes.c_void_p(), VARIANT()
     try:
         ui_focus._focused(_automation(), element)
+        if element and _kind(element) in ui_focus.GROUPS and ui_focus._takes_text(element):
+            return _own_text(element)
         if not element or _kind(element) not in (50003, 50004):  # combo box, edit box
             return None
         _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, VALUE, ctypes.byref(value))

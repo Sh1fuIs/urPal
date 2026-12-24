@@ -48,9 +48,28 @@ def _winmm():
     return lib
 
 
+def pc_volume():
+    """(how loud the PC plays, 0 to 100, whether it's muted); None when Windows can't say. Only looks. A few ms."""
+    def read(volume, call):
+        level, off = ctypes.c_float(), w.BOOL()  # IAudioEndpointVolume: 9 is GetMasterVolumeLevelScalar, 15 is GetMute
+        if call(volume, 9, (ctypes.c_void_p, ctypes.addressof(level))) < 0 or call(volume, 15, (ctypes.c_void_p, ctypes.addressof(off))) < 0:
+            return None
+        return round(level.value * 100), bool(off.value)
+    return _endpoint(0, read, None)
+
+
 def muted():
     """True when Windows has the microphone muted (its mute key, or Settings): it opens and sends only silence, so
     voice mode seemed to listen and heard nothing. Only looks, never changes it. False when Windows can't say."""
+    def read(volume, call):
+        # IAudioEndpointVolume: 14 is SetMute (never call it: one place off muted a real microphone), 15 is GetMute.
+        answer = w.BOOL()
+        return call(volume, 15, (ctypes.c_void_p, ctypes.addressof(answer))) >= 0 and bool(answer.value)
+    return _endpoint(1, read, False)
+
+
+def _endpoint(flow, read, unknown):
+    """What read(its volume, call) says of Windows' own speaker (flow 0) or microphone (flow 1); unknown when there's none."""
     def call(thing, slot, *args):
         table = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
         kinds = [kind for kind, _ in args]
@@ -62,22 +81,21 @@ def muted():
     P, held, ole = ctypes.c_void_p, [], ctypes.WinDLL("ole32")
     ready = ole.CoInitializeEx(None, 0) >= 0
     try:
-        finder, device, volume, answer = P(), P(), P(), w.BOOL()
+        finder, device, volume = P(), P(), P()
         if ole.CoCreateInstance(name("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
                                 name("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(finder)) < 0:
-            return False
+            return unknown
         held.append(finder)
-        if call(finder, 4, (ctypes.c_int, 1), (ctypes.c_int, 0), (P, ctypes.addressof(device))) < 0:
-            return False  # GetDefaultAudioEndpoint(recording): no microphone
+        if call(finder, 4, (ctypes.c_int, flow), (ctypes.c_int, 0), (P, ctypes.addressof(device))) < 0:
+            return unknown  # GetDefaultAudioEndpoint: no such device
         held.append(device)
         which = name("5CDF2C82-841E-4546-9722-0CF74078229A")
         if call(device, 3, (P, ctypes.addressof(which)), (w.DWORD, 23), (P, None), (P, ctypes.addressof(volume))) < 0:
-            return False
+            return unknown
         held.append(volume)
-        # IAudioEndpointVolume: 14 is SetMute (never call it: one place off muted a real microphone), 15 is GetMute.
-        return call(volume, 15, (P, ctypes.addressof(answer))) >= 0 and bool(answer.value)
+        return read(volume, call)
     except OSError:
-        return False
+        return unknown
     finally:
         for thing in reversed(held):
             call(thing, 2)

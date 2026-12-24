@@ -29,6 +29,7 @@ _lock = threading.Lock()
 _windows = {}   # hwnd -> {"id": Chrome's window id, "name", "colour", "since": when it opened}
 _pages = {}     # Chrome's window id -> [(time, "loading" | "complete", url)]
 _cards = {}     # approval id -> hwnd
+_silent = set()  # Chrome's ids of the windows it doesn't tell about any more: asked in the old way
 _left = {}      # hwnd -> Chrome's window id (None: opened without the extension), the windows the agents' last request left open
 OPEN_WAIT = 3     # seconds for Chrome to open an agent's window
 _failed = [""]    # why the last open_window opened nothing, for the task log
@@ -245,7 +246,7 @@ def visited(hwnd, since, before, most, step=0.02, clock=time.time, sleep=time.sl
     """True as soon as Chrome says the window is on its way to a web page after `since`; False when it isn't within `most`
     seconds; None when Chrome doesn't say. before: the page it was on."""
     window = window_of(hwnd)
-    if window is None or not chrome_bridge.connected():
+    if window is None or not chrome_bridge.connected() or window in _silent and not _pages.get(window):
         return None
     began = clock()
     while True:
@@ -258,8 +259,10 @@ def visited(hwnd, since, before, most, step=0.02, clock=time.time, sleep=time.sl
         sleep(step)
 
 
-def own(hwnd, window, name, colour):
+def own(hwnd, window, name, colour, told=True):
+    """told: False for a window left open by an earlier task, which Chrome says nothing about any more. Every address in one took 1.2 s longer, waiting for its word."""
     with _lock:
+        (_silent.discard if told else _silent.add)(window)
         _windows[hwnd] = {"id": window, "name": name, "colour": colour, "since": time.time()}
         _pages.setdefault(window, [])
 

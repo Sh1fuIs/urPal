@@ -75,6 +75,12 @@ for i in range(1, 13):
 # The punctuation keys (US layout), and the symbols typed with shift on them: "1 2 + 1 4 4 =" works in one call.
 keys.VK.update({"=": 0xBB, "-": 0xBD, ".": 0xBE, "/": 0xBF, ";": 0xBA, "'": 0xDE, "[": 0xDB, "]": 0xDD,
                 "\\": 0xDC, "`": 0xC0})
+# The keyboard's sound keys. Windows takes them itself, whatever window is in front.
+SOUND_KEYS = {"volumemute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "nexttrack": 0xB0, "previoustrack": 0xB1, "mediastop": 0xB2, "playpause": 0xB3}
+SOUND_NAMES = {"volup": "volumeup", "voldown": "volumedown", "audiovolumeup": "volumeup", "audiovolumedown": "volumedown", "audiovolumemute": "volumemute",
+               "mediaplaypause": "playpause", "mediaplay": "playpause", "mediapause": "playpause", "medianext": "nexttrack", "medianexttrack": "nexttrack",
+               "mediatracknext": "nexttrack", "mediaprevious": "previoustrack", "mediaprevioustrack": "previoustrack", "mediatrackprevious": "previoustrack"}
+keys.VK.update(SOUND_KEYS)
 SHIFTED = {"+": "=", "_": "-", ">": ".", "?": "/", ":": ";", '"': "'", "{": "[", "}": "]", "|": "\\", "~": "`",
            "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0"}
 
@@ -172,6 +178,10 @@ def parse_keys(text):
     combos = []
     for part in re.split(r",\s*|\s+then\s+|\s+", text.strip().casefold()):
         if not part:
+            continue
+        plain = re.sub(r"[_-]", "", part)  # AudioVolumeUp, media_play_pause, volume-up
+        if SOUND_NAMES.get(plain, plain) in SOUND_KEYS:
+            combos.append((SOUND_NAMES.get(plain, plain),))
             continue
         if part in SHIFTED:  # "+", "@", "*": typed with shift
             combos.append(Sign.of(part))

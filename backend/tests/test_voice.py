@@ -1333,6 +1333,17 @@ class ListensOnceMore(Spoken):
         live, cards, steps = self.ask([*self.WANTS] + [None] * 90 + [*self.WANTS] + [None] * 90 + [self.CLOSED], "cancel")
         self.assertEqual((len(cards), steps, len(live.answers)), (2, [], 2))
 
+    def test_another_voice_right_after_its_own_question_is_the_answer(self):
+        # Real: "What message would you like to send?", "Say hi.", and a card asked whether they had said it.
+        first = [said("Book a table"), call("press", keys="k")]
+        for reply, cards in (("For how many people?", []), ("Your table is booked.", ["Four of us"])):
+            with self.subTest(reply=reply):
+                seen, real = [False], live_mode.Task.start_over
+                with patch.object(mic.Pieces, "others", lambda pieces, number: seen[0]), \
+                        patch.object(live_mode.Task, "start_over", lambda task: seen.__setitem__(0, True) or real(task)):  # everything after the first task sounds like somebody else
+                    _, events, _, _ = self.talk([*first, call("done", reply=reply), said("Four of us"), call("press", keys="j")] + [None] * 60 + [self.CLOSED], ("", "no"))
+                self.assertEqual([k["explanation"] for kind, k in events if kind == "approval"], cards)
+
     def test_the_users_own_voice_is_never_asked(self):
         live, cards, steps = self.ask([*self.WANTS, call("done", reply="Here it is."), self.CLOSED], others=False)
         self.assertEqual((cards, len(steps)), ([], 1))

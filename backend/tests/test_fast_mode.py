@@ -478,9 +478,9 @@ class FastTask(FastSetup):
 
     def test_tasks_for_people_stay_in_fast_mode(self):
         # Sending and posting are done in Fast mode: the Send or Post click waits on a card, so there's no hand-off.
-        self.fast("post about urPal on reddit", [call("done", reply="Posted.")])
+        self.fast("post about urPal on reddit", [call("done", reply="Posted."), call("done", reply="Posted.")])
         self.assertEqual(self.normal, [])
-        self.assertEqual(self.finished, ["Posted."])
+        self.assertEqual(self.finished, ["Posted." + live_mode.UNPROVEN_SEND])  # nobody was asked, so nothing was: held once, then said
         self.assertNotIn("use_normal", json.dumps(live_mode.TOOLS))
 
     def test_a_word_or_two_with_no_action_is_answered_not_acted_on(self):

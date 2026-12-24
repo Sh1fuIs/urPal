@@ -14,6 +14,9 @@ CONTROLS = {50000, 50002, 50003, 50005, 50011, 50013, 50019, 50031, 50015, 50024
 # renaming), and typing there jumps to a file by its letters, then Enter opens it.
 NOT_TEXT = (CONTROLS - {50003}) | {50007, 50029}  # the controls above (not a combo box), list item, data item
 NAME, VALUE_PATTERN, READ_ONLY, PASSWORD = 30005, 30043, 30046, 30019
+# A part of a web page made into a box without saying so (YouTube's comments) is only a group to Windows. It can be typed in when it takes the
+# keyboard and its text can be edited: the same marks on every site, in every language.
+GROUPS, TEXT_EDIT, TAKES_KEYS = {50026, 50025}, 30149, 30009
 VT_BOOL, VT_BSTR = 11, 8
 
 
@@ -91,6 +94,8 @@ def _takes_text(element):
         return True
     if kind in NOT_TEXT:
         return False
+    if kind in GROUPS and _flag(element, TEXT_EDIT) and _flag(element, TAKES_KEYS):
+        return True
     if _flag(element, VALUE_PATTERN):
         return not _flag(element, READ_ONLY)
     return None

@@ -1271,6 +1271,8 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
         TASK.card_wait = getattr(TASK, "card_wait", 0) + time.time() - shown
     if allowed:
         TASK.allowed = getattr(TASK, "allowed", 0) + 1  # Fast urPal: nothing was sent in a task where this didn't grow
+        if member and getattr(member, "crew", None):
+            member.crew.allowed = getattr(member.crew, "allowed", 0) + 1  # one of the two agents: the main one says what they did
     return allowed
 
 
@@ -2997,12 +2999,30 @@ def same_spot(app, x, y, look=b"", title=""):
     return None
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
+def final_at(hwnd, x, y):
+    """The name of the final button (send, post, delete...) at a spot that was picked by eye, else "". Fast urPal names such a spot by what it
+    looks like ("the arrow"), so the button's own name has to say what it does. A few ms."""
+    try:
+        sx, sy = desktop_apps.screen_point(hwnd, x, y)
+        desktop_apps.make_way(sx, sy)
+        name, kind = ui_tree.pressable_at(sx, sy)
+    except Exception:  # noqa: BLE001 - can't tell: judged by the name it was given
+        return ""
+    return name if risky_click(name, kind) else ""
+
+
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False):
+    """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
+    target is only what it looked like. words: what a send button would send, for the card. says_final: Gemini says that it sends, pays or deletes, whatever its name."""
     hwnd, error = target_window(query, emit)
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    risky = risky_click(target, kind) or confirms_loss(window, target, hwnd)
+    risky = bool(words) or says_final and str(kind or "").casefold() not in TEXT_BOXES or risky_click(target, kind) or confirms_loss(window, target, hwnd)
+    final = final_at(hwnd, x, y) if by_eye and not risky else ""
+    if final:
+        log_line(f"FAST a final button at the spot picked by eye | {final[:60]} | named {str(target)[:60]}")
+        risky, target = True, final
     stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck
@@ -3039,7 +3059,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
         TASK.approval_at = (hwnd, int(x), int(y))  # an agent's own window shows the card right beside this spot
         try:
             allowed = ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                                   warning + (question + " " if question else "") + f"Click {target}?", emit, confirm="Click",
+                                   warning + (question + " " if question else "") + (f"Send \u201c{words}\u201d?" if words else f"Click {target}?"), emit, confirm="Click",
                                    app=autopilot.from_window(window, exe), always_ask=bool(warning))
         finally:
             TASK.approval_at = None
@@ -3073,6 +3093,13 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     retry = dead == (hwnd, str(target)) and not double and not risky
     if retry:
         ui_tree.LAST.miss, pressed = "its press changed nothing before", None
+    elif covered:
+        sx, sy = desktop_apps.screen_point(hwnd, x, y)
+        pressed_at = time.time()
+        pressed = ui_tree.press_named(hwnd, str(target), sx, sy, rows=exe in BROWSERS)
+        if not pressed:
+            return {"ok": False, "error": f"Not clicked: '{target[:60]}' can't be reached now, something lies over it. Look at the newest frame."}
+        log_line(f"PRESSED by name (its spot is covered) | {str(target)[:60]}")
     elif not double and exe in mouse_apps():
         ui_tree.LAST.miss, pressed = "this app ignores presses", None
     else:
