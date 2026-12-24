@@ -134,6 +134,39 @@ def wait_for(query, seconds=10):
         time.sleep(min(WINDOW_LOOK, left))
 
 
+class Sign(tuple):
+    """The keys for one sign, where a US keyboard has it ("+" is shift with "="), and which sign it is: other keyboards have it
+    elsewhere."""
+    sign = ""
+
+    @classmethod
+    def of(cls, sign):
+        keys_for = cls(("shift", SHIFTED[sign]) if sign in SHIFTED else (sign,))
+        keys_for.sign = sign if not sign.isalpha() else ""  # a letter's key goes by its letter on every keyboard
+        return keys_for
+
+
+user32.GetKeyboardLayout.argtypes = [ctypes.c_ulong]
+user32.GetKeyboardLayout.restype = ctypes.c_void_p
+user32.VkKeyScanExW.argtypes = [ctypes.c_wchar, ctypes.c_void_p]
+user32.VkKeyScanExW.restype = ctypes.c_short
+
+
+def on_this_keyboard(combo, hwnd):
+    """The keys that make this sign on the keyboard the window is typed in with. "12+144=" pressed where a US keyboard has them
+    came out as "12*144+" on a German one, and as "&é+&''=" on a French one. Keys that aren't one sign stay as they are."""
+    sign = getattr(combo, "sign", "")
+    if not sign:
+        return combo
+    layout = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(hwnd, None)) or user32.GetKeyboardLayout(0)
+    found = user32.VkKeyScanExW(sign, layout) & 0xFFFF
+    code, held = found & 0xFF, found >> 8
+    if code in (0, 0xFF) or held > 7:  # this keyboard hasn't got it
+        return combo
+    there = tuple(name for bit, name in ((2, "ctrl"), (4, "alt"), (1, "shift")) if held & bit) + (code,)
+    return combo if there == tuple(combo[:-1]) + (keys.VK[combo[-1]],) else there
+
+
 def parse_keys(text):
     """'ctrl+s, enter' -> [('ctrl', 's'), ('enter',)]. Unknown keys raise ValueError."""
     combos = []
@@ -141,18 +174,19 @@ def parse_keys(text):
         if not part:
             continue
         if part in SHIFTED:  # "+", "@", "*": typed with shift
-            combos.append(("shift", SHIFTED[part]))
+            combos.append(Sign.of(part))
             continue
-        if part not in keys.VK and "+" not in part and all(c in keys.VK or c in SHIFTED for c in part):
-            # "144": one key after another
-            combos.extend(("shift", SHIFTED[c]) if c in SHIFTED else (c,) for c in part)
+        if part not in keys.VK and ("+" not in part or not any(c.isalpha() for c in part)) and all(
+                c in keys.VK or c in SHIFTED for c in part):
+            # "144" or "12+144=": one key after another
+            combos.extend(Sign.of(c) for c in part)
             continue
         names = tuple(n.strip().replace("control", "ctrl").replace("return", "enter")
                       for n in part.split("+"))
         unknown = [n for n in names if n not in keys.VK]
         if unknown or "win" in names:
             raise ValueError("Unknown key: " + ", ".join(unknown or ["win"]))
-        combos.append(names)
+        combos.append(Sign.of(part) if len(part) == 1 else names)
     if not combos:
         raise ValueError("No keys given.")
     return combos
@@ -562,7 +596,7 @@ def press(hwnd, combos):
     for index, combo in enumerate(combos):
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
-        keys.tap(*combo)
+        keys.tap(*on_this_keyboard(combo, hwnd))
         # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
         # made "1991-1956=" take 2.5 s.
         time.sleep(KEY_GAP if index < len(combos) - 1 else KEY_SETTLE)
