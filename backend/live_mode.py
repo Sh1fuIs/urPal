@@ -4279,7 +4279,7 @@ class Task:
             # waited 1.5 s and said "nothing opened to type in" (test 4, twice), then the name went in by type_text.
             return ""
         new = str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+n"
-        retried, opening = 0, False
+        retried, opening, looked, placed = 0, False, False, False
         # Enter on a folder in a Save window's list: what's typed next is the file's name (type_text finds its box).
         opened_folder = str(step.get("keys") or "").strip().casefold() in ("enter", "return") and before[4] not in TYPED_IN
         while True:
@@ -4301,14 +4301,20 @@ class Task:
             if changed and not same and (not to_type or ui_focus.focus_in_text_box() is not False or opened_folder
                                          and agent.is_save_dialog(now[1])):
                 break
-            if new and to_type and retried < NOTICES_MOST and time.time() - began >= STEP_OPENS / 2:
+            half = time.time() - began >= STEP_OPENS / 2
+            if new and to_type and retried < NOTICES_MOST and (half or not looked and now[4] == BUTTON and agent._plain(now[2]) == "ok"):
                 # Notepad brought up on a file that had been moved showed "Cannot find c.txt" a moment later, and that
                 # message took ctrl+n, three times in test 4. Closed (only a message with nothing but OK), it's pressed
                 # once more; so is a ctrl+n that changed nothing at all.
                 # Every tab whose file is gone has a message of its own: three of them, one after the other, each took the key.
+                looked = True
                 said = self.clear_notice() if now[0] != before[0] or now[4] == BUTTON else ""
-                if said or not retried and now[:2] == before[:2]:
-                    retried, began = retried + 1, time.time()  # the new one gets the whole time too: it was given up the moment it was pressed
+                if half and not said and not placed:
+                    placed = True
+                    if self.cursor_in_page() and desktop_apps.control_text(self.hwnd) == "":
+                        break  # the new page was there, only without the cursor
+                if said or half and not retried and now[:2] == before[:2]:
+                    retried, began, looked = retried + 1, time.time(), False  # the new one gets the whole time too: it was given up the moment it was pressed
                     if said:
                         self.hwnd = front_window() or self.hwnd
                     agent.log_line(f"FAST ctrl+n went nowhere{' (a message had it)' if said else ''}: pressed once more")
@@ -4332,6 +4338,23 @@ class Task:
             return f"the window '{title[:80]}' is open now: look at it first."  # "Replace the file?", a save that failed
         seen.add(self.hwnd)
         return ""
+
+    def cursor_in_page(self):
+        """Before typing with no box named: a window made of one page to write in (Notepad, WordPad, an editor) whose keys go to something else in it, or
+        to nothing, gets the cursor back in its page, as a click there would. True when it was put there. Never while the window asks something, and never in
+        a browser. Real: a message closed, a new tab, then "no text box has the cursor", and ctrl+n and a click did nothing: 25 s."""
+        hwnd = self.hwnd
+        if not hwnd or desktop_apps.user32.GetForegroundWindow() != hwnd or is_browser(hwnd) or not desktop_apps.page_without_cursor(hwnd):
+            return False
+        self.clear_notice()
+        if any(i["kind"] == "button" and agent._plain(i["name"]) in CHOICES for i in agent.visible_controls(hwnd) or []) \
+                or agent.dialog_asks_loss(hwnd, self.title()):
+            return False  # a question is open in it: Gemini or the user answers that first
+        page = desktop_apps.page_without_cursor(hwnd)
+        if not page or not desktop_apps.give_cursor(page):
+            return False
+        agent.log_line(f"FAST the cursor was put in the page: nothing you can type in had it | {self.title()[:60]}")
+        return True
 
     def clear_notice(self):
         """Closes a message inside the window that has the keyboard and offers nothing but OK, and returns what it
@@ -4697,6 +4720,8 @@ class Task:
             agent.log_line("FAST paste refused: no text in the clipboard, and a box for text")
             return {"ok": False, "error": "Not pressed: there's no text in the clipboard any more, so nothing would come here: cutting or copying a file took the place of what "
                     "was copied before. Type the text here, or copy it again first."}
+        if not desktop_apps.focused_in(self.hwnd):
+            self.cursor_in_page()  # the keys would go to nothing: ctrl+n did nothing, twice
         copies = bool(pressed & {("ctrl", "c"), ("ctrl", "x")})
         taken = self.files_taken() if copies else ""
         clipboard = clipboard_count() if copies else 0
@@ -4713,6 +4738,8 @@ class Task:
             if done == "opener":
                 agent.log_line("FAST back: to the tab the page was opened from")
                 result = noting(result, "That page had its own tab. You're back in the tab it was opened from.")
+        elif pressed == {("enter",)} and desktop_apps.new_lines(self.hwnd, len(combos)):
+            result = {"ok": True}  # the key would have made the app correct the word before it: Notepad wrote "Charlie" for "charlie"
         else:
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
                 result = desktop_apps.press(self.hwnd, combos)
@@ -5075,6 +5102,8 @@ class Task:
                         "those unless the user wrote them in this request. Leave that box for the user and say so."}
             self.typed_names.update(line.strip().strip('"').rsplit("\\", 1)[-1].casefold() for line in text.splitlines() if line.strip())
             into = " ".join(str(args.get("into") or "").split())[:120]
+            if not into:
+                self.cursor_in_page()
             at = None
             new_tab = not self.part and is_browser(self.hwnd) and own_page(self.hwnd)
             wrong_hour = self.hour_of_the_day(text, into)
@@ -5215,9 +5244,6 @@ class Task:
                 self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1])
             elif not at:
                 self.emit("pointer", label="Typing " + text[:40])
-            if args.get("enter") and not at and desktop_apps.focus_is_document(self.hwnd):
-                # In a document Enter is only the line's end, and it goes in with the text: pressed as a key, it made Notepad write "Charlie" for "charlie".
-                args, text = {k: v for k, v in args.items() if k != "enter"}, text + "\n"
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             with timed("typing", inner=True):
                 choice = {}
@@ -6558,7 +6584,7 @@ STARTS_FRESH = {("ctrl", "n"), ("ctrl", "shift", "n"), ("ctrl", "t"), ("ctrl", "
 ADDRESS_BAR = {"address bar", "address and search bar"}
 NEW_FOLDER_FOR = 20  # seconds after ctrl+shift+n in File Explorer in which typing names the new folder
 STEP_LOOK, STEP_OPENS, STEP_CHANGES = 0.03, 1.5, 0.6  # seconds: between looks; the longest wait for a box; for a change
-NOTICES_MOST = 4  # messages in the way of a new document that are closed one after another
+NOTICES_MOST = 20  # messages in the way of a new document that are closed one after another, each in a moment
 DIALOG_SHOWS = 5.0  # seconds a dialog gets to be shown once it has switched its window off (1.2 on a slow PC, for a Save window)
 SAVE_SHOWS = 0.4  # seconds a saved file gets to be on the disk; only waited for when it isn't
 SAVED_WRONG = ("Not done yet: the file you just saved isn't at {path}. The save went under another name or to another folder, or didn't happen; the window's title is "

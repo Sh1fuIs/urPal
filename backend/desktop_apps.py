@@ -298,6 +298,39 @@ def flow_into(hwnd, box, text, seconds):
     return True
 
 
+EM_SETLANGOPTIONS, EM_GETLANGOPTIONS, SPELLING = 0x0478, 0x0479, 0x0800  # IMF_SPELLCHECKING: the box's own spelling, corrections with it
+
+
+def _box_number(box, message, value=0):
+    """Asks a text box for a number, or gives it one; None without an answer."""
+    out = ctypes.c_size_t()
+    return out.value if user32.SendMessageTimeoutW(box, message, 0, ctypes.c_void_p(value), 2, 300, ctypes.byref(out)) else None
+
+
+@contextlib.contextmanager
+def as_written(box):
+    """While this lasts, a Windows text box that corrects words by itself (Notepad's page: "charlie" became "Charlie" 0.2 s after its line's end) leaves them as
+    they were written. That's the box's own switch, put back at once; what was written meanwhile stays. Gives whether there was one to put off."""
+    was = (_box_number(box, EM_GETLANGOPTIONS) or 0) if box and class_name(box).casefold().startswith("richedit") else 0
+    if was & SPELLING:
+        _box_number(box, EM_SETLANGOPTIONS, was & ~SPELLING)
+    try:
+        yield bool(was & SPELLING)
+    finally:
+        if was & SPELLING:
+            _box_number(box, EM_SETLANGOPTIONS, was)
+
+
+def new_lines(hwnd, count):
+    """Enter in a box of many lines that corrects the word before it, as a line's end written into it: True when done, False for any other box (press the
+    key: in a box of one line Enter starts something)."""
+    box = text_box(hwnd)
+    if not box or not user32.GetWindowLongW(box, -16) & 0x0004 or user32.GetForegroundWindow() != hwnd:  # ES_MULTILINE
+        return False
+    with as_written(box) as corrects:
+        return corrects and flow_into(hwnd, box, "\n" * count, 0)
+
+
 def box_holds(hwnd):
     """What the box with the cursor holds now; None when Windows can't say."""
     have = control_text(hwnd)
@@ -356,7 +389,9 @@ def letters_into(hwnd, text, name, replace, held):
     plain = control_text(hwnd)
     before = plain if plain is not None else "" if replace else held
     seconds = min(TYPE_TIME, TYPE_GAP * len(text))
-    if not (flow_into(hwnd, document, text, seconds) if document else type_letters(hwnd, text, seconds)):
+    with as_written(document):
+        arrived = flow_into(hwnd, document, text, seconds) if document else type_letters(hwnd, text, seconds)
+    if not arrived:
         return {"ok": False, "error": f"'{name}' lost the keyboard while typing, so only a part may be in the box. Look at it, then type the "
                 "whole text again with over 'replace'."}
     end, seen = time.time() + PASTE_WAIT, None
@@ -401,6 +436,8 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
     if ui_focus.focus_is_password():  # Windows marks the box as a password field: never typed, never logged
         return {"ok": False, "password_field": True, "window": name, "error": PASSWORD_FIELD}
     in_box = True if new_document else ui_focus.focus_in_text_box()
+    if in_box is False and cursor_in_document(hwnd):
+        in_box = True  # the keys go there: what UI Automation says of the focus can lag behind a message that just closed
     if not new_document:
         if in_box is False:  # (None: Windows can't tell, so paste as before)
             return {"ok": False, "error": f"No text box has the cursor in '{name}', so nothing was typed. Give the "
@@ -550,6 +587,43 @@ def document_box(hwnd):
         return True
     user32.EnumChildWindows(hwnd, each, 0)
     return found[0] if len(found) == 1 else None
+
+
+def focused_in(hwnd):
+    """The part of hwnd's program that gets the keys (a window handle), None when none does or it doesn't say."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    return info.hwndFocus if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)) else None
+
+
+def cursor_in_document(hwnd):
+    """The keys go to a document of hwnd that can be written in, by Windows' own account."""
+    page = focused_in(hwnd)
+    return bool(page) and _is_document(page) and user32.GetAncestor(page, 2) == hwnd and not user32.GetWindowLongW(page, -16) & 0x0800  # GA_ROOT, ES_READONLY
+
+
+def page_without_cursor(hwnd):
+    """The one page to write in that a window is made of (Notepad's, WordPad's, an editor's: a third of it or more, not read only), when the keys go to
+    something else in the window or to nothing at all; None otherwise. Well under 1 ms."""
+    page = document_box(hwnd)
+    if not page or focused_in(hwnd) == page or not user32.IsWindowEnabled(page) or user32.GetWindowLongW(page, -16) & 0x0800:  # ES_READONLY
+        return None
+    whole, part = w.RECT(), w.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(whole)) or not user32.GetWindowRect(page, ctypes.byref(part)):
+        return None
+    size = [max(0, r.right - r.left) * max(0, r.bottom - r.top) for r in (whole, part)]
+    return page if size[1] * 3 >= size[0] > 0 else None
+
+
+def give_cursor(box):
+    """Puts the cursor in a box of the window in front, as a click in it would; True when the keys go there now."""
+    me, its = ctypes.windll.kernel32.GetCurrentThreadId(), user32.GetWindowThreadProcessId(box, None)
+    joined = its != me and bool(user32.AttachThreadInput(me, its, True))
+    try:
+        user32.SetFocus(ctypes.c_void_p(box))
+    finally:
+        if joined:
+            user32.AttachThreadInput(me, its, False)
+    return focused_in(box) == box
 
 
 def control_text(hwnd):

@@ -128,19 +128,23 @@ class OneByOne(unittest.TestCase):
 
 
 class InADocument(FastSetup):
-    def test_the_lines_end_goes_in_with_its_text(self):
-        # Pressed as a key after it, Enter made Notepad write "Charlie" for "charlie".
-        task, typed = live_mode.Task("write the names down", quiet), []
-        task.hwnd = WINDOW
-        for document, text, enters in ((True, "ivy\n", 0), (False, "ivy", 1)):
-            typed.clear()
-            with patch.object(desktop_apps, "focus_is_document", return_value=document), patch.object(desktop_apps, "text_box", return_value=5), \
-                 patch.object(agent, "type_in_window", side_effect=lambda where, words, *a, **k: typed.append(words) or {"ok": True}), \
-                 patch.object(desktop_apps, "control_text", return_value=""), patch.object(live_mode, "is_browser", return_value=False), \
-                 patch.object(task, "keys", return_value={"ok": True}) as keys, self.subTest(document=document):
-                self.assertTrue(task.act("type_text", {"text": "ivy", "enter": True})["ok"])
-                self.assertEqual((typed, keys.call_count), ([text], enters))
-            task.typed_all, task.typed_last = [], None
+    def test_enter_is_written_where_the_app_corrects_words_and_pressed_anywhere_else(self):
+        # Pressed after the text, it made Notepad write "Charlie" for "charlie".
+        for corrects, keys, card, presses in ((True, "enter", "", 0), (True, "enter, enter", "", 0), (False, "enter", "", 1), (True, "ctrl+s", "", 1), (True, "enter", "may send", 0)):
+            task = live_mode.Task("write the names down", quiet)
+            task.hwnd = WINDOW
+            with patch.object(desktop_apps, "new_lines", return_value=corrects) as lines, patch.object(desktop_apps, "press", return_value={"ok": True}) as press, \
+                 patch.object(live_mode, "is_browser", return_value=False), patch.object(task, "title", return_value="names - Writer"), \
+                 patch.object(live_mode, "card_for", return_value=card), patch.object(live_mode, "point_at_focus"), patch.object(agent, "log_line"), \
+                 patch.object(live_mode.ui_tree, "focus_info", return_value={}), patch.object(live_mode.ui_tree, "focused_box", return_value=None), \
+                 patch.object(agent, "dialog_asks_loss", return_value=False), patch.object(agent, "press_keys", return_value={"ok": True}) as asks, \
+                 self.subTest(keys, corrects=corrects, card=card):
+                self.assertTrue(task.keys("names - Writer", keys, None, typed=True)["ok"])
+                self.assertEqual((press.call_count, asks.call_count), (presses, 1 if card else 0))  # what may send something is asked first, and is a real key
+                if keys != "ctrl+s" and not card:
+                    lines.assert_called_once_with(WINDOW, keys.count("enter"))
+                else:
+                    lines.assert_not_called()
 
     def test_every_message_in_the_way_of_a_new_document_is_closed(self):
         # Three tabs whose files were gone, each with a message that took ctrl+n: given up after the first, 32 s were lost.
@@ -155,6 +159,150 @@ class InADocument(FastSetup):
              patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: len(pressed) == 3), patch.object(desktop_apps, "control_text", return_value=""):
             self.assertEqual(task.ready(old, {"keys": "ctrl+n"}, {"text": "roses"}, {WINDOW}), "")
         self.assertEqual((pressed, messages), (["ctrl+n"] * 3, []))
+
+
+class WordsStayAsWritten(unittest.TestCase):
+    """A real text box of Windows' own, off the screen, with its spelling on."""
+
+    def setUp(self):
+        ctypes.WinDLL("Msftedit.dll")
+        user32 = desktop_apps.user32
+        user32.CreateWindowExW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4
+        self.box = user32.CreateWindowExW(0x08000080, "RICHEDIT50W", "", 0x80000004, -5000, -5000, 300, 200, None, None, None, None)  # WS_POPUP | ES_MULTILINE
+        self.assertTrue(self.box)
+        self.addCleanup(user32.DestroyWindow, self.box)
+        self.start(patch.object(user32, "GetForegroundWindow", return_value=self.box))
+        self.switch(True)
+
+    def start(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def switch(self, on):
+        was = desktop_apps._box_number(self.box, desktop_apps.EM_GETLANGOPTIONS)
+        desktop_apps._box_number(self.box, desktop_apps.EM_SETLANGOPTIONS, was | desktop_apps.SPELLING if on else was & ~desktop_apps.SPELLING)
+
+    def spelling(self):
+        return bool(desktop_apps._box_number(self.box, desktop_apps.EM_GETLANGOPTIONS) & desktop_apps.SPELLING)
+
+    def test_its_corrections_pause_only_while_something_is_written(self):
+        before = desktop_apps._box_number(self.box, desktop_apps.EM_GETLANGOPTIONS)
+        with desktop_apps.as_written(self.box) as paused:
+            self.assertTrue(paused)
+            self.assertFalse(self.spelling())
+        self.assertEqual(desktop_apps._box_number(self.box, desktop_apps.EM_GETLANGOPTIONS), before)
+        with self.assertRaises(ValueError), desktop_apps.as_written(self.box):
+            raise ValueError
+        self.assertTrue(self.spelling())  # back on after a step that broke, too
+
+    def test_a_box_without_it_and_no_box_are_left_alone(self):
+        self.switch(False)
+        with desktop_apps.as_written(self.box) as paused:
+            self.assertFalse(paused)
+        self.assertFalse(self.spelling())
+        with desktop_apps.as_written(None) as paused:
+            self.assertFalse(paused)
+
+    def test_text_and_line_ends_go_in_with_it_paused(self):
+        paused, real = [], desktop_apps.flow_into
+
+        def flow(*args):
+            paused.append(not self.spelling())
+            return real(*args)
+        with patch.object(desktop_apps, "flow_into", side_effect=flow), patch.object(desktop_apps, "focus_is_document", return_value=True), \
+             patch.object(desktop_apps, "text_box", return_value=self.box), patch.object(desktop_apps.keys, "title", return_value="names"), \
+             patch.object(desktop_apps, "control_text", side_effect=lambda _: desktop_apps.text_in(self.box)):
+            self.assertTrue(desktop_apps.letters_into(self.box, "ivy met charlie\n", "names", False, None)["ok"])
+            self.assertTrue(desktop_apps.new_lines(self.box, 2))
+            self.switch(False)
+            self.assertFalse(desktop_apps.new_lines(self.box, 1))  # a plain box: the key is pressed, as ever
+            self.switch(True)
+            with patch.object(desktop_apps.user32, "GetWindowLongW", return_value=0):
+                self.assertFalse(desktop_apps.new_lines(self.box, 1))  # a box of one line: Enter starts something there
+        self.assertEqual(paused, [True, True])
+        self.assertEqual(desktop_apps.text_in(self.box).replace("\r\n", "\n").replace("\r", "\n"), "ivy met charlie\n\n\n")
+
+
+class ThePageLostTheCursor(FastSetup):
+    """A real window off the screen with a real page in it: after a message closed, the keys went to nothing, and 25 s went by."""
+
+    def setUp(self):
+        super().setUp()
+        ctypes.WinDLL("Msftedit.dll")
+        self.user32 = desktop_apps.user32
+        self.user32.CreateWindowExW.restype = ctypes.c_void_p
+        self.user32.CreateWindowExW.argtypes = [ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4
+        self.window = self.user32.CreateWindowExW(0x08000080, "Static", "names - Writer", 0x90000000, -5000, -5000, 400, 300, None, None, None, None)  # WS_POPUP | WS_VISIBLE
+        self.page = self.child("RICHEDIT50W", 0x4, 380, 260)
+        self.addCleanup(self.user32.DestroyWindow, self.window)
+        self.task = live_mode.Task("write the names down", quiet)
+        self.task.hwnd = self.window
+        for patcher in (patch.object(self.user32, "GetForegroundWindow", return_value=self.window), patch.object(live_mode, "is_browser", return_value=False),
+                        patch.object(agent, "log_line"), patch.object(agent, "dialog_asks_loss", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.keys_to(None)
+
+    def child(self, kind, style, width, height):
+        made = self.user32.CreateWindowExW(0, kind, "", 0x50000000 | style, 0, 0, width, height, self.window, None, None, None)  # WS_CHILD | WS_VISIBLE
+        self.assertTrue(made)
+        return made
+
+    def keys_to(self, part):
+        self.user32.SetFocus(ctypes.c_void_p(part))
+        self.assertEqual(desktop_apps.focused_in(self.window), part)
+
+    def put_back(self, *buttons):
+        shown = [{"kind": "button", "name": b, "x": 5, "y": 5} for b in buttons]
+        with patch.object(agent, "visible_controls", return_value=shown), patch.object(self.task, "clear_notice", return_value=""):
+            return self.task.cursor_in_page()
+
+    def test_it_gets_it_back_from_nothing_and_from_a_toolbar(self):
+        self.assertTrue(self.put_back("Bold", "Add New Tab"))
+        self.assertEqual(desktop_apps.focused_in(self.window), self.page)
+        self.assertTrue(desktop_apps.cursor_in_document(self.window))
+        self.assertFalse(self.put_back())  # it has it: nothing to do
+        self.keys_to(self.child("Button", 0, 20, 20))
+        self.assertFalse(desktop_apps.cursor_in_document(self.window))
+        self.assertTrue(self.put_back())
+
+    def test_never_while_the_window_asks_something(self):
+        self.assertFalse(self.put_back("Don't save", "Bold"))
+        self.assertIsNone(desktop_apps.focused_in(self.window))
+
+    def test_only_a_page_that_is_the_window_and_can_be_written_in(self):
+        self.user32.SetWindowPos(ctypes.c_void_p(self.page), None, 0, 0, 100, 60, 0x0016)  # a small box among other things: not the window's page
+        self.assertFalse(self.put_back())
+        self.user32.DestroyWindow(ctypes.c_void_p(self.page))
+        self.page = self.child("RICHEDIT50W", 0x804, 380, 260)  # read only: a licence to read
+        self.assertFalse(self.put_back())
+        self.keys_to(self.page)
+        self.assertFalse(desktop_apps.cursor_in_document(self.window))
+        self.child("RICHEDIT50W", 0x4, 190, 260)  # two pages side by side: which one isn't said
+        self.keys_to(None)
+        self.assertFalse(self.put_back())
+
+    def test_keys_that_would_go_to_nothing_get_it_first(self):
+        pressed = []
+        with patch.object(self.task, "cursor_in_page", side_effect=lambda: pressed.append("cursor")), patch.object(self.task, "title", return_value="names - Writer"), \
+             patch.object(desktop_apps, "press", side_effect=lambda *a: pressed.append("keys") or {"ok": True}), patch.object(live_mode, "point_at_focus"), \
+             patch.object(live_mode.ui_tree, "focus_info", return_value={}), patch.object(live_mode.ui_tree, "focused_box", return_value=None):
+            self.assertTrue(self.task.keys("names - Writer", "ctrl+n", None)["ok"])
+            self.keys_to(self.page)
+            self.assertTrue(self.task.keys("names - Writer", "ctrl+n", None)["ok"])
+        self.assertEqual(pressed, ["cursor", "keys", "keys"])
+
+    def test_a_message_is_closed_at_once_not_after_a_wait(self):
+        old, new = (self.window, "ivy.txt - Writer", "OK", (0, 0, 5, 5), live_mode.BUTTON), (self.window, "Untitled - Writer", "Page", (0, 0, 5, 5), 50030)
+        pressed, began = [], time.time()
+        with patch.object(self.task, "clear_notice", side_effect=["ivy.txt can't be found", ""]), patch.object(live_mode, "STEP_OPENS", 4.0), \
+             patch.object(self.task, "act", side_effect=lambda name, args: pressed.append(args["keys"]) or {"ok": True}), \
+             patch.object(self.task, "state", side_effect=lambda: new if pressed else old), patch.object(self.task, "in_document", return_value=False), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", side_effect=lambda: bool(pressed)), patch.object(desktop_apps, "control_text", return_value=""):
+            self.assertEqual(self.task.ready(old, {"keys": "ctrl+n"}, {"text": "roses"}, {self.window}), "")
+        self.assertEqual(pressed, ["ctrl+n"])
+        self.assertLess(time.time() - began, 1.0)
 
 
 class NotWhereItWasSaved(FastSetup):
