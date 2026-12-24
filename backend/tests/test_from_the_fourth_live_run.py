@@ -1,8 +1,11 @@
 """What the first runs on the third round's build showed (24 December 2026): a red outline taken for a filled rectangle by the last look, clicks on the canvas
 refused after one that changed nothing, the task's own picture called an old file."""
+import shutil
 import struct
+import tempfile
 import unittest
 import zlib
+from pathlib import Path
 from unittest.mock import patch
 
 import _isolate  # noqa: F401
@@ -244,6 +247,16 @@ class ClocksAndNames(FastSetup):
             with patch.object(ui_tree, "focus_info", return_value={"rect": rect}), patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)):
                 self.assertEqual(bool(self.held("at 8:15 PM", "08", "")), held)
 
+    def test_what_a_box_said_before_still_holds(self):
+        task = live_mode.Task("at 8:15 PM", lambda *a, **k: None)
+        task.hwnd, says = WINDOW, {100: (0.0, 23.0), 200: None}
+        with patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), patch.object(ui_tree, "range_at", side_effect=lambda x, y: says[x]):
+            for _ in range(2):
+                boxes = [{"kind": "spinner", "name": n, "x": x, "y": 100} for n, x in (("Stunden", 100), ("Minuten", 200))]
+                task.limits(list(enumerate(boxes, 1)))
+                self.assertEqual((boxes[0]["clock"], boxes[1]["clock"]), (True, False))
+                says[100] = None
+
     def test_a_line_of_the_list_as_a_name(self):
         plain = live_mode.plain_names
         self.assertEqual(plain({"name": 'radio "Mittel"', "mark": 6}), {"name": "Mittel", "mark": 6})
@@ -251,6 +264,59 @@ class ClocksAndNames(FastSetup):
         self.assertEqual(plain({"clicks": [{"name": "checkbox 'Speck'"}, {"mark": 2}]})["clicks"], [{"name": "Speck"}, {"mark": 2}])
         for name in ('Say "hello"', "Medium", 'open "file"', 'radio'):
             self.assertEqual(plain({"name": name})["name"], name)
+
+
+class FilesThatWerentWritten(FastSetup):
+    def setUp(self):
+        super().setUp()
+        self.docs = Path(tempfile.mkdtemp(prefix="urpal-fourth-"))
+        self.addCleanup(shutil.rmtree, self.docs, True)
+        self.start(patch.object(agent, "known_folders", return_value={"Documents": str(self.docs)}))
+
+    def task(self, prompt):
+        task = live_mode.Task(prompt, lambda *a, **k: None)
+        task.hwnd = WINDOW
+        return task
+
+    def test_a_file_isnt_written_in_the_browser(self):
+        writes = [{"keys": "ctrl+n"}, {"text": "Milch\nBrot"}, {"keys": "ctrl+s"}, {"text": str(self.docs / "liste.txt"), "enter": True}]
+        page = [{"keys": "ctrl+s"}, {"text": str(self.docs / "seite.html"), "enter": True}]
+        pressed = []
+        self.start(patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(combos) or {"ok": True}))
+        for browser, steps, refused in ((True, writes, True), (False, writes, False), (True, page, False), (True, [{"keys": "ctrl+n"}, {"text": "wetter"}], False)):
+            with patch.object(live_mode, "is_browser", return_value=browser):
+                self.assertEqual(bool(self.task("write my list").file_in_browser(steps)), refused)
+        with patch.object(live_mode, "is_browser", return_value=True):
+            self.assertIn("is a browser", self.task("write my list").act("keyboard", {"steps": writes})["error"])
+        self.assertEqual(pressed, [])
+
+    def test_a_file_that_isnt_there_at_the_end_is_told_once(self):
+        task = self.task("Write the prices and save them to Documents\\markt\\preise.txt.")
+        task.typed_names.add("preise.txt")  # typed, but into something else
+        self.assertIn("preise.txt' isn't on the disk", task.not_on_disk())
+        self.assertEqual(task.not_on_disk(), "")
+        (self.docs / "markt").mkdir()
+        (self.docs / "markt" / "preise.txt").write_text("1", encoding="utf-8")
+        self.assertEqual(self.task("Write the prices and save them to Documents\\markt\\preise.txt.").not_on_disk(), "")
+        for other in ("Open Documents\\alt.txt and read it to me", "Save the prices", "make a folder Documents\\markt2"):
+            self.assertEqual(self.task(other).not_on_disk(), "", other)
+
+    def test_files_clicked_in_one_go_are_selected_together(self):
+        rows = {n: {"kind": "listitem", "name": name, "x": 100, "y": 100 * n} for n, name in ((1, "Apfel"), (2, "Birne"), (3, "Kirsche"))}
+        for program, kind, also in (("explorer.exe", "listitem", [None, True, True]), ("chrome.exe", "listitem", [None, None, None]),
+                                    ("explorer.exe", "button", [None, None, None])):
+            task, did = self.task("move the fruit"), []
+            task.marks = [{n: dict(i, kind=kind) for n, i in rows.items()}]
+            with patch.object(live_mode, "program_of", return_value=program), \
+                    patch.object(task, "click", side_effect=lambda where, args: did.append(args.get("also")) or {"ok": True}):
+                got = task.click_several("Obst", [{"name": i["name"], "mark": n} for n, i in rows.items()])
+            self.assertEqual(did, also)
+            self.assertEqual("selected together" in got["clicked"], also[1] is True)
+
+    def test_one_renamed_since_isnt_missing(self):
+        task = self.task("save Documents\\roh.txt, then call it fertig.txt")
+        task.was_there = frozenset({str(self.docs / "roh.txt")})
+        self.assertEqual(task.not_on_disk(), "")
 
 
 if __name__ == "__main__":

@@ -2091,7 +2091,7 @@ class Task:
         self.failures = 0  # failed in a row
         self.to_save, self.lost_told = set(), 0  # files it means to make, not on the disk when their path was typed
         self.drafts_told, self.chained = set(), False  # (window, text) of the drafts Gemini was told of; typing on in one keyboard call
-        self.hours_told = set()
+        self.hours_told, self.ranges = set(), {}
         self.left_tabs, self.tabs_before, self.tabs_told = [], set(), set()  # ids: tabs it opened another one from; those there then; ones it was brought back from
         self.opened = set()  # the pages opened in this task (site and path): opening one again only adds a tab
         self.chrome_windows = set()  # urPal's own Chrome windows this task opened through the extension
@@ -2275,7 +2275,8 @@ class Task:
         """How far the number boxes in the list go, with each: 7 typed for 7:30 PM was half past seven in the morning, in a clock that goes to 23."""
         boxes = [item for _, item in chosen if item["kind"] == "spinner"][:RANGES_MOST]
         for item in boxes:
-            item["range"] = ui_tree.range_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"]))
+            known = self.hwnd, item["name"]  # Chrome doesn't answer for a box that was just clicked: what it said before still holds
+            item["range"] = self.ranges[known] = ui_tree.range_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"])) or self.ranges.get(known)
         for item, beside in zip(boxes, [*boxes[1:], None]):  # the minutes right beside it: Chrome doesn't always say how far those go
             item["clock"] = bool(beside) and item["range"] == (0, 23) and beside["range"] in (None, (0, 59)) and abs(beside["y"] - item["y"]) < SAME_ROW * 2
 
@@ -4034,6 +4035,19 @@ class Task:
         now = site_page(address) if (address := ui_tree.document_url(self.hwnd)) else ""
         return not now or now in (page, self.landed.get(page))
 
+    def file_in_browser(self, steps):
+        """Why these steps, that write a text and save it as a file, aren't for the browser in front: ctrl+n meant for Notepad opened a Chrome window, the text
+        went into its address bar, and "saved" was the answer. A page saved from there has nothing typed before ctrl+s."""
+        wrote = False
+        for n, step in enumerate(steps):
+            keys = str(step.get("keys") or "").replace(" ", "").casefold()
+            wrote = wrote or bool(step.get("text"))
+            if wrote and keys in ("ctrl+s", "ctrl+shift+s") and any(WHOLE_PATH.match(str(s.get("text") or "").strip().strip('"')) for s in steps[n + 1:]) \
+                    and is_browser(self.hwnd):
+                agent.log_line(f"FAST keyboard refused: a file to write, with the browser in front | {self.title()[:60]}")
+                return IN_BROWSER
+        return ""
+
     def keyboard(self, steps):
         """Several keyboard steps in one call. Each one goes through act(), so every check and approval card is the
         same as for a single key press or typing; the first that fails stops the rest. Making a folder took three
@@ -4055,6 +4069,9 @@ class Task:
             # {"text": "alpha", "keys": "ctrl+shift+v"}: only the keys were pressed, and the text was lost without a word.
             return {"ok": False, "error": f"Nothing done: step {both} has both keys and text. Each step is one or the other: "
                     "split it into two steps, in the order you mean."}
+        not_here = self.file_in_browser(steps)
+        if not_here:
+            return {"ok": False, "error": not_here}
         # A folder's path typed in a Save window and left without Enter goes nowhere: the new folder after it was made in
         # whatever folder the window showed, and calc.txt landed in another task's folder.
         steps = [dict(s, enter=True) if n + 1 < len(steps) and s.get("text") and not s.get("keys") and not s.get("enter")
@@ -5164,6 +5181,25 @@ class Task:
         agent.log_line(f"FAST done held: the request names {', '.join(missing)[:80]}, never made or used")
         return ASKED_FILES.format(names=", ".join(f"'{n}'" for n in missing[:4]))
 
+    def not_on_disk(self):
+        """The files the request wants saved in a place it names (Documents\\...\\x.txt) that aren't there at the end, told once: the name was typed, but not
+        into a Save window. Under a ms."""
+        if getattr(self, "disk_told", None) is self.done or not SAVES.search(self.prompt):
+            return ""
+        asked, missing = " ".join(self.job().split()), []
+        for known, root in agent.known_folders().items():
+            for rest in re.findall(r"(?<!\w)(?:%s|%s)[\\/]+([^\s\"<>|:*?]+)" % (re.escape(known), re.escape(os.path.basename(root))), asked, re.I):
+                path = os.path.normpath(os.path.join(root, rest.rstrip(".,;:!?)'\"")))
+                name = os.path.basename(path).casefold()
+                if FILE_EXTENSION.search(name) and not os.path.exists(path) and path not in missing \
+                        and not any(os.path.basename(p).casefold() in (name, os.path.splitext(name)[0]) for p in self.was_there):
+                    missing.append(path)
+        if not missing:
+            return ""
+        self.disk_told = self.done
+        agent.log_line(f"FAST done held: not on the disk | {', '.join(missing)[:160]}")
+        return NOT_ON_DISK.format(names=", ".join(f"'{p}'" for p in missing[:4]))
+
     def files_to_make(self):
         """The files the request wants written whose names were never typed or used."""
         return self.files_named() if SAVES.search(self.prompt) else []
@@ -5718,6 +5754,8 @@ class Task:
             agent.log_line(f"FAST {pad} pressed for {len(items)} clicks on Calculator's buttons")
             result = self.keys(where, pad, None)
             return dict(result, clicked="; ".join(i["name"][:60] for i in items)) if result.get("ok") else result
+        # Files clicked one after another: each click lets go of the one before. Three were clicked, cut and pasted, and only the last one was moved.
+        together = len(items) > 1 and program_of(self.hwnd) == "explorer.exe" and all(i["kind"] in agent.ROWS for i in items)
         unsure = []  # nothing on screen changed after these
         did, before, agent.TASK.series_from = [], (front_window(), self.title()), time.time()
         try:
@@ -5725,7 +5763,7 @@ class Task:
                 agent.check_stop()
                 agent.TASK.series = at + 1 < len(items)  # the waits after a click (a download, the new frame) once, at the end
                 number = next((n for n, i in self.marks[-1].items() if i is item), None)
-                result = self.click(where, {"mark": number, "name": item["name"]} if number is not None
+                result = self.click(where, dict({"mark": number, "name": item["name"]}, **({"also": True} if together and at else {})) if number is not None
                                     else {"name": item["name"], "x": item["x"], "y": item["y"]})
                 error = "" if result.get("ok") else result.get("error") or "it didn't work."
                 if not error:
@@ -5740,7 +5778,7 @@ class Task:
                             f"them again: {'; '.join(did) or 'none'}."}
         finally:
             agent.TASK.series, agent.TASK.series_from = False, None
-        out = {"ok": True, "clicked": "; ".join(did)}
+        out = {"ok": True, "clicked": "; ".join(did) + (" (all of them selected together)" if together else "")}
         if unsure:
             out["check"] = (f"Nothing on screen changed after clicking: {'; '.join(unsure)}. Look at the newest frame: click "
                             "only the ones that really aren't done, one at a time.")
@@ -6101,6 +6139,10 @@ UP_AND_DOWN = ("Not scrolled: you're going up and down the same page. Do it anot
 SAVES = re.compile(r"(?i)\b(save|write|create|make|put)\b")
 ASKED_FILES = ("Not finished: the task names {names}, and nothing you did made or used it. Go through the task again and do every part "
                "that's left, in order, then save it. If the task doesn't ask you to make it, call done again.")
+NOT_ON_DISK = ("Not finished: {names} isn't on the disk. What you typed didn't go into a file: look at the newest frame for where it went. Open the app to write it "
+               "in (open_app), write it there, save it with ctrl+s and that path. If the task doesn't want it there, call done again.")
+IN_BROWSER = ("Nothing done: the window in front is a browser, and there this text would go into its address bar, not into a file. Open the app to write it in "
+              "first (open_app: Notepad for plain text), then send these steps again.")
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
 NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. {how} Only what they asked "
@@ -8046,7 +8088,7 @@ def run(prompt, emit, voice=False, part=""):
                 missed = (task.wordless(args, said) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") \
                     or ((task.review() if voice or part else task.last_look()) if name == "done" and not (args.get("missing") is True and task.only_looking()) else "")
                 if name == "done" and not part:
-                    missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() \
+                    missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() or ("" if args.get("missing") is True else task.not_on_disk()) \
                         or ("" if args.get("missing") is True or getattr(task, "answered", False) else task.unproven(args))
                 if missed:
                     agent.log_line(f"FAST done held after {len(task.done)} actions: {' '.join(missed.split())[:60]}")
