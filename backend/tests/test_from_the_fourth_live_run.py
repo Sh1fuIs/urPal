@@ -52,21 +52,21 @@ class PictureFactsTest(unittest.TestCase):
     def test_a_line_and_a_filled_shape_are_told_apart(self):
         picture = box(box(canvas(), 10, 10, 80, 60, RED), 110, 20, 180, 90, BLUE, BLUE)
         facts = picture_facts.facts(png(picture))
-        self.assertIn("from (10, 10) to (80, 59): only a line in RGB(237, 28, 36), not filled: its middle is RGB(255, 255, 255)", facts)
-        self.assertIn("from (110, 20) to (180, 89): an area filled with RGB(0, 90, 200)", facts)
-        self.assertIn("background RGB(255, 255, 255)", facts)
+        self.assertIn("from (10, 10) to (80, 59): only a line in red RGB(237, 28, 36), not filled: its middle is white RGB(255, 255, 255)", facts)
+        self.assertIn("from (110, 20) to (180, 89): an area filled with blue RGB(0, 90, 200)", facts)
+        self.assertIn("background white RGB(255, 255, 255)", facts)
 
     def test_a_shape_with_a_border_of_its_own_on_a_dark_ground(self):
         facts = picture_facts.facts(png(box(canvas(ground=BLACK), 30, 20, 150, 100, WHITE, GREEN)))
-        self.assertIn("not filled: its middle is RGB(20, 160, 60)", facts)
-        self.assertIn("an area filled with RGB(20, 160, 60)", facts)
-        self.assertIn("background RGB(0, 0, 0)", facts)
+        self.assertIn("not filled: its middle is green RGB(20, 160, 60)", facts)
+        self.assertIn("an area filled with green RGB(20, 160, 60)", facts)
+        self.assertIn("background black RGB(0, 0, 0)", facts)
 
     def test_letters_are_only_marks(self):
         picture = canvas()
         for x in range(20, 80, 6):
             box(picture, x, 40, x + 3, 43, BLACK, BLACK)
-        self.assertIn("small marks (letters, dots) in RGB(0, 0, 0), from (20, 40) to (77, 42)", picture_facts.facts(png(picture)))
+        self.assertIn("small marks (letters, dots) in black RGB(0, 0, 0), from (20, 40) to (77, 42)", picture_facts.facts(png(picture)))
 
     def test_nothing_is_said_about_a_photo_or_what_isnt_a_picture(self):
         photo = [[((x * 7919 + y * 104729) % 256, (x * 31 + y * 17) % 256, (x * y) % 256) for x in range(160)] for y in range(120)]
@@ -76,12 +76,12 @@ class PictureFactsTest(unittest.TestCase):
 
     def test_a_big_picture_is_measured_on_fewer_points(self):
         facts = picture_facts.facts(png(box(canvas(900, 700), 100, 100, 700, 500, BLUE, thick=6)))
-        self.assertIn("only a line in RGB(0, 90, 200), not filled", facts)
+        self.assertIn("only a line in blue RGB(0, 90, 200), not filled", facts)
         self.assertIn("from (100, 100)", facts.replace("(99, 99)", "(100, 100)").replace("(102, 102)", "(100, 100)"))
 
     def test_what_a_drag_drew(self):
-        for picture, words in ((box(canvas(), 10, 10, 190, 110, RED), "only a line in RGB(237, 28, 36), not filled: its middle is RGB(255, 255, 255)"),
-                               (box(canvas(), 10, 10, 190, 110, GREEN, GREEN), "an area filled with RGB(20, 160, 60)"), (canvas(), "")):
+        for picture, words in ((box(canvas(), 10, 10, 190, 110, RED), "only a line in red RGB(237, 28, 36), not filled: its middle is white RGB(255, 255, 255)"),
+                               (box(canvas(), 10, 10, 190, 110, GREEN, GREEN), "an area filled with green RGB(20, 160, 60)"), (canvas(), "")):
             self.assertEqual(picture_facts.drawn(sample(picture), 200), words)
         frame = canvas()  # a dashed frame alone: something selected, or a text box
         for x in range(10, 190, 6):
@@ -92,7 +92,7 @@ class PictureFactsTest(unittest.TestCase):
             box(shape, x, 12, x + 3, 13, BLACK, BLACK), box(shape, x, 107, x + 3, 108, BLACK, BLACK)
         for y in range(5, 115, 6):
             box(shape, 12, y, 13, y + 3, BLACK, BLACK), box(shape, 187, y, 188, y + 3, BLACK, BLACK)
-        self.assertIn("not filled: its middle is RGB(255, 255, 255)", picture_facts.drawn(sample(shape), 200))
+        self.assertIn("not filled: its middle is white RGB(255, 255, 255)", picture_facts.drawn(sample(shape), 200))
         for look, width in ((b"", 200), (b"abc", 0), (b"abcd", 3)):
             self.assertEqual(picture_facts.drawn(look, width), "")
 
@@ -108,7 +108,7 @@ class FourthLiveRunTest(FastSetup):
         with patch.object(agents, "ask", side_effect=lambda *a: asked.append(a) or {}):
             LAST_LOOK("draw a filled circle", "1. x", "", "Paint", png(box(canvas(), 10, 10, 80, 60, RED)), "kreis.png")
             LAST_LOOK("draw a filled circle", "1. x", "", "Paint", png(box(canvas(), 10, 10, 80, 60, RED)))
-        self.assertIn("only a line in RGB(237, 28, 36), not filled", asked[0][2])
+        self.assertIn("only a line in red RGB(237, 28, 36), not filled", asked[0][2])
         self.assertNotIn("Measured", asked[1][2])  # the window itself: not a drawing
 
     def test_a_spot_on_the_canvas_can_be_aimed_at_again(self):

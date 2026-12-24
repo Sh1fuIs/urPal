@@ -153,7 +153,26 @@ def thinned(width, height, *planes):
 
 
 def rgb(colour):
-    return "RGB(%d, %d, %d)" % colour
+    return "%s RGB(%d, %d, %d)" % (called(colour), *colour)
+
+
+HUES = (15, "red"), (42, "orange"), (66, "yellow"), (165, "green"), (202, "turquoise"), (250, "blue"), (312, "purple"), (345, "pink"), (361, "red")  # up to so many degrees
+
+
+def called(colour):
+    """A colour in a word or two: for "a blue ellipse" the one named "Blue-grey" was picked, and the blue one there is called "Indigo"."""
+    most, least = max(colour), min(colour)
+    if most < 50:
+        return "black"
+    full = (most - least) / most
+    if full < 0.1:
+        return "white" if most > 230 else "light grey" if most > 170 else "grey"
+    red, green, blue = colour
+    hue = 60 * (((green - blue) / (most - least)) % 6 if most == red else (blue - red) / (most - least) + 2 if most == green else (red - green) / (most - least) + 4)
+    name = next(word for end, word in HUES if hue < end)
+    if name == "orange" and (most < 200 or full < 0.5):
+        return "brown" if most < 200 else "beige"
+    return ("dark " if most < 150 else "" if full >= 0.5 else "pale " if most > 200 else "greyish ") + name
 
 
 def told(thing, step=1):
@@ -202,13 +221,14 @@ def facts(data):
         if marks:
             x1, y1, x2, y2 = (f(t["box"][n] for t in marks) * step for n, f in enumerate((min, min, max, max)))
             lines.append(f"small marks (letters, dots) in {rgb(ink(marks, ground))}, from ({x1}, {y1}) to ({x2}, {y2}){', on or in one of the things above' * inside}")
+            lines[-1] += PALER
     return "\n".join(f"- {line}" for line in lines)
 
 
 def ink(marks, ground):
-    """The colour small marks were made with: the one furthest from the background, of a twentieth of them at least. A letter's soft edge has more shades than its
-    middle: by what there was most of, black text was light grey, and it was written twice more."""
-    left = 0.05 * sum(mark["count"] for mark in marks)
+    """The colour small marks were made with: the one furthest from the background, of a hundredth of them at least. A letter's soft edge has more shades than its
+    middle: by what there was most of, black text was light grey, and by a twentieth of them still grey. It was written twice more, and undone with what came after it."""
+    left = 0.01 * sum(mark["count"] for mark in marks)
     for mark in sorted(marks, key=lambda m: -max(abs(a - b) for a, b in zip(m["colour"], ground))):
         left -= mark["count"]
         if left <= 0:
@@ -281,3 +301,59 @@ def drawn(look, width, path=None, before=b""):
 
 
 RAYS = 40  # directions looked in from the middle of what was drawn
+PALER = " (thin letters are partly mixed with the background)"
+
+
+def palette(look, width, boxes):
+    """The one colour that each of a row of small things shows in its middle, None for one that has none (an icon, a word, the bar they stand on); [] when they
+    aren't colours to pick from: fewer than three different ones. look: an agent.window_sample() width pixels across; boxes: where they are in it."""
+    n = len(look) // 3
+    if not n or not width or n % width:
+        return []
+    high, shown, corners = n // width, [], Counter()
+
+    def at(x, y):
+        spot = min(max(y, 0), high - 1) * width + min(max(x, 0), width - 1)
+        return look[2 * n + spot], look[n + spot], look[spot]
+    for x1, y1, x2, y2 in boxes:
+        across, down = (x2 - x1) // 3, (y2 - y1) // 3
+        seen = Counter(at(x, y) for y in range(y1 + down, y2 - down) for x in range(x1 + across, x2 - across))
+        colour = seen.most_common(1)[0][0] if seen else None
+        shown.append(colour if seen and sum(count for c, count in seen.items() if near(c, colour)) >= 0.95 * sum(seen.values()) else None)
+        corners[at(x1, y1)] += 1
+    ground, count = corners.most_common(1)[0] if corners else (None, 0)
+    if 2 * count >= len(boxes):
+        shown = [None if c and near(c, ground) else c for c in shown]
+    different = []
+    for colour in filter(None, shown):
+        if not any(near(colour, other) for other in different):
+            different.append(colour)
+    return shown if len(different) >= 3 else []
+
+
+def empty(look, width, box):
+    """"nothing but white RGB(255, 255, 255)" when that place of a look has one colour, "" when it has more."""
+    n, (left, top, right, bottom) = len(look) // 3, box
+    seen = Counter()
+    for y in range(top, bottom):
+        at = y * width
+        seen.update(zip(look[2 * n + at + left:2 * n + at + right], look[n + at + left:n + at + right], look[at + left:at + right]))
+    colour, count = seen.most_common(1)[0] if seen else (None, 0)
+    return f"nothing but {rgb(colour)}" if colour and count >= 0.995 * sum(seen.values()) else ""
+
+
+def moved(before, after, width):
+    """(left, top, right, bottom) around all that differs between two looks of the same place, in their own pixels; None when nothing does, or they can't be compared."""
+    n = len(before) // 3
+    if before == after or not width or len(after) != len(before) or n % width:
+        return None
+    rows, left, right = [], width, 0
+    for y in range(n // width):
+        for plane in range(3):
+            at = plane * n + y * width
+            a, b = before[at:at + width], after[at:at + width]
+            if a != b:
+                bits = int.from_bytes(a, "big") ^ int.from_bytes(b, "big")
+                left, right = min(left, width - (bits.bit_length() + 7) // 8), max(right, width - ((bits & -bits).bit_length() - 1) // 8)
+                rows.append(y)
+    return left, rows[0], right, rows[-1] + 1

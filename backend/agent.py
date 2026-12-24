@@ -2184,6 +2184,7 @@ def window_sample(hwnd, width=SAMPLE_WIDTH, rect=None):
         return b""
 
 
+RESTLESS_MOST, RESTLESS_NEAR = 0.05, 3  # of the look's places, at most; places around one that changes by itself
 CLOSE_WIDTH, SMALL_CHANGE = 4 * SAMPLE_WIDTH, 8  # a look four times as close; places of it that changed: 17 to 450 for a colour or tool picked in Paint, 0 or 1 for nothing
 
 
@@ -2194,13 +2195,33 @@ def close_look(hwnd):
     if not isinstance(close, Colours) or not size or size % CLOSE_WIDTH:
         return close  # a window narrower than that: it's as close as can be
     look = Colours(b"".join(close[at:at + CLOSE_WIDTH:4] for colour in range(3) for at in range(colour * size, (colour + 1) * size, 4 * CLOSE_WIDTH)))
-    look.close, look.still = close, False
+    look.close, look.restless = close, None
     return look
 
 
+def restless(first, second):
+    """Where a window changes by itself between two close looks right before a click, and close around it: places of the look; None when that's a lot of them.
+    A tool's button still fades in when the colour after it is clicked: that pick was told "nothing changed" after a second, though it had worked."""
+    if first is None or second is None or len(first) != len(second):
+        return None
+    if first == second:
+        return frozenset()
+    size = len(first) // 3
+    places = {at % size for at, (a, b) in enumerate(zip(first, second)) if a != b}
+    if len(places) > RESTLESS_MOST * size:
+        return None
+    return frozenset(at + down * CLOSE_WIDTH + across for at in places for down in range(-RESTLESS_NEAR, RESTLESS_NEAR + 1) for across in range(-RESTLESS_NEAR, RESTLESS_NEAR + 1))
+
+
 def small_change(before, after):
-    """A colour or a tool was picked: a few small places are different, in a window where nothing at all was between two looks before the click."""
-    return getattr(before, "still", False) and hasattr(after, "close") and pixels_moved(before.close, after.close)[0] >= SMALL_CHANGE
+    """A colour or a tool was picked: a few small places are different, away from what was changing by itself before the click."""
+    moving = getattr(before, "restless", None)
+    if moving is None or not hasattr(after, "close") or pixels_moved(before.close, after.close)[0] < SMALL_CHANGE:
+        return False
+    if not moving:
+        return True
+    size = len(before.close) // 3
+    return len({at % size for at, (a, b) in enumerate(zip(before.close, after.close)) if abs(a - b) > LOOK_DIFF} - moving) >= SMALL_CHANGE
 
 
 SPOT = 16  # pixels: the middle of the thing pressed
@@ -3045,7 +3066,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind=""):
     second = look_at(hwnd) if before else b""
     moving = bool(before) and screen_moved(before, second)
     if hasattr(before, "close"):
-        before.still = before.close == getattr(second, "close", None)
+        before.restless = restless(before.close, getattr(second, "close", None))
     doubt = ""
     dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
     TASK.dead_press, ui_tree.LAST.press = None, ""

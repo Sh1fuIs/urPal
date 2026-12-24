@@ -2273,6 +2273,7 @@ class Task:
             self.texts_seen = frozenset(i["name"] for i in items if i["kind"] == "text")
             canvas = drawing_area(items, box) if box else None
             self.limits(chosen)
+            self.colours(chosen)
         except Exception:  # noqa: BLE001 - a window that can't be listed: Gemini clicks by what it sees
             box, chosen = None, []
         page = (self.hwnd, self.title())
@@ -2318,6 +2319,25 @@ class Task:
             item["range"] = self.ranges[known] = ui_tree.range_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"])) or self.ranges.get(known)
         for item, beside in zip(boxes, [*boxes[1:], None]):  # the minutes right beside it: Chrome doesn't always say how far those go
             item["clock"] = bool(beside) and item["range"] == (0, 23) and beside["range"] in (None, (0, 59)) and abs(beside["y"] - item["y"]) < SAME_ROW * 2
+
+    def colours(self, chosen):
+        """The colour each thing in a palette shows, told with its name: Paint's blue is called "Indigo", and for "a blue ellipse" its "Blue-grey" was picked, twice.
+        About 4 ms for a palette, only where small things of one size lie close together; a row of other things is looked at once."""
+        if not agent.on_show(self.hwnd):
+            return
+        for items in palettes(chosen):
+            row = (self.hwnd, *(i["name"] for i in items))
+            if row in self.not_colours:
+                continue
+            left, top, right, bottom = around(items)
+            look = agent.window_sample(self.hwnd, right - left, (left, top, right - left, bottom - top))
+            shown = picture_facts.palette(look, right - left, [(x1 - left, y1 - top, x2 - left, y2 - top) for x1, y1, x2, y2 in (i["rect"] for i in items)])
+            if not shown:
+                self.not_colours = {*self.not_colours, row}
+            for item, colour in zip(items, shown):
+                item["shows"] = picture_facts.rgb(colour) if colour else ""
+
+    not_colours = frozenset()  # rows of small things that turned out not to be colours: (window, their names)
 
     def cursor(self, chosen, box):
         """("cursor: …" line, number of the listed box that has it or None): where typing goes now. Only said for the
@@ -5219,6 +5239,7 @@ class Task:
         if name == "click":
             self.enter_held = None
             area = getattr(self, "canvas", None) if getattr(self, "marks_for", None) == self.hwnd else None
+            undo = self.picture_before(re.sub(r"\s*\([^()]*\)$", "", agent._plain(args.get("name"))) in UNDO_BUTTONS)
             if area and "closeup_x" not in args and not on_area(args, area):
                 area = None  # a toolbar button: only a click on the picture itself can repaint it (two looks, 14-24 ms)
             before = self.area_look(area) if area else b""
@@ -5230,7 +5251,7 @@ class Task:
             result = self.click(where, args)
             if before and result.get("ok"):
                 result = self.whole_picture(before, area, result)
-            return result
+            return self.taken_back(undo, result)
         if name == "click_several":
             self.enter_held = None
             return self.click_several(where, args.get("clicks"))
@@ -5453,7 +5474,8 @@ class Task:
             return result
         if name == "press_keys":
             self.last_keys, self.keys_after = str(args.get("keys") or "").replace(" ", "").casefold(), len(getattr(self, "typed_all", []))
-            return self.keys(where, str(args.get("keys") or ""), typed_into)
+            undo = self.picture_before(UNDO_KEYS.search(self.last_keys))
+            return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into))
         if name == "scroll":
             # "up, seconds:1" was taken as down: the first word decides.
             direction = "up" if re.match(r"\W*up\b", str(args.get("direction") or "").casefold()) else "down"
@@ -5885,6 +5907,47 @@ class Task:
         self.drawn = None  # it's down: no click on the empty canvas before the next pick, which would pour colour on it
         agent.log_line(f"FAST that click made | {shows}")
         return noting(result, f"In the picture there now, from {ends[0]} to {ends[1]} in the window: {shows}.")
+
+    def picture_before(self, undo):
+        """(the drawing area, a sharp look at it) right before an undo or a redo there; None for any other step."""
+        area = getattr(self, "canvas", None) if undo and getattr(self, "marks_for", None) == self.hwnd else None
+        look = self.sharp_look(area) if area else b""
+        return (area, look) if look else None
+
+    def sharp_look(self, area):
+        """The drawing area, DRAG_LOOK_WIDTH pixels across at most. About 4 ms."""
+        try:
+            left, top = desktop_apps.screen_point(self.hwnd, area[0], area[1])
+            right, bottom = desktop_apps.screen_point(self.hwnd, area[2], area[3])
+            self.look_wide = min(DRAG_LOOK_WIDTH, right - left)
+            return agent.window_sample(self.hwnd, DRAG_LOOK_WIDTH, (left, top, right - left, bottom - top)) if right > left and bottom > top else b""
+        except Exception:  # noqa: BLE001 - can't look: not told
+            return b""
+
+    def taken_back(self, undo, result):
+        """What an undo or a redo changed in a picture, told with its result. One meant for a text took away the fill made just before it, the ellipse was the wrong blue
+        again, and the task was reported as done with the right one. A few ms, and UNDO_SHOWS seconds at most when nothing changes."""
+        if not undo or not result.get("ok"):
+            return result
+        (left, top, right, bottom), before = undo
+        end = time.time() + UNDO_SHOWS
+        while True:
+            after = self.sharp_look(undo[0])
+            wide = self.look_wide
+            box = picture_facts.moved(before, after, wide)
+            if box or time.time() >= end:
+                break
+            time.sleep(0.03)
+        if not box:
+            return noting(result, "Nothing changed in the picture.")
+        across, down = (right - left) / wide, (bottom - top) / (len(before) // 3 // wide)
+        ends = [(round(left + box[0] * across), round(top + box[1] * down)), (round(left + box[2] * across), round(top + box[3] * down))]
+        try:
+            shows = picture_facts.drawn(self.drag_look(ends), self.look_wide) or picture_facts.empty(after, wide, box)
+        except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
+            shows = ""
+        agent.log_line(f"FAST the undo changed | {ends[0]} to {ends[1]}: {shows or 'not clear what is there now'}")
+        return noting(result, UNDONE.format(start=ends[0], end=ends[1], shows=f": there's {shows} there now" if shows else ""))
 
     area_now = b""  # the last area_look() of changed_share()
 
@@ -6716,6 +6779,8 @@ MADE_WITH_IT = ("Nothing done: the task puts '{name}' in {root}, and this Save w
                 "the file's name behind it in the File name box, with enter. The folder is made with it.")
 NO_FOLDER = ("Not typed: the folder '{folder}' doesn't exist yet, so Windows would say the path doesn't exist. Press escape "
              "to close this Save window, make the folder first (in File Explorer), then save into it.")
+UNDO_KEYS, UNDO_BUTTONS, UNDO_SHOWS = re.compile(r"ctrl\+(shift\+)?[zy]\b"), (*SHORTCUT_BUTTONS["ctrl+z"], *SHORTCUT_BUTTONS["ctrl+y"]), 0.25  # seconds one gets to show
+UNDONE = "In the picture, that changed only what's from {start} to {end} in the window{shows}. An undo takes back the newest change, never an older one."
 WHOLE_CHANGE, WHOLE_SHARE, WHOLE_LOOK_WIDTH = 30, 0.5, 48  # grey levels; share of the drawing area; pixels across
 WHOLE_PICTURE = ("That one click changed most of the picture at once (a fill on the background, not on a shape). If you "
                  "didn't mean to colour the whole background, press ctrl+z now to undo it. To fill a shape, click inside "
@@ -7103,6 +7168,38 @@ def holds(item, name):
     return f" holds {json.dumps(without_secrets(value)[:HELD_SHOWN], ensure_ascii=False)}{goes}"
 
 
+PICKED_FROM = TOOLS_ARE | {"link"}  # kinds a colour in a palette can be
+PALETTE_SIDE, PALETTE_LEAST, PALETTE_LOOSE, PALETTES = (10, 90), 4, 4, 4  # pixels a colour is wide and high; colours in one, at least; times their own size they may take up; looked at, at most
+
+
+def around(items):
+    """(left, top, right, bottom) around these things, in screen pixels."""
+    return tuple(f(i["rect"][n] for i in items) for n, f in enumerate((min, min, max, max)))
+
+
+def palettes(chosen):
+    """Small things of one kind and one size that lie close together, as the colours to pick from do: [[item]], the most first."""
+    groups = []
+    for _, item in chosen:
+        rect = item.get("rect")
+        if not rect or item["kind"] not in PICKED_FROM:
+            continue
+        wide, high = rect[2] - rect[0], rect[3] - rect[1]
+        if not PALETTE_SIDE[0] <= min(wide, high) <= max(wide, high) <= PALETTE_SIDE[1]:
+            continue
+        same = next((g for g in groups if g[0] == item["kind"] and abs(g[1] - wide) <= 2 and abs(g[2] - high) <= 2), None)
+        if same:
+            same[3].append(item)
+        else:
+            groups.append((item["kind"], wide, high, [item]))
+    close = []
+    for _, wide, high, items in sorted(groups, key=lambda g: -len(g[3])):
+        left, top, right, bottom = around(items)
+        if len(items) >= PALETTE_LEAST and (right - left) * (bottom - top) <= PALETTE_LOOSE * len(items) * wide * high:
+            close.append(items)
+    return close[:PALETTES]
+
+
 def list_lines(chosen, at=None):
     """The on_screen list's lines: one for each thing, but things beside each other that differ only by one number
     (seats, days, pages) share one: '9-12: 4 buttons "seat, row W, column #" with # = 2-4, 10'. A cinema's 300 seats
@@ -7127,7 +7224,7 @@ def list_lines(chosen, at=None):
             start = end
             continue
         name = " ".join(item["name"].split())
-        lines.append(f'{n}: {item["kind"]} "{name[:MARK_NAME]}" at {item["x"]},{item["y"]}{numbers_cut(name)}{holds(item, name)}'
+        lines.append(f'{n}: {item["kind"]} "{name[:MARK_NAME]}" at {item["x"]},{item["y"]}{numbers_cut(name)}{holds(item, name)}' + (f" ({item['shows']})" if item.get("shows") else "")
                      + (" (has the cursor)" if n == at else "") + STATES.get((item["kind"], item.get("on")), ""))
         start += 1
     return lines

@@ -53,25 +53,25 @@ class WhatADragDrew(unittest.TestCase):
     def test_a_shape_goes_around_something_also_under_the_apps_squares(self):
         for points in (RECTANGLE, OVAL, TRIANGLE, STAR):
             for picture in (stroke(canvas(), points, BLUE), held(stroke(canvas(), points, BLUE), 30, 25, 170, 95)):
-                self.assertEqual(picture_facts.drawn(sample(picture), 200, CORNER_TO_CORNER), "only a line in RGB(0, 90, 200), not filled: its middle is RGB(255, 255, 255)", points[:3])
+                self.assertEqual(picture_facts.drawn(sample(picture), 200, CORNER_TO_CORNER), "only a line in blue RGB(0, 90, 200), not filled: its middle is white RGB(255, 255, 255)", points[:3])
 
     def test_a_line_isnt_an_outline_to_fill(self):
         for thick in (1, 5, 9):
             for picture in (stroke(canvas(), [(30, 25), (170, 95)], RED, thick), held(stroke(canvas(), [(30, 25), (170, 95)], RED, thick), 30, 25, 30, 25, frame=False)):
-                self.assertEqual(picture_facts.drawn(sample(picture), 200, CORNER_TO_CORNER), "a line in RGB(237, 28, 36), not a closed shape")
-        self.assertIn("a line in RGB(237, 28, 36), not a closed shape", picture_facts.facts(png(stroke(canvas(), [(30, 25), (170, 95)], RED))))
+                self.assertEqual(picture_facts.drawn(sample(picture), 200, CORNER_TO_CORNER), "a line in red RGB(237, 28, 36), not a closed shape")
+        self.assertIn("a line in red RGB(237, 28, 36), not a closed shape", picture_facts.facts(png(stroke(canvas(), [(30, 25), (170, 95)], RED))))
 
     def test_only_what_the_drag_added_counts(self):
         before = stroke(stroke(canvas(), [(30, 25), (170, 95)], RED), [(5, 5), (195, 5)], GREEN, 7)
         after = stroke([list(row) for row in before], RECTANGLE, RED)
-        self.assertIn("only a line in RGB(237, 28, 36), not filled", picture_facts.drawn(sample(after), 200, CORNER_TO_CORNER, sample(before)))
+        self.assertIn("only a line in red RGB(237, 28, 36), not filled", picture_facts.drawn(sample(after), 200, CORNER_TO_CORNER, sample(before)))
         self.assertEqual(picture_facts.drawn(sample(before), 200, CORNER_TO_CORNER, sample(before)), "")
         selected = held([list(row) for row in after], 20, 15, 180, 105)  # an area selected around it: no shape was drawn
         self.assertEqual(picture_facts.drawn(sample(selected), 200, CORNER_TO_CORNER, sample(after)), "")
 
     def test_a_small_shapes_colour_isnt_guessed(self):
         said = picture_facts.drawn(sample(held(stroke(canvas(60, 60), [(18, 18), (42, 18), (42, 42), (18, 42)], RED, 3), 18, 18, 42, 42)), 60)
-        self.assertEqual(said, "only a line, not filled: its middle is RGB(255, 255, 255)")
+        self.assertEqual(said, "only a line, not filled: its middle is white RGB(255, 255, 255)")
 
     def test_half_a_filling_is_neither_filled_nor_an_outline(self):
         picture = stroke(canvas(), RECTANGLE, RED)
@@ -80,23 +80,23 @@ class WhatADragDrew(unittest.TestCase):
                 if (x - 30) / 140 > (y - 25) / 70:
                     picture[y][x] = RED
         for said in (picture_facts.drawn(sample(picture), 200), picture_facts.facts(png(picture))):
-            self.assertRegex(said, r"a shape in RGB\(237, 28, 36\), not solid: [56]\d% of it has that colour")
+            self.assertRegex(said, r"a shape in red RGB\(237, 28, 36\), not solid: [56]\d% of it has that colour")
 
     def test_the_line_of_a_small_shape_is_no_filling(self):
         for points in ([(30, 25), (58, 25), (58, 50), (30, 50)], [(44, 25), (60, 52), (28, 52)]):  # it covers half of them
             picture = stroke(canvas(), points, GREEN)
-            self.assertIn("only a line in RGB(20, 160, 60), not filled", picture_facts.drawn(sample([row[10:80] for row in picture[8:70]]), 70))
-            self.assertIn("only a line in RGB(20, 160, 60), not filled", picture_facts.facts(png(picture)))
+            self.assertIn("only a line in green RGB(20, 160, 60), not filled", picture_facts.drawn(sample([row[10:80] for row in picture[8:70]]), 70))
+            self.assertIn("only a line in green RGB(20, 160, 60), not filled", picture_facts.facts(png(picture)))
 
 
 class WhatAPictureHolds(unittest.TestCase):
     def test_a_rectangle_with_a_line_across_is_still_one(self):
-        self.assertIn("only a line in RGB(237, 28, 36), not filled: its middle is RGB(255, 255, 255)", picture_facts.facts(png(stroke(stroke(canvas(), RECTANGLE, RED), [(30, 25), (170, 95)], RED))))
+        self.assertIn("only a line in red RGB(237, 28, 36), not filled: its middle is white RGB(255, 255, 255)", picture_facts.facts(png(stroke(stroke(canvas(), RECTANGLE, RED), [(30, 25), (170, 95)], RED))))
 
     def test_the_background_is_at_the_edge(self):
         facts = picture_facts.facts(png(box(canvas(ground=GREEN), 15, 10, 185, 110, RED, WHITE)))  # more inside than outside
-        self.assertIn("background RGB(20, 160, 60)", facts)
-        self.assertIn("from (15, 10) to (185, 109): only a line in RGB(237, 28, 36), not filled: its middle is RGB(255, 255, 255)", facts)
+        self.assertIn("background green RGB(20, 160, 60)", facts)
+        self.assertIn("from (15, 10) to (185, 109): only a line in red RGB(237, 28, 36), not filled: its middle is white RGB(255, 255, 255)", facts)
 
     def test_specks_in_a_shape_arent_the_text(self):
         picture = box(canvas(), 20, 10, 100, 60, RED, RED)
@@ -104,7 +104,7 @@ class WhatAPictureHolds(unittest.TestCase):
             box(picture, x, 30, x + 2, 32, WHITE, WHITE), box(picture, x, 90, x + 3, 93, BLACK, BLACK)
         box(picture, 40, 45, 42, 47, BLUE, BLUE)
         facts = picture_facts.facts(png(picture))
-        self.assertIn("in RGB(0, 0, 0), from (30, 90) to (87, 92)", facts)
+        self.assertIn("in black RGB(0, 0, 0), from (30, 90) to (87, 92)", facts)
         self.assertRegex(facts, r"RGB\(0, 90, 200\), from \(40, 45\) to \(42, 46\), on or in one of the things above")
 
 
@@ -117,7 +117,7 @@ class WhatAPictureHolds(unittest.TestCase):
                     picture[y][x] = colour if y % 3 else soft[3]
                     picture[y][x + 1], picture[y][x + 2] = soft[(x + y) % 3], soft[y % 2]
             r, g, b = colour
-            self.assertIn(f"small marks (letters, dots) in RGB({r}, {g}, {b}), from (20, 50)", picture_facts.facts(png(picture)))
+            self.assertIn(f"small marks (letters, dots) in {picture_facts.rgb((r, g, b))}, from (20, 50)", picture_facts.facts(png(picture)))
 
 
 class ABoxThatNeverTells(unittest.TestCase):
@@ -195,7 +195,7 @@ class DrawingOneThingAfterAnother(FastSetup):
         self.start(patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y: self.did.append(("click", x, y)) or {"ok": True}))
         self.start(patch.object(desktop_apps, "drag", side_effect=lambda hwnd, a, b: self.did.append(("drag", a, b)) or {"ok": True}))
         self.pick = self.start(patch.object(self.task, "click", side_effect=lambda where, args: self.did.append(("pick", args["name"])) or {"ok": True}))
-        self.shows = self.start(patch.object(picture_facts, "drawn", return_value="only a line in RGB(0, 90, 200), not filled: its middle is RGB(255, 255, 255)"))
+        self.shows = self.start(patch.object(picture_facts, "drawn", return_value="only a line in blue RGB(0, 90, 200), not filled: its middle is white RGB(255, 255, 255)"))
 
     def drag(self, name, x, y, to_x, to_y, after="drag", **more):
         self.task.picked_last = after == "click"
@@ -253,7 +253,7 @@ class DrawingOneThingAfterAnother(FastSetup):
         self.assertEqual(self.kinds(), ["drag"])
 
     def test_a_hint_is_given_once(self):
-        self.shows.return_value = "a line in RGB(0, 90, 200), not a closed shape"
+        self.shows.return_value = "a line in blue RGB(0, 90, 200), not a closed shape"
         told = [self.drag("a road", 320 + 200 * n, 700, 400 + 200 * n, 800)["told"] for n in range(2)]
         self.assertEqual(["its tool wasn't in use" in one for one in told], [True, False])
         self.assertTrue(all("not a closed shape" in one for one in told))

@@ -193,7 +193,7 @@ class WhatTheLastLookLetsThrough(unittest.TestCase):
         self.look(wrong, kept, png(canvas(ground=BLUE)), "tree.png")
         self.assertIn("An earlier check of this same task said:\n- a green tree: all brown", self.asked[0])
         self.assertIn("Before that correction this was measured in tree.png", self.asked[0])
-        self.assertIn("only a line in RGB(0, 90, 200)", self.asked[0])
+        self.assertIn("only a line in blue RGB(0, 90, 200)", self.asked[0])
 
 
 class LinesWrittenOut(FastSetup):
@@ -264,7 +264,7 @@ class APicture(FastSetup):
             self.assertEqual(self.task.whole_picture(before, self.AREA, {"ok": True}), {"ok": True})  # nothing came of it: nothing said
             shown[0] = True
             said = self.task.whole_picture(before, self.AREA, {"ok": True})
-        self.assertIn("an area filled with RGB(0, 90, 200)", said["told"])
+        self.assertIn("an area filled with blue RGB(0, 90, 200)", said["told"])
         left, top, wide, high = places[-1]  # looked at closely only where something changed
         self.assertTrue(left <= 300 and top <= 400 and left + wide >= 500 and top + high >= 700 and wide * high < 2 * 200 * 300, places[-1])
 
@@ -431,7 +431,7 @@ class SmallChanges(unittest.TestCase):
         with patch.object(agent, "window_sample", side_effect=lambda hwnd, width=64, rect=None: sample(self.window)), patch.object(agent, "page_answered", return_value=False), \
                 patch.object(agent, "PRESS_CHECK", 0.4), patch.object(agent, "SCROLL_SETTLE", 0.1), patch.object(agent, "PRESS_LOOK", 0.02), patch.object(agent, "busy_for", return_value=0):
             before = agent.close_look(5)
-            before.still = still
+            before.restless = frozenset() if still else None
             timer = threading.Timer(all_at, lambda: [self.window[100 + n // 10].__setitem__(200 + n % 10, BLUE) for n in range(dots)])
             timer.start()
             began = time.time()
