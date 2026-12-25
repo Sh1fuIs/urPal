@@ -385,15 +385,17 @@ def spent(model, key, error):
 
 def understand(sound, words, fields=None, thinking="low", every=False, patient=False):
     """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says in time. An ordinary request, not a Live session: a key allows two of those
-    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up."""
-    wav = io.BytesIO()
-    with wave.open(wav, "wb") as file:
-        file.setnchannels(1)
-        file.setsampwidth(2)
-        file.setframerate(mic.RATE)
-        file.writeframes(sound)
-    body = json.dumps({"contents": [{"parts": [{"text": words}, {"inlineData": {
-        "mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}}]}], "generationConfig": {
+    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up. sound None: the question is about words only (small_ask.py)."""
+    parts = [{"text": words}]
+    if sound is not None:
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(mic.RATE)
+            file.writeframes(sound)
+        parts.append({"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav.getvalue()).decode()}})
+    body = json.dumps({"contents": [{"parts": parts}], "generationConfig": {
             "responseMimeType": "application/json", "responseSchema": fields or MEANING, "thinkingConfig": {"thinkingLevel": thinking}}}).encode()
     key, failed = agent.read_key("api_key.txt"), None
 

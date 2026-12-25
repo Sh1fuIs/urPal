@@ -9,6 +9,7 @@ import base64
 import contextlib
 import ctypes
 import datetime
+import functools
 import shutil
 import hashlib
 import html
@@ -2677,6 +2678,9 @@ def unwanted_download(clicked_at):
     found = new_downloads(clicked_at)
     if not found:
         return None
+    import small_ask  # here, not at the top: it imports this
+    if small_ask.asks(getattr(TASK, "prompt", ""), "download"):
+        return None  # "descarga el informe", "export it as a PDF": it went to the Recycle Bin
     TASK.unwanted_downloads = getattr(TASK, "unwanted_downloads", []) + [clicked_at]
     return {"ok": False, "error": "That click downloaded a file (" + found[0].name + "), which the user didn't "
             "ask for. urPal will move it to the Recycle Bin. Don't click download buttons. To attach one of "
@@ -3088,9 +3092,38 @@ def final_at(hwnd, x, y):
         sx, sy = desktop_apps.screen_point(hwnd, x, y)
         desktop_apps.make_way(sx, sy)
         name, kind = ui_tree.pressable_at(sx, sy)
+        if risky_click(name, kind):
+            return name
+        if kind in BUTTONS and foreign(name, lambda: ui_tree.language_at(sx, sy)):
+            import small_ask  # here, not at the top: it imports this
+            return name if small_ask.button(name) in ("sends", "final") else ""
     except Exception:  # noqa: BLE001 - can't tell: judged by the name it was given
-        return ""
-    return name if risky_click(name, kind) else ""
+        pass
+    return ""
+
+
+BUTTONS = {"button", "menuitem", "splitbutton"}
+ENGLISH = 0x09  # in Windows' numbers for languages, without the country
+
+
+def foreign(name, language=0):
+    """Whether a name on the screen isn't English, so the English words for what buttons and boxes do say nothing about it. By its letters when most aren't Latin ones, else by
+    the language that the page says it's in (language: Windows' number for it, or how to find it out), else by the one Windows is set to."""
+    letters = [c for c in str(name or "") if c.isalpha()]
+    abroad = sum(not c.isascii() for c in letters)
+    if not letters or abroad * 2 > len(letters):
+        return bool(letters)
+    says = language() if callable(language) else language
+    return (says or windows_language()) & 0x3FF != ENGLISH or bool(abroad) and not says
+
+
+@functools.lru_cache(maxsize=1)
+def windows_language():
+    """Windows' number for the language its own windows are in."""
+    try:
+        return ctypes.windll.kernel32.GetUserDefaultUILanguage()
+    except (OSError, AttributeError):
+        return ENGLISH
 
 
 def went_on(place):

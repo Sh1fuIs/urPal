@@ -485,9 +485,9 @@ class FastTask(FastSetup):
         self.assertNotIn("use_normal", json.dumps(live_mode.TOOLS))
 
     def test_a_word_or_two_with_no_action_is_answered_not_acted_on(self):
-        for words in ("jo", "test", "youtube?", "lol nice"):
+        for words in ("jo", "test", "youtube?", "lol nice"):  # what a small model says about them: test_any_language.py
             self.normal.clear()
-            with patch.object(live_mode, "Live") as live:
+            with patch.object(live_mode, "Live") as live, patch("agents.usual_hearers", return_value=[]):
                 live_mode.run(words, quiet)
             live.assert_not_called()  # nothing is streamed, nothing is typed
             self.assertIn("not a task", self.normal[0], words)

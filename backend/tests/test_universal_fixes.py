@@ -511,7 +511,7 @@ class UniversalFixes(unittest.TestCase):
                 task, gone = live_mode.Task("close them", lambda *a, **k: None), []
                 task.hwnd = 3
                 user32 = types.SimpleNamespace(PostMessageW=lambda h, m, a, b: gone.append(h.value), IsWindowVisible=lambda h: True,
-                                               IsWindow=lambda h: h not in gone or h in waiting)
+                                               IsWindow=lambda h: h not in gone or h in waiting, IsWindowEnabled=lambda h: True)
                 with patch.object(live_mode, "closable", return_value=list(shown)), patch.object(live_mode, "usable", return_value=True), \
                      patch.object(live_mode.chrome_agents, "left_open", return_value={2, 4, 9}), \
                      patch.object(live_mode.desktop_apps, "user32", user32), patch.object(live_mode.desktop_apps, "cloaked", return_value=False), \

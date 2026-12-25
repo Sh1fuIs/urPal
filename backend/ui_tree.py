@@ -762,14 +762,14 @@ def _press(x, y, double=False):
 
 def focused_box():
     """The box that has the keyboard focus, as {"kind", "name"} like a visible_controls item (kind "combobox" or
-    "textbox"), or None if Windows can't say. Used when a box couldn't be found by the name Gemini gave it."""
-    from ui_focus import _kind
+    "textbox"), or None if Windows can't say. Used when a box couldn't be found by the name Gemini gave it. "searches": it says by itself that it's one for searching."""
+    from ui_focus import _kind, _searches
     element = ctypes.c_void_p()
     try:
         ui_focus._focused(_automation(), element)
         if not element:
             return None
-        return {"kind": "combobox" if _kind(element) == 50003 else "textbox", "name": _name(element) or ""}
+        return {"kind": "combobox" if _kind(element) == 50003 else "textbox", "name": _name(element) or "", "searches": _searches(element)}
     except OSError:
         return None
     finally:
@@ -982,7 +982,7 @@ def selected_now(x=None, y=None):
 
 def focus_info():
     """The thing with the keyboard focus: {"kind": its control type, "name", "rect": screen pixels, "text": True if
-    typing goes into it}; None if Windows can't say."""
+    typing goes into it, "language": Windows' number for its language, 0 when it doesn't say}; None if Windows can't say."""
     from ui_focus import _kind, _takes_text
     element = ctypes.c_void_p()
     try:
@@ -992,9 +992,30 @@ def focus_info():
         box = RECT()
         _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(box))  # get_CurrentBoundingRectangle
         return {"kind": _kind(element), "name": _name(element), "rect": (box.left, box.top, box.right, box.bottom),
-                "text": bool(_takes_text(element))}
+                "text": bool(_takes_text(element)), "language": _language(element)}
     except OSError:
         return None
+    finally:
+        _release(element)
+
+
+def _language(element):
+    """Windows' number for the language a thing is in, 0 when it doesn't say."""
+    try:
+        return ui_focus._says(element, ui_focus.CULTURE) or 0
+    except OSError:
+        return 0
+
+
+def language_at(x, y):
+    """The same for what is at screen pixel (x, y). A few ms."""
+    from ui_focus import POINT
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        return _language(element) if element else 0
+    except OSError:
+        return 0
     finally:
         _release(element)
 

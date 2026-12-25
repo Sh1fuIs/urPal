@@ -2,6 +2,7 @@
 point on screen, or what has the keyboard focus, without clicking anything. Every answer is True, False, or None
 when Windows couldn't say, so callers carry on as before when it can't help."""
 import ctypes
+import re
 import threading
 
 ole32 = ctypes.OleDLL("ole32")
@@ -18,6 +19,9 @@ NAME, VALUE_PATTERN, READ_ONLY, PASSWORD = 30005, 30043, 30046, 30019
 # keyboard and its text can be edited: the same marks on every site, in every language.
 GROUPS, TEXT_EDIT, TAKES_KEYS = {50026, 50025}, 30149, 30009
 VT_BOOL, VT_BSTR = 11, 8
+CULTURE = 30015  # the language of a thing, as Windows numbers them: a page says which one it's in
+# What a box says about itself in no language: its role on a page, the name its makers gave it in the code, and the part of the page it's in.
+CODE_NAME, CLASS_NAME, ARIA_ROLE, LANDMARK, SEARCH_PART = 30011, 30012, 30101, 30157, 80004
 
 
 class GUID(ctypes.Structure):
@@ -78,6 +82,50 @@ def _flag(element, prop):
     value = VARIANT()
     _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
     return value.vt == VT_BOOL and value.val & 0xFFFF == 0xFFFF
+
+
+def _says(element, prop):
+    """What a thing says for this property: words, a number, or None, also when it knows nothing of it."""
+    value = VARIANT()
+    try:
+        _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
+    except OSError:
+        return None
+    try:
+        if value.vt == VT_BSTR:
+            return ctypes.wstring_at(ctypes.c_void_p(value.val)) if value.val else ""
+        return value.val & 0xFFFFFFFF if value.vt == 3 else None  # VT_I4
+    finally:
+        if value.vt == VT_BSTR and value.val:
+            ctypes.WinDLL("oleaut32").SysFreeString(ctypes.c_void_p(value.val))
+
+
+def _searches(element):
+    """Whether a box says by itself, in no language, that it's made for searching: its role on the page, "search" in the name its makers gave it in the code, or the page's
+    search part around it. A browser's own address bar counts too: Enter there goes to a page."""
+    if str(_says(element, ARIA_ROLE) or "").casefold() in ("searchbox", "search") or CODE_SEARCH.search(str(_says(element, CODE_NAME) or "")) \
+            or str(_says(element, CLASS_NAME) or "").startswith("OmniboxView"):
+        return True
+    around, found = None, False
+    try:
+        around = _parent(element)
+        for _ in range(SEARCH_DEPTH):
+            if not around or found:
+                break
+            found = _says(around, LANDMARK) == SEARCH_PART
+            if not found:
+                further = _parent(around)
+                _release(around)
+                around = further
+    except OSError:
+        pass  # nothing further up
+    finally:
+        _release(around)
+    return found
+
+
+SEARCH_DEPTH = 6  # things around a box that are looked at for the page's search part
+CODE_SEARCH = re.compile(r"(?<![A-Za-z])(?i:search)|(?<=[a-z])Search")  # "search-input", "mainSearchBox"; not "research_notes"
 
 
 def _kind(element):

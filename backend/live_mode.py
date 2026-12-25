@@ -43,6 +43,7 @@ import card_ear
 import drawing
 import last_look
 import picture_facts
+import small_ask
 
 HOST = "generativelanguage.googleapis.com"
 PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -304,10 +305,18 @@ ACTION_WORDS = re.compile(
     r"try|retry|again|continue)\b")
 
 
+SHORT = 30  # bytes, so about 30 letters here, 15 in Russian and 10 in Chinese, where a whole sentence has no spaces and is one "word"
+
+
 def not_a_task(prompt):
-    """True for a short message with no action in it, which Fast urPal mustn't act on."""
+    """True for a short message with no English action in it: "jo", or a request in another language. Fast urPal mustn't act on the first one, so a small model says which it is."""
     words = re.findall(r"[\w']+", prompt)
-    return len(words) <= 2 and not ACTION_WORDS.search(prompt)
+    return len(words) <= 2 and len(prompt.strip().encode("utf-8", "replace")) <= SHORT and not ACTION_WORDS.search(prompt)
+
+
+ONLY_SAID = ("The user only said this to you: {words}\nThere's nothing to do on the screen for it: answer them in a few friendly words, in their language, with done, and call nothing "
+             "else. Not clear what they want? Ask, with done. When it's a fact about them to keep, call remember.")
+NOTHING_ASKED = "Not done: they asked for nothing on the screen. Answer them in a few words with done."
 
 
 # What to ask Google. Real: "urPal total downloads" can't be answered by any search result, but how to see any project's downloads can.
@@ -1469,7 +1478,7 @@ def text_ends(rect, text):
 def is_composer(box):
     """A box whose words go to someone when Enter is pressed."""
     name = str((box or {}).get("name") or "")
-    return bool(COMPOSER.search(name)) and not SEARCHES.search(name)
+    return bool(COMPOSER.search(name)) and not SEARCHES.search(name) and (box or {}).get("search") is not True
 
 
 def is_search_box(box):
@@ -1477,7 +1486,7 @@ def is_search_box(box):
     if not box or is_composer(box):
         return False
     name = agent._plain(box.get("name"))
-    return box.get("kind") == "combobox" or "search" in name or "find" in name
+    return box.get("search") is True or box.get("kind") == "combobox" or "search" in name or "find" in name  # "search": see Task.for_searching
 
 
 CHATS = re.compile(r"(?i)whatsapp|messenger|telegram|slack|discord|instagram|teams|signal|\bmessages?\b|\bchats?\b")
@@ -1490,8 +1499,8 @@ def results_first(box, title, program):
     what was typed, whatever is listed."""
     if not is_search_box(box):
         return False
-    return program not in agent.BROWSERS or bool(CHATS.search(title)) or not re.search(
-        r"search|find|address", agent._plain(box.get("name")))
+    return program not in agent.BROWSERS or bool(CHATS.search(title)) or not (box.get("search") is True or re.search(
+        r"search|find|address", agent._plain(box.get("name"))))
 
 
 def answers_dialog(combos):
@@ -1512,6 +1521,7 @@ MAY_SEND = "Enter may send or post what was typed"
 SENDS_WORDS = re.compile(r"(?i)\b(?:send|post|reply|tweet|publish)\b|^comment$")
 BESIDE_ITS_BOX = 200  # pixels a send button is from its box at most
 PRESSED_BY_KEYS = {50000, 50011, 50031}  # UI Automation's button, menu item and split button: Enter and the space bar press them
+OPENED_BY_ENTER = {50005, 50007, 50019, 50024, 50029}  # its link, row, tab and rows of a tree or a table: Enter opens or picks one, as a click does
 OLD_WORDS = ("Not sent: you typed nothing there, so this would send what was in the box before: \"{held}\". If that is exactly what the user wants sent, do it once more. "
              "If not, type their own words into the box first, with over 'replace': they take the place of the old ones.")
 
@@ -1574,7 +1584,7 @@ def card_for(combos, box, program="", typed=False, form=False):
         if not box:
             return MAY_SEND if typed else ""
         name = str(box.get("name") or "")
-        if is_composer(box) or box.get("kind") != "combobox" and not SEARCH_BOX.search(A_DETAIL.sub(" ", name) if form else name):
+        if is_composer(box) or box.get("kind") != "combobox" and box.get("search") is not True and not SEARCH_BOX.search(A_DETAIL.sub(" ", name) if form else name):
             return MAY_SEND
     return ""
 
@@ -2448,17 +2458,22 @@ class Task:
         if ads and things and is_ad(things[0][1]):
             return ("That's an ad (sponsored): not clicked. Skip ads; pick the real result from the newest on_screen "
                     "list.")
-        if is_browser(self.hwnd) and not TABS_ASKED.search(self.prompt):
+        if is_browser(self.hwnd) and not TABS_ASKED.search(self.prompt):  # asked in English; in another language: below
             # In a browser only the page's own things are listed, so a listed tab at this spot is the site's (YouTube's "Videos").
             px, py = desktop_apps.screen_point(self.hwnd, x, y)
             if any(i.get("kind") == "tabitem" and i.get("rect") and i["rect"][0] <= px < i["rect"][2] and i["rect"][1] <= py < i["rect"][3]
                    for marks in self.marks for i in marks.values()):
                 return ""
             for kind, name in things:
-                if kind == "tabitem" and tab_name(name) not in self.titles:
+                if kind == "tabitem" and tab_name(name) not in self.titles and not self.asks("tabs"):
                     return (f"'{name[:60]}' is one of the user's own tabs, not the one you're working in: not "
                             "clicked. Stay in your tab; only switch tabs when the task asks for it.")
         return ""
+
+    def asks(self, what, *meant):
+        """Whether their own words ask for this, in whatever language (small_ask.REQUEST). Only for where the check of the English words says no: that one costs nothing, this
+        about half a second, once for each request."""
+        return self.prompt != UNWRITTEN and small_ask.asks(self.prompt, what, *meant)
 
     def job(self):
         """What Gemini is told to do: the request, or an agent's part of it."""
@@ -5386,7 +5401,7 @@ class Task:
                         f"replace all of '{saved}' with its new text, press ctrl+a again."}
             self.rewriting = (self.hwnd, saved) if saved else None
         if is_browser(self.hwnd) and any(frozenset(c) in TAB_KEYS for c in combos) and not TABS_ASKED.search(self.prompt) \
-                and len(getattr(self, "opened", ())) < 2:
+                and len(getattr(self, "opened", ())) < 2 and not self.asks("tabs"):
             agent.log_line(f"FAST keys refused: would go to the user's other tabs | {text[:20]}")
             return {"ok": False, "error": "Not pressed: that goes to another tab, and the other tabs here are the user's own. "
                     "Stay in your tab; open a page in a new one with open_url if you need another."}
@@ -5423,7 +5438,10 @@ class Task:
             point_at(self.emit, self.hwnd, "Pressing " + text[:40], *shortcut_place(combos))
         elif not point_at_focus(self.emit, "Pressing " + text[:40]):
             point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
-        if box is None and any(tuple(combo) == ("enter",) for combo in combos):
+        # What has the keyboard, when it's one key: a button, a link or a row is no box with a message in it. Enter on "Next" asked "Enter may send or post what was typed".
+        on = (ui_tree.focus_info() or {}) if box is None and not typed and [tuple(c) for c in combos] in ([("enter",)], [("space",)]) else {}
+        does = self.under_the_key(on)
+        if box is None and any(tuple(combo) == ("enter",) for combo in combos) and not does:
             box = ui_tree.focused_box()  # Enter after a click: the box it goes into decides (a message box asks)
         if [tuple(combo) for combo in combos] == [("enter",)] and box and self.text_in_drawing(box):
             agent.log_line(f"FAST Enter left out: it would push the text out of its box in the drawing | {where[:60]}")
@@ -5432,6 +5450,9 @@ class Task:
         form = bool(box) and ("enter",) in {tuple(c) for c in combos} and (
             self.in_form(box) or bool(AN_EMAIL.fullmatch(str((getattr(agent.TASK, "typed", None) or [""])[-1]).strip())))
         why = card_for(combos, box, program_of(self.hwnd), typed, form)
+        if why == MAY_SEND and not form:
+            box = self.for_searching(box)
+            why = "" if (box or {}).get("search") else why
         if why == MAY_SEND and [tuple(c) for c in combos] == [("enter",)] and is_browser(self.hwnd) and own_page(self.hwnd):
             why = ""  # nothing on that page goes to anybody: "Ask Google" on it searches
         if why == MAY_SEND and (agent.is_save_dialog(self.title()) or box and self.settings_box(box)):
@@ -5441,8 +5462,8 @@ class Task:
             question = agent.dialog_question(self.hwnd)
             why = f"answers the dialog: {question}" if question else "answers a dialog that replaces or deletes something"
         if not why and {("enter",), ("space",)} & {tuple(c) for c in combos}:
-            on = ui_tree.focus_info() or {}
-            if on.get("kind") in PRESSED_BY_KEYS and (agent.risky_click(on.get("name")) or SENDS_WORDS.search(str(on.get("name") or ""))):
+            on = on or ui_tree.focus_info() or {}
+            if does in ("sends", "comment", "final") or on.get("kind") in PRESSED_BY_KEYS and (agent.risky_click(on.get("name")) or SENDS_WORDS.search(str(on.get("name") or ""))):
                 why = f"presses '{str(on['name'])[:60]}'"  # the keyboard is on Send: Enter there is a click on it
         held = " ".join(str(ui_tree.focused_value() or "").split())[:300] if why == MAY_SEND and is_composer(box) else ""
         held = "" if held.casefold() == " ".join(str((box or {}).get("name") or "").split()).casefold() else held
@@ -5522,6 +5543,56 @@ class Task:
             # What this task copied and pasted is its own text: typing after a pasted path was refused as the user's.
             self.typed_all = getattr(self, "typed_all", []) + [str(desktop_keys.get_clipboard() or "")[:5000]]
         return result
+
+    def under_the_key(self, on):
+        """What Enter or the space bar would press or open, from what has the keyboard (ui_tree.focus_info): "opens" for a link or a row; for a button what it does, by its name
+        as for a click; "" when it's something else, or a button whose name says nothing to anybody: then it's judged as a box, and asks."""
+        name = " ".join(str(on.get("name") or "").split())
+        if not name or on.get("text"):
+            return ""
+        if on.get("kind") in OPENED_BY_ENTER:
+            return "opens"
+        return self.does({"kind": "button", "name": name}, lambda: on.get("language") or 0) if on.get("kind") in PRESSED_BY_KEYS else ""
+
+    def does(self, item, language=None):
+        """What a button does, going by its name: "sends", "comment" (it may only open the box for one), "final" (something else that can't be taken back) or "plain". The English
+        words cost nothing; a name in another language is asked about once, together with the window's other buttons. "" when it's no button, or nobody can say."""
+        name = " ".join(str(item.get("name") or "").split())
+        if item.get("kind") not in agent.BUTTONS or not name:
+            return ""
+        sends = SENDS_WORDS.search(" ".join(name.split()[:agent.RISKY_WORDS]))
+        if sends or agent.risky_click(name):
+            return "final" if not sends else "sends" if agent.risky_click(name) else "comment"
+        if not agent.foreign(name, language or (lambda: self.language_there(item))):
+            return "plain"
+        return small_ask.button(name, [i["name"] for i in (self.marks[-1] if self.marks else {}).values() if i["kind"] in agent.BUTTONS]) or ""
+
+    def language_there(self, item):
+        """Windows' number for the language of the page or window this thing is in, 0 when it doesn't say. Asked once for each page, a few ms."""
+        here = self.hwnd, self.title()
+        if self.page_language[0] != here:
+            try:
+                self.page_language = here, ui_tree.language_at(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"]))
+            except Exception:  # noqa: BLE001 - off the screen, or it can't say
+                return 0
+        return self.page_language[1]
+
+    page_language = None, 0  # (window, its title), the language of what's in it
+
+    def for_searching(self, box):
+        """The box, with "search" true when it's one for searching though no English word in its name says so: by what it says about itself in no language, else by what a small
+        model makes of the name. On a PC or a site that isn't in English, every search asked "Send “cats”? It goes into: Suchen"."""
+        name = str((box or {}).get("name") or "")
+        if not box or "search" in box or box.get("kind") == "combobox" or program_of(self.hwnd) in ENTER_IS_LOCAL or SEARCH_BOX.search(name) and not is_composer(box):
+            return box
+        own = box if "searches" in box else ui_tree.focused_box() or {}
+        abroad = agent.foreign(name, lambda: (ui_tree.focus_info() or {}).get("language") or 0)
+        if is_composer(box) and not abroad:
+            return dict(box, search=False)  # "Message to Priya", whatever else it says
+        search = own.get("searches") is True and agent._plain(own.get("name")) == agent._plain(name) or abroad and small_ask.box_for(name) == "search"
+        if search:
+            agent.log_line(f"FAST a box for searching, by {'what it says itself' if own.get('searches') else 'its name'} | {name[:60]}")
+        return dict(box, search=bool(search))
 
     def closed_with_it(self, title, result):
         """After ctrl+w: when that was the last tab its window goes too, and another one is in front. Real: that was an old Notepad window, and the file just closed was
@@ -5776,7 +5847,7 @@ class Task:
             return keep_fact(args.get("note"), args.get("forget") is True, self.prompt)
         if name == "set_agents":
             return how_many(args.get("count"))
-        if name == "close_windows" and not CLOSE_ASKED.search(" ".join(self.prompt.split())):
+        if name == "close_windows" and not CLOSE_ASKED.search(" ".join(self.prompt.split())) and not self.asks("closes", "this", "named", "all"):
             agent.log_line(f"FAST close refused: the request doesn't ask to close anything | {str(args.get('name'))[:40]}")
             return {"ok": False, "error": "Not closed: the user didn't ask to close anything in this request, and urPal never "
                     "closes windows on its own. Leave every window open, unsaved ones too, and say in your reply which "
@@ -6081,6 +6152,8 @@ class Task:
             if result.get("ok"):
                 # The box it typed into; one that couldn't be found by name is the one that has the focus now.
                 self.box = (item if into else None) or ui_tree.focused_box()
+                if args.get("enter"):
+                    self.box = self.for_searching(self.box)
                 self.note_filled(self.box, args.get("enter"))
             if result.get("ok") and agent.is_save_dialog(where) and where.strip().casefold().startswith("save"):
                 name = os.path.basename(first_line(text).strip().strip('"'))
@@ -6246,9 +6319,11 @@ class Task:
         if not there or there.get("meant"):
             return ""
         there["helper"].join(TAB_WAIT)
-        now = next(((tab, called) for tab, called, shown in ui_tree.frame_tabs(self.hwnd) if (called == name if name else shown)), None) if there["ids"] else None
+        now = next(((tab, called, shown) for tab, called, shown in ui_tree.frame_tabs(self.hwnd) if (called == name if name else shown)), None) if there["ids"] else None
         if not now or now[0] not in there["ids"]:
             return ""
+        if now[2] and not self.done and not there["told"] and self.asks("closes", "this"):
+            return ""  # "close this tab": it's the one in front, and all they asked for. Told no first, that took one more trip to Gemini
         if now[0] in there["told"]:
             there["meant"] = True  # asked for again: closing these is the task
             return ""
@@ -7072,7 +7147,7 @@ class Task:
         """What a button that sends or posts would send: the text in the box it belongs to, the nearest one; "" when it's no such button, or nothing is in it."""
         self.goes_to = ""
         if item.get("kind") in agent.TEXT_BOXES or item.get("kind") == "link" or not item.get("rect") \
-                or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])):
+                or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])) and self.does(item) not in ("sends", "comment"):
             return ""
         left, top, right, bottom = item["rect"]
         try:
@@ -7097,9 +7172,16 @@ class Task:
         typed = [" ".join(str(t).split()).casefold()[:300] for t in [*(getattr(agent.TASK, "typed", None) or []), *getattr(self, "typed_all", [])]]
         if not held or any(t and (t in plain or plain in t) for t in typed) or (self.hwnd, held) in self.old_told:
             return ""
+        if self.asks("send_it"):
+            return ""  # "send it": these are the words they mean, and the card shows them
         self.old_told = self.old_told | {(self.hwnd, held)}
         agent.log_line(f"FAST not sent: the box holds {len(held)} characters this task didn't type")
         return OLD_WORDS.format(held=held)
+
+    def speaks_of(self, name):
+        """Whether their request has this name in it, or what it means in English does: "Wi-Fi" for "turn off wifi"."""
+        close = lambda text: re.sub(r"[\W_]+", "", str(text).casefold())  # noqa: E731
+        return bool(close(name)) and close(name) in close(f"{self.prompt} {small_ask.about(self.prompt).get('means') or ''}")
 
     def a_switch(self, item):
         """What to say, once, instead of clicking a switch that stands next to a thing of the same name that opens it. Windows' Settings has a row
@@ -7112,6 +7194,8 @@ class Task:
         opens = next((n for n, i in numbers if i.get("on") is None and i["kind"] in ("button", "link", "listitem")), None)
         if number is None or opens is None or key in self.switches_told:
             return ""
+        if self.asks("turns", "off" if item["on"] else "on") and self.speaks_of(item["name"]):
+            return ""  # "turn off night light", and it's on
         self.switches_told.add(key)
         agent.log_line(f"FAST held once: a switch, and number {opens} opens it | {item['name'][:60]}")
         now, then = ("on", "off") if item["on"] else ("off", "on")
@@ -7156,6 +7240,8 @@ class Task:
                 agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
                 return {"ok": False, "error": CLOSE_REFUSED}
             moved = self.moved_away(item)
+            if not says and self.does(item) in ("sends", "final"):
+                says = {"says_final": True}  # "Senden", "Löschen": Gemini didn't say so, and no English word tells
             words = "" if double else self.words_to_go(item)
             old = self.old_words(words)
             if old:
@@ -8621,8 +8707,11 @@ def run(prompt, emit, voice=False, part=""):
     task after task: what was heard goes out as "heard" events (live captions), each answer as a "said" event and
     into the history. The user can talk mid-task to steer it."""
     agent.new_task(prompt)
-    if not voice and not part and not_a_task(prompt):
+    short = not voice and not part and not_a_task(prompt)
+    if short and not small_ask.can_ask():
         return to_normal(prompt, emit, "not a task on the screen (normal urPal answers it in words)", [], failure=False)
+    if short:
+        small_ask.about(prompt, wait=False)  # answered while the session connects
     api_key = agent.read_key("api_key.txt")
     if not api_key:
         raise ValueError(agent.NO_KEY)
@@ -8661,6 +8750,11 @@ def run(prompt, emit, voice=False, part=""):
             return voice_over(emit, cool_down() if cooling(why) else f"Voice mode couldn't start: Gemini Live refused the session ({why}).")
         return to_normal(prompt, emit, f"Gemini Live refused the session ({why})", [])
     COOLING["since"] = 0.0
+    asked_for_it = small_ask.about(prompt) if short else {}
+    if short and not asked_for_it:  # nobody can say what it is
+        live.ws.close()
+        return to_normal(prompt, emit, "not a task on the screen (normal urPal answers it in words)", [], failure=False)
+    only_said = short and asked_for_it.get("task") is not True  # "thanks", "jo": answered in words, and nothing on the screen is touched
     agent.log_line(f"FAST session {MODEL} ready in {time.time() - started:.1f}s | window: "
                    + (desktop_apps.describe(task.hwnd)["title"][:60] if task.hwnd else "none")
                    + (f" | voice, hearing {','.join(languages()) or 'any language'}"
@@ -9033,10 +9127,10 @@ def run(prompt, emit, voice=False, part=""):
         except OSError as error:
             lost[:] = [f"sending failed, {type(error).__name__}"]
     try:
-        png = task.picture()  # Gemini has the window in front of it before it hears the task
+        png = None if only_said else task.picture()  # Gemini has the window in front of it before it hears the task
         if png:
             send("frame", png)
-        reading, seen_at = None if part else task.read_page(), time.time()
+        reading, seen_at = None if part or only_said else task.read_page(), time.time()
         if voice:
             over.wait(LOOK_FIRST)
             task.new_words(reading)
@@ -9054,6 +9148,10 @@ def run(prompt, emit, voice=False, part=""):
             feed.send_to(pieces)
             task.idle = True
             emit("status", label="Listening")
+        elif only_said:
+            task.hold = True  # no pictures of the window either: there's nothing to do in it
+            send("text", ONLY_SAID.format(words=json.dumps(prompt, ensure_ascii=False)))
+            emit("status", label="Answering")
         else:
             last_screen = task.listing()
             read = page_text() if part else ""  # an agent reads its page whole from the start: no scrolling in half a screen
@@ -9427,7 +9525,7 @@ def run(prompt, emit, voice=False, part=""):
                     continue
                 aloud += 1
                 agent.log_line(f"FAST said instead of done ({aloud}): {said.strip()[:120]}")
-                if aloud == 1:
+                if aloud == 1 and not only_said:
                     spoken_answer, unwritten = "" if acted else said.strip(), said.strip()
                     send("text", SAID_ALOUD + task.job())
                     said, asked, told_on, turn_over = "", time.time(), time.time(), False  # the end of the cut-off turn is no silence
@@ -9435,6 +9533,15 @@ def run(prompt, emit, voice=False, part=""):
                 calls = [{"id": SPOKEN, "name": "done", "args": {"reply": said.strip()}}]  # checked like any other done
             else:
                 aloud, unwritten = 0, ""
+            if only_said and any(c.get("name") != "remember" for c in calls):
+                told = next((str((c.get("args") or {}).get("reply") or "").strip() for c in calls if c.get("name") == "done"), None)
+                if told is not None:
+                    reply = told or said.strip() or "Okay."
+                    break
+                agent.log_line(f"FAST not done, they only said something | {', '.join(str(c.get('name')) for c in calls)[:80]}")
+                send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "error": NOTHING_ASKED}} for c in calls])
+                asked, quiet, said, turn_over = time.time(), 0, "", False
+                continue
             if pieces and task.idle:
                 # Nothing was heard since the last answer. Real Gemini: a knock on the desk, without a word, and it opened apps, typed a folder's address
                 # and wanted to close Chrome's windows, 16 steps. The words come before the step nearly always; when they don't, they get a moment.
