@@ -416,10 +416,12 @@ class Pieces:
                 self.noisy, was = sum(level > 0 for level in last) >= self.STARTS or self.noisy and any(last), self.noisy
                 self.sounds += was and not self.noisy
                 return
-            self.speaking, self.noisy, self.gap, self.length, self.sung = True, False, 0, 0, 0
+            self.speaking, self.noisy, self.gap, self.length = True, False, 0, 0
             self.tops, self.unsung = ([0, 0] + sorted(was for _, _, sung, was in self.recent if sung))[-2:], 0
             self.top = self.height() or max(was for _, _, _, was in self.recent)
             self.tones, self.played = [sung for _, _, sung, _ in self.recent if sung], self.playing()
+            self.sung = len(self.tones)  # what made it speech counts too. Real: "open YouTube" has six of them, four were counted, and for "pause it" one of three:
+                                         # nobody was asked for the words of a request that short. In 24 minutes that was so for 47 of 192, and 45 had words in them
             self.count += 1
             self.mark("activityStart")
             self.told = False

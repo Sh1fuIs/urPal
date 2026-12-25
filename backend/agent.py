@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 import webbrowser
+import winreg
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -959,7 +960,11 @@ def open_app(name, emit, prompt, wait=None):
         return {"ok": False, "error": f"No installed app called {name}.", "similar_apps": similar}
     emit("status", label=f"Opening {pick['Name']}")
     before = windows_now()
-    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
+    straight = chrome_straight(before) if pick["AppID"].split(".")[0] == "Chrome" else None
+    if straight:
+        subprocess.Popen(straight, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + pick["AppID"]], creationflags=NO_WINDOW)
     answer_memory.record_action(prompt, f"Opened {pick['Name']}", {"app": pick["Name"]})
     opened(pick["Name"], "")
     window = (wait or wait_for_window)(pick["Name"], before=before)
@@ -971,6 +976,46 @@ def open_app(name, emit, prompt, wait=None):
     return {"ok": True, "opened": pick["Name"], "note": (
         f"{pick['Name']} was started, but its window hasn't appeared after {APP_START_WAIT} seconds. It may still be "
         "updating or starting in the tray. Don't open it again: wait a moment and check list_windows.")}
+
+
+def chrome_straight(windows):
+    """What starts Chrome in its user's profile, when it has several and would ask "Who's using Chrome?" first; else None: it's started as always. The profile that urPal
+    for Chrome is in, if it's only in one, else the one used last. A few ms. Real: "open Chrome" ended on that page, a profile was picked by guessing, and it was
+    somebody else's (17 s)."""
+    try:
+        if any(desktop_keys.program(hwnd) == "chrome.exe" for hwnd in windows or ()):
+            return None  # it's open: a new window comes up in the profile in use, without the question
+        data = Path(os.environ["LOCALAPPDATA"], "Google", "Chrome", "User Data")
+        about = json.loads((data / "Local State").read_text(encoding="utf-8"))["profile"]
+        folders = list(about["info_cache"])
+        if len(folders) < 2 or about.get("show_picker_on_startup") is False:
+            return None
+        mine = [folder for folder in folders if has_our_extension(data / folder)]
+        folder = mine[0] if len(mine) == 1 else about.get("last_used")
+        program = next((path for path in map(chrome_program, (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)) if path), "")
+        if folder not in folders or not program:
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    log_line(f"OPENED Chrome in the profile {'urPal for Chrome is in' if len(mine) == 1 else 'used last'}: {len(folders)} of them")
+    return [program, f"--profile-directory={folder}"]
+
+
+def has_our_extension(profile):
+    """Whether urPal for Chrome is added in this profile of Chrome."""
+    try:
+        return chrome_bridge.EXTENSION_ID in json.loads((profile / "Secure Preferences").read_text(encoding="utf-8"))["extensions"]["settings"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def chrome_program(root):
+    """Where chrome.exe is, as Windows knows it; "" when it doesn't."""
+    try:
+        path = winreg.QueryValue(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe").strip('"')
+    except OSError:
+        return ""
+    return path if os.path.isfile(path) else ""
 
 
 FOLDERS = {"documents": "shell:Personal", "my documents": "shell:Personal", "downloads": "shell:Downloads",

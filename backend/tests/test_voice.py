@@ -689,7 +689,8 @@ class StepsAndSounds(Spoken):
         self.assertFalse(ws.answers())
         ws.came = time.time()  # it answered
         self.assertTrue(ws.answers())
-        with patch.object(live_mode, "REOPENS", 1), patch.object(fast.FakeLive, "alive", side_effect=[True, False] + [True] * 99):
+        with patch.object(live_mode, "REOPENS", 1), patch.object(fast.FakeLive, "alive", side_effect=[True, False] + [True] * 99), \
+             patch.object(mic.Pieces, "unanswered", return_value=b""):
             lives, events, steps = self.run_voice([None] * 9, [said("open settings"), call("press", keys="win+i"), call("done", reply="Settings is open."), self.CLOSED])
         self.assertEqual((len(steps), self.said(events)[0]), (1, "Settings is open."))
 
@@ -844,6 +845,7 @@ class SessionsThatEnd(Spoken):
         self.assertIn(live_mode.COOL_DOWN, self.said(events)[-1])  # no use trying again at once
 
     def test_a_connection_that_is_back_at_the_second_try(self):
+        self.start(patch.object(mic.Pieces, "unanswered", return_value=b""))  # what was said just before goes along: tested on its own
         lives, events, steps = self.run_voice([self.CLOSED], OSError("offline"), [said("open settings"), call("press", keys="win+i"), call("done", reply="Open.")], stop_after=80)
         self.assertEqual(self.said(events), ["Open."])
 

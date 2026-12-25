@@ -29,6 +29,13 @@ class FakeUser32:
 
 
 class UniversalFixes(unittest.TestCase):
+    def setUp(self):
+        # What's open on the PC that runs the tests says nothing about urPal: with no window in front there, four of these failed.
+        for name, value in (("front_window", 7), ("usable", True)):
+            standing = patch.object(live_mode, name, return_value=value)
+            standing.start()
+            self.addCleanup(standing.stop)
+
     def test_a_scroll_with_no_spot_uses_the_middle_instead_of_crashing(self):
         with patch.object(agent, "target_window", return_value=(7, None)), patch.object(agent, "show_buddy"), \
              patch.object(desktop_apps, "screen_point", return_value=(1, 1)), \

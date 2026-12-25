@@ -135,7 +135,8 @@ SAME_WINDOW_WAIT = 0.8  # the browser was already in front: at most this long fo
 VOICE_PROMPT = "(spoken)"  # what the page sends to start voice mode; the words heard replace it, task by task
 IDLE_GAP = 20.0  # voice mode, waiting for the user to speak: seconds between frames. When they begin to speak it gets a fresh one anyway, and every
 # one it holds makes it slower: with one every 3 s, a step took 0.7 s of deciding in the first minute and 1.7 s in the seventh.
-FULL = 30  # frames a voice session holds before a fresh one takes over between two tasks: 40 took a step's deciding from 0.6 s to 1.2 s, measured
+FULL = 15  # frames a voice session holds before a fresh one takes over between two tasks. Measured in real use: 0.75 s to decide on a step at first, 0.85 after
+# 6 to 10 of them, 0.95 after 20 to 30, 1.2 after 40. It was 30, and as that only happens in a quiet moment, sessions held up to 76
 # Before every step Gemini reads all of the session again, and the lists of what was on the screen are most of it. Measured, the same 22 requests: 0.6 s to
 # decide with a short session, 1.0 s from about 50,000 tokens on, and up to 580,000 read for one request, where a free key has 65,000 a minute on Google's
 # page: then no fresh session could be had either ("You exceeded your current quota"), and requests took 2 to 4 s. The rules (9,000) always stay.
@@ -174,6 +175,14 @@ WAS_DONE = ("Not done yet. Your step before this one, {step}, WAS done: its resu
             "is it already the way their latest words want it (a paused video shows a Play button)? Then don't do this: go on with the rest of their words, or call done. "
             "If not, send this step again; then it's done.")
 NO_WORD = "(urPal: the last sound was no word, only a noise; its \"urPal\" was a mistake. Leave it out and go on with what the user asked before it.)\n"
+# Real: "can you pause it", said while urPal was still busy with the video. Only the second listener wrote it down, Gemini was never told, and the pause came 20 s and
+# three more requests later.
+SAID_MEANWHILE = ("(urPal: this was said just now, and it wasn't written down for you: {words}\nIs it for you? Do it now, if it isn't done already, then go on with what's left "
+                  "of the task; if it takes the place of the task, do only this. Is it not for you (a remark, a video, somebody else in the room)? Go on with the task.)")
+SAID_UNWRITTEN = ("(urPal: this was said just now, and it wasn't written down for you: {words}\nIs it a request to you? Do it now, if it isn't done already. Is it unfinished, or does it leave out what you "
+                  "need? Then call done with a short question about the missing part as the reply (\"Open what?\"). Is it no request to you (a remark, a video, somebody else in "
+                  "the room)? Call no tool and say nothing.)")
+ITS_NAME = re.compile(r"(urpal)*(u|ur|urp|urpa)?")  # what a noise gets written down as: the first name on the listening list, or its beginning
 QUESTION_ENDS = ("?", "\uff1f", "\u061f")
 ANSWERS_SOON = 20  # seconds after a question of urPal's own in which words are taken for the answer to it, whoever's voice they sound like
 SAID_AGAIN = 60  # seconds in which the same words, or the same step, once more mean that it was the user
@@ -244,7 +253,9 @@ MORE_WORDS = 8  # voice mode: seconds a step is kept in hand at most while the u
 LATE_WORDS = 1.5  # voice mode: seconds a step waits for the words it's about, when none were heard
 SECOND_WORDS = 2.5  # and this much longer while a second listener writes them down: "I didn't catch that" was said just before they came
 WRITTEN_DOWN = 12  # voice mode: times a minute a second listener is asked for words Gemini Live didn't write down
-SURELY_SPOKEN = 7  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
+SURELY_SPOKEN = 9  # pieces of 100 ms with a voice's pitch: somebody spoke, also when no words were written down
+NO_NOISE = 5  # and this many: "urPal", written down for it, is what they said and not how a noise gets written down
+STILL_NEWS = 8  # seconds after a piece in which the second listener's words for it are still told to Gemini
 WORDS_SOON = 0.4  # seconds a step waits for its words when they clearly spoke. Gemini goes by the sound: "can you pause", with a video on, was understood and
 # its click on Pause thrown away twice, because no words were written down. These steps can be taken back, and what sends or deletes still shows its card
 CLEAR_ENOUGH = {"open_app", "open_url", "switch_window", "scroll", "find_on_page", "go_to", "click", "press", "press_keys"}
@@ -2596,6 +2607,17 @@ class Task:
             found = [(n, item) for n, item in newest.items() if part.search(agent._plain(item["name"]))]
         return found[0] if len(found) == 1 else None
 
+    def meant(self, name):
+        """(number, control) of the one thing in the newest list with these words in its name, in a row: "Winter Olympics" for "Winter Olympics 43 minutes". Only for a
+        number that turned out to be another thing: it was refused, and the right one took a new step of 2 s. None for one word alone, which many names have in them."""
+        words = lambda text: f" {' '.join(re.findall(r'[^\W_]+', agent._plain(text)))} "  # noqa: E731
+        want = words(name)
+        with self.lock:
+            newest = self.marks[-1] if self.marks else {}
+        found = [(n, item) for n, item in newest.items() if want in words(item["name"])] if len(want.split()) > 1 else []
+        found = [(n, item) for n, item in found if not item.get("part_of")] or found
+        return found[0] if len(found) == 1 else None
+
     unsaved_told = False
     blind_told = None  # the task whose done came along with the step it's about
     changes = None  # listens to the browser's window from just before a click or Enter until its page is listed
@@ -4190,7 +4212,13 @@ class Task:
                 self.unchecked = None if wanted else clicked_at
                 return None
             if opened:
-                time.sleep(max(PAGE_DRAW, clicked_at + CLICK_WATCH - time.time()))
+                most = max(PAGE_DRAW, clicked_at + CLICK_WATCH - time.time())
+                if self.part:  # an agent's own window: Chrome says when the page has loaded, as after Enter. It was 0.7 to 1.1 s after every link
+                    time.sleep(SETTLE)
+                    chrome_agents.wait_drawn(self.hwnd, clicked_at, most - SETTLE)
+                    self.unchecked = None if wanted else clicked_at
+                    return None
+                time.sleep(most)
                 return None if wanted else agent.unwanted_download(clicked_at)
             if time.time() >= until:
                 return None
@@ -4553,6 +4581,15 @@ class Task:
             return {"ok": True, "opened": f"the folder {folder}", "check": f"That path is a file. Its folder is open now: double-click '{os.path.basename(path)}' in the list to open it."}
         return {"ok": False, "error": NO_SUCH_FOLDER.format(path=path, near=folder)}
 
+    def no_folder_here(self):
+        """Why ctrl+shift+n does nothing in this window, asked of File Explorer itself (a few ms): it shows Home, This PC or another page that is no folder. It was
+        pressed, and 2 s went by until it was clear that no name box opens."""
+        if program_of(self.hwnd) != "explorer.exe" or agent.is_save_dialog(self.title()) or not START_PAGE.fullmatch(picked_file.look(self.hwnd, self.title())[1]):
+            return ""
+        agent.log_line(f"FAST keyboard refused: no folder can be made in {self.title()[:40]}")
+        return ("Nothing done: File Explorer shows a start page here (Home, This PC), where no folder can be made. Go to the folder it belongs in first: ctrl+l, its whole "
+                "path with enter, then ctrl+shift+n, all in one keyboard call.")
+
     def naming_folder(self):
         """A new folder's name box is open: ctrl+shift+n came last, and the keys go to a box. Going elsewhere now would leave a "New folder" behind."""
         if time.time() - getattr(self, "new_folder_at", 0) >= NEW_FOLDER_FOR:
@@ -4772,7 +4809,7 @@ class Task:
                 return {"ok": False, "error": PATH_AS_NAME.format(name=first_line(following["text"]).strip()[:80])}
             if str(step.get("keys") or "").replace(" ", "").casefold() == "ctrl+shift+n" and following.get("text"):
                 moved = any(s.get("text") or s.get("enter") for s in steps[:steps.index(step)])  # somewhere else by then
-                why = self.folder_here(first_line(str(following["text"]))) or ("" if moved else self.folder_taken(following["text"]))
+                why = self.folder_here(first_line(str(following["text"]))) or ("" if moved else self.no_folder_here() or self.folder_taken(following["text"]))
                 if why:
                     return {"ok": False, "error": why}
             if str(step.get("keys") or "").replace(" ", "").casefold() in ADDRESS_KEYS and WEB_ADDRESS.match(
@@ -6905,8 +6942,10 @@ class Task:
             except (TypeError, ValueError):
                 item = None
             if item is None or not fits(label, item["name"]) or other_number(label, item["name"]) or another_thing(label, item):
-                return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
-                        "and number exactly as in the newest list."}
+                item = (self.meant(label) or (0, None))[1]
+                if item is None:
+                    return {"ok": False, "error": f"Nothing clicked: '{label[:80]}' isn't in on_screen. Give each one's name "
+                            "and number exactly as in the newest list."}
             if item["kind"] != "button" and any(i is item for i in items):
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is in there more than once. Give each "
                         "different thing's own name and number from the newest list."}
@@ -7027,8 +7066,12 @@ class Task:
                 number, item = exact
             shown = item["kind"] == "combobox" and agent._plain(label) == agent._plain(item.get("value"))  # named by what it shows: "Feet" for "Input unit"
             if label and not shown and (not fits(label, item["name"]) or other_number(label, item["name"]) or another_thing(label, item)):
-                return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
-                        "clicked. Find the thing you mean in the newest on_screen list and use its number."}
+                meant = self.meant(label)
+                if not meant:
+                    return {"ok": False, "error": f"Number {number} is '{item['name'][:80]}', not '{label[:80]}': not "
+                            "clicked. Find the thing you mean in the newest on_screen list and use its number."}
+                agent.log_line(f"FAST number {number} is '{item['name'][:60]}', and only number {meant[0]} has '{label[:60]}' in its name: clicked that")
+                number, item = meant
             self.closeup, self.clicked_kind = None, item.get("kind", "")
             self.opens = page_events.Opens(*desktop_apps.screen_point(self.hwnd, item["x"], item["y"])) if self.changes else None
             if closes_window(item["name"], item["x"], item["y"]):
@@ -7670,6 +7713,7 @@ WENT_ROUND = ("Not done: that just took you to '{away}' and you came straight ba
               "(after going back, the thing you left is still selected, and enter opens it). If you want something "
               "else, open it itself: in File Explorer, click it in the list with double true.")
 NAMES_SOMETHING = {"ctrl+shift+n", "f2"}  # shortcuts that put the cursor in a file's or folder's name
+START_PAGE = re.compile(r"::\{[0-9A-Fa-f-]+\}")  # what Windows calls Home, This PC, Gallery, the Recycle Bin: places that are no folder on a disk
 TYPED_IN = {None, 50003, 50004}  # UI Automation's combo box and edit box, or one Windows can't name
 DOCUMENT_KIND = 50030  # UI Automation's Document control type (Word, VS Code, the new Notepad)
 RESPELLED = ("Not typed yet: the text they gave has {theirs} where yours has {yours}. What they give in quotes goes in letter for letter, in their own spelling; only what "
@@ -8532,6 +8576,7 @@ def run(prompt, emit, voice=False, part=""):
     closer, question = [], []  # voice mode: what listening once more found, [spoken task, piece, words, whether it's a request]; the card that's up, [words, its entry]
     by_sound = 0  # voice mode: the piece whose step was done without its words
     asked_for, writing = [], []  # voice mode: when a second listener was asked for words, and the pieces it's writing down now
+    nobody, called_at = set(), 0  # voice mode: the pieces that no listener could write down; when Gemini last wanted to do something
     spare, all_over = [], threading.Event()  # voice mode: a fresh session, ready to take over from a full one; whether this run has ended
     seen = []  # what Live sent since the last action: logged when it goes quiet
     thinking, thoughts = False, 0  # whether a session that thinks has the task now; how many times one had it
@@ -8818,6 +8863,7 @@ def run(prompt, emit, voice=False, part=""):
         noise's. Real: "skip that" five times, and its click on Skip wasn't done. A second listener writes the words."""
         asked_for[:] = [at for at in asked_for if time.time() - at < 60]
         if len(asked_for) >= WRITTEN_DOWN:
+            nobody.add(number)
             return
         asked_for.append(time.time())
         import agents  # here, not at the top: agents imports live_mode
@@ -8825,9 +8871,13 @@ def run(prompt, emit, voice=False, part=""):
         writing.append(number)
         try:
             words = agents.write_down(sound)
-            if words and listener is pieces and (listener.known < number or by_sound == number):
+            missing = listener is pieces and (listener.known < number or number == by_sound or number == no_word and piece_heard != number)
+            if missing and not words:
+                listener.known = max(listener.known, number)  # nobody spoke: nothing to wait for, and nothing to say once more to the next session
+            if missing and words and not ITS_NAME.fullmatch(re.sub(r"\W", "", words.casefold())):
                 live.inbox.put({"serverContent": {"inputTranscription": {"text": words}}, "second": True, "piece": number})
         except (OSError, ConnectionError, ValueError) as error:
+            nobody.add(number)
             return agent.log_line(f"FAST voice: no words, and the second listener didn't answer ({type(error).__name__}: {str(error)[:80]})")
         finally:
             writing.remove(number)
@@ -9176,18 +9226,20 @@ def run(prompt, emit, voice=False, part=""):
             seen.extend(kinds_in(message))
             del seen[:-40]
             words = heard_in(message)
-            in_task = bool(pieces and words and not task.idle and "second" not in message and not pieces.speaking and not pieces.clearly(pieces.SUNG))
+            in_task = bool(pieces and words and not task.idle and "second" not in message and not pieces.speaking and not pieces.clearly(NO_NOISE))
             if pieces and words and (task.idle or in_task):
                 # A noise is written down as "urPal", the first name on the listening list, and "Hello! How can I help you?" came up twice in one real
                 # session. Its name alone asks for nothing; with more after it, it's the beginning of what they said. During a task it only counts when somebody
                 # clearly said it. Real: "click on search", a sound, and "urPal" was typed into the search instead.
                 words, name_only = (name_only[1] if name_only[0] == pieces.count else "") + words, (0, "")
-                if re.fullmatch(r"(urpal)*(u|ur|urp|urpa)?", re.sub(r"\W", "", words.casefold())):
+                if ITS_NAME.fullmatch(re.sub(r"\W", "", words.casefold())):
                     name_only, words = (pieces.count, words), ""
                     if in_task and no_word != pieces.count and "urpal" in re.sub(r"\W", "", name_only[1].casefold()):
                         no_word = pieces.known = pieces.count
                         agent.log_line("FAST voice: only its own name was written down for a sound: left out")
                         send("text", NO_WORD + task.job())
+                        if pieces.sang >= pieces.SUNG and not pieces.faint():  # or a short request. Real: "exit full screen"
+                            threading.Thread(target=write_down, args=(no_word, pieces.sound_from(no_word)), daemon=True, name="urPal once more").start()
             if words and by_sound and words != UNWRITTEN and (message.get("piece") == by_sound if "second" in message else pieces and pieces.count == by_sound):
                 # They came after all, and Gemini did it by the sound already: they're only written down, and are no second request.
                 if not task.idle and (task.prompt == UNWRITTEN or "second" not in message):
@@ -9224,6 +9276,12 @@ def run(prompt, emit, voice=False, part=""):
                 emit("heard", text=task.prompt[-300:], turn=turn, caption=" ".join(caption.split())[-300:],
                      **({"faint": True} if softly else {}))  # a TV's words don't take the answer away from under the user's eyes
                 asked, quiet = time.time(), 0  # the user is talking: not a quiet session
+                if pieces and "second" in message and "sure" not in message and message.get("piece") == pieces.count and not pieces.talking() \
+                        and called_at < pieces.ended > time.time() - STILL_NEWS and not said.strip():
+                    # Not once it has wanted to do something since: it may have been this, and a second "pause" plays the video again.
+                    agent.log_line(f"FAST voice: Gemini did nothing about it, so it gets the words: {len(words)} letters")
+                    half_told, closer_for = turn, pieces.count
+                    send("text", (SAID_UNWRITTEN if begun else SAID_MEANWHILE).format(words=" ".join(words.split())))
                 if "sure" in message:  # they said yes on the card
                     half_told, closer_for, sure_turn = turn, pieces.count if pieces else 0, turn
                     if pieces and pieces.others(pieces.count):
@@ -9232,6 +9290,7 @@ def run(prompt, emit, voice=False, part=""):
             said += words_in(message)
             content = message.get("serverContent") or {}
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
+            called_at = time.time() if calls else called_at
             if pieces and (calls or words_in(message)):
                 pieces.answering()
             if not calls:
@@ -9301,7 +9360,8 @@ def run(prompt, emit, voice=False, part=""):
                 kept.extendleft(reversed(came))
                 agent.log_line(f"FAST voice: {'its words came after it' if late else 'nothing was heard, so nothing is done'} | {', '.join(str(c.get('name')) for c in calls)[:80]}")
                 send("answer", [{"id": c.get("id"), "name": c.get("name"), "response": {"ok": False, "held": WORDS_NOW if late else NOTHING_SAID}} for c in calls])
-                if not late and pieces.sung >= SURELY_SPOKEN and pieces.count > max(answered_at, unclear):
+                # Real: "open YouTube", 0.6 s long. Its step was thrown away without a word, and voice mode was turned off and on four times.
+                if not late and (pieces.sung >= SURELY_SPOKEN or piece in nobody) and pieces.count > max(answered_at, unclear):
                     unclear, said = pieces.count, ""
                     emit("said", text="I didn't catch that. Please say it again.")
                 continue

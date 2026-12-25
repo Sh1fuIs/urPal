@@ -19,6 +19,7 @@ import ui_tree  # noqa: E402
 
 ui_tree.focus_info = lambda: None
 ui_tree.selected_now = lambda *a, **k: None  # nor what's selected there
+ui_tree.focused_box = ui_tree.focused_value = lambda: None  # nor the box there and its words: a test failed while somebody wrote a message in another app
 
 # Nor whether the real microphone is muted.
 import mic  # noqa: E402

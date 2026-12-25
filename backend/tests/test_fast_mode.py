@@ -80,6 +80,7 @@ class FastSetup(unittest.TestCase):
         self.start(patch.object(agent, "read_key", return_value="test-key"))
         self.start(patch.object(live_mode, "agents_wanted", return_value=False))  # agent mode has its own tests (test_agents.py)
         self.start(patch("agents.wide_enough", return_value=False))  # nor offered only when asked for
+        self.start(patch("agents.understand", return_value={}))  # nor asks a second listener on the internet
         self.start(patch.object(live_mode, "front_window", return_value=WINDOW))
         self.start(patch.object(live_mode, "usable", return_value=True))
         self.start(patch.object(live_mode, "shown", return_value=True))  # tests never ask the real screen
