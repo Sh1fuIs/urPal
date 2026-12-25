@@ -2012,9 +2012,29 @@ DIALOG_KEYS = {"enter", "return", "tab", "esc", "escape", "up", "down", "left", 
 SAVED_PLACES = ("Downloads", "Documents", "Desktop", "Pictures", "Videos", "Music", "OneDrive")
 
 
+def file_window(window):
+    """The window in front when that's its title and it's one of Windows' own Save or Open windows, else None: "Speichern unter", or "Insert Picture", an app's own
+    title for it. Microseconds for any other window."""
+    hwnd = desktop_apps.user32.GetForegroundWindow()
+    try:
+        if window and desktop_apps.class_name(hwnd) == file_dialog.DIALOG and desktop_keys.title(hwnd).strip() == str(window).strip() and file_dialog.is_one(hwnd):
+            return hwnd
+    except (OSError, ctypes.ArgumentError):  # it closed just now
+        pass
+    return None
+
+
 def is_save_dialog(window):
     """A Windows Save or Open window (not "Confirm Save As", which replaces a file)."""
-    return bool(SAVE_DIALOG.match(str(window or "")))
+    return bool(SAVE_DIALOG.match(str(window or ""))) or file_window(window) is not None
+
+
+def saves_file(window):
+    """Whether it's a Save window and not an Open one: that has another File name box."""
+    if SAVE_DIALOG.match(str(window or "")):
+        return str(window).strip().casefold().startswith("save")
+    hwnd = file_window(window)
+    return hwnd is not None and not file_dialog.file_name_box(hwnd)
 
 
 def missing_file(window, text, limit=12):
@@ -2022,7 +2042,7 @@ def missing_file(window, text, limit=12):
     Gemini made up "Downloads\\Video.mp4" for a video called Fast-urPal-60fps.mp4; Windows said no, and it gave up.
     The error names the files that are in that folder (the typed kind first, newest first), so the next try is a
     real one. "" when the path is there, isn't a full path, or the window saves rather than opens. Under 5 ms."""
-    if not is_save_dialog(window) or str(window).strip().lower().startswith("save"):
+    if not is_save_dialog(window) or saves_file(window):
         return ""
     path = str(text or "").strip().splitlines()[0].strip().strip('"') if str(text or "").strip() else ""
     if not re.match(r"^(?:[A-Za-z]:\\|\\\\)", path) or os.path.exists(path):
@@ -2132,8 +2152,8 @@ def recent_files(minutes=10, since=None, limit=25):
 
 def note_saved(result, since):
     """After a save: which files appeared, with their real folders, so Gemini never has to guess where they went."""
-    if not isinstance(result, dict) or not result.get("ok"):
-        return result
+    if not isinstance(result, dict) or not result.get("ok") or getattr(TASK, "watch_later", False):
+        return result  # Fast mode: it looks itself, at the path it typed (Task.saved_elsewhere), and what's found here never got to Gemini: 1.2 s for every Save
     time.sleep(1.2)
     files = recent_files(since=since - 2)
     result["saved_files"] = files

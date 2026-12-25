@@ -79,6 +79,15 @@ def save_name_box(dialog):
                                           and class_name(user32.GetAncestor(child, 1)) == "ComboBox"), None)
 
 
+VIEWS = {"SHELLDLL_DefView", "DUIViewWndClassName"}  # what the files are shown in, in every one of them, old and new
+
+
+def is_one(hwnd):
+    """Whether a window is one of Windows' own Save or Open windows, whatever its title and its language. A box to write in inside a list has the same id in any
+    old-style window, so the files have to be shown in it too."""
+    return class_name(hwnd) == DIALOG and any(class_name(child) in VIEWS for child in windows(hwnd)) and bool(save_name_box(hwnd))
+
+
 def folder(dialog):
     """The folder a Save or an Open window shows: its whole path, or only its name for Documents and the like; "" when
     Windows doesn't say. Read from its address bar ("Address: C:\\..."), found by its id, so in any language."""

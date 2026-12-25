@@ -6189,7 +6189,7 @@ class Task:
                 if args.get("enter"):
                     self.box = self.for_searching(self.box)
                 self.note_filled(self.box, args.get("enter"))
-            if result.get("ok") and agent.is_save_dialog(where) and where.strip().casefold().startswith("save"):
+            if result.get("ok") and agent.saves_file(where):
                 name = os.path.basename(first_line(text).strip().strip('"'))
                 if name and not os.path.isdir(first_line(text).strip().strip('"')):
                     self.saved_files.add(name)

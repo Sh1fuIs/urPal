@@ -546,6 +546,7 @@ def _turn():
 
 
 PRESS_WAIT = 2.0
+OPENED = 0.25  # seconds a new window of the same app is in front, after which it's what the press opened
 # How far up from the spot to look for what a click there would press. A real click goes to the nearest link or
 # button around the spot, however deep: YouTube's thumbnail sits 5-7 boxes inside its link, so 4 used the mouse.
 PRESS_DEPTH = 10
@@ -1571,6 +1572,28 @@ def bring_in_view(hwnd, words, nth=1):
     return bool(box.get("done"))
 
 
+def _front():
+    """(the window in front, the program it belongs to)."""
+    user32, pid = ctypes.windll.user32, ctypes.c_ulong()
+    hwnd = user32.GetForegroundWindow()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return hwnd, pid.value
+
+
+def _until_pressed(helper):
+    """Runs a press, and waits until it's over: PRESS_WAIT at most. In an app made with .NET's older windows a button that opens one is only done being pressed when
+    that is closed again: a new window of the same app in front says it sooner. Measured: 2.0 s, now 0.3. Other buttons are over after 0.01 s."""
+    was, since, end = _front(), None, time.time() + PRESS_WAIT
+    helper.start()
+    helper.join(0.05)
+    while helper.is_alive() and time.time() < end:
+        now = _front()
+        since = None if now[0] == was[0] or now[1] != was[1] or not now[0] else since or time.time()
+        if since and time.time() - since >= OPENED:
+            return
+        helper.join(0.03)
+
+
 def press_named(hwnd, name, x, y, rows=False):
     """Like press_at, but finds the control by its exact name in the window (nearest the spot). Its name, or None."""
     if not name or len(name) > 300:
@@ -1584,8 +1607,7 @@ def press_named(hwnd, name, x, y, rows=False):
             box["name"] = None
     helper = threading.Thread(target=go, daemon=True, name="urPal press by name")
     with _turn():
-        helper.start()
-        helper.join(PRESS_WAIT)
+        _until_pressed(helper)
     if helper.is_alive():
         return name
     return box.get("name")
@@ -1594,7 +1616,7 @@ def press_named(hwnd, name, x, y, rows=False):
 def press_at(x, y, double=False):
     """Presses the button, link or menu item at screen pixel (x, y) through Windows, without the mouse. Its name if
     it was pressed; None if there's no such control there (or Windows can't say), so the caller clicks instead.
-    Invoke can wait until a dialog it opens is closed: after PRESS_WAIT seconds it counts as pressed, so the caller
+    Invoke can wait until a dialog it opens is closed: once that is in front, or after PRESS_WAIT seconds, it counts as pressed, so the caller
     never clicks a second time."""
     box = {}
 
@@ -1606,8 +1628,7 @@ def press_at(x, y, double=False):
         box["last"] = LAST.miss, LAST.press  # this thread's own: handed to the one that asked
     helper = threading.Thread(target=go, daemon=True, name="urPal press")
     with _turn():
-        helper.start()
-        helper.join(PRESS_WAIT)
+        _until_pressed(helper)
     if helper.is_alive():
         LAST.press = "press"
         return "the button"
