@@ -72,6 +72,7 @@ FIRST_WAIT = 12  # seconds for the first action after the request
 THINK_QUIET = 8.0  # seconds without an action from a thinking session. It decides in 1.5 to 4; one that stays silent longer was
 # never seen to answer (15 s more didn't help), so one fresh session is tried, then the quick one does it.
 SETUP_WAIT = 10
+SEND_WAIT = 8  # seconds without any of it leaving the PC after which sending gives up: the connection is dead, and a fresh session goes on. It waited for ever
 PING_AFTER, PONG_WAIT = 15, 8  # seconds without a word from Gemini before it's asked whether it's there, and what it gets to answer
 LOOK_FIRST = 0.3  # after the first frame, before the task is sent
 POLL = 0.25  # how often the loop looks for Gemini's next message
@@ -897,6 +898,7 @@ class Socket:
         # Each message goes out whole at once. By itself Windows holds back the last piece of one until Gemini has answered for all
         # before it. A picture took 91 ms to get there instead of 62 with a 60 ms round trip, and 301 instead of 207 with 200 ms, in every step.
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, int(SEND_WAIT * 1000))  # for sending alone: a quiet model may take its time
         context = ssl.create_default_context()
         context.minimum_version = ssl.TLSVersion.TLSv1_2  # never TLS 1.0 or 1.1
         self.s = context.wrap_socket(raw, server_hostname=HOST)
@@ -1870,6 +1872,7 @@ MINIMIZING = 1.0  # seconds the windows get to go down; the wait ends as soon as
 WINDOWS_KEY = ("Not pressed: urPal never presses the Windows key. Only win+d works, to minimize every window. To open an app, a folder or "
                "Windows settings use open_app, for another window switch_window. If none of these is it, tell the user you can't do that.")
 CLOSING = 2.0  # seconds a window gets to close; most take a tenth of that, and the wait ends as soon as all are gone
+ASKS_FOR = 0.3  # or as soon as every one that's left has had a question of its own in front ("Save changes?") for this long: only the user can answer it
 
 
 def closable():
@@ -1898,6 +1901,15 @@ def of_app(windows, name):
     return exact or near
 
 
+def behind_a_question(hwnd):
+    """Whether this window can't be used because a dialog of its own is open in front of it."""
+    user32 = desktop_apps.user32
+    if user32.IsWindowEnabled(hwnd):
+        return False
+    dialog = user32.GetLastActivePopup(hwnd)
+    return bool(dialog) and dialog != hwnd and bool(user32.IsWindowVisible(dialog))
+
+
 def ask_to_close(windows):
     """Asks each window to close, as its X does: an app with unsaved work shows its own question. Returns (closed, still
     open) as names."""
@@ -1905,8 +1917,11 @@ def ask_to_close(windows):
     for hwnd in windows:
         user32.PostMessageW(agent.ctypes.wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
     gone = lambda h: not user32.IsWindow(h) or not user32.IsWindowVisible(h) or desktop_apps.cloaked(h)
-    until = time.time() + CLOSING
-    while time.time() < until and not all(gone(h) for h in windows):
+    until, asking = time.time() + CLOSING, {}  # since when each of them has had a question in front
+    while time.time() < until and (left := [h for h in windows if not gone(h)]):
+        asking = {h: asking.get(h, time.time()) for h in left if behind_a_question(h)}
+        if len(asking) == len(left) and time.time() - max(asking.values()) >= ASKS_FOR:
+            break
         time.sleep(0.03)
     left = [h for h in windows if not gone(h)]
     return [names[h] for h in windows if h not in left], left

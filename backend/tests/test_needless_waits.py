@@ -113,6 +113,42 @@ class MessagesToGemini(unittest.TestCase):
             live_mode.Socket("key")
         raw.setsockopt.assert_any_call(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
+    def connected(self, server, limit):
+        """A live_mode.Socket to a server on this PC, without encryption, that says hello as Gemini does."""
+        import socket
+        real = socket.create_connection
+        with patch.object(live_mode, "SEND_WAIT", limit), patch.object(live_mode.drawing, "stop"), \
+             patch.object(live_mode.socket, "create_connection", side_effect=lambda *a, **k: real(server.getsockname(), timeout=5)), \
+             patch.object(live_mode.ssl, "create_default_context", return_value=MagicMock(wrap_socket=lambda raw, server_hostname: raw)):
+            return live_mode.Socket("key")
+
+    def test_a_dead_connection_ends_and_a_quiet_one_does_not(self):
+        # The network was gone and nobody said so: sending a picture held the whole task.
+        import socket
+        import struct
+        import threading
+        import time
+        there = []
+
+        def gemini():
+            one, _ = server.accept()
+            one.recv(4096)
+            one.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            there.append(one)  # it never reads again
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+            threading.Thread(target=gemini, daemon=True).start()
+            line = self.connected(server, 0.5)
+            threading.Thread(target=lambda: time.sleep(1) or there[0].sendall(bytes([0x81, 2]) + b"{}"), daemon=True).start()
+            self.assertEqual(line.recv(), b"{}")  # Gemini may take longer than that to answer
+            began = time.time()
+            with self.assertRaises(OSError):
+                for _ in range(40):
+                    line.send({"picture": "x" * 400_000})
+            self.assertLess(time.time() - began, 5)
+            line.s.close()
+            there[0].close()
+
 
 if __name__ == "__main__":
     unittest.main()

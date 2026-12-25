@@ -1,6 +1,17 @@
 import { JARVIS_BACKEND_URL } from './config'
 import type { JarvisEvent } from './contract'
 
+/** One event of a line. A line that can't be read is left out: it ended the whole task with "Couldn't reach urPal". */
+function eventOf(line: string): JarvisEvent | null {
+  if (!line.trim()) return null
+  try {
+    return JSON.parse(line) as JarvisEvent
+  } catch {
+    console.warn('urPal: a line from the backend could not be read', line.length)
+    return null
+  }
+}
+
 async function* readEventLines(response: Response): AsyncGenerator<JarvisEvent> {
   if (!response.body) throw new Error('urPal sent an empty response.')
 
@@ -16,11 +27,13 @@ async function* readEventLines(response: Response): AsyncGenerator<JarvisEvent> 
     buffered = lines.pop() ?? ''
 
     for (const line of lines) {
-      if (line.trim()) yield JSON.parse(line) as JarvisEvent
+      const event = eventOf(line)
+      if (event) yield event
     }
   }
 
-  if (buffered.trim()) yield JSON.parse(buffered) as JarvisEvent
+  const event = eventOf(buffered)
+  if (event) yield event
 }
 
 /** fast: sent from Fast urPal, so it's done over Gemini Live (backend live_mode.py). */

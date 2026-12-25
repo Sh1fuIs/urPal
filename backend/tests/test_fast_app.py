@@ -1,4 +1,7 @@
 """Fast urPal as its own app: the exe's name opens Fast mode, its tray quits it, its installer asks for the key."""
+import json
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +17,21 @@ REPO = Path(__file__).resolve().parents[2]
 
 def text(path):
     return (REPO / path).read_text(encoding="utf-8")
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class WhatTheBackendSends(unittest.TestCase):
+    def events(self, *pieces):
+        ran = subprocess.run(["node", "--no-warnings", str(Path(__file__).with_name("event_lines.mjs")), str(REPO / "frontend/project/lib/jarvis/backend.ts")],
+                             input=json.dumps(pieces), capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(ran.returncode, 0, ran.stderr[-600:])
+        return json.loads(ran.stdout)
+
+    def test_a_line_that_cant_be_read_does_not_end_the_task(self):
+        # The page said "Couldn't reach urPal", while the task went on behind it.
+        good, last = {"type": "status", "label": "Opening"}, {"type": "reply", "text": "Done."}
+        self.assertEqual(self.events(json.dumps(good) + "\n", '{"type": "stat\n', "\n", json.dumps(last)), [good, last])
+        self.assertEqual(self.events(json.dumps(good)[:9], json.dumps(good)[9:] + "\n" + json.dumps(last)[:7]), [good])  # cut off at the very end
 
 
 class FastApp(unittest.TestCase):

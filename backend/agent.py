@@ -947,11 +947,12 @@ def open_app(name, emit, prompt, wait=None):
     if pick is None and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
         return open_app_fresh(name, emit, prompt, wait)  # installed since the list was read? read it again once
     if pick is None:
-        folder = FOLDERS.get(want) or (str(Path.home() / name.strip()) if (Path.home() / name.strip()).is_dir() else "")
+        folder = FOLDERS.get(want) or (str(Path.home() / name.strip()) if (Path.home() / name.strip()).is_dir() else "") or folder_shown_as(want)
         if folder and "/" not in name and "\\" not in name:
             # "Documents" is a folder, not an app: open it in File Explorer.
+            front = int(desktop_apps.user32.GetForegroundWindow() or 0)
             subprocess.Popen(["explorer.exe", folder], creationflags=NO_WINDOW)
-            window = wait_for_window(name.strip(), 3)  # its window is titled with the folder name
+            window = folder_window(name.strip(), front, 3)
             if window:
                 bring_up(window["hwnd"])
             return {"ok": True, "opened": f"the {name.strip()} folder in File Explorer"}
@@ -1105,6 +1106,23 @@ def wait_for_window(name, seconds=None, before=None):
                 return dict(desktop_apps.describe(now), hwnd=now)
         if time.time() >= end:
             return None
+        if switch is not None and switch.wait(APP_LOOK):
+            raise Stopped()
+        if switch is None:
+            time.sleep(APP_LOOK)
+
+
+def folder_window(name, front, seconds):
+    """File Explorer's window for a folder that was just opened: titled with its name, or a File Explorer window that came to the front since (front: what was there
+    before). On a Spanish PC "downloads" is titled "Descargas": it was looked for all 3 s, and never brought up."""
+    end, switch = time.time() + seconds, stopping()
+    while True:
+        now = int(desktop_apps.user32.GetForegroundWindow() or 0)
+        if now and now != front and desktop_apps.class_name(now) == "CabinetWClass":
+            return dict(desktop_apps.describe(now), hwnd=now)
+        found = wait_for_window(name, 0)
+        if found or time.time() >= end:
+            return found
         if switch is not None and switch.wait(APP_LOOK):
             raise Stopped()
         if switch is None:
@@ -2576,6 +2594,23 @@ def known_folders():
     return dict(_known_paths)
 
 
+class _ShownAs(ctypes.Structure):  # Windows' SHFILEINFOW
+    _fields_ = [("icon", ctypes.c_void_p), ("index", ctypes.c_int), ("attributes", ctypes.c_uint32), ("name", ctypes.c_wchar * 260), ("kind", ctypes.c_wchar * 80)]
+
+
+def folder_shown_as(name):
+    """The path of the user's own folder that Windows shows by this name, in their language ("descargas", "bilder"); else ""."""
+    for path in known_folders().values():
+        shown = _ShownAs()
+        try:
+            if ctypes.windll.shell32.SHGetFileInfoW(ctypes.c_wchar_p(path), 0, ctypes.byref(shown), ctypes.sizeof(shown), 0x200) \
+                    and shown.name.casefold() == name:  # 0x200: only its name
+                return path
+        except (OSError, AttributeError, ValueError):
+            return ""
+    return ""
+
+
 def downloads_folder():
     """The user's Downloads folder, wherever they moved it."""
     try:
@@ -2593,6 +2628,7 @@ def downloads_folder():
 
 
 CLOCK_SLACK = 0.02  # seconds: Windows stamps file times in steps of about 16 ms
+GONE_AFTER = 4  # looks in a row, a quarter of a second apart: a file that isn't there for so long was cancelled or taken away, and was waited for all 10 s
 
 
 def new_downloads(since):
@@ -2653,11 +2689,12 @@ def tidy_downloads():
     clicks = getattr(TASK, "unwanted_downloads", [])
     if not clicks:
         return ""
-    binned = []
+    binned, gone = [], 0
     for _ in range(40):  # give the browser up to 10 s to finish writing them
         files = [f for f in new_downloads(min(clicks))
                  if any(c - CLOCK_SLACK <= f.stat().st_ctime <= c + 15 for c in clicks)]
-        if files and not any(f.name.lower().endswith(PARTIAL) for f in files):
+        gone = 0 if files else gone + 1
+        if gone > GONE_AFTER or files and not any(f.name.lower().endswith(PARTIAL) for f in files):
             break
         time.sleep(0.25)
     for f in files:
