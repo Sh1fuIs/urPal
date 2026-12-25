@@ -51,8 +51,13 @@ static class Setup {
     public const string Exe = "urPal.exe";
     public static readonly bool Fast = false;
 #endif
+#if TESTROOT
+    const string UninstallKey = @"Software\urPal-installtest\Uninstall";
+    const string RunKey = @"Software\urPal-installtest\Run";
+#else
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+#endif
     // Installs from before the rename: moved over (and cleaned up) by the next install.
     const string OldName = "E.A.S.Y-J.A.R.V.I.S";
 
@@ -70,7 +75,11 @@ static class Setup {
     static readonly string OtherInstallDir = Path.Combine(Programs, Fast ? "urPal" : "Fast urPal");
     static readonly string OldInstallDir = Path.Combine(Programs, OldName);
     public static readonly string KeyFile = Path.Combine(DataDir, "api_key.txt");
+#if TESTROOT
+    static readonly string StartMenu = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "urpal-installtest", "Start menu")).FullName;
+#else
     static readonly string StartMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+#endif
     static readonly string Shortcut = Path.Combine(StartMenu, Name + ".lnk");
     static readonly string OldShortcut = Path.Combine(StartMenu, OldName + ".lnk");
 
@@ -118,39 +127,44 @@ static class Setup {
     /// If urPal was running, it starts again once updated; a new install isn't started.
     static int InstallQuietly() {
         try {
-            bool atStartup = true;
-            if (Registry.CurrentUser.OpenSubKey(UninstallKey) != null)
-                using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
-                    atStartup = run != null && run.GetValue(Name) != null;
-            bool wasRunning = Running();
-            Install(null, atStartup, (text, percent) => { });
-            if (wasRunning)
-                Process.Start(new ProcessStartInfo(Path.Combine(InstallDir, Exe)) { WorkingDirectory = InstallDir });
+            if (Install(null, AtStartup(true), (text, percent) => { })) Start();
             return 0;
         } catch (Exception) {
             return 1;
         }
     }
 
+    /// Whether it starts with Windows: on a PC that has it, as it is there now; on a new one, `first`.
+    public static bool AtStartup(bool first) {
+        using (var installed = Registry.CurrentUser.OpenSubKey(UninstallKey)) if (installed == null) return first;
+        using (var run = Registry.CurrentUser.OpenSubKey(RunKey)) return run != null && run.GetValue(Name) != null;
+    }
+
+    public static void Start() {
+        Process.Start(new ProcessStartInfo(Path.Combine(InstallDir, Exe)) { WorkingDirectory = InstallDir });
+    }
+
     // ---------- install ----------
 
     /// Closes urPal (and a copy installed under the old name) so its files can be replaced.
     public static void StopApp() {
-        foreach (string folder in new[] { InstallDir, OldInstallDir }) {
-            string dir = folder.TrimEnd('\\') + "\\";
-            foreach (var process in Process.GetProcesses()) {
-                try {
-                    string path = process.MainModule.FileName;
-                    if (path.StartsWith(dir, StringComparison.OrdinalIgnoreCase) &&
-                        !path.EndsWith("uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
-                        process.Kill();
-                        process.WaitForExit(5000);
-                    }
-                } catch (Exception) {
-                    // other users' or protected processes: not ours
-                } finally {
-                    process.Dispose();
+        Stop(Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Exe)));  // the island before its Python part, which it starts again when that stops
+        Stop(Process.GetProcesses());
+    }
+
+    static void Stop(Process[] processes) {
+        foreach (var process in processes) {
+            try {
+                string path = process.MainModule.FileName;
+                if (new[] { InstallDir, OldInstallDir }.Any(dir => path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) &&
+                    !path.EndsWith("uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
+                    process.Kill();
+                    process.WaitForExit(5000);
                 }
+            } catch (Exception) {
+                // other users' or protected processes: not ours
+            } finally {
+                process.Dispose();
             }
         }
     }
@@ -187,21 +201,97 @@ static class Setup {
         });
     }
 
-    public static void Install(string key, bool startWithWindows, Action<string, int> report) {
-        report("Closing " + Name + " if it's running…", 4);
-        StopApp();
-        if (Directory.Exists(InstallDir)) {
-            report("Removing the old version…", 10);
-            Empty(InstallDir);
+    /// Moves all that's in one folder into another on the same disk: a whole folder at once, or in pieces when something has it open (File
+    /// Explorer showing the Chrome extension, say). A file that's in its way there is replaced.
+    static void MoveAll(string from, string to) {
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.GetFiles(from)) {
+            string target = Path.Combine(to, Path.GetFileName(file));
+            Retry(() => {
+                if (File.Exists(target)) {
+                    File.SetAttributes(target, FileAttributes.Normal);
+                    File.Delete(target);
+                }
+                File.Move(file, target);
+            });
         }
-        report("Copying " + Name + "…", 15);
-        Directory.CreateDirectory(InstallDir);
+        foreach (string folder in Directory.GetDirectories(from)) {
+            string target = Path.Combine(to, Path.GetFileName(folder));
+            if (!Directory.Exists(target)) {
+                try {
+                    Directory.Move(folder, target);
+                    continue;
+                } catch (IOException) {
+                } catch (UnauthorizedAccessException) { }
+            }
+            MoveAll(folder, target);
+        }
+    }
+
+    /// A folder beside the app's own that isn't there yet.
+    static string Beside(string kind) {
+        string dir = InstallDir + ".setup-" + kind;
+        while (Directory.Exists(dir)) dir += "+";
+        return dir;
+    }
+
+    /// Takes away the folders an install put beside the app's. One that something still has open goes with the next install.
+    static void Tidy() {
+        if (!Directory.Exists(Programs)) return;
+        foreach (string dir in Directory.GetDirectories(Programs, Name + ".setup-*"))
+            for (int attempt = 0; attempt < 8 && Directory.Exists(dir); attempt++) {
+                try { Directory.Delete(dir, true); } catch (Exception) { Thread.Sleep(250); }
+            }
+    }
+
+    /// The new version and the old one change places. When a file can't be moved they change back.
+    static void Swap(string fresh, string old) {
+        bool away = false;
+        try {
+            if (Directory.Exists(InstallDir)) MoveAll(InstallDir, old);
+            away = true;
+            MoveAll(fresh, InstallDir);
+        } catch (Exception) {
+            if (away) try { Empty(InstallDir); } catch (Exception) { }
+            if (Directory.Exists(old)) MoveAll(old, InstallDir);
+            throw;
+        }
+    }
+
+    /// Installs or updates; true when urPal was running. The new version is unpacked beside the old one first, while urPal still works: a full
+    /// disk or a PC that's switched off then leaves the old one as it was. Only then is it closed, and the two change places in a moment. When
+    /// that can't be done, the old one is there and running again.
+    public static bool Install(string key, bool startWithWindows, Action<string, int> report) {
+        Tidy();
+        string fresh = Beside("new"), old = Beside("old");
+        try {
+            Unpack(fresh, report);
+            report("Closing " + Name + " if it's running…", 76);
+            bool wasRunning = Running();
+            StopApp();
+            try {
+                report("Putting the new version in place…", 80);
+                Swap(fresh, old);
+                Finish(key, startWithWindows, report);
+            } catch (Exception) {
+                if (wasRunning) try { Start(); } catch (Exception) { }
+                throw;
+            }
+            return wasRunning;
+        } finally {
+            Tidy();
+        }
+    }
+
+    static void Unpack(string dir, Action<string, int> report) {
+        report("Copying " + Name + "…", 4);
+        Directory.CreateDirectory(dir);
         using (var zip = new ZipArchive(Resource("payload.zip"), ZipArchiveMode.Read)) {
-            string root = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
+            string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
             int done = 0, total = Math.Max(1, zip.Entries.Count);
             foreach (var entry in zip.Entries) {
-                if (++done % 8 == 0) report("Copying " + Name + "…", 15 + 70 * done / total);
-                string target = Path.GetFullPath(Path.Combine(InstallDir, entry.FullName.Replace('/', '\\')));
+                if (++done % 8 == 0) report("Copying " + Name + "…", 4 + 70 * done / total);
+                string target = Path.GetFullPath(Path.Combine(dir, entry.FullName.Replace('/', '\\')));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     continue;                                   // never write outside the install folder
                 if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) {
@@ -213,9 +303,12 @@ static class Setup {
             }
         }
         using (var uninstaller = Resource("uninstall.exe"))
-        using (var file = File.Create(Path.Combine(InstallDir, "uninstall.exe")))
+        using (var file = File.Create(Path.Combine(dir, "uninstall.exe")))
             uninstaller.CopyTo(file);
+    }
 
+    /// The key, the Start menu, and Windows' list of apps.
+    static void Finish(string key, bool startWithWindows, Action<string, int> report) {
         if (!string.IsNullOrEmpty(key)) {
             report("Saving your key…", 88);
             Directory.CreateDirectory(DataDir);
@@ -334,6 +427,7 @@ static class Setup {
                     foreach (string folder in Directory.GetDirectories(InstallDir)) Directory.Delete(folder, true);
                 });
             }
+            Tidy();
             RemoveOldName();
             if (everything && Directory.Exists(DataDir) && !Directory.Exists(OtherInstallDir)) Retry(() => Directory.Delete(DataDir, true));
             if (!silent)

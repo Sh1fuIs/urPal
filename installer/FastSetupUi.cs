@@ -12,7 +12,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -104,6 +106,7 @@ class FastSetupForm : Form {
     string heading, sub;
     string[] lines = new string[0], glyphs = new string[0];
     string progress;
+    string told, refused;                             // the key page: what Google said about a key, and the one it didn't take
     int percent = -1;
     bool busy, keys;
 
@@ -149,6 +152,8 @@ class FastSetupForm : Form {
         keyBox.MouseUp += delegate { Invalidate(); };
         clock.Tick += delegate { Draw(); };
         FormClosed += delegate { clock.Stop(); };
+        // Alt+F4 while it installs: closing the window ends the program, in the middle of it.
+        FormClosing += (sender, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
         ShowWelcome();
     }
 
@@ -229,15 +234,63 @@ class FastSetupForm : Form {
         var how = new SunsetPill("How?", false);
         how.Click += delegate { ShowHow(); };
         var next = new SunsetPill("Continue", true);
-        EventHandler check = delegate { next.Enabled = haveKey || keyBox.Text.Trim().Length >= 20; };
+        told = null;
+        EventHandler check = delegate { told = null; next.Enabled = haveKey || keyBox.Text.Trim().Length >= 20; };
         keyBox.TextChanged -= KeyChanged;
         keyBox.TextChanged += KeyChanged;
         keyChanged = check;
         check(null, null);
-        next.Click += delegate { if (next.Enabled) StartInstall(); };
+        next.Click += delegate { if (next.Enabled) TryKey(next); };
         Buttons(new[] { get, how }, new[] { next });
         keyBox.Select();
     }
+
+    /// On to the install, once Google took the key: one with a piece missing only showed at the first task. Never a dead end: without
+    /// internet, or when it's pressed again with the same key, it goes on.
+    void TryKey(SunsetPill next) {
+        string key = keyBox.Text.Trim();
+        if (key == "" || key == refused) { StartInstall(); return; }
+        next.Enabled = false;
+        Tell("Asking Google whether this key works…");
+        var ask = new Thread(() => {
+            string state = KeyState(key);
+            try {
+                BeginInvoke(new Action(() => {
+                    if (page != Page.Key || keyBox.Text.Trim() != key) return;   // it was changed meanwhile, or they went back
+                    if (state != "invalid") { StartInstall(); return; }
+                    refused = key;
+                    next.Enabled = true;
+                    Tell("Google didn't take this key. Check that you copied all of it, or press Continue again to use it anyway.");
+                }));
+            } catch (InvalidOperationException) { /* the window was closed */ }
+        });
+        ask.IsBackground = true;
+        ask.Start();
+    }
+
+    void Tell(string text) {
+        told = keyBox.AccessibleDescription = text;
+        Invalidate();
+    }
+
+    /// "ok", "invalid" or "offline", the way the app's own settings ask (library.check_key). Listing a model uses up none of the free requests.
+    public static string KeyState(string key) {
+        if (!Regex.IsMatch(key, @"^[A-Za-z0-9._\-]{20,200}$")) return "invalid";
+        try {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;  // TLS 1.2, which .NET doesn't take by itself on every PC
+            var request = (HttpWebRequest)WebRequest.Create(Models);
+            request.Headers["x-goog-api-key"] = key;
+            request.Timeout = request.ReadWriteTimeout = 8000;
+            using (request.GetResponse()) return "ok";
+        } catch (WebException e) {
+            var answer = e.Response as HttpWebResponse;
+            int code = answer == null ? 0 : (int)answer.StatusCode;
+            return code == 400 || code == 401 || code == 403 ? "invalid" : "offline";
+        } catch (Exception) {
+            return "offline";
+        }
+    }
+    static string Models = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
 
     EventHandler keyChanged;
     void KeyChanged(object sender, EventArgs e) { if (keyChanged != null) keyChanged(sender, e); Invalidate(); }
@@ -272,7 +325,7 @@ class FastSetupForm : Form {
         var worker = new Thread(() => {
             var clock = Stopwatch.StartNew();
             try {
-                Setup.Install(key, false, (text, value) => BeginInvoke(new Action(() => {
+                Setup.Install(key, Setup.AtStartup(false), (text, value) => BeginInvoke(new Action(() => {
                     progress = text.TrimEnd('.', '…') + "… " + value + "%";
                     percent = value;
                     Invalidate();
@@ -291,7 +344,7 @@ class FastSetupForm : Form {
     void ShowDone() {
         busy = false;
         try {
-            Process.Start(new ProcessStartInfo(Path.Combine(Setup.InstallDir, Setup.Exe)) { WorkingDirectory = Setup.InstallDir });
+            Setup.Start();
         } catch (Exception) { /* they can open it from the Start menu */ }
         Reset(Page.Done, "Fast urPal is ready", "Hover Pal's orb at the top of your screen and ask");
         lines = new[] { "Open it any time from the Start menu: Fast urPal",
@@ -444,7 +497,7 @@ class FastSetupForm : Form {
                 // The key box: a soft rounded field; what's typed shows as dots, and a hint is under it.
                 using (var path = Ui.Round(new RectangleF(x, top, wide, P(42)), P(14))) g.FillPath(veil, path);
                 PaintKey(g, x + P(14), top, wide - P(28), ink);
-                string hint = haveKey ? "A key is already saved on this PC. Leave this empty to keep it."
+                string hint = told != null ? told : haveKey ? "A key is already saved on this PC. Leave this empty to keep it."
                                       : "It starts with AIza or AQ. It's saved only on this PC.";
                 g.DrawString(hint, small, ink, new RectangleF(x + P(4), top + P(51), wide - P(8), P(40)), line);
             }
