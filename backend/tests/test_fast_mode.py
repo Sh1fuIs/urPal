@@ -1835,6 +1835,25 @@ class VoiceMode(FastSetup):
         self.assertFalse([r for a in live.answers for r in a if "Not clicked" in str(r["response"].get("error"))])
         self.assertEqual(over.call_count, 3)
 
+    def test_an_ok_and_a_download_belong_to_the_request_they_were_for(self):
+        seen, binned = [], []
+
+        def act(task, name, args):
+            seen.append((sorted(agent.TASK.unused_approvals), sorted(agent.TASK.sent), agent.TASK.prompt, agent.wants_download()))
+            agent.TASK.unused_approvals, agent.TASK.sent = {"an OK"}, {"a message"}
+            agent.TASK.unwanted_downloads = [] if agent.wants_download() else [1.0]
+            return {"ok": True}
+
+        def tidy():
+            binned.append(agent.TASK.prompt)
+            return " I moved it to the Recycle Bin." if agent.TASK.unwanted_downloads else ""
+        with patch.object(live_mode.Task, "act", act), patch.object(agent, "tidy_downloads", side_effect=tidy):
+            live, events, kept = self.voice([said("download the invoice"), call("click", name="Download", x=1, y=1), call("done", reply="Downloaded."),
+                                             said("next page"), call("click", name="Next", x=1, y=1), call("done", reply="Next one."), self.CLOSED])
+        self.assertEqual(seen, [([], [], "download the invoice", True), ([], [], "next page", False)])
+        self.assertEqual(kept, [("download the invoice", "Downloaded."), ("next page", "Next one. I moved it to the Recycle Bin.")])
+        self.assertEqual(binned, ["download the invoice", "next page"])
+
     def test_the_list_of_the_window_is_never_the_answer(self):
         listed = {"serverContent": {"outputTranscription": {"text": "on_screen: [1: notes.txt]"}, "turnComplete": True}}
         live, events, kept = self.voice([said("don't delete it"), listed, self.CLOSED])

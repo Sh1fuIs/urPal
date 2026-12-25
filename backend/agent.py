@@ -1977,7 +1977,7 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     TASK.unchecked_typing = bool(result.get("ok"))
     if result.get("ok"):
         TASK.typed = (getattr(TASK, "typed", None) or []) + [" ".join(text.split())[:2000]]
-        getattr(TASK, "final_clicked", set()).discard(str(result.get("window") or "").casefold())
+        went_on(str(result.get("window") or "").casefold())
     if result["ok"]:
         answer_memory.record_action(prompt, "Typed into " + result["window"][:80],
                                     {"characters": len(text), "program": desktop_keys.program(hwnd)})
@@ -3056,9 +3056,19 @@ def final_at(hwnd, x, y):
     return name if risky_click(name, kind) else ""
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False):
+def went_on(place):
+    """Something was typed in this window, or something else picked in it (a row, a link, a tab). An OK that wasn't used was for what was there before: "delete a and b" asked
+    for a only, when its first click went wrong. And a final button there is about the new thing now, not the same one pressed twice."""
+    TASK.unused_approvals = set()
+    TASK.final_clicked = {one for one in getattr(TASK, "final_clicked", None) or () if one[0] != place}
+
+
+PICKS = {"listitem", "dataitem", "treeitem", "tabitem", "link"}  # a click on one of these goes to something else
+
+
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to=""):
     """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
-    target is only what it looked like. words: what a send button would send, for the card. says_final: Gemini says that it sends, pays or deletes, whatever its name.
+    target is only what it looked like. words: what a send button would send, for the card; to: the name of the box they are in ("Message to Priya"). says_final: Gemini says that it sends, pays or deletes, whatever its name.
     in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name."""
     hwnd, error = target_window(query, emit)
     if error:
@@ -3072,19 +3082,21 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     stuck = clicking_streak("click", window, exe)
     if stuck:
         return stuck
-    # The user already approved this very click and it didn't happen (something was in the way): don't ask again.
-    key = (window.casefold(), " ".join(str(target).casefold().replace("the ", "").split()))
+    # The user already approved this very click and it didn't happen (something was in the way): don't ask again. Only for the same words to the same
+    # person: the OK for "ok" to one of them was still there for the next message, and that went out with no card.
+    place, name = window.casefold(), " ".join(str(target).casefold().replace("the ", "").split())
+    key = (place, name, words or (list(getattr(TASK, "typed", None) or []) or [""])[-1], to)
     unused = getattr(TASK, "unused_approvals", None)
     if unused is None:
         unused = TASK.unused_approvals = set()
     if risky:
-        place = window.casefold()
         typed = tuple(getattr(TASK, "typed", None) or [])
-        if typed and (place, typed) in getattr(TASK, "sent", set()):
+        if typed and (place, typed, to) in getattr(TASK, "sent", set()):
             return {"ok": False, "error": f"Not clicked: you already posted or sent this same text in '{window[:60]}' "
                     "in this task, so this would be a duplicate. Don't do it again. Check which page or chat you're "
                     "on (the window title says), then go to the next one (open_url its page)."}
-        if not typed and place in getattr(TASK, "final_clicked", set()):
+        if not typed and any(where == place and (name == clicked or not kind and (name in clicked or clicked in name))
+                             for where, clicked in getattr(TASK, "final_clicked", None) or ()):
             return with_screenshot(hwnd, {"ok": False, "error": (
                 f"Not clicked: you already clicked a final button ({target[:40]}) in '{window[:60]}' and typed nothing "
                 "new since, so a second click would post or send it twice. A page that still looks the same is usually "
@@ -3197,16 +3209,11 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     if risky:
         (unused.add if not result.get("ok") else unused.discard)(key)
         if result.get("ok") and getattr(TASK, "typed", None):  # it sent what was typed: a repeat would duplicate it
-            done_here = getattr(TASK, "final_clicked", None)
-            if done_here is None:
-                done_here = TASK.final_clicked = set()
-            done_here.add(window.casefold())
-        if result.get("ok") and getattr(TASK, "typed", None):
-            sent = getattr(TASK, "sent", None)
-            if sent is None:
-                sent = TASK.sent = set()
-            sent.add((window.casefold(), tuple(TASK.typed)))
+            TASK.final_clicked = (getattr(TASK, "final_clicked", None) or set()) | {(place, name)}
+            TASK.sent = (getattr(TASK, "sent", None) or set()) | {(place, tuple(TASK.typed), to)}
             TASK.typed = []
+    elif result.get("ok") and str(kind or "").casefold() in PICKS:
+        went_on(place)
     answer_memory.record_action(prompt, "Clicked " + target[:60], {"window": window, "program": exe, "ok": result["ok"]})
     if getattr(TASK, "series", False) and result.get("ok"):
         return result  # more clicks follow in the same call: one look for downloads, and one wait, after the last
@@ -4894,6 +4901,13 @@ def new_task(prompt):
     TASK.holds = 0
     TASK.open_holds = 0
     TASK.chrome_refs, TASK.chrome_last, TASK.chrome_shown = {}, None, False
+
+
+def next_request():
+    """Voice mode: the next thing they ask for, in the same session. What was sent, clicked and allowed belongs to the request before. Kept, "say ok to Dad" after
+    "say ok to Mom" was refused as sent twice, and an OK that wasn't used counted for the next message. What was typed stays: "write hello", then "now send it"."""
+    TASK.sent, TASK.final_clicked, TASK.unused_approvals, TASK.final_held, TASK.declined = set(), set(), set(), set(), set()
+    TASK.spots, TASK.fails, TASK.dead_press = [], {}, None
 
 
 def _run(prompt, emit, note=None):

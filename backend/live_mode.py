@@ -2362,7 +2362,19 @@ class Task:
         nothing done were never looked at again."""
         for told in self.TOLD_ONCE:
             self.__dict__.pop(told, None)
-        self.repeat_told = set()
+        self.repeat_told, self.judged_spot, self.worked_spots = set(), None, []
+        self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed = set(), set(), set(), set(), set()
+
+    @property
+    def prompt(self):
+        """What the user asked for, in their own words."""
+        return self.__dict__.get("request", "")
+
+    @prompt.setter
+    def prompt(self, words):
+        # By voice it's another one each time, and the checks in agent.py read it there. They only knew what the session had begun with: a file that was
+        # asked for out loud counted as one that nobody wanted, and went to the Recycle Bin.
+        self.__dict__["request"] = agent.TASK.prompt = words
 
     @property
     def hwnd(self):
@@ -4224,7 +4236,7 @@ class Task:
         page; anything else CLICK_WATCH. Counted from the click, and over as soon as the new page has shown. A menu or
         anything else that opens is over as soon as the browser says the page has changed and gone calm: 0.2 s instead of
         1.1 on real sites. Not links and other buttons: what they fetch comes later."""
-        wanted, self.early_until = agent.wants_download(), 0.0
+        wanted, self.early_until = agent.wants_download() or self.prompt == UNWRITTEN, 0.0
         until = clicked_at + (LINK_WATCH if self.clicked_kind in ("link", "") else CLICK_WATCH)
         while True:
             found = None if wanted else agent.unwanted_download(clicked_at)
@@ -7039,8 +7051,11 @@ class Task:
                         "only the ones that really aren't done, one at a time.")
         return dict(out, check=" ".join(says)) if says else out
 
+    goes_to = ""  # the name of the box whose words the button clicked last would send ("Message to Priya")
+
     def words_to_go(self, item):
         """What a button that sends or posts would send: the text in the box it belongs to, the nearest one; "" when it's no such button, or nothing is in it."""
+        self.goes_to = ""
         if item.get("kind") in agent.TEXT_BOXES or item.get("kind") == "link" or not item.get("rect") \
                 or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])):
             return ""
@@ -7057,7 +7072,8 @@ class Task:
                  and not i.get("password") and not is_ad(i["name"]) and gap(i) <= BESIDE_ITS_BOX]
         box = min(boxes, key=gap, default=None)
         held = " ".join(str((box or {}).get("value") or "").split())
-        return "" if held.casefold() == " ".join(str((box or {}).get("name") or "").split()).casefold() else held[:300]
+        self.goes_to = " ".join(str((box or {}).get("name") or "").split())[:120]
+        return "" if held.casefold() == self.goes_to.casefold() else held[:300]
 
     def old_words(self, held):
         """What to say, once for each text, instead of sending words this task didn't type; "" when it did, or there are none. Real: "say hi to him", and Send was
@@ -7134,7 +7150,7 @@ class Task:
                 # A final button gets its card on this way too. Real: WhatsApp's Send was pressed by its name, without one, and an old draft went out.
                 if any(i["name"] == item["name"] for i in agent.visible_controls(self.hwnd) or []):
                     result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120], double, self.emit, self.prompt, kind=self.click_kind(item),
-                                                   covered=True, words=words, **says)
+                                                   covered=True, words=words, to=self.goes_to, **says)
                     return dict(result, clicked=f"number {number}: '{item['name'][:80]}' (by name)") if result.get("ok") else result
             elif moved and not self.off_limits(item["x"], item["y"], ads=False):
                 # Something sits over its spot (an ad's label over a player's buttons): pressed by its exact name.
@@ -7192,7 +7208,7 @@ class Task:
             self.picked_at = (item["x"], item["y"]) if row else None
             put = "" if double else self.put_down(item)
             result = agent.click_in_window(where, item["x"], item["y"], item["name"][:120] or label or f"number {number}",
-                                           double, self.emit, self.prompt, kind=self.click_kind(item), **({"words": words} if words else {}), **says)
+                                           double, self.emit, self.prompt, kind=self.click_kind(item), **({"words": words, "to": self.goes_to} if words else {}), **says)
             if dropped and result.get("ok"):
                 result = dict(result, check=ONLY_THIS_ONE)
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'{put}")
@@ -7229,8 +7245,8 @@ class Task:
                 return self.click(where, dict(args, mark=same, name=item["name"][:120]))
             shows = {"kind": "link"} if self.click_kind(item) == "link" != item.get("kind") else {}
             put = "" if double else self.put_down(item)
-            result = (None if double else self.by_shortcut(where, item)) or agent.click_in_window(
-                where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows)
+            result = (None if double or says else self.by_shortcut(where, item)) or agent.click_in_window(
+                where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows, **says)
             return dict(result, clicked="by name" + put) if result.get("ok") else result
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
@@ -9045,7 +9061,7 @@ def run(prompt, emit, voice=False, part=""):
         round_of, rounds = None, 0  # the last call as it was sent, and how many times in a row with nothing changed by it
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
-                reply = task.with_found(reply)
+                reply = task.with_found(reply) + agent.tidy_downloads()
                 drawing.noted(task.pages_read())
                 emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
                 task.did_it = False
@@ -9075,7 +9091,7 @@ def run(prompt, emit, voice=False, part=""):
                 task.attempts, task.failures = 0, 0
                 task.start_over()
                 streak_on, streak, elsewhere, kept_off = "", 0, "", 0  # "next", "next", "next": the third was refused as the same click again
-                agent.TASK.declined = set()  # their no was for that task: the next one may ask again
+                agent.next_request()  # an OK, a no and what was sent were for that task
                 allowed, told_unsent = getattr(agent.TASK, "allowed", 0), False
                 task.idle = True
                 kept_back, unsure_of, answered_at, calm_since = None, None, pieces.count if pieces else 0, time.time()
