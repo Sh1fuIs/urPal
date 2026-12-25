@@ -126,8 +126,8 @@ class BehindADialog(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def window(self, title, owner=None):
-        # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WS_POPUP: no taskbar button, never the keyboard
-        hwnd = desktop_apps.user32.CreateWindowExW(0x08000080, "STATIC", title, 0x80000000, -5000, -5000, 60, 40, owner, None, None, None)
+        # WS_EX_TOOLWINDOW, WS_POPUP: no taskbar button. Shown without being activated, so it never gets the keyboard; but it could, as a real dialog can
+        hwnd = desktop_apps.user32.CreateWindowExW(0x00000080, "STATIC", title, 0x80000000, -5000, -5000, 60, 40, owner, None, None, None)
         self.assertTrue(hwnd)
         self.addCleanup(desktop_apps.user32.DestroyWindow, hwnd)
         desktop_apps.user32.ShowWindow(hwnd, 8)  # shown, not activated

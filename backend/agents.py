@@ -611,8 +611,9 @@ class Member:
 
     def front(self):
         """Its front-most window; a dialog one of its windows opened counts as its own."""
-        for hwnd in desktop_apps.all_windows():
-            if live_mode.usable(hwnd) and (hwnd in self.windows or desktop_apps.user32.GetAncestor(hwnd, 3) in self.windows):
+        shown = desktop_apps.all_windows()
+        for hwnd in shown:
+            if live_mode.usable(hwnd) and (hwnd in self.windows or desktop_apps.user32.GetAncestor(hwnd, 3) in self.windows and not live_mode.only_shown(hwnd, shown)):
                 return hwnd
         return None
 

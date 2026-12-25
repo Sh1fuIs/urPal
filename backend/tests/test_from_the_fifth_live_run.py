@@ -31,7 +31,7 @@ class StillOpening(unittest.TestCase):
         self.page = self.task.hwnd = self.window("Drawing 4 - Sketcher")
 
     def window(self, title, owner=None, shown=True):
-        hwnd = desktop_apps.user32.CreateWindowExW(0x08000080, "STATIC", title, 0x80000000, -5000, -5000, 60, 40, owner, None, None, None)
+        hwnd = desktop_apps.user32.CreateWindowExW(0x00000080, "STATIC", title, 0x80000000, -5000, -5000, 60, 40, owner, None, None, None)
         self.assertTrue(hwnd)
         self.addCleanup(desktop_apps.user32.DestroyWindow, hwnd)
         if shown:

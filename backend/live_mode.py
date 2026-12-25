@@ -1887,13 +1887,38 @@ def front_window():
     agent mode: the front-most one of its own."""
     if mine():
         return mine().front()
-    for hwnd in desktop_apps.all_windows():
-        if not usable(hwnd) or desktop_apps.user32.GetWindowLongW(hwnd, -20) & NO_ACTIVATE:
+    shown = desktop_apps.all_windows()
+    for hwnd in shown:
+        if not usable(hwnd) or desktop_apps.user32.GetWindowLongW(hwnd, -20) & NO_ACTIVATE or only_shown(hwnd, shown):
             continue  # a strip or badge another app keeps on top, which can't take the keyboard: nobody works in it
         if agent.PRIVATE_TITLE.search(desktop_apps.describe(hwnd)["title"]):
             continue
         return hwnd
     return None
+
+
+def only_shown(hwnd, shown):
+    """A little window over one that stays in use, and nobody was ever in it: Chrome's "Translate this page?". A dialog switches the window under it off, and one that somebody
+    works in was the active one. Real: an agent took it for its page, typed the address of the page it was on again, and once more: 6 s. shown: all windows."""
+    user32 = desktop_apps.user32
+    owner = user32.GetWindow(hwnd, 4)  # GW_OWNER
+    return bool(owner) and owner in shown and bool(user32.IsWindowEnabled(owner)) and user32.GetLastActivePopup(owner) != hwnd
+
+
+def dialog_over(window):
+    """The dialog that switched this window off, None when there's none yet. Real: with Paint's Save window open Windows named the little bar for the font first, which can't
+    even take the keyboard, and the file's name had no box to go in, three times over: 9 s."""
+    user32 = desktop_apps.user32
+
+    def fits(hwnd):
+        return bool(hwnd) and hwnd != window and not user32.GetWindowLongW(hwnd, -20) & NO_ACTIVATE
+    above = user32.GetWindow(window, 6)  # GW_ENABLEDPOPUP
+    if above and above != window and not fits(above):
+        root = user32.GetAncestor(window, 3)  # GA_ROOTOWNER
+        above = next((h for h in desktop_apps.all_windows() if fits(h) and user32.IsWindowEnabled(h) and user32.GetAncestor(h, 3) == root), None)
+    if not fits(above):
+        above = user32.GetLastActivePopup(window)
+    return above if fits(above) else None
 
 
 def not_its_popup(hwnd):
@@ -2388,18 +2413,28 @@ def clipboard_changed(before):
 GOES_ELSEWHERE = {"open_app", "open_url", "go_to", "switch_window"}  # steps that are told with the window they lead to
 
 
+TOLD_WHOLE = 240  # characters of a text in the list of what was done
+
+
+def told_text(words):
+    """A text for that list: whole, or its start and end with a note that says so. Real: only the last 70 characters were told, so "Mount Kilimanjaro: 5,895" was missing in
+    front of the rest, and the look at the end had a picture written again that was right: 25 s."""
+    words = " ".join(str(words).split())
+    return words if len(words) <= TOLD_WHOLE else f"{words[:TOLD_WHOLE // 2]} [... shortened only in this list, it has {len(words)} characters ...] {words[-TOLD_WHOLE // 2:]}"
+
+
 def in_short(name, args):
     """One action in a few words: "keyboard: f2, 'b-kept', enter"."""
     if name == "keyboard":
         steps = [s for s in args.get("steps") or [] if isinstance(s, dict)]
         return "keyboard: " + ", ".join(
-            str(s["keys"])[:30] if s.get("keys") else f"'{' '.join(str(s.get('text') or '').split())[-70:]}'"
+            str(s["keys"])[:30] if s.get("keys") else f"'{told_text(s.get('text') or '')}'"
             + (f" into '{str(s['into'])[:40]}'" if s.get("into") else "") + (" enter" if s.get("enter") else "") for s in steps)
     if name == "click_several":
         return "click " + ", ".join(f"'{str(c.get('name'))[:40]}'" for c in args.get("clicks") or [] if isinstance(c, dict))
     what = args.get("text") or args.get("keys") or args.get("name") or args.get("url") or args.get("direction") or ""
     extra = " (double)" if args.get("double") else " (also selected)" if args.get("also") else ""
-    return f"{name.replace('_', ' ')} '{' '.join(str(what).split())[-70:]}'{extra}"
+    return f"{name.replace('_', ' ')} '{told_text(what)}'{extra}"
 
 
 def shown_document(title):
@@ -3006,6 +3041,14 @@ class Task:
                 return f"Not opened: you've been there {self.been[page]} times. " + IN_CIRCLES.format(how=self.how_to_look())
         return ""
 
+    def steps_told(self):
+        """What was done, step by step. Of a very long task the last steps, whole ones, and that there were more."""
+        words = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))
+        if len(words) <= REVIEW_LENGTH:
+            return words
+        end = words[-REVIEW_LENGTH:]
+        return "[the steps before these aren't listed here] " + (end.partition("; ")[2] or end)
+
     def review(self):
         """For a long task, once, when Gemini says it's done: its actions next to the request, so a part it skipped
         shows. "Renamed b.txt to b-kept.txt", it said, and never had. "" when there's nothing to look over."""
@@ -3013,9 +3056,9 @@ class Task:
             return ""
         if len(self.done) < REVIEW_FROM:
             self.reviewed = self.done
-            return LOOK_BACK.format(task=" ".join(self.job().split())[:2000], did="; ".join(self.story)[-REVIEW_LENGTH:])
+            return LOOK_BACK.format(task=" ".join(self.job().split())[:2000], did=self.steps_told())
         self.reviewed = self.done
-        did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
+        did = self.steps_told()
         self.to_show = self.saved_picture() or self.drawing()
         shown = ""
         if self.to_show:
@@ -3047,7 +3090,7 @@ class Task:
             return "" if times else self.review()
         self.emit("status", label="Checking it")
         saved = self.saved_picture() or self.drawing()
-        did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
+        did = self.steps_told()
         if self.look_kept is None or self.look_kept[0] is not self.done:
             self.look_kept = self.done, {}
         wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}",
@@ -3979,9 +4022,8 @@ class Task:
             return False
         began, waited = time.time(), False
         while user32.IsWindow(window) and not user32.IsWindowEnabled(window):
-            above = user32.GetWindow(window, 6)  # GW_ENABLEDPOPUP
-            above = above if above and above != window else user32.GetLastActivePopup(window)
-            if above and above != window and user32.IsWindowVisible(above) or front_window() not in (window, None):
+            above = dialog_over(window)
+            if above and user32.IsWindowVisible(above) or front_window() not in (window, None):
                 break
             if time.time() - began > DIALOG_SHOWS:
                 self.off_waited = window
@@ -4002,10 +4044,8 @@ class Task:
         for _ in range(4):  # a question over a Save window over the note
             if not dialog or user32.IsWindowEnabled(dialog):
                 break
-            above = user32.GetWindow(dialog, 6)  # GW_ENABLEDPOPUP
-            if not above or above == dialog:
-                above = user32.GetLastActivePopup(dialog)
-            if not above or above == dialog:
+            above = dialog_over(dialog)
+            if not above:
                 return False
             dialog = above
         if dialog == self.hwnd or not usable(dialog) or not user32.IsWindowVisible(dialog):
@@ -7068,8 +7108,9 @@ class Task:
 
     def text_in_drawing(self, box):
         """The box just typed in is a piece of text placed on a drawing (Paint's Text tool), not one of the app's own
-        boxes. A drawing app only: everywhere else this asks Windows nothing."""
-        area = getattr(self, "canvas", None)
+        boxes. A drawing app only: everywhere else this asks Windows nothing. The canvas is where the list of its own window had it: the File name box of a Save window
+        that came up over it counted too, and its Enter wasn't pressed."""
+        area = getattr(self, "canvas", None) if getattr(self, "marks_for", self.hwnd) == self.hwnd else None
         if not area or self.settings_box(box):
             return False
         rect = (ui_tree.focus_info() or {}).get("rect")
