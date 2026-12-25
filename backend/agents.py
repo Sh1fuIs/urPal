@@ -6,6 +6,7 @@ isn't split costs nothing extra.
 Windows has one mouse and sends typing to one window at a time, so those actions take turns (HANDS). Reading, deciding and
 clicks pressed through Windows happen at the same time."""
 import base64
+import collections
 import contextlib
 import difflib
 import io
@@ -47,6 +48,7 @@ def colours():
 
 OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
 NEW_TAB_DRAW = 0.4  # at most: about what pressing ctrl+t and typing an address took
+FIRST_PAGE = 3.0  # seconds at most until there's a page at all in an agent's new window; most are there after 0.1 to 0.7
 THIS_WINDOW = live_mode.IN_FRONT
 FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
 SHARE = {"name": "share", "description": "Tell the other agents something they need, the moment you have it: a fact with its "
@@ -476,6 +478,7 @@ class Ears:
 
     def __init__(self, crew, pieces):
         self.crew, self.sound, self.said, self.busy, self.over = crew, [], queue.Queue(), False, False
+        self.open = collections.deque()  # what was said and isn't understood yet: for each whether it's most likely not the user's
         self.card = None  # the card that was up when they began to speak: that's what they answer
         self.cut = mic.Pieces(self.sound.append, self.mark)
         self.cut.room, self.cut.voice, self.cut.FIRST, self.cut.REST = pieces.room, pieces.voice, self.PAUSE, self.PAUSE
@@ -500,6 +503,7 @@ class Ears:
             self.sound.clear()
             self.early, self.tries, self.card = None, 0, card_ear.waiting()
         else:
+            self.open.append(self.cut.faint())
             self.said.put((b"".join(self.sound), self.early, self.card, self.cut.softer()))
             self.cut.answered()  # nobody has to answer before the next words can come
 
@@ -522,17 +526,57 @@ class Ears:
                 self.crew.all_say("I didn't catch that, please say it again")
             finally:
                 self.busy = False
+                self.open.popleft()
 
-    def settle(self, most=4.0):
-        """Waits for the end of what the user is saying, and for what it means. Nothing said: no wait."""
-        end = time.time() + most
-        while (self.cut.talking() or self.busy or not self.said.empty()) and time.time() < end and not self.crew.stopped.is_set():
+    def settle(self, most=4.0, others=1.0):
+        """Waits for the end of what the user is saying, and for what it means. Nothing said: no wait. For what's most likely a TV's or somebody else's it
+        waits for `others` seconds at most: with a TV on it was `most`, before the answer was written and once more after."""
+        began = time.time()
+        while not self.crew.stopped.is_set():
+            left = list(self.open) + ([self.cut.speaking and self.cut.not_theirs(self.cut.top, self.cut.tones, 0)] if self.cut.talking() else [])
+            if not left or time.time() - began >= (others if all(left) else most):
+                return
             agent.check_stop()
             time.sleep(0.03)
 
     def close(self):
         self.pieces.meanwhile = None
         self.said.put(None)
+
+
+class Ahead:
+    """An agent's session with Gemini, connected while the windows open: each agent began to connect only when they were all there, 0.7 s (1.6 at most)."""
+
+    def __init__(self, member):
+        self.live, self.first, self.done, self.over = None, None, threading.Event(), False
+        threading.Thread(target=self.connect, args=(member,), name=f"urPal agent {member.name} connects", daemon=True).start()
+
+    def connect(self, member):
+        agent.TASK.crew = member  # whose session it is
+        try:
+            self.live = live_mode.Live(agent.read_key("api_key.txt"))
+            self.first = self.live.next(live_mode.SETUP_WAIT)
+        except (OSError, ConnectionError, ValueError) as error:
+            agent.log_line(f"AGENT {member.name}: not connected ahead ({type(error).__name__}: {str(error)[:80]})")
+        finally:
+            self.done.set()
+            if self.over:
+                self.close()
+
+    def take(self, rules):
+        """(the session, what it says first). None when there's none, or it was told something that isn't so any more: the user has said what changes the part,
+        or the window isn't Chrome's after all. Then the agent connects as it always did. Refused for the key's limit: one more try doesn't help."""
+        self.done.wait(live_mode.SETUP_WAIT)
+        said = self.first or {}
+        if self.live and self.live.rules == rules and ("setupComplete" in said or live_mode.cooling(said.get("_closed"))):
+            return self.live, self.first
+        self.close()
+        return None
+
+    def close(self):
+        self.over = True
+        if self.live:
+            self.live.ws.close()
 
 
 class Member:
@@ -549,6 +593,8 @@ class Member:
         self.other, self.other_told = "", False  # the thing it reports on, when that isn't the one its part names
         self.noted = []  # what it told the others while working
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
+        self.ahead = None  # its session, connected already
+        self.arriving, self.since = [], 0  # what's left to see to in its first window: whether it's really going to the address; when that window was asked for
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
     def say(self, text):
@@ -606,9 +652,9 @@ class Member:
             return True
         return hwnd in self.windows
 
-    def open(self, url):
+    def open(self, url, first=False):
         """Opens a page in a window of its own, in its area. Only one agent opens at a time, so a new window is always the
-        one that was just asked for."""
+        one that was just asked for. first: its first one, before it begins to work; whether it's on its way to the address is seen to then (arrive)."""
         with HANDS:
             before = set(desktop_apps.all_windows())
             # With the extension, Chrome opens it at its place, in a tab group of the agent's colour; otherwise as before.
@@ -618,7 +664,7 @@ class Member:
                 agent.log_line(f"AGENT {self.name}: Chrome extension not used ({chrome_agents.failed() or chrome_agents.why_not()})")
             if window is None and not open_in_window(url):
                 return None
-            began = time.time()
+            began = self.since = time.time()
             while time.time() - began < OPEN_WAIT:
                 agent.check_stop()
                 new = next((h for h in desktop_apps.all_windows() if h not in before and live_mode.usable(h)), None)
@@ -629,10 +675,26 @@ class Member:
                         chrome_agents.own(new, window, self.name, self.colour)
                         self.crew.in_chrome.add(new)
                         agent.log_line(f"AGENT {self.name} opened its window through Chrome ({(time.time() - began) * 1000:.0f} ms)")
-                        live_mode.visit(new, url, self.point)
+                        live_mode.visit(new, url, self.point, **({"later": self.arriving} if first else {}))
                     return new
                 time.sleep(0.03)
         return None
+
+    def arrive(self):
+        """Before its first look: its window is really on its way to the address, there's a page, and it has the time to load that new tabs get too. One that
+        looked at the empty tab typed the address again: 3 s."""
+        def step(seconds):
+            agent.check_stop()
+            time.sleep(seconds)
+        while self.arriving:
+            self.arriving.pop()()
+            chrome_agents.visited(self.windows[-1], self.since, "", FIRST_PAGE, sleep=step)
+            chrome_agents.wait_drawn(self.windows[-1], self.since, NEW_TAB_DRAW, sleep=step)
+
+    def connected(self):
+        """Its session, when it's connected already (once)."""
+        ahead, self.ahead = self.ahead, None
+        return ahead.take(self.rules()) if ahead else None
 
     def news(self):
         fresh, self.seen = self.crew.board.since(self.seen, self.name)
@@ -661,7 +723,11 @@ class Member:
         parts = "; ".join(f"{m.name}: {m.part['task']}" for m in self.crew.members)
         return RULES.format(name=self.name, count=len(self.crew.members), request=self.crew.request(), parts=parts,
                             notes=NOTES if self.crew.notes else "", after=AFTER.format(after=self.crew.after) if self.crew.after else "",
-                            chrome=CHROME if any(chrome_agents.owns(h) for h in self.windows) else "")
+                            chrome=CHROME if self.in_chrome() else "")
+
+    def in_chrome(self):
+        """Whether its window is one Chrome opened for it; before it has one, whether it will be."""
+        return any(chrome_agents.owns(h) for h in self.windows) if self.windows else bool(address(self.part.get("open"))) and chrome_agents.ready()
 
     def changed(self):
         """What the user said that changes this agent's part, told once; "" when nothing did."""
@@ -924,6 +990,7 @@ class Member:
             if kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
+            self.arrive()
             report = live_mode.run(self.crew.prompt, emit, part=self.part["task"]) or "No report."
             if self.other:
                 report += f" (Careful: this is about '{self.other}', maybe not exactly what was asked for.)"
@@ -1258,7 +1325,7 @@ class Crew:
             if in_this_window(what):
                 if not (self.front and live_mode.usable(self.front) and member.take(self.front, had=True)):
                     return False
-            elif not member.open(address(what)):
+            elif not member.open(address(what), first=True):
                 agent.log_line(f"AGENT {member.name}: no window of its own for '{what[:60]}'")
                 return False
         return True
@@ -1276,10 +1343,14 @@ class Crew:
             self.emit("status", label="Chrome has an old urPal extension: load the new one in chrome://extensions")
         self.ears = Ears(self, self.pieces) if self.pieces else None
         try:
+            for member in self.members:
+                member.ahead = Ahead(member)
             opened = self.open_windows()
             self.times["windows"] = time.time() - began
             return self.together(began) if opened else None
         finally:
+            for ahead in [m.ahead for m in self.members if m.ahead]:  # not needed: stopped, or one agent does it all
+                ahead.close()
             if self.ears:
                 self.ears.close()
             self.cursors.close()

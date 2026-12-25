@@ -1177,7 +1177,7 @@ class Live:
         # work gets them). An agent has its own part and its rules on top instead.
         member = mine()
         quick = not voice and not thinking and not member
-        first = member.rules() if member else "" if not split or thinking else (SPLIT_ASKED if split == "asked" else SPLIT_FIRST) + (SPLIT_SPOKEN if voice else "")
+        first = self.rules = member.rules() if member else "" if not split or thinking else (SPLIT_ASKED if split == "asked" else SPLIT_FIRST) + (SPLIT_SPOKEN if voice else "")
         notes = (THINK_WHEN if quick else CRAFT if member else "") + ("" if thinking else FIND_WHEN + TOOLS_ONLY) + folders_note() + (VOICE_NOTE + PIECES_NOTE + accent_note() if voice else "")
         last = SPLIT_LAST if voice and first and split != "asked" else ""
         model = THINK_MODEL if thinking else MODEL
@@ -2129,12 +2129,13 @@ FIND_SETTLE = 0.15  # seconds for the find bar to jump to the first place after 
 from desktop_keys import _INPUT, _KEYBDINPUT, _MOUSEINPUT  # noqa: E402,F401
 
 
-def type_address(hwnd, url, emit, fresh=False):
+def type_address(hwnd, url, emit, fresh=False, later=None):
     """Types an address into the browser's address bar letter by letter, quick but seen, and presses Enter: about 0.3 s, however
     long it is. In an agent's window Chrome then says whether it's really going there; if not, Chrome is told to. fresh: an empty
-    tab, which has the cursor in its address bar already."""
+    tab, which has the cursor in its address bar already. later: a list that gets that second half to call, so the other agent's address can be
+    typed while this one's site answers (0.1 to 0.7 s)."""
     with ui_tree._turn():  # the keyboard is one agent's at a time
-        began, before, problem = time.time(), "" if fresh else ui_tree.document_url(hwnd) or "", None
+        began, before, problem, entered = time.time(), "" if fresh else ui_tree.document_url(hwnd) or "", None, 0
         ready = False
         if fresh and desktop_apps.bring_to_front(hwnd):
             ready = ui_focus.focus_in_text_box() is True
@@ -2160,7 +2161,10 @@ def type_address(hwnd, url, emit, fresh=False):
                 desktop_apps.keys.tap("enter")
             else:
                 problem = {"ok": False, "error": "The browser lost the keyboard while the address was typed. Look and try again."}
-        if problem is None and chrome_agents.visited(hwnd, entered, before, VISIT_WAIT) is not False:
+
+    def going():
+        """Whether it's on its way there: Chrome tells, and no keyboard is needed, so the other agent has it again."""
+        if problem is None and chrome_agents.visited(hwnd, entered, before, max(0.05, VISIT_WAIT - (time.time() - entered))) is not False:
             parts = [round(1000 * s) for s in (focused - began, entered - focused, time.time() - entered)]
             agent.log_line(f"FAST typed the address and went to {url[:120]} ({sum(parts)} ms: cursor {parts[0]}, letters {parts[1]}, "
                            f"Enter and going there {parts[2]})")
@@ -2168,13 +2172,14 @@ def type_address(hwnd, url, emit, fresh=False):
         if chrome_agents.go(hwnd, url):  # an agent's window: it gets there all the same
             agent.log_line(f"FAST went to {url[:120]} (through Chrome: {problem['error'][:80] if problem else 'Enter did not open it'})")
             return {"ok": True}
-    return problem or {"ok": True}
+        return problem or {"ok": True}
+    return going() if later is None else later.append(going)
 
 
-def visit(hwnd, url, emit):
+def visit(hwnd, url, emit, **later):
     """The address of a window or tab that Chrome has just opened empty is typed in. Nothing when it opened the page itself."""
     if chrome_agents.take_blank(hwnd):
-        type_address(hwnd, url, emit, fresh=True)
+        type_address(hwnd, url, emit, fresh=True, **later)
 
 
 def type_letters(text, hwnd, gap=None):
@@ -8757,8 +8762,10 @@ def run(prompt, emit, voice=False, part=""):
         microphone = Opening(feed)
     try:
         with slow_net(task, SLOW_CONNECT):
-            live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
-            first = live.next(SETUP_WAIT)
+            live, first = part and mine() and mine().connected() or (None, None)
+            if live is None:
+                live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
+                first = live.next(SETUP_WAIT)
         while voice and Live.hints and first and "invalid" in str(first.get("_closed", "")).casefold():
             # The names go first (Google lists them for newer Live models only): the language still helps it hear.
             Live.hints = "language" if Live.hints == "all" and languages() else "one" if Live.hints == "language" and len(languages()) > 1 else ""

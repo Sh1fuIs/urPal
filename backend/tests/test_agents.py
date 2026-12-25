@@ -408,8 +408,15 @@ class Together(FastSetup):
         self.sent = []
 
     def crew(self, orange, pink, **more):
-        waiting = {"Orange": list(orange), "Pink": list(pink)}
-        with patch.object(live_mode, "Live", side_effect=lambda *a, **k: waiting[live_mode.mine().name].pop(0)):
+        waiting, self.connected = {"Orange": list(orange), "Pink": list(pink)}, []
+
+        def connect(*_a, **_k):
+            member = live_mode.mine()
+            live = waiting[member.name].pop(0)
+            live.rules = member.rules()
+            self.connected.append((member.name, time.time()))
+            return live
+        with patch.object(live_mode, "Live", side_effect=connect):
             self.made = agents.Crew("compare a and b", lambda kind, **f: self.sent.append((kind, f)), PARTS, **more)
             return self.made.run()
 
@@ -429,6 +436,94 @@ class Together(FastSetup):
         self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
+
+    def test_they_connect_while_their_windows_open(self):
+        # Each began to connect when all windows were there: 0.7 s in half of the user's sessions, 1.6 at most, and nothing else went on meanwhile.
+        opened = []
+        with patch.object(agents.Crew, "open_windows", side_effect=lambda: time.sleep(0.3) or opened.append(time.time()) or True):
+            self.crew([FakeLive([call("done", reply="A: 900")])], [FakeLive([call("done", reply="B: 950")])])
+        self.assertEqual(sorted(name for name, _ in self.connected), ["Orange", "Pink"])  # once each
+        self.assertLess(max(at for _, at in self.connected), opened[0] - 0.1)
+        self.assertIn("A: 900", self.asked[0])
+
+    def test_a_session_that_was_told_something_else_is_not_used(self):
+        # "Not B, use C" while the windows open: the one connected already knows only the old part.
+        old, new = FakeLive([call("done", reply="B: 950")]), FakeLive([call("done", reply="C: 800")])
+        old.ws, closed = types.SimpleNamespace(close=lambda: closed.append(1)), []
+
+        def windows():
+            time.sleep(0.1)
+            self.made.members[1].change = ("not b, use c", "look at c")
+            return True
+        with patch.object(agents.Crew, "open_windows", side_effect=windows):
+            self.crew([FakeLive([call("done", reply="A: 900")])], [old, new])
+        self.assertIn("C: 800", self.asked[0])
+        self.assertNotIn("B: 950", self.asked[0])
+        self.assertEqual((closed, old.texts), ([1], []))
+
+    def test_sessions_nobody_needs_are_closed(self):
+        lives, closed = [FakeLive([]), FakeLive([])], []
+        for live in lives:
+            live.ws = types.SimpleNamespace(close=lambda: closed.append(1))
+        with patch.object(agents.Crew, "open_windows", side_effect=lambda: time.sleep(0.1)):  # one agent does it all
+            self.assertIsNone(self.crew(lives[:1], lives[1:]))
+        self.assertEqual(closed, [1, 1])
+
+    def test_a_connection_that_fails_ahead_is_made_as_always(self):
+        tries = []
+
+        def connect(*_a, **_k):
+            tries.append(live_mode.mine().name)
+            if len(tries) <= 2:
+                raise ConnectionError("away")
+            live = FakeLive([call("done", reply=f"{live_mode.mine().name}: 900")])
+            live.rules = live_mode.mine().rules()
+            return live
+        with patch.object(live_mode, "Live", side_effect=connect), \
+             patch.object(agents.Crew, "open_windows", side_effect=lambda: time.sleep(0.1) or True):
+            agents.Crew("compare a and b", quiet, PARTS).run()
+        self.assertEqual(len(tries), 4)
+        self.assertTrue("Orange: 900" in self.asked[0] and "Pink: 900" in self.asked[0])
+
+    def test_its_first_look_is_at_a_page_and_not_at_an_empty_tab(self):
+        # Real: Enter didn't open GitHub's issues, Chrome was told to, and the agent saw "New Tab": it typed the address again, 3 s later.
+        chrome, crew = agents.chrome_agents, agents.Crew("p", quiet, PARTS)
+        member = crew.members[0]
+        chrome.own(5, 7, "Orange", "#ff8c00")
+        self.addCleanup(chrome.finish, close=False)
+        member.windows, member.since = [5], time.time()
+        chrome._page({"window": 7, "status": "complete", "url": "chrome://newtab/"})
+        went = []
+
+        def go():
+            went.append(1)
+            for after, status in ((0.15, "loading"), (0.25, "complete")):
+                threading.Timer(after, chrome._page, ({"window": 7, "status": status, "url": "https://a.example/"},)).start()
+        member.arriving = [go]
+        with patch.object(chrome.chrome_bridge, "connected", return_value=True):
+            began = time.time()
+            member.arrive()
+            self.assertTrue(0.24 <= time.time() - began < 0.5, time.time() - began)
+            member.arrive()  # working once more, on a changed part: nothing to wait for
+            self.assertLess(time.time() - began, 0.6)
+            member.arriving, member.since = [lambda: None], time.time() + 1  # a site that doesn't answer: Stop still works
+            agent.TASK.stop = switch = threading.Event()
+            threading.Timer(0.1, switch.set).start()
+            try:
+                self.assertRaises(agent.Stopped, member.arrive)
+            finally:
+                agent.TASK.stop = None
+        self.assertEqual(went, [1])
+
+    def test_the_rules_say_chromes_window_before_it_is_there(self):
+        member = agents.Crew("p", quiet, [dict(PARTS[0], open="https://a.example"), dict(PARTS[1], open="this window")]).members
+        with patch.object(agents.chrome_agents, "ready", return_value=True):
+            self.assertEqual([agents.CHROME in one.rules() for one in member], [True, False])
+        with patch.object(agents.chrome_agents, "ready", return_value=False):
+            self.assertNotIn(agents.CHROME, member[0].rules())
+        member[0].windows = [5]
+        with patch.object(agents.chrome_agents, "ready", return_value=True), patch.object(agents.chrome_agents, "owns", return_value=False):
+            self.assertNotIn(agents.CHROME, member[0].rules())  # opened the old way after all
 
     def test_what_an_agent_only_noted_goes_along_with_its_report(self):
         # "I have identified the license type", and which one it is stood only in its note for the other: the step after them searched Google for it.
@@ -517,6 +612,35 @@ class Together(FastSetup):
         asked = []
         told = self.ears([0] + [1] * 5 + [0] * 8, lambda sound, words: asked.append(len(sound)) or {"heard": "x"})
         self.assertEqual((len(asked), told), (1, [{"heard": "x"}]))
+
+    def waits(self, mine, sounds, understands=0.0):
+        """How long the end waits for this sound; mine: how loud and how high the user's own voice is."""
+        crew, pieces = agents.Crew("p", quiet, PARTS), agents.mic.Pieces(lambda sound: None, lambda what: None)
+        crew.heard, (pieces.voice, height) = lambda got: None, mine
+        pieces.mine.extend([height] * 20)
+        with patch.object(agents, "understand", side_effect=lambda sound, words: time.sleep(understands) or {"heard": "x"}), \
+             patch.object(agents.Crew, "situation", return_value=""):
+            ears = agents.Ears(crew, pieces)
+            for sound in sounds:
+                pieces.meanwhile(sound)
+            began = time.time()
+            ears.settle(most=0.6, others=0.2)
+            took = time.time() - began
+            ears.close()
+        return took
+
+    def test_the_end_waits_for_the_user_and_not_for_a_tv(self):
+        # With a TV on it was 4 s before the answer was written, and 4 s after.
+        speech, quiet_room = [bytes(3200)] + [_isolate.VOICE] * 6, [bytes(3200)] * 9
+        heard = agents.mic.Pieces(lambda sound: None, lambda what: None)
+        for sound in speech:
+            heard(sound)
+        loud, high = heard.top, heard.tones[-1]
+        self.assertGreaterEqual(self.waits((loud, high), speech), 0.6)  # they're still speaking
+        self.assertTrue(0.2 <= self.waits((loud * 5, high), speech) < 0.4)  # much softer than they are
+        self.assertTrue(0.2 <= self.waits((loud * 5, high), speech + quiet_room, understands=1.0) < 0.4)  # and what it means isn't waited for either
+        self.assertGreaterEqual(self.waits((loud, high), speech + quiet_room, understands=1.0), 0.6)
+        self.assertLess(self.waits((loud, high), quiet_room), 0.1)
 
     def test_half_a_sentence_understood_early_never_counts(self):
         # "Not Flipkart ... use Croma": the first half alone would end that agent's work.

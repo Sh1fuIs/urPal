@@ -63,6 +63,18 @@ class Typed(unittest.TestCase):
             result, *_, told = self.type(**wrong)
             self.assertEqual((result["ok"], told), (True, ["https://www.amazon.in/"]), wrong)
 
+    def test_the_next_address_is_typed_while_this_ones_site_answers(self):
+        # GitHub took 0.65 s to answer, and the other agent's address was typed only then.
+        later = []
+        with patch.object(live_mode.desktop_apps, "bring_to_front", return_value=True), patch.object(agent, "log_line"), \
+             patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True), patch.object(live_mode, "point_at_focus"), \
+             patch.object(live_mode, "type_letters", return_value=True), patch.object(live_mode.desktop_apps.keys, "tap"), \
+             patch.object(chrome_agents, "visited", return_value=True) as looked, patch.object(chrome_agents, "take_blank", return_value=True):
+            live_mode.visit(5, "https://a.example", quiet, later=later)
+            self.assertEqual((looked.call_count, len(later)), (0, 1))
+            self.assertEqual(later[0](), {"ok": True})
+        self.assertEqual(looked.call_count, 1)
+
     def test_only_a_window_opened_empty_is_typed_in(self):
         answers = [{"ok": True, "blank": True}, {"ok": True}]  # the second: an older extension, which opened the page itself
         with patch.object(chrome_bridge, "quick", side_effect=answers), patch.object(live_mode, "type_address") as typed:
