@@ -45,8 +45,13 @@ class AllOfItCounts(unittest.TestCase):
 
     def test_as_much_as_before_makes_it_surely_spoken(self):
         # Without any words, a click is done only for what was clearly said: 0.9 s of voice, as before (7 of the 9 or 10 were counted).
-        self.assertTrue(self.pieces(*[voice(5000)] * 10)[0].clearly(live_mode.SURELY_SPOKEN))
-        self.assertFalse(self.pieces(*[voice(5000)] * 7)[0].clearly(live_mode.SURELY_SPOKEN))
+        self.assertTrue(self.pieces(*[voice(5000)] * 10, known=5000)[0].clearly(live_mode.SURELY_SPOKEN))
+        self.assertFalse(self.pieces(*[voice(5000)] * 7, known=5000)[0].clearly(live_mode.SURELY_SPOKEN))
+
+    def test_nothing_is_surely_them_before_their_first_words(self):
+        # A song on a phone, before the user had said a word, was "clearly spoken": the click Gemini made of it was done.
+        for long in (10, 30):
+            self.assertFalse(self.pieces(*[voice(5000)] * long)[0].clearly(live_mode.SURELY_SPOKEN), long)
 
 
 def speaks():

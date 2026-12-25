@@ -146,6 +146,42 @@ class WhatCountsAsSpeech(unittest.TestCase):
             self.said(pieces, *[voice(loudness)] * 6)
         self.assertEqual(soft, [])
 
+    def test_a_shout_as_the_very_first_words_does_not_either(self):
+        # Nothing was known of their voice yet: the next ten normal requests counted as a TV's.
+        soft = []
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        for number, loudness in enumerate((15000,) + (1500,) * 7):
+            pieces.on_soft = lambda: soft.append(number)
+            self.said(pieces, *[voice(loudness)] * 6)
+        self.assertLessEqual(max(soft, default=0), 2)
+        self.said(pieces, *[voice(300)] * 6)
+        self.assertTrue(pieces.faint())  # and a TV is still told apart
+
+    def after_the_last_word(self, music, *said):
+        """When the pieces end, in 100 ms after the last word, with this going on in the room all the time."""
+        def both(one, other):
+            return mic.array.array("h", [max(-32768, min(32767, a + b)) for a, b in zip(mic.array.array("h", one), mic.array.array("h", other))]).tobytes()
+        ends, spoken = [], 40 + len(said)
+        pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at + 1 - spoken) if what == "activityEnd" else None)
+        for at, sound in enumerate([QUIET] * 40 + list(said) + [QUIET] * 60):
+            pieces(both(sound, music(at)) if music else sound)
+            pieces.answered()
+        return [end for end in ends if end > -len(said)]
+
+    def test_music_from_a_phone_does_not_keep_a_request_open(self):
+        # It went out 3.9 s after the last word, or only after 10 s: the PC doesn't play that music, so its own echo filter doesn't know it.
+        def music(at):
+            return voice((1500, 1200, 900, 1300, 800)[at % 5], (196, 220, 262, 294, 330)[at // 4 % 5])
+        words = [voice(6000)] * 14
+        for name, sound, said in (("a song", music, words), ("nothing", None, words), ("a song, and they pause", music, words[:6] + [QUIET] * 3 + words[:5])):
+            ends = self.after_the_last_word(sound, *said)
+            self.assertEqual(len(ends), 1 if name != "a song" else len(ends), name)
+            self.assertLessEqual(ends[0], 11, name)
+
+    def test_a_sentence_that_fades_out_stays_whole(self):
+        said = [voice(int(6000 - 4400 * n / 39)) if n % 4 < 3 else QUIET for n in range(39)]
+        self.assertEqual(self.after_the_last_word(None, *said), [mic.Pieces.FIRST])
+
     def test_a_quiet_microphone_is_heard(self):
         for loudness in (150, 100):  # (60 and 40 on average): nothing under 60 counted
             marks = []
