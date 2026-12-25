@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.1 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.2 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -171,7 +171,7 @@ You ask *why it rains* or *where your salary goes*. urPal answers as fast as bef
 Before urPal says "Done" after a longer task, a second Gemini session that thinks gets your request, the steps, the saved files and a picture. It goes through everything you asked, one part after another.
 
 - **Something looks wrong?** Another look decides whether it really is, so good work isn't "fixed". Then urPal puts it right and checks again.
-- **Drawings are measured:** which shape, which colour, filled or not, how big.
+- **Drawings are measured:** which shape, which colour, filled or not, how big. The check gets the drawing itself, not a small picture of the whole window.
 - **Your own tabs, windows and files from before** are not part of it.
 - **It takes about 4 seconds** (3 to 7 in our runs), and only after 10 steps or more. No answer? Then urPal looks its work over by itself.
 
@@ -208,6 +208,19 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.4.2
+
+<img src="docs/media/fast-paint.png" width="100%" alt="Two drawings urPal made in Paint: a house with a red roof, a green tree and a yellow sun, and a blue car with two black wheels on a grey road">
+
+<sub>Two real pictures from Microsoft Paint, each made from one typed sentence.</sub>
+
+**Better at Paint**
+- **Fixed: a house could come out without its red roof.** Asked to fill the roof, urPal pressed the Fill button again instead of clicking inside the roof. Now a spot in a drawing is always clicked with the mouse.
+- **Several fills in a row work.** Filling the house, the roof and the tree isn't taken for the same click three times anymore.
+- **The paint bucket doesn't spill.** Before the next colour, urPal clicked the empty canvas to put the last shape down. With the bucket in use, that coloured everything. Now it only does that while a shape is still held.
+- **"Done" looks at the drawing itself,** not at a small picture of the whole window, also in voice mode. A roof with only a red outline isn't red yet, so it gets filled first.
+- **No slower for it.** The same 14 drawing steps took 7.9 s, before 8.4 s. If something has to be put right at the end, that took about 10 s more.
 
 ## What's new in 0.4.1
 
