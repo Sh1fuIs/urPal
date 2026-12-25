@@ -376,8 +376,7 @@ class FromAnotherApp(FastSetup):
         self.start(patch.object(desktop_apps, "all_windows", return_value=[5, 7, 6]))
         self.start(patch.object(agent, "bring_up", side_effect=lambda hwnd: self.did.append(("up", hwnd)) or True))
         self.start(patch.object(live_mode, "type_address", side_effect=lambda hwnd, url, emit: self.did.append((hwnd, url)) or {"ok": True}))
-        self.start(patch.object(live_mode, "LINK_WATCH", 0))
-        self.start(patch.object(live_mode, "GO_TO_DRAW", 0))
+        self.start(patch.object(live_mode, "page_comes", return_value=True))
 
     def test_an_address_goes_to_this_tasks_own_browser_window(self):
         self.task.new_windows.add(6)  # 7 is the user's

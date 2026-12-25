@@ -243,8 +243,8 @@ def take_blank(hwnd):
 
 
 def visited(hwnd, since, before, most, step=0.02, clock=time.time, sleep=time.sleep):
-    """True as soon as Chrome says the window is on its way to a web page after `since`; False when it isn't within `most`
-    seconds; None when Chrome doesn't say. before: the page it was on."""
+    """True as soon as Chrome tells of a web page in the window after `since`, which is once the site has answered; False when it doesn't within
+    `most` seconds; None when Chrome doesn't say. before: the page it was on."""
     window = window_of(hwnd)
     if window is None or not chrome_bridge.connected() or window in _silent and not _pages.get(window):
         return None
@@ -260,11 +260,15 @@ def visited(hwnd, since, before, most, step=0.02, clock=time.time, sleep=time.sl
 
 
 def own(hwnd, window, name, colour, told=True):
-    """told: False for a window left open by an earlier task, which Chrome says nothing about any more. Every address in one took 1.2 s longer, waiting for its word."""
+    """told: False for a window left open by an earlier task, which Chrome says nothing about any more. Every address in one took 1.2 s longer, waiting for its word.
+    What it said of a page after that task was over is old news: with it here, urPal waited all the same."""
     with _lock:
         (_silent.discard if told else _silent.add)(window)
         _windows[hwnd] = {"id": window, "name": name, "colour": colour, "since": time.time()}
-        _pages.setdefault(window, [])
+        if told:
+            _pages.setdefault(window, [])
+        else:
+            _pages[window] = []
 
 
 # ---------- page loads: what the extension said, no call ----------
@@ -280,12 +284,12 @@ def loading(hwnd):
 
 
 def loaded_since(hwnd, since):
-    """A page that began loading after `since` has finished: True; still loading: False; none began: None."""
+    """A page that began loading after `since` has finished: True; still loading: False; none began: None. Chrome's own empty tab is none."""
     window = window_of(hwnd)
     if window is None:
         return None
     with _lock:
-        news = [n for n in _pages.get(window) or [] if n[0] >= since]
+        news = [n for n in _pages.get(window) or [] if n[0] >= since and not n[2].startswith("chrome")]
     if not news:
         return None
     return news[-1][1] == "complete"

@@ -37,7 +37,7 @@ class Typed(unittest.TestCase):
         with patch.object(live_mode.desktop_apps, "bring_to_front", return_value=True), patch.object(agent, "log_line"), \
              patch.object(live_mode.desktop_apps, "press", side_effect=lambda h, c: keys.append(c[0]) or {"ok": True}), \
              patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=focus), patch.object(live_mode, "point_at_focus"), \
-             patch.object(live_mode.ui_tree, "document_url", return_value="https://old.example"), \
+             patch.object(live_mode.ui_tree, "document_url", return_value="" if fresh else "https://old.example"), \
              patch.object(live_mode, "type_letters", side_effect=lambda t, h, gap=None: typed.append((t, gap)) or letters), \
              patch.object(live_mode.desktop_apps.keys, "tap", side_effect=tap), patch.object(chrome_bridge, "connected", return_value=True), \
              patch.object(chrome_agents, "go", side_effect=lambda h, u: told.append(u) or True), patch.object(live_mode, "VISIT_WAIT", 0.05), \
@@ -62,6 +62,12 @@ class Typed(unittest.TestCase):
         for wrong in ({"goes": False}, {"letters": False}, {"focus": False}):
             result, *_, told = self.type(**wrong)
             self.assertEqual((result["ok"], told), (True, ["https://www.amazon.in/"]), wrong)
+
+    def test_a_slow_site_is_not_loaded_a_second_time(self):
+        # Chrome's extension tells of a page only once the site has answered; the Reload button says at once that one is on its way.
+        with patch.object(live_mode.page_events, "button", return_value=True):
+            result, *_, told = self.type(goes=False)
+        self.assertEqual((result, told), ({"ok": True}, []))
 
     def test_the_next_address_is_typed_while_this_ones_site_answers(self):
         # GitHub took 0.65 s to answer, and the other agent's address was typed only then.

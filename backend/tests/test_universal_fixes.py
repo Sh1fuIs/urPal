@@ -27,6 +27,9 @@ class FakeUser32:
     def GetForegroundWindow(self):  # noqa: N802 - the Windows name
         return self.fronts.pop(0) if len(self.fronts) > 1 else self.fronts[0]
 
+    def NotifyWinEvent(self, *_):  # noqa: N802
+        pass
+
 
 class UniversalFixes(unittest.TestCase):
     def setUp(self):
@@ -2087,8 +2090,8 @@ class GoingStraightToAPage(unittest.TestCase):
         task = live_mode.Task("open the actions", lambda *a, **k: None)
         task.hwnd, typed, keys = 5, [], []
         task.remember_addresses([{"kind": "link", "name": n, "value": v} for n, v in seen])
-        names, last = iter(titles), titles[-1]
-        with patch.object(live_mode, "is_browser", return_value=browser), patch.object(task, "title", side_effect=lambda: next(names, last)), \
+        with patch.object(live_mode, "is_browser", return_value=browser), \
+             patch.object(task, "title", side_effect=lambda: titles[-1 if ("enter",) in keys else 0]), patch.object(live_mode, "page_comes", return_value=True), \
              patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}) as press, \
              patch.object(live_mode, "type_letters", side_effect=lambda text, hwnd, **k: typed.append(text) or True), \
              patch.object(live_mode.desktop_apps.keys, "tap", side_effect=lambda *k: keys.append(k)), \

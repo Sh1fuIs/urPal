@@ -47,7 +47,6 @@ def colours():
 
 
 OPEN_WAIT, NOTE_WAIT, PAINT_WAIT = 12, 25, 0.15
-NEW_TAB_DRAW = 0.4  # at most: about what pressing ctrl+t and typing an address took
 FIRST_PAGE = 3.0  # seconds at most until there's a page at all in an agent's new window; most are there after 0.1 to 0.7
 THIS_WINDOW = live_mode.IN_FRONT
 FILE_NAME = re.compile(r"(?i)^[^/]*\.(txt|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|csv|exe|zip|mp[34])$")  # dims.txt is no website
@@ -594,7 +593,7 @@ class Member:
         self.noted = []  # what it told the others while working
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
         self.ahead = None  # its session, connected already
-        self.arriving, self.since = [], 0  # what's left to see to in its first window: whether it's really going to the address; when that window was asked for
+        self.arriving, self.since, self.coming = [], 0, None  # what's left to see to in its first window: whether it's really going to the address; when that window was asked for
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
 
     def say(self, text):
@@ -688,8 +687,8 @@ class Member:
             time.sleep(seconds)
         while self.arriving:
             self.arriving.pop()()
-            chrome_agents.visited(self.windows[-1], self.since, "", FIRST_PAGE, sleep=step)
-            chrome_agents.wait_drawn(self.windows[-1], self.since, NEW_TAB_DRAW, sleep=step)
+            late = live_mode.page_comes(self.windows[-1], "", self.since, FIRST_PAGE, step) is False
+            self.coming, agent.TASK.gone_to = (self.windows[-1], "", self.since) if late else None, None
 
     def connected(self):
         """Its session, when it's connected already (once)."""
@@ -907,11 +906,11 @@ class Member:
             if not task.done and self.part.get("open") and live_mode.site_page(url) == live_mode.site_page(address(self.part.get("open"))):
                 return {"ok": True, "check": "That's the page your window shows already. Go on in it."}
             if task.hwnd in self.windows and chrome_agents.new_tab(task.hwnd, url):
-                # Chrome opens the tab in the agent's group and the address is typed in. The page gets until it has loaded.
+                # Chrome opens the tab in the agent's group and the address is typed in.
                 asked = time.time() - 0.05
                 live_mode.visit(task.hwnd, url, self.point)
-                chrome_agents.wait_drawn(task.hwnd, asked, NEW_TAB_DRAW)
-                return {"ok": True}
+                late = task.arrives(asked)
+                return {"ok": True, **({"check": late} if late else {})}
             if live_mode.is_browser(task.hwnd) and task.hwnd in self.windows:
                 with HANDS:  # a new tab in its own window: opened by the browser it could land in the other agent's
                     if task.act("keyboard", {"steps": [{"keys": "ctrl+t"}, {"text": url, "enter": True}]}).get("ok"):
@@ -920,7 +919,8 @@ class Member:
             if not hwnd:
                 return {"ok": False, "error": "No new window appeared."}
             task.hwnd = hwnd
-            return {"ok": True}
+            late = task.arrives(self.since)
+            return {"ok": True, **({"check": late} if late else {})}
         if name == "open_app":
             return {"ok": False, "error": "Agents work on websites only. Find what your part asks for on the web and call done with it: what "
                     "is to be done in an app is done after, with your report."}
