@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.0 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.1 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
@@ -60,7 +60,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - 🎯 **Clicks by name, not by guessing.** Windows tells it what each button is called, what type it is and exactly where it sits. [See how](#how-it-clicks-fast-and-hits-the-right-button).
 - ✅ **Checks its own work.** After a longer task it looks again before it says "Done": every part of what you asked, against what's really there. What's wrong gets fixed first. [See how](#how-it-checks-its-work).
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
-- ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card. You decide, every time.
+- ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card that shows the exact words. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
 - ✏️ **It draws the answer.** When a picture says it better than words, a paper plane draws it under the island: steps, a comparison, a timeline, how something works. It decides by itself, and the answer never waits for it.
 - 🔒 **Private by design.** Only the window it works in is shared, and only during a task. Your key, your PC.
@@ -208,6 +208,32 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.4.1
+
+**It always asks before it sends**
+- **Fixed: Send could be pressed without its card.** Before 0.4.1 that could happen when something covered the button, when urPal picked it by eye, or when it pressed it with the space bar. Now send, post, pay and delete get their card on every way to them, and in every language. Please update.
+- **An old draft doesn't go out by mistake.** urPal notices words that were in the box before, and the card shows what would really be sent.
+- **"I sent it" isn't taken at its word** when nothing was approved: urPal checks first.
+
+**Voice: short words count**
+- **"Pause it", "Open YouTube", "Exit full screen"** count from the first sound. When no words come back for them, the second listener writes them down. In 24 minutes of our own recordings, 47 short bits were too short for that before. 45 of them were real words.
+- **Say it while urPal is busy.** What you say in the middle of a task reaches it, also when only the second listener understood it.
+- **No more silence.** When nobody could understand you, urPal says so and asks you to say it again.
+- **"Louder", "quieter", "mute", "next song":** the volume and media keys work, also for music in the background.
+
+**Faster**
+- **Long voice chats stay quick.** Deciding on a step had grown from 0.75 s to 1.2 s. A fresh session now takes over sooner, between two requests.
+- **A right name with a wrong number is clicked at once.** It used to cost another try, about 2 s.
+- **"Open Chrome" opens Chrome,** and doesn't stop at "Who's using Chrome?".
+- **The two agents go on as soon as a page has loaded,** instead of waiting 0.7 to 1.1 s after each link.
+- **Fewer waits for nothing:** after a step that was refused, on small new pages, and when you start to speak.
+
+**Also**
+- **"Close all tabs" closes the tabs** and leaves your other apps open.
+- **YouTube's comment box** and other boxes that a page builds itself are known as text boxes.
+- **"How much memory does my PC have?"** is looked up in Windows Settings, instead of "I can't".
+- **Switching to an app finds browser tabs too.**
 
 ## What's new in 0.4.0
 
