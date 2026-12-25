@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -84,9 +85,73 @@ class IslandWindow : Form {
     }
 }
 
+// urPal's Python part (backend/server.py), which does all the work: it prints its address when it's up. When it stops by itself (a crash, no
+// memory left) it's started again: the island stayed on the screen, looked as always and did nothing any more.
+class Backend {
+    const int Tries = 3;                      // that often in a row it may stop before it has been up for a while
+    static readonly TimeSpan While = TimeSpan.FromMinutes(2);
+    readonly ProcessStartInfo how;
+    readonly object turn = new object();
+    Process running;
+    bool over;
+    public readonly ManualResetEvent Heard = new ManualResetEvent(false);  // the window is there and can be told
+    public Action<Uri> Up;                    // its address, a new one each time
+    public Action GaveUp;
+
+    public Backend(string root) {
+        how = new ProcessStartInfo(Path.Combine(root, @"backend\runtime\python.exe"), "-u \"backend/server.py\"");
+        how.WorkingDirectory = root;
+        how.UseShellExecute = false;
+        how.RedirectStandardOutput = true;
+        how.CreateNoWindow = true;
+    }
+
+    public void Start() {
+        new Thread(Watch) { IsBackground = true }.Start();
+    }
+
+    void Watch() {
+        for (int tries = 1; ; tries++) {
+            DateTime began = DateTime.UtcNow;
+            try {
+                lock (turn) {
+                    if (over) return;
+                    running = Process.Start(how);
+                }
+                Uri address;
+                if (Uri.TryCreate(running.StandardOutput.ReadLine(), UriKind.Absolute, out address) && address.Host == "127.0.0.1") {
+                    Heard.WaitOne();
+                    Up(address);
+                }
+                while (running.StandardOutput.ReadLine() != null) { }  // what else it prints: nobody reads it, and a full pipe would stop it
+                running.WaitForExit();
+            } catch (Exception) { }           // it can't be started (a virus scanner has it, say): tried again
+            if (over) return;
+            if (DateTime.UtcNow - began > While) tries = 1;
+            if (tries >= Tries) {
+                Heard.WaitOne();
+                try { GaveUp(); } catch (InvalidOperationException) { }  // the window is closed
+                return;
+            }
+            Thread.Sleep(1000);               // for an update setup stops both, and this one may be the first
+        }
+    }
+
+    public void Stop() {
+        lock (turn) over = true;
+        try { if (running != null && !running.HasExited) running.Kill(); } catch (Exception) { }
+    }
+}
+
 class Jarvis {
     [DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int key);
+#if TESTROOT  // a build to try the launcher with: it never touches the real urPal's data
+    static readonly string Data = Path.Combine(Path.GetTempPath(), "urpal-launchertest");
+#else
+    static readonly string Data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+#endif
+    const string WebViewPage = "https://developer.microsoft.com/microsoft-edge/webview2/consumer/";
     [StructLayout(LayoutKind.Sequential)]
     struct Margins { public int Left, Right, Top, Bottom; }
     [DllImport("dwmapi.dll")]
@@ -235,25 +300,35 @@ document.addEventListener('DOMContentLoaded', function () {
 });";
 
     [STAThread]
-    static void Main() {
+    static void Main(string[] args) {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        // One at a time: Chrome's extension talks to the urPal that was there first, so a second island never got Chrome. Opening urPal
+        // again opens the island of the one that runs.
+        string mine = "urPal in " + root.ToLowerInvariant().Replace('\\', '/');
+        bool first, again = false;
+        using (var opened = new EventWaitHandle(false, EventResetMode.AutoReset, mine + " again"))
+        using (new Mutex(true, mine, out first)) {
+            if (first) again = Run(root, opened, args.Length > 0 && args[0] == "again");
+            else opened.Set();
+        }
+        if (again) Process.Start(Application.ExecutablePath, "again");
+    }
+
+    // Runs urPal until it's quit. True when it has to start again: the browser its page is in stopped. `second`: it did that just before.
+    // `opened`: set when somebody opened urPal once more.
+    static bool Run(string root, WaitHandle opened, bool second) {
         // Draw at the screen's real resolution so text stays sharp on scaled displays.
         SetProcessDPIAware();
         Application.EnableVisualStyles();
-        string root = AppDomain.CurrentDomain.BaseDirectory;
+        DateTime began = DateTime.UtcNow;
+        bool startAgain = false;
         // The same program installed as "Fast urPal.exe" is the Fast urPal app: its own name, and it opens in Fast mode.
         bool fastApp = Path.GetFileNameWithoutExtension(Application.ExecutablePath).StartsWith("Fast", StringComparison.OrdinalIgnoreCase);
         string appName = fastApp ? "Fast urPal" : "urPal";
-        var info = new ProcessStartInfo(Path.Combine(root, @"backend\runtime\python.exe"), "-u \"backend/server.py\"");
-        info.WorkingDirectory = root;
-        info.UseShellExecute = false;
-        info.RedirectStandardOutput = true;
-        info.CreateNoWindow = true;
-        Process server = null;
+        var backend = new Backend(root);
+        backend.Start();  // it gets up while the window and its browser do
         try {
-            server = Process.Start(info);
-            Uri address;
-            if (!Uri.TryCreate(server.StandardOutput.ReadLine(), UriKind.Absolute, out address) || address.Host != "127.0.0.1")
-                throw new Exception("urPal could not start its local backend.");
+            Uri address = null;
             using (var window = new IslandWindow())
             using (var view = new WebView2()) {
                 window.Text = appName;
@@ -311,6 +386,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 guard.Interval = 1000;
                 int hiddenFor = 0;
                 guard.Tick += delegate {
+                    if (screen != Screen.PrimaryScreen.WorkingArea) window.Bounds = screen = Screen.PrimaryScreen.WorkingArea;  // another screen, size or taskbar
                     if (IsWindowVisible(window.Handle)) {
                         hiddenFor = 0;
                         // Keep the island above ordinary windows (HWND_TOPMOST; no move, no resize, no focus).
@@ -379,9 +455,35 @@ document.addEventListener('DOMContentLoaded', function () {
                 tray.Visible = true;
                 window.FormClosed += delegate { guard.Stop(); tray.Visible = false; tray.Dispose(); };
                 window.Load += delegate { Glass(window.Handle); };
+                Action quit = delegate { quitting = true; window.Close(); };
+                // The page, once its browser and the backend are both there: at the start, and when one of them had to start again.
+                bool ready = false;
+                Action show = delegate {
+                    if (!ready || address == null) return;
+                    unseen = false;
+                    pictures();
+                    ApprovalKeys.Message("keys approval off");
+                    Buddy.Message("buddy idle");
+                    view.CoreWebView2.Navigate((fastApp ? new UriBuilder(address) { Query = "fast=1" }.Uri : address).AbsoluteUri);
+                };
+                backend.Up = up => window.BeginInvoke(new Action(delegate {
+                    bool before = address != null;
+                    address = up;
+                    show();
+                    if (before) tray.ShowBalloonTip(8000, appName, "A part of urPal stopped by itself, so it started again. Please ask once more.", ToolTipIcon.Info);
+                }));
+                backend.GaveUp = () => window.BeginInvoke(new Action(delegate {
+                    MessageBox.Show(window, "A part of urPal doesn't start on this PC, or keeps stopping. Install urPal again from github.com/Sh1fuIs/urPal: your key, history and settings stay.", appName);
+                    quit();
+                }));
+                window.Load += delegate { backend.Heard.Set(); };
+                Action open = delegate { if (ready) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-open-page',{detail:'home'}))"); };
+                RegisteredWaitHandle waits = null;
+                window.Load += delegate { waits = ThreadPool.RegisterWaitForSingleObject(opened, delegate { window.BeginInvoke(open); }, null, -1, false); };
+                window.FormClosing += (sender, e) => { if (!e.Cancel && waits != null) waits.Unregister(null); };
                 window.Shown += async delegate {
                     try {
-                        string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Jarvis\WebView");
+                        string profile = Path.Combine(Data, @"Jarvis\WebView");
                         var env = await CoreWebView2Environment.CreateAsync(null, profile);
                         await view.EnsureCoreWebView2Async(env);
                         // The page reports the island's box (and any open dialog's); the window takes exactly that shape.
@@ -451,16 +553,28 @@ document.addEventListener('DOMContentLoaded', function () {
                         };
                         await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(IslandScript);
                         view.CoreWebView2.NavigationCompleted += delegate { sideSent = null; screenSent = null; };  // tell a reloaded page again
-                        view.Source = fastApp ? new UriBuilder(address) { Query = "fast=1" }.Uri : address;
+                        view.CoreWebView2.ProcessFailed += (sender, failed) => {
+                            if (failed.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) show();  // the page is empty then
+                            else if (failed.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) {
+                                startAgain = !second || DateTime.UtcNow - began > TimeSpan.FromMinutes(2);  // not over and over
+                                quit();
+                            }
+                        };
                         Buddy.Start(window, view);
+                        ready = true;
+                        show();
                         ApprovalKeys.Pressed = which => {
                             if (view.CoreWebView2 != null)
                                 view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-key',{detail:'" + which + "'}))");
                         };
+                    } catch (WebView2RuntimeNotFoundException) {
+                        if (MessageBox.Show(window, "urPal needs Microsoft Edge WebView2, a free part of Windows that isn't on this PC.\n\nPress OK for Microsoft's page, install it from there, then open urPal again.",
+                                            appName, MessageBoxButtons.OKCancel) == DialogResult.OK) Process.Start(WebViewPage);
+                        quit();
                     } catch (Exception e) {
                         if (!window.IsDisposed) {
                             MessageBox.Show(window, e.Message, "urPal startup");
-                            window.Close();
+                            quit();
                         }
                     }
                 };
@@ -469,11 +583,9 @@ document.addEventListener('DOMContentLoaded', function () {
         } catch (Exception e) {
             MessageBox.Show(e.Message, "urPal");
         } finally {
-            if (server != null) {
-                if (!server.HasExited) server.Kill();
-                server.Dispose();
-            }
+            backend.Stop();
         }
+        return startAgain;
     }
 }
 
