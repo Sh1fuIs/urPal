@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838"><img width="220" alt="Watch the 27-second concept demo" src="docs/media/urpal-play.png"></a>&nbsp;&nbsp;
+  <a href="https://youtu.be/7kJHMbU-9XE"><img width="220" alt="Watch the 35-second demo, made of real recordings" src="docs/media/urpal-play.png"></a>&nbsp;&nbsp;
   <a href="https://github.com/Sh1fuIs/urPal/releases/latest"><img width="205" alt="Download Fast urPal for Windows" src="docs/media/urpal-download.png"></a>
 </p>
 
@@ -25,12 +25,12 @@
   <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.1 for Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Sh1fuIs/urPal/blob/main/CLASSIC-URPAL.md">Classic urPal</a></sub>
 </p>
 
-https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838
+https://github.com/user-attachments/assets/d924c64b-c437-459a-9a5b-f5514ab1f187
 
 <div align="center">
 
 
-<sub><i>Concept animation of how Fast urPal looks and works.</i></sub>
+<sub><i>Real recordings of Fast urPal 0.4.1. Paint runs at 12× speed. Windows hides the pointer and the answer bubble from screen recordings, so they are drawn back in at the same spots with the app's own code. The chat is a demo page, the web pages are from Wikipedia (CC BY-SA 4.0).</i></sub>
 
 </div>
 
@@ -80,7 +80,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 </tr>
 </table>
 
-<sub>The top two are the real island in 0.2.0. The bottom two are stills from the concept animation above.</sub>
+<sub>The top two are the real island in 0.2.0. The bottom two are stills from the <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838">concept animation</a>.</sub>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-dive.png">
