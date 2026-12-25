@@ -198,6 +198,36 @@ class UniversalFixes(unittest.TestCase):
             self.assertIn(task.hwnd, (1, 2))
         agent.TASK.windows = {}
 
+    def test_switch_window_prefers_standalone_title_match_over_substring(self):
+        apps = {
+            1: {"app": "notepad", "title": "c.txt - Notepad"},
+            2: {"app": "notepad", "title": "calc.txt - Notepad"},
+        }
+        for order in (
+            {"c.txt - notepad": 1, "calc.txt - notepad": 2},
+            {"calc.txt - notepad": 2, "c.txt - notepad": 1},
+        ):
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.hwnd = 0
+            agent.TASK.windows = dict(order)
+            with patch.object(live_mode, "usable", side_effect=lambda h: h in apps), \
+                 patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: apps[h]), \
+                 patch.object(agent, "bring_up", return_value=True):
+                result = task.switch("c.txt")
+            self.assertTrue(result["ok"])
+            self.assertEqual(task.hwnd, 1)
+        # Fallback: when no title matches as a standalone name, substring matching still works.
+        task = live_mode.Task("p", lambda *a, **k: None)
+        task.hwnd = 0
+        agent.TASK.windows = {"calc.txt - notepad": 2}
+        with patch.object(live_mode, "usable", side_effect=lambda h: h in apps), \
+             patch.object(live_mode.desktop_apps, "describe", side_effect=lambda h: apps[h]), \
+             patch.object(agent, "bring_up", return_value=True):
+            result = task.switch("c.txt")
+        self.assertTrue(result["ok"])
+        self.assertEqual(task.hwnd, 2)
+        agent.TASK.windows = {}
+
     def test_the_timing_line_accounts_for_every_millisecond(self):
         live_mode.STEP.clear()
         live_mode.STEP.update({"gemini deciding": 0.8, "type_text": 3.0, "typing": 1.2, "_inner_typing": True,
