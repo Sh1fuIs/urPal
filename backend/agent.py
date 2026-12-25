@@ -3056,9 +3056,10 @@ def final_at(hwnd, x, y):
     return name if risky_click(name, kind) else ""
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False):
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False):
     """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
-    target is only what it looked like. words: what a send button would send, for the card. says_final: Gemini says that it sends, pays or deletes, whatever its name."""
+    target is only what it looked like. words: what a send button would send, for the card. says_final: Gemini says that it sends, pays or deletes, whatever its name.
+    in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name."""
     hwnd, error = target_window(query, emit)
     if error:
         return error
@@ -3145,8 +3146,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         if not pressed:
             return {"ok": False, "error": f"Not clicked: '{target[:60]}' can't be reached now, something lies over it. Look at the newest frame."}
         log_line(f"PRESSED by name (its spot is covered) | {str(target)[:60]}")
-    elif not double and exe in mouse_apps():
-        ui_tree.LAST.miss, pressed = "this app ignores presses", None
+    elif in_drawing or not double and exe in mouse_apps():
+        ui_tree.LAST.miss, pressed = "a spot of the drawing" if in_drawing else "this app ignores presses", None
     else:
         pressed_at = time.time()
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))

@@ -3,10 +3,11 @@ A model that was shown a red outline called it "a filled red rectangle", twice. 
 import ctypes
 import re
 from collections import Counter
-from itertools import groupby
+from functools import lru_cache
 
-POINTS = 160_000  # looked at, at most: a bigger picture is measured on every 2nd, 3rd ... pixel
-STEP_MOST = 4  # beyond that a thin line falls between the pixels
+POINTS = 800_000  # looked at, at most: a bigger picture is measured on every 2nd pixel. With one in three a line 3 pixels wide fell apart: a green outline was "an area filled with green"
+STEP_MOST = 2  # beyond that a thin line falls between the pixels
+RUNS = 120_000  # stretches of one colour in its rows, at most: more has only a photo
 BUSY = 60  # bigger things than this many: a photo or a screenshot
 BACKGROUND = 0.3  # of the picture in one colour, at least
 THING = 0.03  # of the picture's width or height, at least: smaller ones are marks (letters, dots)
@@ -52,13 +53,21 @@ def pixels(data):
         plus.GdiplusShutdown(token)
 
 
+COARSE = [bytes((v >> 5) << 5 for v in range(256)), bytes((v >> 5) << 2 for v in range(256)), bytes((v >> 6) or v >> 5 for v in range(256))]  # blue, green and red in one byte
+SAME = re.compile(rb"(.)\1*", re.S)
+
+
 def things(width, height, blue, green, red):
     """(the background's colour, [thing], [small mark]): each {"box": (x1, y1, x2, y2), "colour": (r, g, b), "count", "filled", "share", "middle"}, biggest first;
     None when it isn't a drawing. A thing is every pixel of about one colour that touches. middle: the colour of what it goes all around, None for a line that
     goes around nothing; share: how much of what lies between its ends has its colour."""
-    coarse = bytes(v >> 5 for v in range(256))
-    keys = [bytes(map(lambda b, g, r: 0 if (b, g, r) == (0, 0, 0) else (b << 5 | g << 2 | r >> 1) or 1,
-                      *(p[y * width:(y + 1) * width].translate(coarse) for p in (blue, green, red)))) for y in range(height)]
+    keys = 0
+    for plane, part in zip((blue, green, red), COARSE):  # one number of all the pixels: 12 ms for 700,000 of them, where one by one took 75
+        keys |= int.from_bytes(plane.translate(part), "big")
+    keys = keys.to_bytes(width * height, "big")
+    lines = [keys[y * width:(y + 1) * width] for y in range(height)]
+    if 16 * sum(len(SAME.findall(line)) for line in lines[::16]) > RUNS:
+        return None
     parent, runs, above = [], [], []
 
     def top(n):
@@ -66,14 +75,13 @@ def things(width, height, blue, green, red):
             parent[n] = parent[parent[n]]
             n = parent[n]
         return n
-    for y, row in enumerate(keys):
-        x, now = 0, []
-        for key, same in groupby(row):
-            end, number = x + len(list(same)), len(runs)
-            runs.append((y, x, end, key))
+    for y, line in enumerate(lines):
+        now = []
+        for same in SAME.finditer(line):
+            number = len(runs)
+            runs.append((y, same.start(), same.end(), same[1]))
             parent.append(number)
             now.append(number)
-            x = end
         at = 0
         for number in now:
             _, x1, x2, key = runs[number]
@@ -85,7 +93,7 @@ def things(width, height, blue, green, red):
                 if runs[other][3] == key:
                     parent[top(number)] = top(other)
         above = now
-        if len(runs) > 60_000:
+        if len(runs) > RUNS:
             return None
     found, whose = {}, []
     for number, (y, x1, x2, _) in enumerate(runs):
@@ -199,6 +207,7 @@ def only_line(firsts, count, wide, high):
     return count <= 1.2 * 2 * thick * (wide + high - 2 * thick)
 
 
+@lru_cache(4)  # asked for twice by the last look at a drawing
 def facts(data):
     """The things in a picture's bytes, one line each, for a model that judges it; "" for a photo or what can't be read."""
     try:
@@ -214,7 +223,10 @@ def facts(data):
     ground, big, small = found
     lines = [f"background {rgb(ground)}", *(told(t, step) for t in big[:MOST])]
     if len(big) > MOST:
-        lines.append(f"and {len(big) - MOST} smaller things")
+        inks = []
+        for colour in (t["colour"] for t in big[MOST:]):
+            inks += [colour] * (not any(near(colour, ink) for ink in inks))
+        lines.append(f"and {len(big) - MOST} smaller things, in {', '.join(map(rgb, inks))}")
     # The specks a repair had left in a rectangle were taken for the black text, which was gone.
     on = [any(b["box"][0] <= t["box"][0] and b["box"][1] <= t["box"][1] and t["box"][2] <= b["box"][2] and t["box"][3] <= b["box"][3] for b in big) for t in small]
     for inside in (False, True):
@@ -299,6 +311,34 @@ def drawn(look, width, path=None, before=b""):
         if on >= 0.9 * len(spots):
             return A_LINE.format(rgb(colour))
     return ""
+
+
+ROOM = 16  # pixels on every side of a spot for square()
+
+
+def square(look, width):
+    """(how wide, how high) of the little square that has the middle of this look in it, as an app puts one on each end of a shape it still holds; None when there's none there. It's a
+    small spot of one colour, about as wide as high, that ends on every side: a line goes on, and so does the empty canvas. look: an agent.window_sample() width pixels across."""
+    n = len(look) // 3
+    if not n or not width or n % width or n < 25:
+        return None
+    high = n // width
+    middle = high // 2 * width + width // 2
+    for start in (middle, *(middle + 2 * down * width + 2 * across for down in (-1, 1) for across in (-1, 1))):  # Paint draws it a pixel or two beside the end
+        colour, seen, todo = (look[2 * n + start], look[n + start], look[start]), {start}, [start]
+        while todo:
+            spot = todo.pop()
+            if spot < width or spot >= n - width or spot % width in (0, width - 1):
+                break
+            for beside in (spot - 1, spot + 1, spot - width, spot + width):
+                if beside not in seen and near((look[2 * n + beside], look[n + beside], look[beside]), colour):
+                    seen.add(beside)
+                    todo.append(beside)
+        else:
+            wide, tall = (max(at) - min(at) + 1 for at in ([s % width for s in seen], [s // width for s in seen]))
+            if min(wide, tall) >= 3 and abs(wide - tall) <= 2 and len(seen) >= 0.7 * wide * tall:
+                return wide, tall
+    return None
 
 
 RAYS = 40  # directions looked in from the middle of what was drawn

@@ -75,7 +75,8 @@ class PictureFactsTest(unittest.TestCase):
             self.assertEqual(picture_facts.facts(bad), "")
 
     def test_a_big_picture_is_measured_on_fewer_points(self):
-        facts = picture_facts.facts(png(box(canvas(900, 700), 100, 100, 700, 500, BLUE, thick=6)))
+        with patch.object(picture_facts, "POINTS", 160_000):
+            facts = picture_facts.facts(png(box(canvas(900, 700), 100, 100, 700, 500, BLUE, thick=6)))
         self.assertIn("only a line in blue RGB(0, 90, 200), not filled", facts)
         self.assertIn("from (100, 100)", facts.replace("(99, 99)", "(100, 100)").replace("(102, 102)", "(100, 100)"))
 

@@ -384,7 +384,7 @@ SYSTEM = (
     "click it first. Never type when the cursor line says no box has it (in a list of files, typing jumps to a file "
     "and Enter opens it): click the box first. To draw, move a slider or select an area, use drag: pick the tool first, "
     "for a filled shape draw its outline, then pick the fill tool (the bucket) and click inside the shape (an outline "
-    "isn't filled), and keep both ends inside the canvas on_screen gives. What you just drew stays selected, and a colour picked then "
+    "isn't filled; a thing from life with a colour, a red roof or a yellow sun, is filled with it), and keep both ends inside the canvas on_screen gives. What you just drew stays selected, and a colour picked then "
     "changes it: click an empty part of the canvas first (escape would take it away). In File Explorer, click a file once: on_screen then says its type, size and dimensions, so don't open Properties for that. Type a name only once its box is on screen. Anything that opens, "
     "closes or changes the window (Enter, a double-click, a menu, a new page) makes the old numbers wrong: use only "
     "the newest on_screen list. "
@@ -2794,8 +2794,13 @@ class Task:
             return LOOK_BACK.format(task=" ".join(self.job().split())[:2000], did="; ".join(self.story)[-REVIEW_LENGTH:])
         self.reviewed = self.done
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
-        self.to_show = self.saved_picture()
-        shown = PICTURE_SHOWN.format(name=self.to_show[0]) if self.to_show else ""
+        self.to_show = self.saved_picture() or self.drawing()
+        shown = ""
+        if self.to_show:
+            name, picture = self.to_show
+            shown = PICTURE_SHOWN.format(name=name + (" as it is now" if name is last_look.DRAWING else " as it was saved"))
+            measured = picture_facts.facts(picture)
+            shown += PICTURE_MEASURED.format(facts=measured) if measured else ""
         return REVIEW.format(task=" ".join(self.job().split())[:2000], did=did, files=self.files_now() + shown)
 
     put_right = None, ""  # (this task's actions, what its last look said is wrong and how to put it right)
@@ -2807,8 +2812,8 @@ class Task:
         times, found = self.looked[1:] if self.looked and self.looked[0] is self.done else (0, True)
         if len(self.done) < last_look.FROM or times >= last_look.MOST or not found:
             return "" if times else self.review()
-        saved = self.saved_picture()
         self.emit("status", label="Checking it")
+        saved = self.saved_picture() or self.drawing()
         did = "; ".join(f"{n}. {what}" for n, what in enumerate(self.story, 1))[-REVIEW_LENGTH:]
         if self.look_kept is None or self.look_kept[0] is not self.done:
             self.look_kept = self.done, {}
@@ -2974,6 +2979,26 @@ class Task:
             return max(os.path.getmtime(path), os.path.getctime(path)) >= getattr(self, "story_began", 0) - 1
         except OSError:
             return False
+
+    def drawing(self):
+        """(last_look.DRAWING, a PNG) of what this task drew in the window in front and didn't save: the drawing area alone, every pixel of it; None when there's none, or it can't be
+        measured (a photo, a map). In the frame of the whole window, a third as sharp and with nothing measured, a red roof was seen that wasn't there."""
+        area = getattr(self, "canvas", None)
+        if not area or not self.drew or self.drew[0] != self.hwnd or self.drew[1] is not self.done or getattr(self, "marks_for", None) != self.hwnd:
+            return None
+        if self.drawn and self.drawn[0] == self.hwnd and self.squared:
+            self.let_go(area, "the last look")  # its frame would be in the picture
+        try:
+            (left, top), (right, bottom) = desktop_apps.screen_point(self.hwnd, *area[:2]), desktop_apps.screen_point(self.hwnd, *area[2:])
+            wide, high = right - left, bottom - top
+            look = agent.window_sample(self.hwnd, wide, (left, top, wide, high))
+            pixels = bytearray(3 * wide * high)
+            for n in range(3):  # blue, green, red: one after the other in the look
+                pixels[2 - n::3] = look[n * wide * high:(n + 1) * wide * high]
+            png = marks.encode(wide, high, pixels)
+        except Exception:  # noqa: BLE001 - can't be taken: the window's own frame, as before
+            return None
+        return (last_look.DRAWING, png) if len(png) <= PICTURE_MOST and picture_facts.facts(png) else None
 
     def saved_picture(self):
         """The newest picture this task saved, as it is on disk: shown once in the look-over in place of the window's own frame, so it costs no
@@ -5799,6 +5824,7 @@ class Task:
         typed_into, self.box = self.box, None
         tool_before = getattr(self, "last_tool", "")
         self.picked_last, self.last_tool = getattr(self, "last_tool", "") == "click", name
+        self.squared = self.squared and name not in ("press_keys", "keyboard", "type_text", "scroll")  # they can move what was drawn, and its little squares with it
         if name == "click":
             self.enter_held = None
             area = getattr(self, "canvas", None) if getattr(self, "marks_for", None) == self.hwnd else None
@@ -6333,6 +6359,9 @@ class Task:
                 after = self.drag_look(ends)
             if before and before == after:
                 self.failed_drag = (tuple(ends), picked)
+                flat = next((way for n, way in enumerate(("x", "y")) if area and abs(ends[0][n] - ends[1][n]) <= 1), None)
+                if flat:
+                    return {"ok": False, "error": FLAT_DRAG.format(way=flat, at=ends[0][flat == "y"], picked=picked or "nothing yet")}
                 return {"ok": False, "error": "The mouse was dragged, but nothing changed there: nothing was drawn or moved. "
                         f"What you clicked last: {picked or 'nothing yet'}. The last thing picked is what a drag uses: a tool that "
                         "works by a click (a fill, a color picker) draws nothing when dragged. Pick the right tool last, check "
@@ -6347,7 +6376,7 @@ class Task:
                     shows = "" if (ui_tree.focus_info() or {}).get("text") else picture_facts.drawn(after, self.look_wide, path, before)  # a text box: nothing yet
                 except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
                     shows = ""
-                self.drawn = (self.hwnd, self.done, ends, shows)
+                self.drew, self.drawn, self.squared = (self.hwnd, self.done), (self.hwnd, self.done, ends, shows), self.squares_at(ends)
                 if shows:
                     agent.log_line(f"FAST drawn | {shows}")
                     hint = ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else ""
@@ -6379,7 +6408,9 @@ class Task:
 
     look_wide = 0  # how many pixels across the last drag_look() is
     drawn, picks = None, ()  # (window, task, the drag's ends, what it is) of what was drawn last and still is selected; (window, kind, width, height) of what was clicked
-    dotted = None  # the task in which a click on the empty canvas drew something: a brush, nothing to put down
+    drew = None  # (window, task) of the picture this task drew in last
+    squared = False  # a little square was on both ends of what was drawn last: the app holds it, and as soon as they're gone it doesn't any more
+    dotted = None  # the task in which a click on the empty canvas drew something: a brush, nothing to put down, except what is squared
 
     def put_down(self, item):
         """Before a click on another one of what was picked for the last drawing (the next colour, the next shape): an empty spot of the canvas is clicked, so
@@ -6391,22 +6422,25 @@ class Task:
         size = box[2] - box[0], box[3] - box[1]
         again = any(at == self.hwnd and kind == item.get("kind") and abs(w - size[0]) <= 2 and abs(h - size[1]) <= 2 for at, kind, w, h in self.picks)
         self.picks = [*self.picks, (self.hwnd, item.get("kind"), *size)][-20:]
-        if not again or not self.drawn or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done:
+        if not again or not self.drawn or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done and not self.squared:
             return ""
         return PUT_DOWN if self.let_go(area, item.get("name")) else ""
 
     def takes_hold(self, start, what):
         """A drag that starts there would move or stretch what was drawn last, as an app still holds it: an oval beside another one squashed that one flat, and so
         would eyes in a face, or a line from where the last one ended. Not when moving it is what the drag is for, nor after an area was selected (no shape there)."""
-        if not self.drawn or not self.drawn[3] or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done or getattr(self, "picked_last", False) or MOVES.search(what):
+        if not self.drawn or not self.drawn[3] or self.drawn[0] != self.hwnd or self.drawn[1] is not self.done or self.dotted is self.done and not self.squared or getattr(self, "picked_last", False) or MOVES.search(what):
             return False
         return all(min(a, b) - 2 * DRAG_MARGIN <= at <= max(a, b) + 2 * DRAG_MARGIN for at, a, b in zip(start, *self.drawn[2]))
 
     def let_go(self, area, then):
-        """Clicks an empty spot of the canvas, so that what was drawn last isn't selected any more; True when that was done."""
+        """Clicks an empty spot of the canvas, so that what was drawn last isn't selected any more; True when that was done. Not when the app put it down itself, as Paint
+        does when another tool is picked: with the paint bucket picked, that click poured brown over the whole picture."""
         ends, self.drawn = self.drawn[2], None
         if (ui_tree.focus_info() or {}).get("text"):
             return False  # writing in the picture
+        if self.squared and front_window() == self.hwnd and not self.squares_at(ends):
+            return False
         spot, empty = self.empty_spot(area, ends)
         if not spot or not desktop_apps.click(self.hwnd, *spot).get("ok"):
             return False
@@ -6433,6 +6467,17 @@ class Task:
             if look and max(look) - min(look) <= 4:
                 return (x, y), look
         return None, b""
+
+    def squares_at(self, ends):
+        """True when there's a little square of the same size on both ends of a drag, as an app puts there while it holds what was drawn. Two looks at 33 x 33 pixels."""
+        found, side = [], 2 * picture_facts.ROOM + 1
+        try:
+            for spot in ends:
+                x, y = desktop_apps.screen_point(self.hwnd, *spot)
+                found.append(picture_facts.square(agent.window_sample(self.hwnd, side, (x - picture_facts.ROOM, y - picture_facts.ROOM, side, side)), side))
+        except Exception:  # noqa: BLE001 - can't look: nothing is known about it, as before
+            return False
+        return None not in found and all(abs(a - b) <= 2 for a, b in zip(*found))
 
     def drag_look(self, ends):
         """The dragged area and a little around it, sharp: up to DRAG_LOOK_WIDTH pixels across. The whole-window look
@@ -6468,6 +6513,8 @@ class Task:
         if self.story_of is not self.done:
             self.story_of, self.story = self.done, []
         changed = self.changed_share(before, area)
+        if changed:
+            self.drew = self.hwnd, self.done
         if changed < WHOLE_SHARE:
             return self.made_there(before, area, result) if changed else result
         agent.log_line(f"FAST one click changed {changed:.0%} of the picture")
@@ -7149,15 +7196,13 @@ class Task:
             if dropped and result.get("ok"):
                 result = dict(result, check=ONLY_THIS_ONE)
             return dict(result, clicked=f"number {number}: '{item['name'][:80]}'{put}")
-        near_x, near_y = grid(args.get("closeup_x")), grid(args.get("closeup_y"))
-        if self.closeup and near_x is not None and near_y is not None:
-            x1, y1, x2, y2 = self.closeup
-            self.closeup = None
-            x, y = x1 + (x2 - x1) * near_x // 1000, y1 + (y2 - y1) * near_y // 1000
+        spot = self.closeup_spot(args)
+        if spot:
+            self.closeup, (x, y) = None, spot
             blocked = self.off_limits(x, y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
+            result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=self.on_canvas(x, y), **says)
             if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
                 self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
@@ -7168,6 +7213,8 @@ class Task:
         seen_x, seen_y = grid(args.get("x")), grid(args.get("y"))
         if item is None and label and why in ("missing", "several"):
             item = near_named(items, label, seen_x, seen_y)
+        if item is not None and None not in (seen_x, seen_y) and self.on_canvas(seen_x, seen_y) and not on_area(item, self.canvas):
+            item = None  # "Fill" at a spot of the picture: the tool goes there. Its button isn't meant, also when it's near
         if item is not None and (seen_x is None or seen_y is None or
                                  max(abs(item["x"] - seen_x), abs(item["y"] - seen_y)) <= NEAR):
             self.closeup = None
@@ -7200,15 +7247,28 @@ class Task:
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
+            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=self.on_canvas(seen_x, seen_y), **says)
             return dict(result, clicked=f"unconfirmed: clicked where you guessed '{label[:60]}'")
         if self.plain_spot(seen_x, seen_y):
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, **says)
+            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=True, **says)
             return dict(result, clicked="at that spot of the picture")
         return self.close_up(seen_x, seen_y, label)
+
+    def closeup_spot(self, args):
+        """Where in the window the spot is that was picked in the close-up; None when there's no close-up, or no spot in it."""
+        near_x, near_y = grid(args.get("closeup_x")), grid(args.get("closeup_y"))
+        if not self.closeup or None in (near_x, near_y):
+            return None
+        x1, y1, x2, y2 = self.closeup
+        return x1 + (x2 - x1) * near_x // 1000, y1 + (y2 - y1) * near_y // 1000
+
+    def aim(self, args):
+        """What a click is at, to know one that's made over and over: its name, and in a picture the spot too. "Fill" in the house, the roof and the tree was refused as one."""
+        name, spot = str(args.get("name") or "").strip().lower(), self.closeup_spot(args) or (grid(args.get("x")), grid(args.get("y")))
+        return f"{name} at {spot[0]}, {spot[1]}" if name and args.get("mark") in (None, "") and None not in spot and self.on_canvas(*spot) else name
 
     def plain_spot(self, x, y):
         """In the picture, with one colour all round: the inside of a shape, an empty part. Nothing there can be missed by a little, so it needs no close-up:
@@ -7222,7 +7282,7 @@ class Task:
     def on_canvas(self, x, y):
         """In the picture itself, where any spot can be meant: a click there for the text, then one for the paint."""
         area = getattr(self, "canvas", None)
-        return bool(area) and on_area({"x": x, "y": y}, area)
+        return bool(area) and getattr(self, "marks_for", self.hwnd) == self.hwnd and on_area({"x": x, "y": y}, area)
 
     def alike(self, label):
         """What the newest list has that shares most of the words: Gemini's short name for a product is rarely the page's."""
@@ -7521,6 +7581,9 @@ WRONG_TYPE = ("Not finished yet: {names} isn't that kind of file inside (it was 
 SAVE_TYPE = ("Not typed: 'Save as type' is set to '{shown}', so the file would be saved as that kind whatever its name "
              "says. Click 'Save as type' (number {number}) and pick the one for .{ext} first, then type the name.")
 TYPES_TOLD = 3  # times a wrongly typed picture is told, each after it was saved again
+# A triangle from (300, 500) to (500, 500) drew nothing. Told only that its tool must be wrong, Gemini went over to single lines, twice in four houses.
+FLAT_DRAG = ("The mouse was dragged, but nothing was drawn: both ends have the same {way} ({at}). A shape goes from one corner of its box to the opposite corner, so this one would "
+             "be flat. Keep the tool and drag again with another to_{way}. Only when the tool in use isn't a shape (clicked last: {picked}), pick the right one first.")
 SAME_DRAG = ("Not dragged: it's the same drag that drew nothing a moment ago, and nothing was clicked since ({picked}). "
              "Change something first: pick only the tool the drag needs, last, or start inside the thing itself.")
 NEW_BY_KEYS = ("Not clicked: make a folder with the keyboard, all in one keyboard call: keys ctrl+shift+n, then text its name with enter. "
@@ -7664,7 +7727,8 @@ REVIEW = ("Look it over once before finishing. The task: \"{task}\" What you rea
 FILES_SHOWN, FILE_WORDS, FILE_BYTES, SPELL_UP_TO = 40, 60, 20000, 24
 TEXT_FILES = {".txt", ".md", ".csv", ".log"}
 FILE_WHOLE, PICTURES, PICTURE_MOST = 600, {".png", ".jpg", ".jpeg"}, 60_000  # characters of a file this task wrote; bytes of a picture: no more than a frame, so it takes no longer to send
-PICTURE_SHOWN = (" The picture you get with this is {name} as it was saved, not the window: look for each thing the task wants in it (its shape, colour, place "
+PICTURE_MEASURED = " Measured in it, in pixels from its top left corner:\n{facts}\nThat is certain. A red roof with only a red line isn't red yet: fill it."
+PICTURE_SHOWN = (" The picture you get with this is {name}, not the window: look for each thing the task wants in it (its shape, colour, place "
                  "and size) and for anything that shouldn't be there.")
 WHOLE_PATH = re.compile(r"[a-z]:[\\/]|\\\\", re.I)
 MAX_STEPS = 20  # keyboard steps in one call: 13 were sent for test 4's folders, refused, and a turn went by
@@ -9573,7 +9637,7 @@ def run(prompt, emit, voice=False, part=""):
                     continue
                 if name != "done":
                     last_call, held = None, None
-                aim = str(args.get("name") or "").strip().lower() if name == "click" else ""
+                aim = task.aim(args) if name == "click" else ""
                 shows = task.shows() if aim else None
                 # "Next" in a calendar, "OK" for one message after another: each led somewhere, as long as the window shows something it didn't before.
                 if aim and aim == streak_on and streak >= SAME_CLICKS and (shows in streak_shows or streak >= SAME_MOST):
