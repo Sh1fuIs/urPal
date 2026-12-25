@@ -990,12 +990,17 @@ def click_text_box(hwnd, x, y):
                     "was typed. Look at the screenshot and give the x and y of the middle of the box itself."}
 
 
-def click(hwnd, x, y, double=False):
+DRAWING_HOLD = 0.05  # seconds a click on a drawing is held: after one of 0 to 20 ms Paint showed the words put down by it only a step later, after 30 ms at once
+
+
+def click(hwnd, x, y, double=False, hold=0):
     def act():
         for again in range(2 if double else 1):
             if again:
                 time.sleep(0.05)
             user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
+            if hold:
+                time.sleep(hold)
             user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
     if clear_at(hwnd, x, y):  # nothing to hide, so nothing to wait for
         return _mouse(hwnd, x, y, act, quick=True)

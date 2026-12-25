@@ -192,7 +192,7 @@ class DrawingOneThingAfterAnother(FastSetup):
         self.start(patch.object(self.task, "area_look", return_value=b""))
         self.start(patch.object(self.task, "drag_look", return_value=b""))
         self.start(patch.object(self.task, "empty_spot", return_value=((880, 880), b"")))
-        self.start(patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y: self.did.append(("click", x, y)) or {"ok": True}))
+        self.start(patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y, hold=0: self.did.append(("click", x, y)) or {"ok": True}))
         self.start(patch.object(desktop_apps, "drag", side_effect=lambda hwnd, a, b: self.did.append(("drag", a, b)) or {"ok": True}))
         self.pick = self.start(patch.object(self.task, "click", side_effect=lambda where, args: self.did.append(("pick", args["name"])) or {"ok": True}))
         self.shows = self.start(patch.object(picture_facts, "drawn", return_value="only a line in blue RGB(0, 90, 200), not filled: its middle is white RGB(255, 255, 255)"))

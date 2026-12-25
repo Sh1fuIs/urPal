@@ -129,7 +129,7 @@ class OneThatIsReady(Case):
         self.until(lambda: not one.good())
         live_mode.Ready.prepare(self.A)
         self.assertIsNot(live_mode.Ready.now, one)
-        self.assertEqual(len(Line.made), 2)
+        self.until(lambda: len(Line.made) == 2)  # its own thread makes it
 
     def test_nobody_needed_it(self):
         with patch.object(live_mode, "READY_FOR", 0.05):

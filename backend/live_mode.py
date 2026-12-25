@@ -25,6 +25,7 @@ import ssl
 import struct
 import threading
 import time
+import unicodedata
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -1330,7 +1331,7 @@ class Ready:
         try:
             self.live.start(agent.read_key("api_key.txt"), self.setup, aside=True)
             self.first = self.live.next(SETUP_WAIT) or {}
-        except (OSError, ConnectionError, ValueError) as error:
+        except Exception as error:  # noqa: BLE001 - whatever it was: the task connects by itself, as always
             self.first = {"_closed": f"{type(error).__name__}: {error}"}
         self.connected.set()
         if "setupComplete" not in self.first and not self.over:
@@ -3031,13 +3032,18 @@ class Task:
     def look_ready(self):
         """The last look's session connects while the last steps are done: 0.7 s less to wait at the end."""
         times, found = self.looked[1:] if self.looked and self.looked[0] is self.done else (0, True)
-        if len(self.done) >= last_look.FROM - 1 and times < last_look.MOST and found and not self.only_went():
+        if (len(self.done) >= last_look.FROM - 1 or self.pictured()) and times < last_look.MOST and found and not self.only_went():
             last_look.ready()
 
-    def last_look(self):
-        """review(), done by a session that thinks when the task was long enough to miss a part of: what isn't right yet, "" when all of it is."""
+    def pictured(self):
+        """This task drew, or put words on a drawing. What's in a picture shows in no list, so it's looked at after a short task too. Real: two of the three lines it was asked for were
+        cut off in the saved one, and "added", it said after 8 actions."""
+        return bool(self.drew) and self.drew[1] is self.done
+
+    def last_look(self, answer=None):
+        """review(), done by a session that thinks when the task was long enough to miss a part of, or drew: what isn't right yet, "" when all of it is. answer: what done says."""
         times, found = self.looked[1:] if self.looked and self.looked[0] is self.done else (0, True)
-        if len(self.done) < last_look.FROM or times >= last_look.MOST or not found:
+        if len(self.done) < last_look.FROM and not self.pictured() or times >= last_look.MOST or not found:
             return "" if times else self.review()
         self.emit("status", label="Checking it")
         saved = self.saved_picture() or self.drawing()
@@ -3045,7 +3051,7 @@ class Task:
         if self.look_kept is None or self.look_kept[0] is not self.done:
             self.look_kept = self.done, {}
         wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}",
-                               saved[1] if saved else self.picture(), saved[0] if saved else "", self.look_kept[1])
+                               saved[1] if saved else self.picture(), saved[0] if saved else "", self.look_kept[1], answer)
         if wrong is None:
             self.looked = self.done, last_look.MOST, False  # it isn't asked again
             return "" if times else self.review()
@@ -6150,6 +6156,8 @@ class Task:
             if said and not (name == "press_keys" and starts_fresh(args.get("keys"))):
                 return {"ok": False, "error": f"Not done: a message was in the way and is closed now. It said: \"{said}\" "
                         "Check what's on screen, then go on."}
+        if name not in ("type_text", "keyboard", "wait"):
+            self.new_box = None  # something else in between: the box may hold words by now
         where = self.where()
         typed_into, self.box = self.box, None
         tool_before = getattr(self, "last_tool", "")
@@ -6329,6 +6337,8 @@ class Task:
                     return {"ok": True, "check": "The name is in its box already, so it wasn't typed again."}
                 self.named_last = first_line(text).strip()
                 text = file_name_as_shown(text, focus)
+            if self.new_box and self.room_for(text, item if into else None):
+                at = None  # the box is a new one, and the cursor is in it
             if args.get("enter"):
                 self.new_folder_at = 0  # named with this Enter: a path typed next is where to go
             unread = "" if GOES_BOX.search(into) or agent.is_save_dialog(where) else self.unread_numbers(text)
@@ -6418,6 +6428,8 @@ class Task:
             return result
         if name == "press_keys":
             self.last_keys, self.keys_after = str(args.get("keys") or "").replace(" ", "").casefold(), len(getattr(self, "typed_all", []))
+            if self.last_keys in ("esc", "escape") and self.words_down():
+                return noting({"ok": True}, "Esc throws words on a drawing away, so a click beside them put them down instead.")
             undo = self.picture_before(UNDO_KEYS.search(self.last_keys))
             return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into))
         if name == "scroll":
@@ -6776,7 +6788,7 @@ class Task:
         if self.squared and front_window() == self.hwnd and not self.squares_at(ends):
             return False
         spot, empty = self.empty_spot(area, ends)
-        if not spot or not desktop_apps.click(self.hwnd, *spot).get("ok"):
+        if not spot or not desktop_apps.click(self.hwnd, *spot, hold=desktop_apps.DRAWING_HOLD).get("ok"):
             return False
         agent.log_line(f"FAST put down what was drawn, with a click on the empty canvas at {spot}, before the next | {str(then)[:40]}")
         if self.drag_look([spot, spot]) != empty:
@@ -6975,6 +6987,84 @@ class Task:
         if not (left - EDGE <= x <= right + EDGE and top - EDGE <= y <= bottom + EDGE):
             return x, y
         return min(max(x, left), right), min(max(y, top), bottom)
+
+    words_on = None  # (window, this task's actions) once words were typed on a drawing there
+    new_box = None  # (window, this task's actions, the spot in screen pixels, the box that had the cursor before): the last step clicked on a drawing there
+    tool_goes = 0  # the window whose tool didn't outlast Esc: no second try there
+
+    def click_spot(self, where, x, y, label, double, says, drawing):
+        """A click aimed by eye. On a drawing it's remembered: a box for words that starts there afterwards, and wasn't open before, is new and empty (room_for)."""
+        before = (ui_tree.focus_info() or {}).get("rect") if drawing and not double else None
+        result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=drawing, **says)
+        if drawing and not double and result.get("ok"):
+            try:
+                self.new_box = self.hwnd, self.done, desktop_apps.screen_point(self.hwnd, x, y), before
+            except (OSError, ValueError):  # the window closed with it
+                pass
+        return result
+
+    def room_for(self, text, item=None):
+        """The box for words that the last click made on the drawing is too small for them: it's closed and dragged anew as big as they need, as people do it. True when there's a new one.
+        A clicked one is a single word wide, breaks every line and grows too late, and what's out of its sight is gone from the picture. Real: "1,089.41 metres higher" was all that
+        a saved picture had of three lines. About 0.7 s, and only when they don't fit."""
+        made, self.new_box = self.new_box, None
+        area = getattr(self, "canvas", None)
+        if not made or made[0] != self.hwnd or made[1] is not self.done or not area or getattr(self, "marks_for", None) != self.hwnd:
+            return False
+        now = ui_tree.focus_info() or {}
+        box = tuple(now.get("rect") or ())
+        if not box or not now.get("text") or box == tuple(made[3] or ()) or item and tuple(item["rect"]) != box:
+            return False
+        tall, wide = box[3] - box[1], box[2] - box[0]
+        if tall <= 0 or max(abs(box[0] - made[2][0]), abs(box[1] - made[2][1])) > tall:
+            return False  # it doesn't start where the click went: one that was there already
+        self.drew = self.words_on = self.hwnd, self.done
+        (left, top), (right, bottom) = desktop_apps.screen_point(self.hwnd, *area[:2]), desktop_apps.screen_point(self.hwnd, *area[2:])
+        across = [tall * sum(1 if unicodedata.east_asian_width(c) in "WF" else LETTER_WIDE for c in line) for line in text.rstrip().split("\n")]
+        need = min(max(across) + tall, right - box[0])
+        high = min((sum(max(1, -int(-a // max(need - tall, tall))) for a in across) + 0.5) * tall * LINE_DOWN, bottom - top)
+        if len(across) == 1 and across[0] <= wide or need <= wide and high <= tall or self.tool_goes == self.hwnd:
+            return False
+        x, y = box[0] - BOX_FRAME, max(top, min(box[1] - BOX_FRAME, bottom - high))
+        ends = self.on_grid(x, y), self.on_grid(x + need, y + high)
+        listed = {(i["kind"], i["name"]): i.get("on") for i in (self.marks[-1] if self.marks else {}).values()}
+        desktop_apps.press(self.hwnd, desktop_apps.parse_keys("esc"))
+        if any(i.get("on") is True and listed.get((i["kind"], i["name"]), True) is not True for i in agent.visible_controls(self.hwnd) or []):
+            self.tool_goes = self.hwnd  # Esc picked another tool: a drag with that one would move or draw something
+            agent.log_line("FAST the words don't fit the box on the drawing, and its tool went with Esc: clicked again")
+        else:
+            point_at(self.emit, self.hwnd, "Making room", *ends[1])
+            desktop_apps.drag(self.hwnd, *ends)
+            until = time.time() + BOX_COMES
+            while time.time() < until:
+                now = ui_tree.focus_info() or {}
+                new = now.get("rect")
+                if now.get("text") and new and new[2] - new[0] > wide:
+                    agent.log_line(f"FAST room for the words on the drawing: a box of {new[2] - new[0]} x {new[3] - new[1]} pixels in place of {wide} x {tall}")
+                    return True
+                time.sleep(0.02)
+            self.tool_goes = self.hwnd
+            agent.log_line("FAST no bigger box came for the words on the drawing: clicked again")
+        desktop_apps.click(self.hwnd, *self.on_grid(*made[2]), hold=desktop_apps.DRAWING_HOLD)
+        time.sleep(0.1)
+        return True  # the box is another one: its old place counts no more
+
+    def words_down(self):
+        """The words just typed on a drawing, their box still open, put down by a click on an empty spot; True when that was done. Esc was to finish them: in Paint it takes them away."""
+        if not self.words_on or self.words_on[0] != self.hwnd or self.words_on[1] is not self.done or not self.text_in_drawing({"name": ""}):
+            return False
+        box = ui_tree.focus_info()["rect"]
+        spot, _ = self.empty_spot(self.canvas, [self.on_grid(*box[:2]), self.on_grid(*box[2:])])
+        if not spot or not desktop_apps.click(self.hwnd, *spot, hold=desktop_apps.DRAWING_HOLD).get("ok"):
+            return False
+        self.words_on = None
+        agent.log_line(f"FAST Esc would have thrown the words on the drawing away: put down with a click at {spot}")
+        return True
+
+    def on_grid(self, px, py):
+        """A place in screen pixels on the window's 0-1000 grid: desktop_apps.screen_point the other way round."""
+        left, top, width, height = desktop_apps.visible_rect(self.hwnd)
+        return (px - left) * 1000 / width, (py - top) * 1000 / height
 
     def text_in_drawing(self, box):
         """The box just typed in is a piece of text placed on a drawing (Paint's Text tool), not one of the app's own
@@ -7551,7 +7641,7 @@ class Task:
             blocked = self.off_limits(x, y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=self.on_canvas(x, y), **says)
+            result = self.click_spot(where, x, y, label, double, says, self.on_canvas(x, y))
             if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
                 self.missed.add((self.title(), label.casefold()))
             return dict(result, clicked="at the spot you picked in the close-up")
@@ -7596,13 +7686,13 @@ class Task:
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=self.on_canvas(seen_x, seen_y), **says)
+            result = self.click_spot(where, seen_x, seen_y, label, double, says, self.on_canvas(seen_x, seen_y))
             return dict(result, clicked=f"unconfirmed: clicked where you guessed '{label[:60]}'")
         if self.plain_spot(seen_x, seen_y):
             blocked = self.off_limits(seen_x, seen_y)
             if blocked:
                 return {"ok": False, "error": blocked}
-            result = agent.click_in_window(where, seen_x, seen_y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=True, **says)
+            result = self.click_spot(where, seen_x, seen_y, label, double, says, True)
             return dict(result, clicked="at that spot of the picture")
         return self.close_up(seen_x, seen_y, label)
 
@@ -7953,6 +8043,8 @@ NOT_ON_DISK = ("Not finished: {names} isn't on the disk. What you typed didn't g
                "in (open_app), write it there, save it with ctrl+s and that path. If the task doesn't want it there, call done again.")
 IN_BROWSER = ("Nothing done: the window in front is a browser, and there this text would go into its address bar, not into a file. Open the app to write it in "
               "first (open_app: Notepad for plain text), then send these steps again.")
+# Words on a drawing, in heights of its box's one line: a letter across at most (Calibri's are 0.36 on average), and a line down. Pixels from a box to its frame; seconds a new one gets to show.
+LETTER_WIDE, LINE_DOWN, BOX_FRAME, BOX_COMES = 0.6, 1.1, 4, 0.8
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
 NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. {how} Only what they asked "
@@ -10132,7 +10224,7 @@ def run(prompt, emit, voice=False, part=""):
                     continue
                 if name == "done" and not (args.get("missing") is True and task.only_looking()):
                     # Last, as a session that thinks takes 2 to 4 s for it: what the checks above find would have it done twice. Only read: the answer was held against the pages.
-                    missed = task.review() if voice or part else "" if looked_up(args) and task.only_went() else task.last_look()
+                    missed = task.review() if voice or part else "" if looked_up(args) and task.only_went() else task.last_look(str(args.get("reply") or ""))
                     if missed:
                         agent.log_line(f"FAST done held after {len(task.done)} actions: {' '.join(missed.split())[:60]}")
                         responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": missed}})

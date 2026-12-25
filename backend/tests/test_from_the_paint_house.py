@@ -104,7 +104,7 @@ class Easel:
             self.put_down()
             self.tool = name
 
-    def click(self, hwnd, x, y, double=False):
+    def click(self, hwnd, x, y, double=False, hold=0):
         name = next((n for n, at in self.places.items() if abs(at - x) <= 14 and abs(100 - y) <= 14), None)
         inside = x - 300, y - 300
         if name:

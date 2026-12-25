@@ -3282,7 +3282,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
             log_line(f"PRESSED inside the page | {str(target)[:60]}")
         else:
             log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
-            result = desktop_apps.click(hwnd, x, y, double)
+            result = desktop_apps.click(hwnd, x, y, double, **({"hold": desktop_apps.DRAWING_HOLD} if in_drawing and not double else {}))
         if result.get("ok") and before and not moving:
             if press_did_nothing(hwnd, before, small, x, y):
                 log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")

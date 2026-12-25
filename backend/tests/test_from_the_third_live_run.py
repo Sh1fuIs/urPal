@@ -216,7 +216,7 @@ class WhatWasDrawnKeepsItsLook(Helped):
         task.canvas, task.marks_for = (300, 300, 900, 900), WINDOW
         swatch = lambda name, x, size=20: dict(control("listitem", name, x, 100), rect=(x - size, 90, x + size, 110))  # noqa: E731
         looks = iter([b"\xff" * 9] * 40) if not brush else iter([b"\xff" * 9, b"\xff\0\xff", b"\xff\0\xff"] * 9)
-        with patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y: pressed.append((x, y)) or {"ok": True}), \
+        with patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y, hold=0: pressed.append((x, y)) or {"ok": True}), \
                 patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos: pressed.append(combos) or {"ok": True}), \
                 patch.object(live_mode, "DRAG_LATE", 0), patch.object(task, "drag_look", side_effect=lambda ends: next(looks)), \
                 patch.object(ui_tree, "focus_info", return_value={"kind": 50004, "name": "", "rect": (0, 0, 1, 1), "text": text}):
