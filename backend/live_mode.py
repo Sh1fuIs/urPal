@@ -2210,8 +2210,8 @@ def starts_fresh(keys):
 
 
 def clipboard_count():
-    """Windows' count of clipboard changes: it goes up with every copy, even of the same text. Nothing is read."""
-    return desktop_apps.user32.GetClipboardSequenceNumber()
+    """See desktop_keys.clipboard_count."""
+    return desktop_keys.clipboard_count()
 
 
 def nothing_to_paste():

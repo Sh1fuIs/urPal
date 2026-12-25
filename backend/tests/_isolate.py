@@ -49,6 +49,8 @@ import desktop_keys  # noqa: E402
 desktop_apps.control_text = lambda *a, **k: None
 desktop_apps.focus_is_document = lambda *a, **k: False
 desktop_apps.urpal_at = lambda *a, **k: None  # nor make the real island dive away
+desktop_keys.keep_clipboard, desktop_keys.put_back = lambda: {}, lambda kept: True  # nor take what the user copied off the real clipboard and put it back
+desktop_keys.open_clipboard = lambda: False
 
 # Nor open a real program, folder or page: a step that began to open its app by itself opened Notepad windows on the user's screen.
 import subprocess  # noqa: E402

@@ -33,14 +33,26 @@ kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.GetClipboardFormatNameW.argtypes = [wintypes.UINT, wintypes.LPWSTR, ctypes.c_int]
 
 
 def open_clipboard():
-    for _ in range(20):
+    for _ in range(100):
         if user32.OpenClipboard(None):
             return True
-        time.sleep(0.05)
+        time.sleep(0.01)
     return False
+
+
+def clipboard_count():
+    """Windows' count of clipboard changes: it goes up with every copy, even of the same text. Nothing is read."""
+    return user32.GetClipboardSequenceNumber()
 
 
 def get_clipboard():
@@ -84,28 +96,94 @@ def put(kind, data):
     """Puts data on the open clipboard as one of its formats."""
     size = ctypes.sizeof(data)
     handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
-    pointer = kernel32.GlobalLock(handle)
+    pointer = kernel32.GlobalLock(handle) if handle else None
+    if not pointer:
+        return False
     ctypes.memmove(pointer, ctypes.byref(data), size)
     kernel32.GlobalUnlock(handle)
-    return bool(user32.SetClipboardData(kind, handle))
+    if user32.SetClipboardData(kind, handle):
+        return True
+    kernel32.GlobalFree(handle)
+    return False
+
+
+CF_DIB, CF_HDROP, CF_DIBV5, REGISTERED = 8, 15, 17, 0xC000
+PICTURES = (CF_DIB, CF_DIBV5)  # one is enough: Windows makes the other, and the plain picture, of it
+# What the user copied is kept in this order: the text, files and whether they were cut, a picture, how a text looks. Then what else the app offers, as long as there's time:
+# Excel has two dozen kinds and makes each one only when it's asked for.
+KEPT_FIRST = (CF_UNICODETEXT, CF_HDROP, "Preferred DropEffect", *PICTURES, "PNG", "HTML Format", "Rich Text Format")
+PLAIN_BYTES = {4, 5, 6, 11, 12}  # Windows' own other kinds that are bytes too: tables, a scanned picture, sound
+ONLY_THE_APP = {"DataObject", "Ole Private Data", *NOT_KEPT}  # where in the app that copied it the rest is: nothing to anybody once it's gone
+KEEP_TIME, KEEP_SIZE = 0.15, 100_000_000  # seconds after which no further kind is asked for, and bytes in all
+
+
+def kinds_there():
+    """The formats on the open clipboard that keep_clipboard copies, in its order."""
+    there, kind, name = [], user32.EnumClipboardFormats(0), ctypes.create_unicode_buffer(100)
+    while kind and len(there) < 200:
+        there.append(kind)
+        kind = user32.EnumClipboardFormats(kind)
+    picture = next((k for k in there if k in PICTURES), None)  # the one the app put there comes before the one Windows makes of it
+    first = [k for k in (user32.RegisterClipboardFormatW(k) if isinstance(k, str) else k for k in KEPT_FIRST) if k in there and (k not in PICTURES or k == picture)]
+    named = lambda k: user32.GetClipboardFormatNameW(k, name, 100) and name.value  # noqa: E731
+    return first + [k for k in there if k not in first and (k in PLAIN_BYTES or k >= REGISTERED and named(k) not in ONLY_THE_APP)]
+
+
+def keep_clipboard():
+    """What the user has on the clipboard, to put it back after urPal pasted something: {format: its bytes}; None when another program holds it. Only a text was kept:
+    a picture or files they had copied were gone, and a table came back as bare words."""
+    if not open_clipboard():
+        return None
+    kept, left, until = {}, KEEP_SIZE, time.time() + KEEP_TIME
+    try:
+        for kind in kinds_there():
+            if kept and time.time() > until:
+                break
+            handle = user32.GetClipboardData(kind)
+            size = kernel32.GlobalSize(handle) if handle else 0
+            pointer = kernel32.GlobalLock(handle) if 0 < size <= left else None
+            if pointer:
+                kept[kind], left = ctypes.string_at(pointer, size), left - size
+                kernel32.GlobalUnlock(handle)
+        return kept
+    finally:
+        user32.CloseClipboard()
+
+
+def put_back(kept):
+    """What keep_clipboard kept, on the clipboard again. Windows is told not to note it down in Win+V: it's in there from when the user copied it."""
+    if kept is None or not open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        done = [put(kind, ctypes.create_string_buffer(data, len(data))) for kind, data in kept.items()]
+        for name in NOT_KEPT if kept else ():
+            put(user32.RegisterClipboardFormatW(name), wintypes.DWORD(0))
+        return all(done)
+    finally:
+        user32.CloseClipboard()
+
+
+COPY_MOST = 1.0  # seconds an app gets to copy what was selected; from an empty box nothing comes
 
 
 def focused_text():
-    """Select and copy the text in the focused box, then put the user's clipboard back."""
-    saved = get_clipboard()
-    marker = "jarvis-check-" + str(time.time())
-    set_clipboard(marker)
+    """Select and copy the text in the focused box, then put the user's clipboard back. None when nothing came."""
+    saved, before, copied = keep_clipboard(), clipboard_count(), None
+    if saved is None:
+        return None  # another program holds the clipboard
     tap("ctrl", "a")
-    time.sleep(0.1)
+    time.sleep(0.02)
     tap("ctrl", "c")
-    copied = marker
-    for _ in range(10):
-        time.sleep(0.1)
-        copied = get_clipboard()
-        if copied != marker:
+    until = time.time() + COPY_MOST
+    while copied is None and time.time() < until:
+        time.sleep(0.01)
+        if clipboard_count() != before:  # Windows' own count tells that something was copied: no fixed waits, and nothing of urPal's in between
+            copied = get_clipboard()
             break
-    set_clipboard(saved)
-    return None if copied == marker else copied
+    if clipboard_count() != before:
+        put_back(saved)
+    return copied
 
 
 def same_text(a, b):

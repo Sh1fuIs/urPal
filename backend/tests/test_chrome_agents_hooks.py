@@ -124,8 +124,8 @@ class Typing(unittest.TestCase):
              patch.object(desktop_apps.keys, "title", return_value="Shop"), \
              patch.object(ui_focus, "focus_in_text_box", return_value=True), \
              patch.object(ui_focus, "focus_is_password", return_value=False), \
-             patch.object(chrome_agents, "type_in", return_value=in_page), \
-             patch.object(desktop_apps.keys, "get_clipboard", side_effect=AssertionError("clipboard used")) as clip:
+             patch.object(chrome_agents, "type_in", return_value=in_page), patch.object(desktop_apps, "by_letters", return_value=False), \
+             patch.object(desktop_apps.keys, "keep_clipboard", side_effect=AssertionError("clipboard used")) as clip:
             try:
                 return desktop_apps.type_into(5, "airpods pro"), clip.called
             except AssertionError:

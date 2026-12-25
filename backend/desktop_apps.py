@@ -239,6 +239,7 @@ PASSWORD_FIELD = ("That box is a password field, so urPal did not type into it. 
 
 
 PASTE_WAIT, PASTE_LOOK = 0.6, 0.02  # seconds: the longest a paste gets to land, and between looks
+PASTE_SOON = 0.3  # seconds until a box that nobody can read out is asked for what it holds, by copying it
 SILENT_WAIT = 0.25  # seconds a box gets to show typed letters before it's taken for one that never tells what it holds
 
 
@@ -269,6 +270,18 @@ def wait_for_paste(hwnd, text, before, held=None):
         if now != before and holds(now, text):
             return now
         time.sleep(PASTE_LOOK)
+
+
+def by_copy(text):
+    """What a box that Windows can't read out holds after a paste: all of it selected and copied, and a second time when the text isn't in it yet. That one came after a fixed
+    0.6 s, and with the user's clipboard put back already."""
+    for wait in (PASTE_SOON, PASTE_WAIT - PASTE_SOON):
+        time.sleep(wait)
+        got = keys.focused_text()
+        keys.tap("ctrl", "end")
+        if got is None or holds(got, text):
+            break
+    return got
 
 
 TYPE_TIME, TYPE_GAP, TYPE_MOST = 0.35, 0.03, 1000  # typing letter by letter: seconds at most, between two letters, characters at most
@@ -477,7 +490,6 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         if typed:
             return {"window": name, "ok": True, "verified": typed["verified"], **({} if typed["verified"] else {
                 "note": "Typed inside the page, but the box doesn't show all of it. Look at it before going on."})}
-    saved = keys.get_clipboard()
     # A web page's box, read through Windows: no fixed waits, and no select-all and copy to see what it holds (1.4 s).
     held = ui_tree.focused_value() if in_box and not new_document and control_text(hwnd) is None else None
     settle = 0.1 if held is None else 0.02
@@ -499,9 +511,10 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         replace = cleaned = True  # the box made something else of it: that went, and the text is pasted
         import agent
         agent.log_line(f"TYPING letter by letter came out wrong in {name[:40]}: pasted instead")
-    if keys.set_clipboard(text) is False:  # another program has the clipboard open (a clipboard manager, a remote desktop)
-        if keys.get_clipboard() != saved:  # it was emptied before that went wrong
-            keys.set_clipboard(saved)
+    saved, count, asked = keys.keep_clipboard(), keys.clipboard_count(), False
+    if saved is None or keys.set_clipboard(text) is False:  # another program has the clipboard open (a clipboard manager, a remote desktop)
+        if keys.clipboard_count() != count:  # it was emptied before that went wrong
+            keys.put_back(saved)
         # Never ctrl+v then: it would paste what the user copied last, a password maybe, and send it with the next Enter.
         return {"ok": False, "window": name, "error": "Another program is holding the clipboard, so nothing was typed. "
                 "Try once more; if it happens again, press_keys can type short text."}
@@ -516,15 +529,16 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
                 keys.tap("backspace")
         before = control_text(hwnd)
         keys.tap("ctrl", "v")
-        landed = wait_for_paste(hwnd, text, before, held)
+        asked = bool(in_box) and before is None and held is None
+        landed = by_copy(text) if asked else wait_for_paste(hwnd, text, before, held)
     finally:
-        keys.set_clipboard(saved)
+        keys.put_back(saved)
     # Read the text back: the focused control's own text if it's a classic text box, otherwise select all + copy,
     # but only when Windows says the cursor is in a text box: anywhere else (a web page Windows can't see into)
     # Ctrl+A would select the whole page. Those get a screenshot for Gemini to check.
     seen = control_text(hwnd)
     seen = landed if seen is None else seen
-    if in_box and (seen is None or not holds(seen, text)):
+    if in_box and not asked and (seen is None or not holds(seen, text)):
         copied = keys.focused_text()
         keys.tap("ctrl", "end")
         seen = copied if copied is not None else seen
