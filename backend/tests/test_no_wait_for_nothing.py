@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agent  # noqa: E402
 import desktop_apps  # noqa: E402
 import live_mode  # noqa: E402
+from test_fast_mode import FastSetup, call  # noqa: E402
 
 DIALOG = 1000  # a pretend window's own dialog has its number and this
 
@@ -125,6 +126,46 @@ class ADownloadThatIsGone(unittest.TestCase):
         self.assertEqual(binned, 1)
         self.assertIn("a.zip", said)
         self.assertGreater(waited, 2)
+
+
+class OnlyLookedUp(FastSetup):
+    """A question that took many steps to look up: nothing was made, so there's nothing for a session that thinks to look over (2 to 4 s). Its answer is held against the pages."""
+    READ = [("open_url", {"url": "https://shop.test"}), ("type_text", {"into": "Search", "text": "laptops", "enter": True}), ("click", {"name": "Laptop A", "kind": "link"}), ("scroll", {"direction": "down"}),
+            ("find_on_page", {"text": "memory"}), ("press_keys", {"keys": "alt+left"}), ("click", {"name": "Laptop B", "kind": "listitem"}), ("press_keys", {"keys": "pagedown"}), ("wait", {"seconds": 0.01}),
+            ("go_to", {"to": "Specs"}), ("switch_window", {"name": "Chrome"})]
+
+    def looks(self, steps, seen="16 GB of memory"):
+        def act(task, name, args):
+            task.clicked_kind, task.box = args.get("kind", ""), {"kind": "textbox", "name": args["into"]} if name == "type_text" else None
+            return {"ok": True}
+        for name in ("unproven", "look_elsewhere", "review", "enough"):
+            self.start(patch.object(live_mode.Task, name, return_value=""))
+        self.start(patch.object(live_mode.Task, "act", act))
+        asked = self.start(patch.object(live_mode.last_look, "look", return_value=""))
+        self.fast("which of these two laptops has more memory", [call(name, **args) for name, args in steps] + [call("done", reply="Laptop B, with 16 GB.", missing=False, seen=seen)] * 2)
+        self.assertEqual(self.finished[-1], "Laptop B, with 16 GB.")
+        return asked.call_count
+
+    def test_nothing_is_looked_over(self):
+        self.assertGreaterEqual(len(self.READ), live_mode.last_look.FROM)
+        self.assertEqual(self.looks(self.READ), 0)
+
+    def test_where_something_may_have_changed_it_is(self):
+        for step in (("click", {"name": "Add to basket", "kind": "button"}), ("type_text", {"into": "Message to Sam", "text": "B it is", "enter": True}), ("type_text", {"into": "Notes", "text": "B has 16 GB"}),
+                     ("press_keys", {"keys": "ctrl+v"}), ("press_keys", {"keys": "enter"}), ("click", {"name": "that spot"})):
+            self.assertEqual(self.looks([*self.READ, step]), 1, step)
+
+    def test_the_checks_that_cost_nothing_come_first(self):
+        order = []
+        for name in ("claimed_missing", "not_on_disk", "unwritten"):
+            self.start(patch.object(live_mode.Task, name, side_effect=lambda *a, name=name, **k: "" if name in order else order.append(name) or f"{name} isn't right"))
+        self.start(patch.object(live_mode.last_look, "look", side_effect=lambda *a, **k: order.append("look") or ""))
+        self.start(patch.object(live_mode.Task, "act", return_value={"ok": True}))
+        self.fast("sort the invoices by year", [call("press_keys", keys=f"f{n % 9 + 3}") for n in range(live_mode.last_look.FROM)] + [call("done", reply="Sorted.")] * 4)
+        self.assertEqual((order, self.finished), (["claimed_missing", "not_on_disk", "unwritten", "look"], ["Sorted."]))
+
+    def test_and_where_the_answer_names_no_place_it_was_read(self):
+        self.assertEqual(self.looks(self.READ, seen="nothing"), 1)
 
 
 if __name__ == "__main__":

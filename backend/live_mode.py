@@ -890,7 +890,9 @@ TOOLS = [{"functionDeclarations": [
      "parameters": {"type": "OBJECT", "properties": {"reply": {"type": "STRING", "description": "Each thing they asked for: done, or the reply says it wasn't."}, "wrote_in": {"type": "STRING", "description":
          "Only when the reply says you wrote something: the app it's in."}, "missing": {"type": "BOOLEAN", "description":
          "true when something they asked to know or find isn't in your reply, because you didn't find it or a page doesn't show it. Then the reply says you couldn't find it and where you looked, "
-         "never that it isn't public or doesn't exist, unless a page says so. Else false, also when your reply asks the user for something only they can tell (the words to write, who they mean)."}, "seen": {"type": "STRING", "description":
+         "never that it isn't public or doesn't exist, unless a page says so. Else false, also when your reply asks the user for something only they can tell (the words to write, who they mean)."},
+         "sent": {"type": "BOOLEAN", "description": "Only when the reply says that you sent, posted or submitted something in this task: true."},
+         "undone": {"type": "BOOLEAN", "description": "Only when the reply says that something they asked for wasn't done or didn't work: true."}, "seen": {"type": "STRING", "description":
          "When they asked to know or find something: the exact words on the page that say the answer, copied as they are: its number or name with the words beside it that say what it is "
          "(short; for several, the main ones with ... between). Checked against the pages you opened. Nothing looked up: 'nothing'."}},
          "required": ["reply", "missing", "seen"]}},
@@ -1543,6 +1545,18 @@ TEXT_NOT_THERE = ("Not finished: your reply says you wrote a text, but it isn't 
 SAYS_SENT = re.compile(r"(?i)\b(?:i(?:['\u2019]ve| have)?|has been|have been|was|were|is)\s+(?:\w+\s+){0,3}(?:sent|posted|submitted)\b|^\W*(?:\w+\s+)?(?:sent|posted)\b")
 # The same said by urPal of itself, which can't be about something that was sent before.
 I_SENT = re.compile(r"(?i)\bi(?:['\u2019]ve| have)?\s+(?:(?!(?:not|never|was|am|can|could|would)\b)\w+\s+){0,3}(?:sent|posted|submitted)\b|^\W*(?:sent|posted)\b")
+
+
+def says_sent(args, itself=False):
+    """Whether this done tells the user that something was sent. itself: that urPal sent it. By what Gemini says of its own reply, in any language, else by the English words."""
+    return args.get("sent") is True or bool((I_SENT if itself else SAYS_SENT).search(str(args.get("reply") or "")))
+
+
+def says_undone(args):
+    """Whether this done tells the user that something wasn't done, or asks them something."""
+    return args.get("undone") is True or bool(SAYS_NOT.search(str(args.get("reply") or "")))
+
+
 UNPROVEN_SEND = " (Careful: urPal asks for your OK before it sends anything, and here it didn't ask. Look whether this really went out.)"
 NOT_DONE = ("Not finished: the last thing you tried did not work: {step} -> {error}\nYour answer doesn't say so. Tell the user what was done and what wasn't, "
             "or do it another way first. If the answer is right as it is, call done again.")
@@ -2323,6 +2337,12 @@ def explorer_path_typing(hwnd, where, text, into=""):
     return bool(drive_path(text) or GOES_SOMEWHERE.match(plain) or re.search(r"(?i)address", str(into or "")))
 
 
+# What only goes somewhere or looks: these steps, a click on something that opens a page, a search's Enter, and keys that move the page.
+GOES = {"open_url", "go_to", "open_app", "switch_window", "scroll", "find_on_page", "wait"}
+OPENS_PAGES = {"link", "tabitem", "listitem", "treeitem", "dataitem"}
+MOVES_KEYS = {"pagedown", "pageup", "home", "end", "esc", "escape", "alt+left", "alt+right", "f5", "browserback"}
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -2791,6 +2811,12 @@ class Task:
     def only_looking(self):
         """Nothing was written in this task: going back and forth isn't part of making something."""
         return not any(is_writing(step) for step in self.done)
+
+    def only_went(self):
+        """Nothing was changed anywhere in this task: pages and apps opened, searched, scrolled and read."""
+        return self.changed_in is not self.done
+
+    changed_in = None  # this task's actions, once one of them may have changed something
 
     def been_there(self, name, title_before):
         """What to tell Gemini about the page it came to: "" for a new one. Real: 101 s for one number, a project's main page opened 6
@@ -4420,6 +4446,9 @@ class Task:
             self.wrote = True
         if name in ("type_text", "keyboard", "press_keys", "click", "click_several", "drag"):
             self.carry = ""  # what came after the agents' work has begun
+        if not (name in GOES or name == "click" and self.clicked_kind in OPENS_PAGES or name == "type_text" and args.get("enter") and is_search_box(self.box)
+                or name == "press_keys" and set(re.split(r"[,\s]+", str(args.get("keys") or "").casefold().replace(" + ", "+").strip())) <= MOVES_KEYS):
+            self.changed_in = self.done
         for path in (*self.to_save, *(self.places if self.places_of is self.done else ())):
             if path not in self.was_there and (os.path.isfile(path) or os.path.isfile(path + ".txt")):
                 self.was_there = {*self.was_there, path}  # not there later: moved or renamed since
@@ -9863,8 +9892,7 @@ def run(prompt, emit, voice=False, part=""):
                     if helped:
                         name, args, find_says = "open_url", {"url": helped[0]}, helped[1]
                         key = f"found {helped[0]}"
-                missed = (task.wordless(args, said) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "") \
-                    or ((task.review() if voice or part else task.last_look()) if name == "done" and not (args.get("missing") is True and task.only_looking()) else "")
+                missed = (task.wordless(args, said) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "")
                 if name == "done" and not part:
                     missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() or ("" if args.get("missing") is True else task.not_on_disk() or task.doubled_space()) \
                         or ("" if args.get("missing") is True or getattr(task, "answered", False) else task.unproven(args))
@@ -9877,29 +9905,35 @@ def run(prompt, emit, voice=False, part=""):
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": unwritten}})
                     continue
                 failed = getattr(task, "failed_last", None) if name == "done" and not part and args.get("missing") is not True else None
-                if failed and not getattr(task, "failed_told", False) and not SAYS_NOT.search(str(args.get("reply") or "")):
+                if failed and not getattr(task, "failed_told", False) and not says_undone(args):
                     # "I've closed the windows you asked", when closing them had just been refused.
                     task.failed_told = True
                     agent.log_line(f"FAST done held: its last step didn't work, and it doesn't say so | {failed[0][:80]}")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NOT_DONE.format(step=failed[0], error=str(failed[1])[:300])}})
                     continue
-                if name == "done" and not part and not told_unsent and getattr(agent.TASK, "allowed", 0) == allowed \
-                        and SAYS_SENT.search(str(args.get("reply") or "")):
+                if name == "done" and not part and not told_unsent and getattr(agent.TASK, "allowed", 0) == allowed and says_sent(args):
                     # "The draft has been sent", after the user had pressed Cancel.
                     told_unsent = True
                     agent.log_line("FAST done held: it says something was sent, and nothing was")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": NOT_SENT}})
                     continue
+                if name == "done" and not (args.get("missing") is True and task.only_looking()):
+                    # Last, as a session that thinks takes 2 to 4 s for it: what the checks above find would have it done twice. Only read: the answer was held against the pages.
+                    missed = task.review() if voice or part else "" if looked_up(args) and task.only_went() else task.last_look()
+                    if missed:
+                        agent.log_line(f"FAST done held after {len(task.done)} actions: {' '.join(missed.split())[:60]}")
+                        responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": missed}})
+                        continue
                 if name == "done":
                     task.late_download()  # noted, so the end of the task moves it to the Recycle Bin
                     task.stop_listening()
                     agent.TASK.tried = not untried
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
                     task.did_it = any(not step.startswith("wait ") for step in task.done) and task.unsure is not task.done \
-                        and args.get("missing") is not True and not getattr(task, "failed_last", None) and not SAYS_NOT.search(reply)
+                        and args.get("missing") is not True and not getattr(task, "failed_last", None) and not says_undone(dict(args, reply=reply))
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
-                    if told_unsent and getattr(agent.TASK, "allowed", 0) == allowed_first and I_SENT.search(reply):
+                    if told_unsent and getattr(agent.TASK, "allowed", 0) == allowed_first and says_sent(dict(args, reply=reply), itself=True):
                         # Real: "I sent it" was held, said again, and shown. The user believed it.
                         agent.log_line("FAST it says again that it sent something: the user is told to look")
                         reply += UNPROVEN_SEND

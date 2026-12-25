@@ -310,6 +310,35 @@ class KeysOnThings(Asked):
         self.assertFalse(live_mode.results_first(found, "Zeitung", "chrome.exe"))
 
 
+class WhatDoneSays(FastSetup):
+    """Whether its answer claims that something was sent, or admits that something wasn't done: Gemini marks it on its own reply, so it holds in every language."""
+
+    def answer(self, *dones, approve=False):
+        agent.TASK.allowed = 0
+        script = [call("done", **{"missing": False, "seen": "nothing", **done}) for done in dones]
+        if approve:
+            self.controls = [button("Enviar", 750)]
+            self.start(patch.object(agent, "click_in_window", side_effect=lambda *a, **k: setattr(agent.TASK, "allowed", 1) or {"ok": True}))
+            script.insert(0, call("click", x=750, y=620, name="Enviar", final=True))
+        live = self.fast("dile a Priya que llego tarde", script)
+        return self.finished[-1], [r["response"].get("error") for a in live.answers for r in a if r["name"] == "done" and not r["response"]["ok"]]
+
+    def test_a_message_that_never_went_out(self):
+        for more, claims in (({"sent": True}, True), ({}, False), ({"sent": False}, False)):
+            done = {"reply": "Le envi\u00e9 el mensaje a Priya.", **more}
+            shown, held = self.answer(done, done)
+            self.assertEqual((held == [live_mode.NOT_SENT], shown.endswith(live_mode.UNPROVEN_SEND)), (claims, claims), more)
+
+    def test_one_that_did(self):
+        self.assertEqual(self.answer({"reply": "Enviado.", "sent": True}, approve=True), ("Enviado.", []))
+
+    def test_an_answer_that_admits_what_failed_needs_no_reminder(self):
+        for more, held in (({"undone": True}, 0), ({}, 1)):
+            with patch.object(live_mode.Task, "act", return_value={"ok": False, "error": "refused"}):
+                live = self.fast("cierra Spotify ahora mismo", [call("press_keys", keys="f5")] + [call("done", reply="Imposible cerrar Spotify.", missing=False, seen="nothing", **more)] * 2)
+            self.assertEqual(sum(1 for a in live.answers for r in a if r["name"] == "done" and not r["response"]["ok"]), held, more)
+
+
 class TheQuestionItself(Asked):
     says = {"eins": {"task": True}, "zwei": {}}
 
