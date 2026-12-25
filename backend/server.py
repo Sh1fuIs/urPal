@@ -292,7 +292,7 @@ class Handler(SimpleHTTPRequestHandler):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if self.headers.get("Origin") != origin or self.headers.get("Host") != origin[7:]:
             return self.send_error(403)
-        if self.path not in ("/chat", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve", "/library", "/undo", "/stop") or self.headers.get_content_type() != "application/json":
+        if self.path not in ("/chat", "/ready", "/discord/connect", "/fix/settings", "/answer", "/history/clear", "/approve", "/library", "/undo", "/stop") or self.headers.get_content_type() != "application/json":
             return self.send_error(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -332,6 +332,12 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if self.path == "/ready":  # a request is being typed
+                import live_mode  # here, not at the top: it takes a moment to load
+                live_mode.get_ready()
+                self.send_response(204)
+                self.end_headers()
                 return
             if self.path == "/stop":
                 stopped = agent.stop()

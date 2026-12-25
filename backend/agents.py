@@ -1006,6 +1006,8 @@ class Member:
         self.say("Done: " + report)
         self.crew.board.add(self.name, ("couldn't start yet: " if self.failed else "finished: ") + report)
         self.reply = report  # last: an agent that waits for a note goes on without it as soon as this one is done
+        if not self.crew.stopped.is_set() and not all(m.reply for m in self.crew.members):
+            live_mode.Ready.prepare(question(FINISHER, FINISH, "low"))  # its own session is over: the one that puts the reports together connects while the other agent works
 
     def whole(self):
         """Its report, with what it noted for the others and left out of it. Real: "I have identified the license type and the copyright line", and what they are stood
@@ -1112,17 +1114,22 @@ FINISHER = ("You are the main agent. Your agents finished their parts of the use
             "Not found is said as not found (\"I didn't find it in Amazon's search results\"), never as not available or not sold there.")
 
 
+def question(system, tool, thinking):
+    """What a session for one question is told at its start."""
+    model = live_mode.THINK_MODEL if thinking else live_mode.MODEL
+    return {"model": f"models/{model}", "generationConfig": {"responseModalities": ["AUDIO"], **({"thinkingConfig": {"thinkingLevel": thinking}} if thinking else {})},
+            "tools": live_mode.one_at_a_time(model, [{"functionDeclarations": [tool]}]), "systemInstruction": {"parts": [{"text": system}]}}
+
+
 def ask(system, tool, words, thinking, wait=20, png=None):
     """One question (with a picture) to a Live session of its own, answered with the one tool within `wait` seconds: its arguments."""
-    live = live_mode.Live.__new__(live_mode.Live)
-    live.ws, live.inbox = live_mode.Socket(agent.read_key("api_key.txt")), live_mode.queue.Queue()
-    config = {"responseModalities": ["AUDIO"], **({"thinkingConfig": {"thinkingLevel": thinking}} if thinking else {})}
-    model = live_mode.THINK_MODEL if thinking else live_mode.MODEL
-    live.ws.send({"setup": {"model": f"models/{model}", "generationConfig": config, "tools": live_mode.one_at_a_time(model, [{"functionDeclarations": [tool]}]),
-                            "systemInstruction": {"parts": [{"text": system}]}}})
-    threading.Thread(target=live._reader, daemon=True).start()
+    setup = question(system, tool, thinking)
+    live, first = live_mode.Ready.take(setup) or (None, None)  # connected ahead
+    if live is None:
+        live = live_mode.Live.__new__(live_mode.Live)
+        live.start(agent.read_key("api_key.txt"), setup)
     try:
-        first = live.next(live_mode.SETUP_WAIT) or {}
+        first = first or live.next(live_mode.SETUP_WAIT) or {}
         if "setupComplete" not in first:
             raise ConnectionError(first.get("_closed", "no answer"))
         if png:
@@ -1213,6 +1220,7 @@ def where_to_look(notes, looked=()):
             found.extend(agent.web_results(search, 10))
         except (OSError, ValueError) as error:
             agent.log_line(f"FIND OUT {who}search failed: {type(error).__name__}")
+    live_mode.Ready.prepare(question(FINDER, GO_THERE, "low"))  # the second question's session connects during the search
     looking, asked = threading.Thread(target=look, daemon=True, name="urPal search"), time.time()
     looking.start()
     while looking.is_alive() and time.time() - asked < FINDER_SEARCH:
@@ -1224,6 +1232,7 @@ def where_to_look(notes, looked=()):
         results = [r for r in results if site_of(host_of(r["url"])) in there]
     agent.log_line(f"FIND OUT {who}searched '{search}': {len(results)} results, {time.time() - began:.1f}s so far")
     if not results:
+        live_mode.Ready.drop()
         return []
     listed = "\n".join(f"{n}. {r['title'][:120]}\n   {r['url'][:200]}{' [a code project]' if CODE.match(r['url']) else ''}\n   {r['snippet'][:300]}" for n, r in enumerate(results, 1))
     got = ask(FINDER, GO_THERE, f"{notes}\n\nYou searched for: {search}\nWhat it found:\n{listed}", "low", wait=FINDER_WAIT)

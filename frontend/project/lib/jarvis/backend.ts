@@ -37,12 +37,22 @@ async function* readEventLines(response: Response): AsyncGenerator<JarvisEvent> 
 }
 
 /** fast: sent from Fast urPal, so it's done over Gemini Live (backend live_mode.py). */
+let askedReady = 0
+
+/** The first letters of a request: urPal connects to Gemini meanwhile, so the task begins at once after Enter. Nothing that's typed goes along. */
+export function getReady() {
+  if (Date.now() - askedReady < 60_000) return
+  askedReady = Date.now()
+  void fetch(`${JARVIS_BACKEND_URL}/ready`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {})
+}
+
 /** What a spoken Fast task sends as its prompt: the words heard replace it (see live_mode.py). */
 export const VOICE_PROMPT = '(spoken)'
 
 /** fast: a Fast urPal task; 'voice': one said out loud, the microphone streaming to Gemini Live while it runs. */
 export async function* sendPrompt(prompt: string, signal: AbortSignal, questionId?: string, fast: boolean | 'voice' = false): AsyncGenerator<JarvisEvent> {
 
+  askedReady = 0
   const response = await fetch(`${JARVIS_BACKEND_URL}/${questionId ? 'answer' : 'chat'}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

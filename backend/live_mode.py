@@ -903,8 +903,9 @@ class Socket:
     """The smallest WebSocket client that does the job: JSON text frames out, whole messages in."""
 
     def __init__(self, key, aside=False):
-        if not aside:  # a key allows only two sessions at once: the one that decides on a drawing makes room for any other
+        if not aside:  # a key allows only two sessions at once: the one that decides on a drawing and one that's only ready make room for any other
             drawing.stop()
+            Ready.drop()
         raw = socket.create_connection((HOST, 443), timeout=SETUP_WAIT)
         # Each message goes out whole at once. By itself Windows holds back the last piece of one until Gemini has answered for all
         # before it. A picture took 91 ms to get there instead of 62 with a 60 ms round trip, and 301 instead of 207 with 200 ms, in every step.
@@ -938,6 +939,17 @@ class Socket:
             with self.lock:
                 self.s.sendall(bytes([0x89, 0x80]) + os.urandom(4))
         return self.asked <= self.came or now - self.asked < PONG_WAIT
+
+    def there(self):
+        """Whether it answers right now. Asked only when nothing came for a moment, and then one round trip long (0.06 s)."""
+        if time.time() - self.came < READY_SURE:
+            return True
+        self.asked = time.time()
+        with self.lock:
+            self.s.sendall(bytes([0x89, 0x80]) + os.urandom(4))
+        while self.came < self.asked and time.time() - self.asked < READY_PONG:
+            time.sleep(0.01)
+        return self.came >= self.asked
 
     def send(self, obj):
         data = json.dumps(obj).encode()
@@ -1149,6 +1161,7 @@ def one_at_a_time(model, tools):
 class Live:
     """One Gemini Live session: setup sent, messages read on a thread into an inbox."""
     pictures = 0  # frames it has been given; it keeps them all, and gets slower with each
+    rules = ""  # what an agent was told on top of the rest
     hints = "all"  # voice mode tells Gemini the languages and names to expect; "language" once it refused the names, "" once it refused both
 
     def alive(self):
@@ -1168,8 +1181,16 @@ class Live:
                 return True
 
     def __init__(self, key, voice=False, context="", thinking=False, split=False):
-        self.ws = Socket(key)
-        self.inbox = queue.Queue()
+        self.start(key, self.told(voice, context, thinking, split))
+
+    def start(self, key, setup, **aside):
+        """Connects, says what the session is for, and reads what comes back on a thread."""
+        self.ws, self.inbox = Socket(key, **aside), queue.Queue()
+        self.ws.send({"setup": setup})
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def told(self, voice=False, context="", thinking=False, split=False):
+        """What the session is told at its start. Nothing of the request itself is in it."""
         # Live models only answer in audio; the words come back as a transcript. A spoken task also gets what the
         # user said back as words (inputAudioTranscription), for the captions and the history.
         # Voice mode is one session for task after task, so it can't move to a thinking one and isn't offered think.
@@ -1198,8 +1219,7 @@ class Live:
                 setup["systemInstruction"]["parts"][0]["text"] += NAMES_NOTE.format(names=", ".join(names))
             setup["realtimeInputConfig"] = LISTENING
         setup["tools"] = one_at_a_time(model, setup["tools"])
-        self.ws.send({"setup": setup})
-        threading.Thread(target=self._reader, daemon=True).start()
+        return setup
 
     def _reader(self):
         try:
@@ -1239,6 +1259,106 @@ class Live:
         called = [r for r in responses if r.get("id") != SPOKEN]
         if called:
             self.ws.send({"toolResponse": {"functionResponses": called}})
+
+
+AHEAD = not os.environ.get("URPAL_TEST_DATA")  # a test connects ahead only when it's about that
+READY_FOR, READY_WAIT = 120, 2.0  # seconds: one nobody needed is kept; one that's still connecting is waited for, counted from its start
+READY_SURE, READY_PONG = 5.0, 0.4  # it still counts as there without being asked; what it gets to answer when asked
+
+
+class Ready:
+    """A session with Gemini that's connected before it's needed. Connecting takes 0.7 s, and it began only once somebody was waiting for it: after Enter, at the end of a long
+    task, when two agents had reported, in the middle of a search. One at most, and it makes room for any other session, as a key allows only a few at once. Only what such a session
+    is told at its start every time goes along, never the question."""
+    now, lock = None, threading.Lock()
+
+    def __init__(self, setup):
+        self.setup, self.live, self.first, self.over = setup, None, None, False
+        self.began = self.since = time.time()
+        self.connected, self.gone = threading.Event(), threading.Event()
+        threading.Thread(target=self.keep, daemon=True, name="urPal connects ahead").start()
+
+    @classmethod
+    def prepare(cls, setup):
+        """Has one ready for exactly this: the one that's there, or a new one. Returns at once."""
+        if not AHEAD or COOLING["since"]:
+            return
+        with cls.lock:
+            old = cls.now
+            if old and old.setup == setup and old.good():
+                old.since = time.time()
+                return
+            cls.now = cls(setup)
+        if old:
+            old.close()
+
+    @classmethod
+    def take(cls, setup):
+        """(the session, what it said first) when the one that's there is for exactly this and answers. None: it's connected as always."""
+        with cls.lock:
+            ready, cls.now = cls.now, None
+        if ready is None:
+            return None
+        if ready.setup == setup:
+            ready.connected.wait(max(0.0, ready.began + READY_WAIT - time.time()))
+            try:
+                if ready.connected.is_set() and ready.good() and ready.live.forget() and ready.live.ws.there():
+                    ready.gone.set()
+                    drawing.stop()  # as for any session that begins
+                    return ready.live, ready.first
+            except OSError:
+                pass
+        ready.close()
+        return None
+
+    @classmethod
+    def drop(cls):
+        """Not needed any more, or another session needs its place."""
+        with cls.lock:
+            ready, cls.now = cls.now, None
+        if ready:
+            ready.close()
+
+    def good(self):
+        """Still connecting, or connected and not closed by Gemini since."""
+        if self.over or not self.connected.is_set():
+            return not self.over
+        return "setupComplete" in self.first and not any("_closed" in message for message in list(self.live.inbox.queue))
+
+    def keep(self):
+        self.live = Live.__new__(Live)
+        try:
+            self.live.start(agent.read_key("api_key.txt"), self.setup, aside=True)
+            self.first = self.live.next(SETUP_WAIT) or {}
+        except (OSError, ConnectionError, ValueError) as error:
+            self.first = {"_closed": f"{type(error).__name__}: {error}"}
+        self.connected.set()
+        if "setupComplete" not in self.first and not self.over:
+            agent.log_line(f"FAST not connected ahead: {str(self.first.get('_closed', 'no answer'))[:100]}")
+        while self.good() and time.time() - self.since < READY_FOR and not self.gone.wait(1.0):
+            pass
+        with Ready.lock:
+            if Ready.now is self:
+                Ready.now = None
+            elif not self.over:
+                return  # taken
+        self.close()
+
+    def close(self):
+        self.over = True
+        self.gone.set()
+        if getattr(self.live, "ws", None):
+            self.live.ws.close()
+
+
+def get_ready():
+    """The user began to type a request: its session connects meanwhile, so the task begins 0.7 s sooner. Nothing that's typed goes anywhere before Enter."""
+    with agent.LOCK:
+        busy = bool(agent.RUNNING)
+    if busy or not agent.read_key("api_key.txt"):
+        return
+    agent.warm_start_apps()
+    Ready.prepare(Live.__new__(Live).told(context=recent_context(), split=agents_offer()))
 
 
 # Keys Fast urPal never presses. Alt+F4 closed a whole Notepad window, the user's own tabs too, and closing apps
@@ -2907,6 +3027,12 @@ class Task:
     put_right = None, ""  # (this task's actions, what its last look said is wrong and how to put it right)
     looked = None  # (this task's actions, how many times a session that thinks looked it over, whether it found something)
     look_kept = None  # (this task's actions, what those looks found: last_look.look keeps it for the next one)
+
+    def look_ready(self):
+        """The last look's session connects while the last steps are done: 0.7 s less to wait at the end."""
+        times, found = self.looked[1:] if self.looked and self.looked[0] is self.done else (0, True)
+        if len(self.done) >= last_look.FROM - 1 and times < last_look.MOST and found and not self.only_went():
+            last_look.ready()
 
     def last_look(self):
         """review(), done by a session that thinks when the task was long enough to miss a part of: what isn't right yet, "" when all of it is."""
@@ -8833,13 +8959,16 @@ def run(prompt, emit, voice=False, part=""):
     split_again = False  # told once to give both agents work from the start
     urged = False  # told once to look for two parts before it thinks
     emit("status", label="Starting voice mode" if voice else "Starting Fast urPal")
-    started = time.time()
+    started, ahead = time.time(), ""
     if voice:  # the microphone opens while the session connects; what's said meanwhile waits in the feed
         feed = mic.Feed(lambda level: emit("level", value=level))
         microphone = Opening(feed)
     try:
         with slow_net(task, SLOW_CONNECT):
             live, first = part and mine() and mine().connected() or (None, None)
+            if live is None and not voice and not part and Ready.now:
+                live, first = Ready.take(Live.__new__(Live).told(context=recent_context(), split=offer)) or (None, None)
+                ahead = " (while it was typed)" if live else ""
             if live is None:
                 live = Live(api_key, voice=voice, context=recent_context(), **({"split": offer} if may_split else {}))
                 first = live.next(SETUP_WAIT)
@@ -8868,7 +8997,7 @@ def run(prompt, emit, voice=False, part=""):
         live.ws.close()
         return to_normal(prompt, emit, "not a task on the screen (normal urPal answers it in words)", [], failure=False)
     only_said = short and asked_for_it.get("task") is not True  # "thanks", "jo": answered in words, and nothing on the screen is touched
-    agent.log_line(f"FAST session {MODEL} ready in {time.time() - started:.1f}s | window: "
+    agent.log_line(f"FAST session {MODEL} ready in {time.time() - started:.1f}s{ahead} | window: "
                    + (desktop_apps.describe(task.hwnd)["title"][:60] if task.hwnd else "none")
                    + (f" | voice, hearing {','.join(languages()) or 'any language'}"
                       + ("" if Live.hints == "all" else " without app names" if Live.hints else " without hints") if voice else ""))
@@ -10099,6 +10228,8 @@ def run(prompt, emit, voice=False, part=""):
                 if worked:
                     task.done.append(step_words(name, args))
                     task.note_work(name, args)
+                    if not voice and not part and not resting:
+                        task.look_ready()
                     task.trail = task.trail[-3:] + [(worked_in, title_before, step_key(name, args))]
                 if worked or (isinstance(result, dict) and result.get("closeup")):
                     task.failures = 0
@@ -10251,6 +10382,8 @@ def run(prompt, emit, voice=False, part=""):
             chrome_agents.finish(close=False, only=task.chrome_windows)
         if resting:
             resting.ws.close()
+        if not part:
+            Ready.drop()
         if voice:
             without_pc = getattr(getattr(microphone, "mic", None), "without_pc", None)
             if without_pc:

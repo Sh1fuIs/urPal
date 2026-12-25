@@ -2,6 +2,7 @@
 
 import { ArrowUp, Ellipsis, Flag, Mic, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import { getReady } from '@/lib/jarvis/backend'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
@@ -427,7 +428,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                 {/* One line: Pal's eyes (below), what you type, the three dots, and the mic or send. Only the words grow downwards. */}
                 <form onSubmit={submit}>
                   <div ref={row} className="flex min-h-[48px] items-start pr-[4.5px] pl-[52px]">
-                    <textarea ref={box} rows={1} value={draft} onChange={event => { setDraft(event.target.value); ripple(event.target) }} placeholder="Ask urPal…" aria-label="Ask urPal"
+                    <textarea ref={box} rows={1} value={draft} onChange={event => { setDraft(event.target.value); ripple(event.target); if (!working && event.target.value.trim()) getReady() }} placeholder="Ask urPal…" aria-label="Ask urPal"
                       maxLength={4000} tabIndex={open ? 0 : -1} data-dry
                       onKeyDown={event => {
                         // Enter sends, as the one-line box did; Shift+Enter starts a new line.

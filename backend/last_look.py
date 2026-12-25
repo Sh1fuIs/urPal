@@ -105,6 +105,12 @@ def sure(words, wrong, fix, png):
     return kept, str(got.get("fix") or "").strip() or (fix if len(kept) == len(wrong) else "")
 
 
+def ready():
+    """Its session connects while the task goes on, so the look itself is all there is to wait for."""
+    import agents
+    agents.live_mode.Ready.prepare(agents.question(RULES, VERDICT, THINKING))
+
+
 DRAWING = "the drawing"  # name for look(): png isn't a file, it's what was drawn in the window, not saved
 
 
