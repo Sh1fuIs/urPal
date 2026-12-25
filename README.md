@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.4.2 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.5.0 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -208,6 +208,41 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.5.0
+
+<img src="docs/media/fast-050.png" width="100%" alt="The same task on the same PC: 56 seconds with Fast urPal 0.4.2, 33 seconds with 0.5.0. One run each.">
+
+**It gets ready while you type**
+- **A typed task starts about 0.7 s sooner.** urPal connects to Gemini from your first letter. Nothing you type goes anywhere before you press Enter.
+- **Pages show at once.** The first page of a new window often stayed empty until urPal opened it again (2 to 3 s). Now it's there in under 0.1 s.
+- **Slow sites aren't opened twice.** urPal sees that the browser is on its way, and waits for it.
+- **Two agents start 1.5 to 2.3 s sooner,** because they connect while their windows open.
+- **Less waiting around the edges:** 1.2 s less after every Save, and opening a folder by its name went from 3 s to under 1 s.
+- **"Tell me the top three" ends when the answer is ready.** The check at the end knows the answer now, instead of looking for it on the screen.
+
+**It asks first, in any language**
+- **Every message needs its own OK.** By voice, an OK for one message could still count for the next one. Now it's only good for the one you saw. Please update.
+- **"Senden", "Löschen", "Envoyer":** buttons that send or delete ask first in any language, also when Gemini doesn't notice.
+- **The right Alt key can't say yes any more.** On German, French and Polish keyboards, typing "}" and then Enter could accept a waiting card.
+
+**It understands more languages**
+- **"abre youtube", "cierra Spotify":** opening and closing work in your own words, not only in English.
+- **Search boxes don't ask "Send?" any more,** on any site.
+- **Windows' own Save and Open windows** are known in every language.
+
+**Voice in a noisy room**
+- **With music playing, half of the requests now go out after 0.4 to 0.5 s.** Before it was 1.4 s.
+- **A shout or a song before your first words** doesn't confuse it any more.
+
+**Your things stay yours**
+- **What you copied comes back whole** after urPal pastes something: pictures, files and tables too, not only text.
+- **An update never leaves you without urPal.** The new version is unpacked next to the old one, and they swap in a moment.
+- **urPal gets up again by itself.** If its engine stops, it's back in about 1.4 s.
+
+**Paint and setup**
+- **All your words show.** Several lines typed into a picture were cut off. Now the box is made big enough first, and urPal looks at the picture before it says "Done".
+- **A short first card** with Cancel and OK, about 3 s sooner. The setup also checks right away whether your key works.
 
 ## What's new in 0.4.2
 
