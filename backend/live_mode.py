@@ -3764,7 +3764,10 @@ class Task:
         windows = dict(getattr(agent.TASK, "windows", None) or {})
         if self.hwnd and usable(self.hwnd):
             windows.setdefault(self.title().casefold(), self.hwnd)
-        by_title, by_app = [], []
+        def standalone(needle, haystack):
+            return bool(needle and haystack and re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", haystack))
+
+        whole_title, by_title, by_app = [], [], []
         for title, hwnd in windows.items():
             if not usable(hwnd) or hwnd in [h for _, h in by_title + by_app]:
                 continue
@@ -3775,8 +3778,12 @@ class Task:
             now = " ".join(str(about.get("title") or "").casefold().split())
             if want and any(t and (want in t or t in want) for t in (title, now)):
                 by_title.append((title, hwnd))
+                if any(t and (standalone(want, t) or standalone(t, want)) for t in (title, now)):
+                    whole_title.append((title, hwnd))
             elif want and (want in app or app and app in want):
                 by_app.append((title, hwnd))
+        # Prefer a title where the asked name stands on its own ("c.txt" over "calc.txt"); fall back to substring matches if none does.
+        by_title = whole_title or by_title
         # A title match wins: "Documents - File Explorer" once went to the Confirm Folder Replace dialog, because
         # both belong to explorer. The program alone counts only when no title fits ("the browser", "Calculator").
         found = by_title or by_app or self.open_app_window(want)
