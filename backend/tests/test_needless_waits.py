@@ -20,7 +20,7 @@ from test_fast_mode import FakeLive, FastSetup, call, quiet  # noqa: E402
 class NamesGivenTwice(unittest.TestCase):
     """RESULTS_WAIT stood twice in live_mode.py: 1.4 s before Enter in an app's search box, and 4000 lines further down 4.0 s
     for a search page's results. Python keeps the last one, so every search in WhatsApp, Slack or Spotify waited 4 s."""
-    KNOWN = {("agent.py", "READ_LIMIT")}  # classic urPal's: its read_files shows 160 characters of a file, not 60,000
+    KNOWN = {("agent.py", "READ_LIMIT")}  # its read_files shows 160 characters of a file, not 60,000
 
     def test_no_setting_has_the_name_of_another_one(self):
         twice = set()

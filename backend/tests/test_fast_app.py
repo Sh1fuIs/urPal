@@ -1,5 +1,6 @@
-"""Fast urPal as its own app: the exe's name opens Fast mode, its tray quits it, its installer asks for the key."""
+"""The app around the tasks: its island and cards, the tray that quits it, the installer that asks for the key."""
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -35,32 +36,35 @@ class WhatTheBackendSends(unittest.TestCase):
 
 
 class FastApp(unittest.TestCase):
-    def test_the_fast_app_never_shows_classic(self):
-        # The first-start card hung in classic's window, and Cancel left classic open.
-        page = text("frontend/project/components/jarvis/jarvis-island.tsx")
-        self.assertIn("const fastUi = fastOn || fastApp", page)
-        drawn = page[page.index("{fastCard ?"):]
-        self.assertLess(drawn.index("<FastConsent"), drawn.index("jarvis-shell"))  # the card by itself, before anything of classic
-        self.assertLess(drawn.index(") : fastUi ? ("), drawn.index("jarvis-shell"))
-        self.assertIn("if (isOpen || fastUi || event.button !== 0", page)  # dragging took the first click on Cancel
-        start = page[page.index("if (!FAST_APP || introPhase"):]
-        self.assertNotIn("openIsland", start[:start.index("}, [introPhase])")])
+    def test_the_first_card_says_what_is_shared_and_cancel_only_stops_the_setup(self):
+        fast, page = text("frontend/project/components/jarvis/fast-mode.tsx"), text("frontend/project/components/jarvis/jarvis-island.tsx")
+        card = fast[fast.index("export function FastConsent"):]
+        card = card[:card.index("\n}\n")]
+        for said in ("Google&apos;s Gemini sees the window urPal works in", "With a free key, Google may use that to improve its products", "Risky steps still ask you first",
+                     "Cancel only stops the setup. urPal stays on your PC: click its eyes any time to start again."):
+            self.assertIn(said, card)
+        self.assertEqual(re.findall(r'className="pond-card-(?:first|second)">([^<]+)<', card), ["Cancel", "OK, start"])
+        self.assertIn("onCancel={() => setAsking(false)} onContinue={agree}", page)
+        left = page[page.index("// Cancel was pressed"):page.index("<ChromeConnect")]
+        self.assertIn("onClick={() => setAsking(true)}", left)  # the eyes bring the card back
+        self.assertIn("inert", left)  # and nothing else works before the OK
+        self.assertLess(page.index("if (!agreed) return setAsking(true)"), page.index("void send(VOICE_PROMPT"))  # the voice shortcut neither
 
-    def test_launcher_opens_fast_mode_by_its_name_and_quits_from_the_tray(self):
+    def test_the_first_card_does_not_wait(self):
+        # It came about 3 s after the start, behind a greeting that was never on the small island.
+        page = text("frontend/project/components/jarvis/jarvis-island.tsx")
+        self.assertIn("void loadPrefs().then(() => { if (live && prefValue(FAST_OK) !== 'on') setAsking(true) })", page)
+
+    def test_a_click_on_the_eyes_puts_the_cursor_in_the_box(self):
+        self.assertIn('onClick={() => box.current?.focus()} className="fast-eyes"', text("frontend/project/components/jarvis/fast-mode.tsx"))
+
+    def test_the_launcher_quits_from_the_tray(self):
         launcher = text("backend/Launcher.cs")
-        self.assertIn('StartsWith("Fast"', launcher)
-        self.assertIn('Query = "fast=1"', launcher)
+        self.assertIn('appName = "Fast urPal"', launcher)
         self.assertIn('Items.Add("Quit " + appName', launcher)
 
-    def test_island_starts_in_fast_mode_without_a_way_back_to_classic(self):
+    def test_more_opens_the_whole_answer_on_the_island(self):
         fast = text("frontend/project/components/jarvis/fast-mode.tsx")
-        self.assertIn("has('fast')", fast)
-        self.assertIn("!FAST_APP && open", fast)  # Pal's eyes don't leave Fast mode in the Fast app
-        self.assertIn("FAST_APP", text("frontend/project/components/jarvis/jarvis-island.tsx"))
-
-    def test_more_opens_the_whole_answer_in_fast_mode_not_in_classic(self):
-        fast = text("frontend/project/components/jarvis/fast-mode.tsx")
-        self.assertNotIn("onNormal(true)", fast)
         self.assertIn("setExpanded(!expanded)", fast)
         self.assertIn("{expanded ? 'Less' : 'More'}", fast)
 
@@ -95,25 +99,23 @@ class FastApp(unittest.TestCase):
         self.assertIn("reply && asked ? 'reply' : 'idle'", text("frontend/project/components/jarvis/fast-mode.tsx"))
 
     def test_a_question_is_a_bubble_the_window_lets_clicks_into(self):
-        panel = text("frontend/project/components/jarvis/island-panel.tsx")
+        bubble = text("frontend/project/components/jarvis/approval-bubble.tsx")
         self.assertIn("<ApprovalBubble", text("frontend/project/components/jarvis/fast-mode.tsx"))
-        self.assertIn('<dialog open aria-label="urPal needs your answer"', panel)
+        self.assertIn('<dialog open aria-label="urPal needs your answer"', bubble)
         self.assertIn("querySelectorAll('dialog[open]", text("backend/Launcher.cs"))
-        self.assertEqual(panel.count("useApproval(message, onDecide)"), 2)  # both looks keep the same safety pause and shortcuts
+        self.assertIn("useApproval(message, onDecide)", bubble)  # the safety pause and the shortcuts
 
     def test_installer_key_screen_has_three_buttons_and_keeps_shared_data(self):
-        for ui in (text("installer/SetupUi.cs"), text("installer/FastSetupUi.cs")):
-            for button in ('"How?"', '"Continue"', "https://aistudio.google.com/apikey"):
-                self.assertIn(button, ui)
         fast = text("installer/FastSetupUi.cs")
-        for part in ('"Install Fast urPal"', '"Cancel"', '"Install"'):
+        for part in ('"How?"', '"Continue"', "https://aistudio.google.com/apikey", '"Install Fast urPal"', '"Cancel"', '"Install"'):
             self.assertIn(part, fast)
         self.assertIn("new FastSetupForm()", text("installer/Installer.cs"))
         self.assertIn("FastSetupUi.cs", text("installer/build.ps1"))
         setup = text("installer/Installer.cs")
         self.assertIn('Name = "Fast urPal"', setup)
         self.assertIn('Exe = "Fast urPal.exe"', setup)
-        self.assertIn("!Directory.Exists(OtherInstallDir)", setup)  # uninstalling one keeps the other's key
+        self.assertIn('OtherInstallDir = Path.Combine(Programs, "urPal")', setup)
+        self.assertIn("!Directory.Exists(OtherInstallDir)", setup)  # an older urPal beside it keeps its key
 
     def test_the_installer_is_a_card_of_koi_water_with_nothing_behind_it(self):
         fast, build = text("installer/FastSetupUi.cs"), text("installer/build.ps1")
@@ -121,12 +123,15 @@ class FastApp(unittest.TestCase):
             self.assertIn(part, fast)
         self.assertEqual(build.count("KoiWater.cs"), build.count("FastSetupUi.cs"))  # the setup and its uninstaller
         self.assertIn("Koi", text("installer/KoiWater.cs"))
-        for part in ("KoiWater", "UpdateLayeredWindow"):
-            self.assertNotIn(part, text("installer/SetupUi.cs"))  # classic's stays as it is
 
-    def test_every_card_of_the_fast_app_has_koi_water_and_classics_stay(self):
+    def test_the_installer_and_the_app_have_one_version(self):
+        setup = re.search(r'Version = "([^"]+)"', text("installer/Installer.cs")).group(1)
+        self.assertIn(f'AssemblyVersion("{setup}.0")', text("installer/Installer.cs"))
+        self.assertEqual(text("backend/version.txt").strip(), setup)  # the update check goes by it
+
+    def test_every_card_has_koi_water(self):
         page = text("frontend/project/components/jarvis/jarvis-island.tsx")
-        for part in ("<FastConsent look={fastLook}", "<ChromeConnect look={fastLook}", "look={fastUi ? fastLook : undefined}"):
+        for part in ("<FastConsent look={look}", "<ChromeConnect look={look}", "<UpdatePopup update={update} look={look}"):
             self.assertIn(part, page)
         for card in ("fast-mode", "chrome-connect", "update-popup"):
             self.assertIn("<PondCard", text(f"frontend/project/components/jarvis/{card}.tsx"), card)
@@ -174,7 +179,7 @@ class FastApp(unittest.TestCase):
     def test_the_voice_introduction_comes_after_chrome_and_keeps_the_island_open(self):
         page, fast, intro = (text(f"frontend/project/components/jarvis/{name}.tsx") for name in ("jarvis-island", "fast-mode", "voice-intro"))
         self.assertIn(".finally(() => setChromeKnown(true))", page)
-        self.assertIn("if (!chromeKnown || chromeAsk || fastLoading || status !== 'idle' || voiceShown.current || !voiceIntroDue(prefValue)) return", page)
+        self.assertIn("if (!chromeKnown || chromeAsk || loading || status !== 'idle' || voiceShown.current || !voiceIntroDue(prefValue)) return", page)
         self.assertIn("|| staying || !!onSkipVoice", fast)
         self.assertIn("Skip for later", intro)
         self.assertIn("setPrefValue(VOICE_INTRO, 'done')", page)
@@ -189,7 +194,6 @@ class FastApp(unittest.TestCase):
     def test_build_refuses_a_key_in_the_shipped_app(self):
         build = text("installer/build.ps1")
         self.assertIn("is not empty. Remove the key first.", build)
-        self.assertIn("-define:FAST", build)
 
     def test_the_fast_app_never_works_in_its_own_window(self):
         # Fast urPal.exe's island was taken for the window to work in ("window: Fast urPal" in the log).
@@ -199,7 +203,7 @@ class FastApp(unittest.TestCase):
         for program in ("chrome.exe", "explorer.exe", "", None):
             self.assertFalse(desktop_apps.is_urpal(program), program)
 
-    def test_a_fast_release_tag_never_offers_classic_users_an_update(self):
+    def test_older_apps_on_the_same_page_never_take_our_releases(self):
         self.assertIsNone(library.parse_version("fast-v0.1.0"))
 
 

@@ -788,9 +788,9 @@ def urpal_at(px, py):
 
 
 def make_way(px, py):
-    """Fast urPal's island opens up at screen pixel (px, py) when it's over it, so what's under it gets the click, and then
-    dives away to another place (Launcher.cs). True once urPal isn't in the way there; False when it still is (classic
-    urPal's island, or one that didn't answer in time). Next to nothing when it wasn't in the way."""
+    """The island opens up at screen pixel (px, py) when it's over it, so what's under it gets the click, and then dives
+    away to another place (Launcher.cs). True once urPal isn't in the way there; False when it still is (an older urPal's
+    island, or one that didn't answer in time). Next to nothing when it wasn't in the way."""
     try:
         island = urpal_at(px, py)
         if not island:

@@ -26,8 +26,8 @@ body:
     id: version
     attributes:
       label: urPal version
-      description: Library → Connections shows it.
-      placeholder: "0.7.0"
+      description: Windows Settings → Apps shows it, next to Fast urPal.
+      placeholder: "0.4.2"
     validations:
       required: true
   - type: dropdown

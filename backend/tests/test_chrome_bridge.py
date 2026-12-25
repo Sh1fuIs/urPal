@@ -209,7 +209,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertFalse(chrome_bridge.outdated("1.0.0"))  # not again straight away
 
     def test_a_reload_that_changes_nothing_is_not_asked_for_ever(self):
-        # Chrome can have loaded another folder (classic urPal's, an older copy): each reload kills the worker in the middle
+        # Chrome can have loaded another folder (an older copy): each reload kills the worker in the middle
         # of the agents' steps, and it comes back as the same old copy.
         with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True):
             asked = []
@@ -221,7 +221,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertTrue(chrome_bridge.outdated("1.4.5"))  # another older copy: it's asked
 
     def test_an_old_copy_from_another_folder_is_known_at_once(self):
-        # Classic urPal's folder and Fast urPal's are two: Chrome kept the old one's copy, it counted as connected, and Connect Chrome never came up.
+        # An older urPal has a folder of its own: Chrome kept that one's copy, it counted as connected, and Connect Chrome never came up.
         import chrome_agents
         now, seen = [1000.0], lambda: (chrome_agents.too_old(), chrome_agents.updating())
         with patch.object(chrome_bridge, "folder_version", return_value="1.4.6"), patch.dict(chrome_bridge._reloads, clear=True), \

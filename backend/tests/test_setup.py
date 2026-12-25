@@ -52,10 +52,10 @@ class Setup(unittest.TestCase):
         parts = (cls.work / "whole.zip").read_bytes().split(b"PK\3\4")
         (cls.work / "broken.zip").write_bytes(b"PK\3\4".join(parts[:3]) + b"PK\0\0" + b"PK\3\4".join(parts[3:]))
         for kind in ("whole", "broken"):
-            built = subprocess.run([str(CSC), "-nologo", "-target:library", "-define:FAST;TESTROOT", f"-out:{cls.work / kind}.dll", f"-resource:{cls.work / kind}.zip,payload.zip",
+            built = subprocess.run([str(CSC), "-nologo", "-target:library", "-define:TESTROOT", f"-out:{cls.work / kind}.dll", f"-resource:{cls.work / kind}.zip,payload.zip",
                                     f"-resource:{cls.work / 'uninstall.exe'},uninstall.exe", f"-resource:{ROOT / 'backend/urpal.ico'},urpal.ico", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll",
                                     "-r:System.IO.Compression.dll", "-r:System.IO.Compression.FileSystem.dll", "-r:System.Core.dll",
-                                    *(str(ROOT / "installer" / name) for name in ("Installer.cs", "SetupUi.cs", "FastSetupUi.cs", "KoiWater.cs"))], capture_output=True, text=True)
+                                    *(str(ROOT / "installer" / name) for name in ("Installer.cs", "FastSetupUi.cs", "KoiWater.cs"))], capture_output=True, text=True)
             assert built.returncode == 0, built.stdout
 
     def setUp(self):

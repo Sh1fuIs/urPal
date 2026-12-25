@@ -1,7 +1,6 @@
 // The koi water of Fast urPal's setup window (FastSetupUi.cs): the look of the app's pond (koi-pond.ts, Sunset), painted without
 // a graphics card. The light is worked out for a small picture that's drawn larger; the koi are drawn in full.
 // Built with the C# 5 compiler that comes with Windows, so no newer language features.
-#if FAST
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -191,4 +190,3 @@ class Koi {
         }
     }
 }
-#endif

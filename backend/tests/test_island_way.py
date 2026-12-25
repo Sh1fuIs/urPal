@@ -76,7 +76,7 @@ class MakesWay(unittest.TestCase):
             self.assertIsNone(desktop_apps.urpal_at(430, 90))
         self.assertEqual(screen.shown, [])
 
-    def test_classic_urpal_works_as_it_did(self):
+    def test_an_older_urpal_beside_it_is_hidden_as_before(self):
         screen = self.on(Screen(program="urpal.exe"))
         with desktop_apps.jarvis_hidden([(900, 72)]):
             self.assertEqual(screen.shown, [(ISLAND, 0)])
@@ -148,8 +148,8 @@ class Launcher(unittest.TestCase):
         name = re.search(r'RegisterWindowMessageW\("([^"]+)"\)', (ROOT / "backend/desktop_apps.py").read_text(encoding="utf-8")).group(1)
         self.assertIn(f'RegisterWindowMessage("{name}")', LAUNCHER)
 
-    def test_only_fast_urpal_makes_way(self):
-        self.assertIn("if (fastApp) window.InTheWay", LAUNCHER)
+    def test_the_island_makes_way(self):
+        self.assertIn("window.InTheWay = spot => {", LAUNCHER)
         self.assertIn("InTheWay == null) { base.WndProc", LAUNCHER)
 
     def test_the_page_is_told_after_the_answer(self):

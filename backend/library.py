@@ -336,8 +336,7 @@ def weather():
 
 # Update check: only asks GitHub which version is newest. Nothing is downloaded or run, and the link to the
 # Releases page is fixed here, never taken from GitHub's answer.
-# Fast urPal and classic urPal have releases of their own on the same page (fast-v0.1.9, v0.9.7), so "the latest" may be the
-# other app's: each looks through the list for its own.
+# Only the releases tagged fast-v… count: older ones on the same page belong to another app.
 RELEASES_API = "https://api.github.com/repos/Sh1fuIs/urPal/releases?per_page=100"
 RELEASES_PAGE = "https://github.com/Sh1fuIs/urPal/releases"
 UPDATE_TTL = 6 * 60 * 60
@@ -350,22 +349,16 @@ def parse_version(text):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def fast_app():
-    """Whether this is the Fast urPal app: its installer puts its own version next to classic urPal's (installer/build.ps1)."""
-    return (agent.ROOT / "backend" / "fast-version.txt").exists()
-
-
 def app_version():
     try:
-        name = "fast-version.txt" if fast_app() else "version.txt"
-        return parse_version((agent.ROOT / "backend" / name).read_text(encoding="utf-8-sig")) or (0, 0, 0)
+        return parse_version((agent.ROOT / "backend" / "version.txt").read_text(encoding="utf-8-sig")) or (0, 0, 0)
     except OSError:
         return (0, 0, 0)
 
 
 def own_release(releases):
     """(version, release) of this app's newest release in GitHub's list; (None, None) without one."""
-    start, best = "fast-" if fast_app() else "", (None, None)
+    start, best = "fast-", (None, None)
     for release in releases if isinstance(releases, list) else []:
         tag = str(release.get("tag_name") or "")
         version = parse_version(tag[len(start):]) if tag.startswith(start) else None
@@ -405,14 +398,13 @@ SETUP_MAX = 200 * 1024 * 1024
 NO_SELF_UPDATE = Path(__file__).resolve().parent / "no-self-update.txt"
 
 
-def setup_name():
-    return "FastUrPal-Setup" if fast_app() else "urPal-Setup"
+SETUP_NAME = "FastUrPal-Setup"
 
 
 def setup_asset(release):
     """The release's Setup of this app, only from urPal's own GitHub releases and only with GitHub's SHA-256."""
     for asset in release.get("assets") or []:
-        if not isinstance(asset, dict) or asset.get("name") != setup_name() + ".exe":
+        if not isinstance(asset, dict) or asset.get("name") != SETUP_NAME + ".exe":
             continue
         url, digest, size = asset.get("browser_download_url"), asset.get("digest"), asset.get("size")
         if (isinstance(url, str) and url.startswith(SETUP_FROM) and "/../" not in url and isinstance(digest, str)
@@ -434,12 +426,12 @@ def update_now():
         return 502, {"message": "urPal couldn't find the new Setup on GitHub. Try again later, or download it from GitHub."}
     folder = agent.DATA / "updates"
     folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob(setup_name() + "-*.exe"):
+    for old in folder.glob(SETUP_NAME + "-*.exe"):
         try:
             old.unlink()
         except OSError:
             pass
-    target = folder / f"{setup_name()}-{info['latest']}.exe"
+    target = folder / f"{SETUP_NAME}-{info['latest']}.exe"
     digest, size = hashlib.sha256(), 0
     try:
         with urlopen(Request(setup["url"], headers={"User-Agent": "urPal-update"}), timeout=60) as response, \
@@ -544,7 +536,7 @@ def task_log(task=None):
 def report_problem(what, log):
     from urllib.parse import urlencode
     fields = {"template": "bug.yml", "title": ("Problem: " + what.strip().splitlines()[0])[:80] if what.strip() else "",
-              "expected": what.strip()[:1500], "version": ("Fast urPal " if fast_app() else "") + ".".join(map(str, app_version())),
+              "expected": what.strip()[:1500], "version": "Fast urPal " + ".".join(map(str, app_version())),
               "windows": "Windows 11" if sys.getwindowsversion().build >= 22000 else "Windows 10",
               "log": log.strip()[:REPORT_LOG_LIMIT + 40]}
     webbrowser.open(ISSUE_NEW + "?" + urlencode({k: v for k, v in fields.items() if v}))

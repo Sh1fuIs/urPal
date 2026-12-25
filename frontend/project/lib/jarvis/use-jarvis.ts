@@ -64,9 +64,6 @@ export function useJarvis() {
     return () => window.clearTimeout(timer)
   }, [voice])
   const [steps, setSteps] = useState<TaskStep[]>([])
-  const [startedAt, setStartedAt] = useState(0)
-  const [finishedAt, setFinishedAt] = useState(0)
-  // urPal was slow during a task and suggests a key check-up; the island shows it once the task is over.
   // Stop was pressed and the task hasn't ended yet.
   const [stopping, setStopping] = useState(false)
   const requestRef = useRef<AbortController | null>(null)
@@ -81,7 +78,6 @@ export function useJarvis() {
 
   const settleStatus = useCallback((settled: 'done' | 'error', visibleMs: number) => {
     setStatus(settled)
-    setFinishedAt(Date.now())
     window.clearTimeout(resetTimerRef.current)
     resetTimerRef.current = window.setTimeout(() => setStatus('idle'), visibleMs)
   }, [])
@@ -109,8 +105,6 @@ export function useJarvis() {
       setStopping(false)
       setAgents(0)
       setSteps([])
-      setStartedAt(Date.now())
-      setFinishedAt(0)
       postToLauncher('buddy work')  // the buddy leaves your cursor and shows where urPal acts
 
       let completed = false
@@ -293,26 +287,6 @@ export function useJarvis() {
     [],
   )
 
-  async function clearHistory() {
-    window.clearTimeout(resetTimerRef.current)
-    setSteps([])
-    setStartedAt(0)
-    setStatus('working')
-    setActivity('Clearing task history')
-    try {
-      const response = await fetch('/history/clear', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-      })
-      if (!response.ok) throw new Error()
-      setMessages([])
-      setActivity('Task history cleared')
-      settleStatus('done', DONE_VISIBLE_MS)
-    } catch {
-      appendMessage('error', 'Could not clear task history. Please try again.')
-      settleStatus('error', ERROR_VISIBLE_MS)
-    }
-  }
-
   /** Sends Run, Cancel or Trust this folder for an approval card; true once urPal has the choice. */
   const decide = useCallback(async (id: string, decision: 'run' | 'cancel' | 'trust') => {
     try {
@@ -342,8 +316,5 @@ export function useJarvis() {
 
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
-
-  return { status, activity, messages, send, clearHistory, decide, stop, stopping, pendingApproval, steps, startedAt, finishedAt, voice, agents, picture, wipePicture: wipe }
+  return { status, activity, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture: wipe }
 }
-
-

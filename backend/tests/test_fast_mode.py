@@ -1380,13 +1380,13 @@ class FastTask(FastSetup):
             live_mode.point_at_focus(lambda kind, **d: events.append((kind, d)), "Pressing k")
         self.assertEqual(events, [("pointer", {"label": "Pressing k"})])
 
-    def test_a_failure_stops_instead_of_going_to_classic(self):
-        with patch.object(agent, "_run") as classic, patch.object(agent, "finish", return_value="r") as finish:
+    def test_a_failure_stops_instead_of_going_on_another_way(self):
+        with patch.object(agent, "_run") as step_by_step, patch.object(agent, "finish", return_value="r") as finish:
             live_mode.to_normal("p", lambda *a, **k: None, "Gemini Live stopped answering", ["opened YouTube"])
-            classic.assert_not_called()
+            step_by_step.assert_not_called()
             self.assertIn("stopped", finish.call_args[0][1])
             live_mode.to_normal("p", lambda *a, **k: None, "it's for a person", [], failure=False)
-            classic.assert_called_once()  # routing, not a fallback
+            step_by_step.assert_called_once()  # routing, not a fallback
 
     def test_a_fresh_session_gets_the_api_key_not_the_last_action(self):
         # The repeat guard's (name, args) once shared the name "key" with the API key: every fresh session after an

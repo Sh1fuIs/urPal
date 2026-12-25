@@ -555,8 +555,8 @@ static class Buddy {
         BubbleTick();
         // A page that went away mid-task never says "idle"; and between actions the cursor doesn't hang around.
         if (working && (DateTime.Now - heard).TotalSeconds > 120) { working = false; shown = false; }
-        // Fast urPal keeps its cursor on screen for the whole task, where it last acted, so it never blinks out between
-        // steps (typing, keys, a slow page); classic urPal's hides a while after its last click.
+        // The cursor stays on screen for the whole task, where it last acted, so it never blinks out between steps (typing, keys, a
+        // slow page). Before the page has said how it looks it hides a while after a click.
         if (shown && !fast && (DateTime.Now - pointed).TotalSeconds > Linger) shown = false;
         if (!working || !shown) {
             if (ghost.Visible) ghost.Hide();

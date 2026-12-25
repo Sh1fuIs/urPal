@@ -25,32 +25,18 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
-#if FAST
 [assembly: AssemblyVersion("0.4.2.0")]
-#else
-[assembly: AssemblyVersion("0.9.7.0")]
-#endif
 
 static class Setup {
 #if TESTROOT
     // A test build (csc -define:TESTROOT) installs under its own name in the temp folder, so testing the
     // installer never touches a real urPal install.
     public const string Name = "urPal-installtest";
-#elif FAST
-    // The Fast urPal app (csc -define:FAST): its own folder, Start-menu entry and exe; the exe's name makes it open in Fast mode.
-    public const string Name = "Fast urPal";
 #else
-    public const string Name = "urPal";
+    public const string Name = "Fast urPal";
 #endif
-#if FAST
     public const string Version = "0.4.2";
     public const string Exe = "Fast urPal.exe";
-    public static readonly bool Fast = true;
-#else
-    public const string Version = "0.9.7";
-    public const string Exe = "urPal.exe";
-    public static readonly bool Fast = false;
-#endif
 #if TESTROOT
     const string UninstallKey = @"Software\urPal-installtest\Uninstall";
     const string RunKey = @"Software\urPal-installtest\Run";
@@ -58,8 +44,6 @@ static class Setup {
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 #endif
-    // Installs from before the rename: moved over (and cleaned up) by the next install.
-    const string OldName = "E.A.S.Y-J.A.R.V.I.S";
 
 #if TESTROOT
     static readonly string Programs = Path.Combine(Path.GetTempPath(), "urpal-installtest", "Programs");
@@ -71,9 +55,8 @@ static class Setup {
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Jarvis");
 #endif
     public static readonly string InstallDir = Path.Combine(Programs, Name);
-    // urPal and Fast urPal share the key, history and settings in DataDir: removing one never deletes them while the other stays.
-    static readonly string OtherInstallDir = Path.Combine(Programs, Fast ? "urPal" : "Fast urPal");
-    static readonly string OldInstallDir = Path.Combine(Programs, OldName);
+    // An urPal from before (its own app) shares the key, history and settings in DataDir: removing this one never deletes them while that stays.
+    static readonly string OtherInstallDir = Path.Combine(Programs, "urPal");
     public static readonly string KeyFile = Path.Combine(DataDir, "api_key.txt");
 #if TESTROOT
     static readonly string StartMenu = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "urpal-installtest", "Start menu")).FullName;
@@ -81,7 +64,6 @@ static class Setup {
     static readonly string StartMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
 #endif
     static readonly string Shortcut = Path.Combine(StartMenu, Name + ".lnk");
-    static readonly string OldShortcut = Path.Combine(StartMenu, OldName + ".lnk");
 
     public static Stream Resource(string name) {
         return Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
@@ -114,11 +96,7 @@ static class Setup {
         if (!hasPayload || (args.Length > 0 && args[0] == "/uninstall"))
             return silent ? UninstallQuietly() : AskAndUninstall();
         if (silent) return InstallQuietly();
-#if FAST
         Application.Run(new FastSetupForm());
-#else
-        Application.Run(new SetupForm());
-#endif
         return 0;
     }
 
@@ -156,7 +134,7 @@ static class Setup {
         foreach (var process in processes) {
             try {
                 string path = process.MainModule.FileName;
-                if (new[] { InstallDir, OldInstallDir }.Any(dir => path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) &&
+                if (path.StartsWith(InstallDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) &&
                     !path.EndsWith("uninstall.exe", StringComparison.OrdinalIgnoreCase)) {
                     process.Kill();
                     process.WaitForExit(5000);
@@ -315,9 +293,6 @@ static class Setup {
             File.WriteAllText(KeyFile, key);
         }
 
-        report("Tidying up the old name…", 91);
-        RemoveOldName();
-
         report("Adding " + Name + " to the Start menu…", 95);
         string exe = Path.Combine(InstallDir, Exe);
         MakeShortcut(Shortcut, exe);
@@ -338,26 +313,6 @@ static class Setup {
             entry.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             entry.SetValue("EstimatedSize", (int)(FolderSize(InstallDir) / 1024), RegistryValueKind.DWord);
         }
-    }
-
-    /// Takes away what an install from before the rename left: its Start menu shortcut, its entry in
-    /// Windows' app list, its start-with-Windows entry and its program folder. Keys, history and
-    /// settings are shared (DataDir) and stay. Best effort: a file Windows keeps locked is left behind
-    /// rather than failing the install.
-    static void RemoveOldName() {
-        if (Fast) return;  // the old name was classic urPal's; Fast urPal leaves it to that app
-        try { if (File.Exists(OldShortcut)) File.Delete(OldShortcut); } catch (Exception) { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + OldName, false); } catch (Exception) { }
-        try {
-            using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true))
-                if (run != null) run.DeleteValue(OldName, false);
-        } catch (Exception) { }
-        try {
-            if (Directory.Exists(OldInstallDir)) {
-                Empty(OldInstallDir);
-                Directory.Delete(OldInstallDir, false);
-            }
-        } catch (Exception) { }
     }
 
     static long FolderSize(string dir) {
@@ -428,8 +383,7 @@ static class Setup {
                 });
             }
             Tidy();
-            RemoveOldName();
-            if (everything && Directory.Exists(DataDir) && !Directory.Exists(OtherInstallDir)) Retry(() => Directory.Delete(DataDir, true));
+                if (everything && Directory.Exists(DataDir) && !Directory.Exists(OtherInstallDir)) Retry(() => Directory.Delete(DataDir, true));
             if (!silent)
                 MessageBox.Show(Name + " was removed." + (everything ? "" : "\nYour key and history are kept for next time."),
                                 Name, MessageBoxButtons.OK, MessageBoxIcon.Information);

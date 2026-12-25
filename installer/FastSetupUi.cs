@@ -1,10 +1,9 @@
-// Fast urPal's setup window (csc -define:FAST): one card of koi water floating on the desktop, like the app's own cards
+// The setup window: one card of koi water floating on the desktop, like the app's own cards
 // (pond-card.tsx), with nothing behind it. "Install Fast urPal", three short privacy lines, a progress bar, and pill buttons
 // (Cancel, Install). The Gemini key page (Get a free key, How?, Continue) and the How? guide use the same card.
 // The window is a picture with see-through parts (UpdateLayeredWindow), and Windows shows no controls on such a window: the
 // buttons and the key box are real ones, for the mouse, the keyboard and screen readers, but what's seen of them is painted here.
 // Built with the C# 5 compiler that comes with Windows, so no newer language features.
-#if FAST
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -17,6 +16,40 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+
+/// The display's scale, Windows' newer fonts where it has them, and round corners.
+static class Ui {
+    public static float K = 1f;                                   // display scale (1 = 100%)
+    public static int S(float value) { return (int)Math.Round(value * K); }
+
+    static string Pick(string want, string fallback) {
+        using (var font = new Font(want, 10f)) return font.Name == want ? want : fallback;
+    }
+    static readonly string BodyFace = Pick("Segoe UI Variable Text", "Segoe UI");
+    static readonly string SemiFace = Pick("Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+    static readonly string TitleFace = Pick("Segoe UI Variable Display", "Segoe UI");
+    public static Font Body(float size) { return new Font(BodyFace, size); }
+    public static Font Semi(float size) { return new Font(SemiFace, size); }
+    public static Font Title(float size) { return new Font(TitleFace, size, FontStyle.Bold); }
+
+    public static GraphicsPath Round(RectangleF r, float radius) {
+        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        var path = new GraphicsPath();
+        if (d <= 0) { path.AddRectangle(r); return path; }
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    public static void Smooth(Graphics g) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+    }
+}
 
 static class Sunset {
     public static readonly Color Ink = Color.FromArgb(0x34, 0x11, 0x0A);                 // words and filled pills
@@ -534,4 +567,3 @@ class FastSetupForm : Form {
         if (caret && keyBox.SelectionLength == 0) g.FillRectangle(ink, x + keyBox.SelectionStart * step - P(.5f), mid - P(9), P(1.4f), P(18));
     }
 }
-#endif

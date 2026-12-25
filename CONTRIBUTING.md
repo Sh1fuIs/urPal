@@ -14,6 +14,8 @@ If you don't agree, please open an issue describing the change instead.
 
 ## Before you send code
 
+[BUILDING.md](BUILDING.md) says how to run and build urPal from its source.
+
 - Never commit an API key. `backend/api_key.txt` and `backend/api_key_backup.txt` must stay empty.
 - Keep the approval cards: anything that sends a message or runs code must ask the user first.
 - Test the change in the running app and say how you tested it.

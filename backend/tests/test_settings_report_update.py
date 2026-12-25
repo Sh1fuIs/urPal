@@ -103,7 +103,7 @@ class UpdateNow(unittest.TestCase):
     BODY = b"setup bytes"
 
     def release(self, url=SETUP, body=BODY):
-        return {"tag_name": "v9.9.9", "assets": [{"name": "urPal-Setup.exe", "browser_download_url": url,
+        return {"tag_name": "fast-v9.9.9", "assets": [{"name": "FastUrPal-Setup.exe", "browser_download_url": url,
                                                   "digest": "sha256:" + hashlib.sha256(body).hexdigest(), "size": len(body)}]}
 
     def run_update(self, release, download=BODY):
@@ -139,30 +139,28 @@ class UpdateNow(unittest.TestCase):
         self.assertEqual(code, 409)
         started.assert_not_called()
 
-    def test_each_app_finds_its_own_newest_release(self):
+    def test_it_finds_its_own_newest_release(self):
         def listed(tag, name, **more):
             return {**self.release(url=library.SETUP_FROM + tag + "/" + name), "tag_name": tag, **more} | {"assets": [
                 dict(self.release()["assets"][0], name=name, browser_download_url=library.SETUP_FROM + tag + "/" + name)]}
         page = [listed("fast-v0.1.9", "FastUrPal-Setup.exe"), listed("fast-v0.1.10", "FastUrPal-Setup.exe"),
                 listed("fast-v0.2.0", "FastUrPal-Setup.exe", prerelease=True), listed("v0.9.8", "urPal-Setup.exe")]
-        for fast, version, latest, setup in ((True, (0, 1, 9), "0.1.10", "FastUrPal-Setup"), (False, (0, 9, 7), "0.9.8", "urPal-Setup")):
-            with patch.object(library, "fast_app", return_value=fast), patch.object(library, "app_version", return_value=version):
-                code, result, started = self.run_update(page)
-            self.assertEqual((code, result["version"]), (200, latest))
-            self.assertEqual(Path(started.call_args[0][0][0]).name, f"{setup}-{latest}.exe")
+        with patch.object(library, "app_version", return_value=(0, 1, 9)):
+            code, result, started = self.run_update(page)
+        self.assertEqual((code, result["version"]), (200, "0.1.10"))  # not v0.9.8: that's another, older app
+        self.assertEqual(Path(started.call_args[0][0][0]).name, "FastUrPal-Setup-0.1.10.exe")
 
-    def test_fast_urpal_goes_by_its_own_version(self):
+    def test_it_goes_by_its_own_version(self):
         root = Path(tempfile.mkdtemp())
         (root / "backend").mkdir()
-        (root / "backend" / "version.txt").write_text("0.9.7")
         with patch.object(agent, "ROOT", root):
-            self.assertEqual((library.fast_app(), library.app_version()), (False, (0, 9, 7)))
-            (root / "backend" / "fast-version.txt").write_text("0.1.9")
-            self.assertEqual((library.fast_app(), library.app_version()), (True, (0, 1, 9)))
+            self.assertEqual(library.app_version(), (0, 0, 0))
+            (root / "backend" / "version.txt").write_text("0.1.9")
+            self.assertEqual(library.app_version(), (0, 1, 9))
 
     def test_nothing_happens_when_up_to_date(self):
         release = self.release()
-        release["tag_name"] = "v0.0.1"
+        release["tag_name"] = "fast-v0.0.1"
         code, result, started = self.run_update(release)
         self.assertEqual((code, result["started"]), (200, False))
         started.assert_not_called()

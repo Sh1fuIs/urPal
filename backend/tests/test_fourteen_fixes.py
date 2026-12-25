@@ -172,11 +172,10 @@ class Documents(FastSetup):
 
 
 class Rest(unittest.TestCase):
-    def test_a_phones_task_is_fast_in_fast_urpal(self):
-        for fast in (True, False):  # classic urPal keeps its own way
-            with patch.object(server.library, "fast_app", return_value=fast), patch.object(agent, "run") as run:
-                server.run_prompt("what's on my screen", quiet)
-            self.assertEqual(run.call_args[1], {"fast": fast})
+    def test_a_phones_task_is_a_fast_one(self):
+        with patch.object(agent, "run") as run:
+            server.run_prompt("what's on my screen", quiet)
+        self.assertEqual(run.call_args[1], {"fast": True})
 
     def test_a_link_and_its_text_are_one_and_two_rows_are_two(self):
         def thing(x, y, rect):

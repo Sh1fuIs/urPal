@@ -1,16 +1,16 @@
 'use client'
 
-import { ArrowUp, Check, Ellipsis, Flag, Mic, Zap } from 'lucide-react'
+import { ArrowUp, Ellipsis, Flag, Mic, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 import { KoiPond, POND_SIZE } from '@/lib/jarvis/koi-pond'
 import { library, type Quota } from '@/lib/jarvis/library'
+import { quotaLeft, quotaTitle } from '@/lib/jarvis/quota'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { cn } from '@/lib/utils'
-import { ApprovalBubble } from './island-panel'
-import { quotaLeft, quotaTitle } from './glance'
+import { ApprovalBubble } from './approval-bubble'
 import { useVoiceKey } from '@/lib/jarvis/approval-keys'
 import { FastReport, openReport } from './report-problem'
 import { PalEyes, type Mood } from './pal-eyes'
@@ -18,29 +18,9 @@ import { PondCard } from './pond-card'
 import { PondView } from './pond-view'
 import { VoiceIntro } from './voice-intro'
 
-/** Fast urPal is on (the small orange island instead of the usual one). */
-export const FAST_ON = 'urpal-fast'
-/** Opened by the Fast urPal app (Fast urPal.exe adds ?fast=1, see Launcher.cs): it starts in Fast mode. */
-export const FAST_APP = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('fast')
-/** The user said Continue on the sharing card once: later switches go straight to the loading bolts. */
+/** The user said OK on the sharing card (FastConsent) once: it isn't shown again. */
 export const FAST_OK = 'urpal-fast-ok'
 export const FAST_LOOK = 'urpal-fast-look'
-/** How many times "Keep classic" was picked on the card that says Fast urPal is now the default. */
-export const FAST_NO = 'urpal-fast-no'
-/** The urPal version that card was last answered on. */
-export const FAST_ASKED = 'urpal-fast-asked'
-/** After this many "Keep classic" answers (one per update), the card isn't shown again. */
-export const FAST_ASK_LIMIT = 2
-
-/** Whether to show "Fast urPal is now the default" on this version. Not to anyone who has said yes to Fast urPal
- *  before (switching back to Classic later is their choice and stays), nor after Keep classic twice; otherwise
- *  once per version until it's answered. */
-export function fastIntroDue(get: (key: string) => string | null, version: string) {
-  if (get(FAST_OK) === 'on') return false
-  if (Number(get(FAST_NO) || 0) >= FAST_ASK_LIMIT) return false
-  return get(FAST_ASKED) !== version
-}
-
 export type FastLook = 'citrus' | 'sunset' | 'tangerine' | 'peach'
 export const FAST_LOOKS: { id: FastLook; name: string; swatch: string }[] = [
   { id: 'sunset', name: 'Sunset', swatch: 'linear-gradient(90deg,#ff7a30,#ff5478)' },
@@ -55,7 +35,7 @@ const REPLY_HOLD_MS = 5 * 60_000
 /** How long Pal's eyes show how the task went. */
 const REPLY_FRESH_MS = 9000
 
-/** The chosen look (Settings > Fast urPal look); Sunset until another is picked. */
+/** The chosen look (the dots behind the three dots); Sunset until another is picked. */
 export function useFastLook(): [FastLook, (look: FastLook) => void] {
   const [look, setLook] = useState<FastLook>('sunset')
   useEffect(() => {
@@ -71,70 +51,21 @@ export function useFastLook(): [FastLook, (look: FastLook) => void] {
   return [look, (next: FastLook) => setPrefValue(FAST_LOOK, next)]
 }
 
-/** On Home, under the glance cards: Classic | Fast urPal. */
-export function ModePill({ onFast }: { onFast: () => void }) {
-  return (
-    <div role="radiogroup" aria-label="How urPal works" className="flex self-start rounded-full bg-white/[0.08] p-1 ring-1 ring-white/10">
-      <button type="button" role="radio" aria-checked="true"
-        className="rounded-full bg-white/[0.18] px-4 py-1.5 text-[13px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,.2)]">
-        Classic
-      </button>
-      <button type="button" role="radio" aria-checked="false" onClick={onFast}
-        className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold text-[#ffb347] transition-colors hover:bg-[#ff8c00]/15">
-        <Zap aria-hidden="true" className="size-3.5 fill-current" />
-        Fast urPal
-      </button>
-    </div>
-  )
-}
-
-/** What Fast urPal shares, shown the first time it's turned on: Cancel or Continue. As `intro`, it's the card after
- *  an update that says Fast urPal is now the default: Keep classic or Use Fast urPal. */
-export function FastConsent({ onCancel, onContinue, intro = false, look }: {
-  onCancel: () => void; onContinue: () => void; intro?: boolean
-  /** In the Fast urPal app: on koi water. Without it, classic's dark card. */
-  look?: FastLook
-}) {
+/** What is shared, once before the first task: Cancel, or OK, start. */
+export function FastConsent({ look, onCancel, onContinue }: { look: FastLook; onCancel: () => void; onContinue: () => void }) {
   const move = { initial: { opacity: 0, scale: 0.94 }, animate: { opacity: 1, scale: 1 }, exit: { opacity: 0, scale: 0.94 }, transition: { duration: 0.22 } }
-  const about = 'urPal watches the window it works in as live video, so it can act in about a second instead of a few.'
-  const lines = ['Only the window it works in, and only while a task runs.',
-    'Sent live to Google Gemini with your own API key. Nothing goes to urPal\'s developer, and nothing is saved on this PC.',
-    'Risky steps still ask you first.',
-    'Free Gemini keys let Google use what is sent to improve its products.']
-  if (look) return (
-    <PondCard look={look} role="dialog" aria-label="Turn on Fast urPal" {...move} className="w-full max-w-[460px]">
-      <p className="pond-card-title">Fast urPal</p>
-      <p className="mt-2 text-[14px] leading-snug font-medium">{about}</p>
-      <ul className="mt-3 flex flex-col gap-1.5 text-[13.5px] leading-snug font-medium">
-        {lines.map(line => <li key={line} className="flex gap-2"><Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" strokeWidth={3} />{line}</li>)}
-      </ul>
-      <div className="mt-5 flex gap-2">
-        <button type="button" onClick={onCancel} className="pond-card-second">Cancel</button>
-        <button type="button" onClick={onContinue} className="pond-card-first">Continue</button>
-      </div>
-    </PondCard>
-  )
   return (
-    <motion.div role="dialog" aria-label="Turn on Fast urPal" {...move}
-      className="w-full max-w-[460px] rounded-[26px] bg-[#16110c] p-5 text-white ring-1 ring-[#ff8c00]/35 shadow-[0_20px_60px_rgba(0,0,0,.6)]">
-      <p className="flex items-center gap-2 text-[17px] font-semibold">
-        <span className="grid size-8 place-items-center rounded-full bg-[#ff8c00] text-[#2a1200]"><Zap aria-hidden="true" className="size-4 fill-current" /></span>
-        {intro ? 'Fast urPal is now the default' : 'Fast urPal'}
+    <PondCard look={look} role="dialog" aria-label="Before you start" {...move} className="w-full max-w-[400px]">
+      <p className="pond-card-title">Before you start</p>
+      <p className="mt-2 text-[14px] leading-snug font-medium">
+        While a task runs, Google&apos;s Gemini sees the window urPal works in. With a free key, Google may use that to improve its products. Risky steps still ask you first.
       </p>
-      <p className="mt-3 text-[14px] leading-relaxed text-white/80">{about}</p>
-      <ul className="mt-3 flex flex-col gap-1.5 text-[13.5px] leading-snug text-white/70">
-        {lines.map(line => (
-          <li key={line} className="flex gap-2"><Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-[#ffb347]" />{line}</li>
-        ))}
-      </ul>
-      <div className="mt-5 flex gap-2">
-        <button type="button" onClick={onCancel}
-          className="flex-1 rounded-full bg-white/10 py-2.5 text-[14px] font-bold text-white hover:bg-white/15">{intro ? 'Keep classic' : 'Cancel'}</button>
-        <button type="button" onClick={onContinue}
-          className="flex-1 rounded-full bg-[#ff8c00] py-2.5 text-[14px] font-bold text-[#2a1200] hover:bg-[#ff9d24]">{intro ? 'Use Fast urPal' : 'Continue'}</button>
+      <div className="mt-4 flex gap-2">
+        <button type="button" onClick={onCancel} className="pond-card-second">Cancel</button>
+        <button type="button" onClick={onContinue} className="pond-card-first">OK, start</button>
       </div>
-      {intro && <p className="mt-3 text-center text-[12px] text-white/55">You can switch any time on Home.</p>}
-    </motion.div>
+      <p className="mt-3 text-[12px] leading-snug font-medium">Cancel only stops the setup. urPal stays on your PC: click its eyes any time to start again.</p>
+    </PondCard>
   )
 }
 
@@ -170,8 +101,6 @@ type FastIslandProps = {
   agents?: number
   onStop: () => void
   onDecide: (id: string, decision: 'run' | 'cancel' | 'trust') => Promise<void>
-  /** Pal's eyes: back to classic urPal. open: show the full answer there. */
-  onNormal: (open: boolean) => void
   /** Gemini requests left today, shown behind the three dots. */
   quota: Quota | null
   /** Report a problem is open (undefined: closed; null: the last task's log). It opens inside the orb. */
@@ -201,8 +130,6 @@ function FastQuota({ quota }: { quota: Quota }) {
 
 /** How long the orb waits after the pointer leaves before it starts shrinking back. */
 const LEAVE_MS = 450
-/** A tap on a touch screen opens the orb first: Pal's eyes only take you back to Classic once it's been open this long. */
-const SETTLE_MS = 350
 const ROOMY_AT = 24  // letters typed before the orb widens
 const ROOMY_WIDTH = 470  // px: the orb while a long request is typed
 const WIDEN_MS = 520  // the orb's width transition (OPEN), and a little more
@@ -262,7 +189,7 @@ function restingSpot(thing: HTMLElement, row: HTMLElement, island: HTMLElement):
  *  (koi-pond.ts, pond-view.tsx). What urPal says is typed into a small white bubble at the bottom (Buddy.cs) and
  *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
  *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
-export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, onNormal, quota, reportTask, onReportClose, onSkipVoice }: FastIslandProps) {
+export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, quota, reportTask, onReportClose, onSkipVoice }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
   // More: the whole reply (or error) opens right here in the orb, scrolling if it's long; it stays until Less.
@@ -272,7 +199,6 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   const [height, setHeight] = useState(ORB)
   const lastStatus = useRef(status)
   const leaving = useRef<number | undefined>(undefined)
-  const openedAt = useRef(0)
   const content = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const glass = useRef<HTMLDivElement>(null)
@@ -320,9 +246,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     return () => window.clearInterval(clock)
   }, [status])
 
-  // The orange buddy by the spot urPal works on, only while Fast urPal is on.
-  useEffect(() => postToLauncher(`buddy style fast ${look}`), [look])  // in the look's own colours
-  useEffect(() => () => postToLauncher('buddy style normal'), [])
+  // The orange buddy by the spot urPal works on, in the look's own colours.
+  useEffect(() => postToLauncher(`buddy style fast ${look}`), [look])
 
   // When a task ends its reply comes up in the bubble (use-jarvis.ts), and here above the prompt box once pointed at.
   useEffect(() => {
@@ -362,7 +287,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   const startsAt = useRef<ReturnType<typeof spot> | null>(null)
   const pickedAt = useRef<[number, number] | null>(null)
 
-  /** One of the look dots: kept in Settings like the picker there. */
+  /** One of the look dots: kept on this PC. */
   function pickLook(next: FastLook, dot: HTMLElement) {
     const { x, y } = spot(dot, glass.current!)
     pickedAt.current = [x, y]
@@ -409,9 +334,6 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     return () => window.clearTimeout(timer)
   })
   const open = view === 'loading' || wide || view === 'voice' || asked || staying || !!onSkipVoice
-  const wasOpen = useRef(open)
-  if (open && !wasOpen.current) openedAt.current = Date.now()
-  wasOpen.current = open
   useEffect(() => { if (!open) box.current?.blur() }, [open])
   useEffect(() => { if (!open || working || draft) setMore(false) }, [open, working, draft])
 
@@ -561,12 +483,8 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
             </motion.div>
           )}
         </AnimatePresence>
-        {/* In the Fast urPal app (FAST_APP) Pal's eyes are only Pal: there is no Classic to go back to. */}
-        {view !== 'loading' && (
-          <button type="button" title={FAST_APP ? 'Fast urPal' : 'Back to classic urPal'} aria-label={open && !FAST_APP ? 'Back to classic urPal' : 'Open Fast urPal'}
-            onClick={event => { if (!FAST_APP && open && Date.now() - openedAt.current > SETTLE_MS) { event.stopPropagation(); onNormal(false) } }}
-            className="fast-eyes"><PalEyes mood={mood} color="currentColor" /></button>
-        )}
+        {/* A click on Pal's eyes: the cursor is in the prompt box, ready to type. */}
+        {view !== 'loading' && <button type="button" title="Fast urPal" aria-label="Open Fast urPal" onClick={() => box.current?.focus()} className="fast-eyes"><PalEyes mood={mood} color="currentColor" /></button>}
       </div>
     </div>
     {pending && !loading && <ApprovalBubble key={pending.approval!.id} message={pending} onDecide={onDecide} />}
@@ -575,27 +493,3 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   </>)
 }
 
-/** Settings: which look Fast urPal has. */
-export function FastLookPicker() {
-  const [look, setLook] = useFastLook()
-  return (
-    <section className="flex flex-col gap-2.5 rounded-[22px] bg-white/[0.06] p-4 ring-1 ring-white/10">
-      <p className="flex items-center gap-2 text-[14px] font-semibold">
-        <Zap aria-hidden="true" className="size-4 fill-[#ffb347] text-[#ffb347]" />Fast urPal look
-      </p>
-      <div role="radiogroup" aria-label="Fast urPal look" className="flex flex-wrap gap-4">
-        {FAST_LOOKS.map(option => {
-          const chosen = option.id === look
-          return (
-            <button key={option.id} type="button" role="radio" aria-checked={chosen} onClick={() => setLook(option.id)}
-              className="flex flex-col items-center gap-1.5 text-[12px] font-semibold">
-              <span className={cn('h-7 w-14 rounded-full ring-1 ring-white/20', chosen && 'outline-2 outline-offset-2 outline-white')}
-                style={{ background: option.swatch }} />
-              <span className={chosen ? 'text-white' : 'text-white/60'}>{option.name}</span>
-            </button>
-          )
-        })}
-      </div>
-    </section>
-  )
-}

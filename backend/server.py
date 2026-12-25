@@ -114,8 +114,8 @@ def _guarded(work, emit):
 
 
 def run_prompt(prompt, emit):
-    """A task sent from a paired phone or Chrome's side panel (see remote.py). In Fast urPal it's a Fast task, as from the island."""
-    guarded(lambda: agent.run(prompt, emit, fast=library.fast_app()), emit)
+    """A task sent from a paired phone or Chrome's side panel (see remote.py): a Fast task, as from the island."""
+    guarded(lambda: agent.run(prompt, emit, fast=True), emit)
 
 
 def destination(step):
@@ -409,11 +409,9 @@ class Handler(SimpleHTTPRequestHandler):
                     emit("done")
                 else:
                     execute(saved["task"], emit, saved)
-            elif os.environ.get("JARVIS_CLASSIC"):
-                execute(prompt, emit)
             else:
-                # "voice": a spoken Fast task (the microphone, live_mode.py); its prompt is only a placeholder.
-                agent.run(prompt, emit, fast=payload.get("mode") in ("fast", "voice"), voice=payload.get("mode") == "voice")
+                # "voice": a spoken task (the microphone, live_mode.py); its prompt is only a placeholder.
+                agent.run(prompt, emit, fast=True, voice=payload.get("mode") == "voice")
 
         try:
             guarded(work, emit)

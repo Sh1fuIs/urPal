@@ -8695,8 +8695,8 @@ def stopped_words(why, done):
 
 def to_normal(prompt, emit, why, done, failure=True, so_far=""):
     """No fallback: a Fast task that fails (after the Live session's own restarts) stops and says why; it never
-    goes on in classic urPal. Routing a task that was never for Fast (an answer in words, a message for a person)
-    still goes to classic urPal: failure=False."""
+    goes on another way. A task that was never for a live session (an answer in words, a message for a person) is
+    done step by step instead (agent._run): failure=False."""
     if mine():
         agent.log_line(f"AGENT {mine().name} stopped: {why}")
         mine().failed = "" if done else why  # nothing done yet: its part is started again once the other agent is ready
@@ -8707,7 +8707,7 @@ def to_normal(prompt, emit, why, done, failure=True, so_far=""):
         agent.log_line(f"FAST stopped (no fallback): {why}")
         return agent.finish(prompt, stopped_words(why, done) + (f" What I had so far: {so_far}" if so_far else ""), emit)
     agent.log_line(f"FAST -> normal urPal: {why}")
-    emit("status", label="Switching to classic urPal")
+    emit("status", label="Working on it")
     note = (f"(Fast urPal started this task over live video and handed it to you: {why}. "
             + (f"Already done on screen: {'; '.join(done)}. Don't redo those: look at the window first.)" if done
                else "Nothing was done yet.)"))

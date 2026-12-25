@@ -224,7 +224,7 @@ class TheCardSaysSo(CardSetup):
             self.step.join(2)
             (card,) = [k for kind, k in self.events if kind == "approval"]
             self.assertEqual(card.get("voice", False), on)
-        page = (Path(__file__).resolve().parents[2] / "frontend/project/components/jarvis/island-panel.tsx").read_text(encoding="utf-8")
+        page = (Path(__file__).resolve().parents[2] / "frontend/project/components/jarvis/approval-bubble.tsx").read_text(encoding="utf-8")
         self.assertIn("You can just say yes or no", page)
         self.assertIn("Risky: approve with a click, or say no", page)
 
