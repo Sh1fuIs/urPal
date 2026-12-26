@@ -132,6 +132,7 @@ ANSWERED = ("Not done: the page has changed since your last Enter, so that Enter
 CLICK_WATCH, LINK_WATCH = 1.1, 1.9  # browser: seconds after a click to watch for a download or a new page; after a link
 A_PAGE = 5  # an early look needs at least this many things to click: fewer is a page that's still blank
 SAME_PAGE, NOT_MOVED = 0.9, 15  # the same page still: this share of its things, each within this far on the 0-1000 grid
+FEW_GONE = 2  # or all but this many, for a step that needs nothing of what's gone
 PAGE_CAME = ("Not done yet: the page changed while you were deciding this, so nothing was clicked. Look at the newest frame and "
              "on_screen. ")
 STILL_TO_DO = "{step} has NOT been done, and the task still needs it, also when you know the answer already: send it again now, unless the page makes it impossible."
@@ -2244,7 +2245,30 @@ def find_places(page, words):
 def weighty(call):
     """A step that must not be decided on a page still changing: the answer, typing, or a final button."""
     args = call.get("args") or {}
-    return call.get("name") in ("done", "type_text", "press_keys", "keyboard") or args.get("final") is True or bool(agent.RISKY_CLICK.search(str(args.get("name") or "")))
+    return call.get("name") in ("done", "type_text", "press_keys", "keyboard") and not single_keys(call) or args.get("final") is True \
+        or bool(agent.RISKY_CLICK.search(str(args.get("name") or "")))
+
+
+# Pressed on their own, these do something to what has the cursor or is selected, or load the page again.
+USE_THE_CURSOR = {"enter", "space", "tab", "delete", "del", "backspace", "insert", "f5"}
+
+
+def single_keys(call):
+    """Whether a step only presses keys the page or its player takes by themselves ("k" for pause, "f", esc, an arrow): none that confirms, deletes, goes
+    back or loads again, and no shortcut. Nothing on the list is used for them. Real: "pause it", said while a video's page still loaded, was held five
+    times, 2 to 4 s each, and once never came."""
+    if call.get("name") != "press_keys":
+        return False
+    try:
+        combos = desktop_apps.parse_keys(str((call.get("args") or {}).get("keys") or ""))
+    except ValueError:
+        return False
+    return all(len(combo) == 1 and combo[0] not in USE_THE_CURSOR for combo in map(tuple, combos)) and ui_focus.focus_in_text_box() is not True  # there it's typing
+
+
+def without_count(title):
+    """A title without the number of new things in front: "(97) Mouse - YouTube" is still that page at 98."""
+    return re.sub(r"^\(\d+\+?\)\s*", "", str(title or ""))
 
 
 def shows(clicked, title):
@@ -4625,11 +4649,23 @@ class Task:
         self.early_until = 0.0
         return screen
 
+    def all_there(self, call, still):
+        """Whether all that a click names is among the things that are `still` where they were, and none of it sends, pays or deletes."""
+        args = call.get("args") or {}
+        clicks = {"click": [args], "click_several": args.get("clicks")}.get(call.get("name"))
+        listed = self.marks[-1] if self.marks else {}
+        for one in clicks if isinstance(clicks, list) else [None]:
+            item = listed.get(grid(one.get("mark"))) if isinstance(one, dict) else None
+            if not item or weighty({"name": "click", "args": one}) or (item["kind"], item["name"]) not in still \
+                    or agent._plain(item["name"]) not in agent._plain(one.get("name") or item["name"]):
+                return False
+        return bool(clicks)
+
     def page_moved_on(self, calls):
         """Before the first step Gemini decided on an early look: True when the page has changed since in a way that matters,
         so it has to look again. Never sooner than the usual wait would have been over, so a filter's late results count
-        as before. A page that only got more things keeps a click: the thing is found by its name and place again anyway. An answer
-        read off the page needs a page that hasn't changed at all."""
+        as before. A page that only got more things keeps a click: the thing is found by its name and place again anyway. So it does with a
+        scroll, single keys and several clicks, when all they name is still there. An answer read off the page needs a page that hasn't changed at all."""
         early, self.early, self.page_still = self.early, None, False
         if not early:
             return False
@@ -4665,8 +4701,8 @@ class Task:
             return True
         marks = self.marks
         self.listing()
-        now = self.things()
-        if self.title() == title:
+        now, same_page = self.things(), without_count(self.title()) == without_count(title)
+        if same_page:
             self.marks = marks  # the numbers Gemini answers with are the ones it was given
         still = {t for t, (x, y) in had.items() if t in now and abs(now[t][0] - x) <= NOT_MOVED and abs(now[t][1] - y) <= NOT_MOVED}
         if len(still) == len(had) == len(now) and self.texts_seen == early["texts"]:
@@ -4674,6 +4710,10 @@ class Task:
             return False
         if len(still) >= SAME_PAGE * len(had) and not any(c.get("name") == "done" for c in calls) and (
                 len(now) <= len(had) / SAME_PAGE + 1 or [c.get("name") for c in calls] == ["click"]):
+            return False
+        # A page just opened lists 9 to 17 things, and one or two of them go as it fills up: 15 of 17 was "another page".
+        if same_page and len(had) - len(still) <= max(FEW_GONE, (1 - SAME_PAGE) * len(had)) and 2 * len(still) >= len(had) \
+                and calls and all(c.get("name") == "scroll" or single_keys(c) or self.all_there(c, still) for c in calls):
             return False
         agent.log_line(f"FAST the page changed while Gemini was thinking: it looks again ({len(still)} of {len(had)} things still there, {len(now)} now)")
         return True

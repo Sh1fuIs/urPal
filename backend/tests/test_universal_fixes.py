@@ -1980,6 +1980,40 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
         self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
 
+    def test_a_step_that_needs_nothing_of_what_changed_goes_ahead(self):
+        # Real, five times: "pause it", said while a video's page still loaded: 9 of 10 things still there and 42 now, and "k" was held for 2 to 4 s.
+        page = {f"Thing {n}": n * 20 for n in range(10)}
+        full = dict({name: x for name, x in page.items() if name not in ("Thing 3", "Thing 7")}, **{f"More {n}": 500 + n for n in range(32)})
+        keys = lambda text: {"name": "press_keys", "args": {"keys": text}}  # noqa: E731
+        click = lambda n, **more: dict({"mark": n + 1, "name": f"Thing {n}"}, **more)  # noqa: E731
+        several = lambda *clicks: {"name": "click_several", "args": {"clicks": list(clicks)}}  # noqa: E731
+        scroll = {"name": "scroll", "args": {"direction": "down"}}
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=False):
+            for calls, again in (([keys("k")], False), ([keys("f, k")], False), ([keys("escape")], False), ([scroll], False), ([scroll, keys("k")], False),
+                                 ([{"name": "click", "args": click(1)}], False), ([several(click(1), click(2))], False),
+                                 ([several(click(1), click(3))], True),                             # one of them is gone
+                                 ([several(click(1), {"mark": 2, "name": "Another"})], True),       # the number isn't that thing's
+                                 ([several(click(1), click(2, final=True))], True), ([several()], True), ([several(None)], True),
+                                 ([keys("enter")], True), ([keys("f, space")], True), ([keys("ctrl+v")], True), ([keys("ctrl+enter")], True),
+                                 ([keys("alt+left")], True), ([keys("f5")], True),                  # "it doesn't load", thought of half a page
+                                 ([keys("k"), {"name": "done"}], True), ([{"name": "wait"}], True), ([keys("no+such")], True),
+                                 ([{"name": "type_text", "args": {"text": "k"}}], True)):
+                with self.subTest(calls=calls):
+                    self.assertEqual(self._moved(page, full, calls=calls), (again, 1))
+            self.assertEqual(self._moved(page, full, calls=[keys("k")], title="(98) Page"), (False, 1))    # one more message came
+            self.assertEqual(self._moved(page, full, calls=[keys("k")], title="Another"), (True, 1))       # it went on to another page
+            other = dict({f"Thing {n}": n * 20 for n in range(4)}, **{f"Result {n}": n * 20 for n in range(30)})
+            for calls in ([scroll], [keys("k")], [several(click(1), click(2))]):                           # sorted anew: it hasn't seen the first ones yet
+                self.assertEqual(self._moved(page, other, calls=calls), (True, 1))
+        with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=True):
+            self.assertEqual(self._moved(page, full, calls=[keys("k")]), (True, 1))                        # the cursor is in a box: it's typing
+
+    def test_single_keys_dont_wait_for_new_words_and_the_others_do(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        for text, again in (("k", (False, 1)), ("enter", (True, 0))):
+            with patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=False):
+                self.assertEqual(self._moved(page, page, news=1, opened=False, says=["First comment"], calls=[{"name": "press_keys", "args": {"keys": text}}]), again)
+
     def test_a_page_named_after_what_was_clicked_needs_no_second_look(self):
         # Real: a video was open 0.2 s after the click, and its comments still loading held "I've opened it" back for another 1.1 s.
         page = {f"Thing {n}": n * 20 for n in range(20)}
