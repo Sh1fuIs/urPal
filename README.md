@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.5.0 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.5.1 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -208,6 +208,14 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.5.1
+
+**Voice mode lets you finish, and starts sooner**
+- **Fixed: your sentence could be cut in half.** If you began loud and went on softer, 0.5.0 took that for the end. In 26 minutes of real recordings it stopped too early five times, and with this fix not once. Please update.
+- **A site opens again after you closed its window.** Asked for YouTube again, urPal could say "already open" while the window was gone. That cost 14 s in a real session.
+- **Sounds in the room don't stop a task any more.** Soft talk or a video next to you is checked on the side first, and only words meant for urPal get through. In a replay of a real session, tasks were interrupted 2 times instead of 10, both times by the user's own words.
+- **A slow Gemini gets time to answer.** urPal asked "go on" too early, which cut off the answer it was waiting for.
 
 ## What's new in 0.5.0
 

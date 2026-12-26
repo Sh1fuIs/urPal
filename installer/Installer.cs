@@ -25,7 +25,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
-[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyVersion("0.5.1.0")]
 
 static class Setup {
 #if TESTROOT
@@ -35,7 +35,7 @@ static class Setup {
 #else
     public const string Name = "Fast urPal";
 #endif
-    public const string Version = "0.5.0";
+    public const string Version = "0.5.1";
     public const string Exe = "Fast urPal.exe";
 #if TESTROOT
     const string UninstallKey = @"Software\urPal-installtest\Uninstall";
