@@ -628,6 +628,7 @@ READY = (
 ELSEWHERE = ("The window in front, '{title}', is the user's own and no part of this task: leave it alone, whatever it shows. Start now: "
              "open {start} yourself with open_app, or open_url for a website. Don't ask first.")
 IN_FRONT = re.compile(r"(?i)\b(this|current|front|same|already open)\b|^\W*(none|n/?a|no)?\W*$")
+LOOKS = {"open_url", "go_to", "click", "scroll", "find_on_page"}  # steps that look something up, in a browser; type_text only with Enter: a search
 IN_A_WINDOW = {"go_to", "click", "click_several", "type_text", "press_keys", "keyboard", "scroll", "drag", "done", "find_on_page"}
 WRITTEN = "The text is written. ALREADY DONE, don't do any of it again:\n{steps}\n\n"
 GO_ON = ("Thinking it through isn't possible now, so do the task yourself, carefully, from the exact text here. What you write or "
@@ -2936,6 +2937,29 @@ class Task:
 
     listed_only = None  # the task that was told to open one of the results
     sought = None  # the task that was sent to look somewhere else already
+
+    ahead = None  # the task, and its words, that the small model was asked about while it works
+
+    def ask_ahead(self, name, args):
+        """Before a step that looks at a page: begins to ask whether they want to know something, in the background, so that it's there by the time of the answer and
+        "play it" waits for nothing. Only while both small models are free: they hear the user too, and that comes first."""
+        import agents  # here, not at the top: agents imports live_mode
+        looks = name in LOOKS or name == "type_text" and args.get("enter")
+        if looks and self.prompt != UNWRITTEN and (name == "open_url" or is_browser(self.hwnd)) and self.only_looking() and len(agents.usual_hearers()) == len(agents.HEARERS):
+            self.ahead = self.done, self.job()
+            small_ask.about(self.job(), wait=False)
+
+    def not_told(self, args):
+        """Whether they asked to know something, no page showed it, and the answer says so while Gemini calls it found. Real: "how many downloads does my repo have" got "GitHub
+        doesn't display the exact number", missing false, after two pages: the search step, made for just that question, never began."""
+        reply = str(args.get("reply") or "").strip()
+        if args.get("missing") is True or looked_up(args) or not reply or ONLY_ASKS.fullmatch(reply) or not self.done or not self.only_looking() \
+                or not self.ahead or self.ahead[0] is not self.done or self.ahead[1] != self.job():
+            return False
+        if small_ask.about(self.job()).get("to_know") is not True or small_ask.told(self.job(), reply) != "no":
+            return False
+        agent.log_line(f"FAST what they asked isn't in the answer, and it says it is: it goes on looking | {reply[:120]}")
+        return True
 
     found_out, pages_left, pages_given = None, [], []  # the task the search step ran in, the pages it found that weren't opened yet, and those that were
     times_asked = 0
@@ -10307,6 +10331,8 @@ def run(prompt, emit, voice=False, part=""):
                 if name == "done":
                     task.hold = True  # no pictures of the window meanwhile
                     with timed("finding out where to look"):
+                        if task.not_told(args):
+                            args = dict(args, missing=True)
                         helped = task.find_out(args)
                     task.hold = False
                     if helped:
@@ -10375,6 +10401,7 @@ def run(prompt, emit, voice=False, part=""):
                     softly = ""
                 with task.sending:
                     task.busy, task.hold = True, False
+                task.ask_ahead(name, args)
                 began, before, title_before, worked_in = time.time(), front_window(), task.title(), task.hwnd
                 task.acted_at, task.touch = began, touches()
                 if "gemini deciding" not in STEP:

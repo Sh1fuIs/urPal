@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ import _isolate  # noqa: F401  (first: tests never touch the real urPal data)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import agent
+import agents
 import desktop_apps
 import live_mode
 import small_ask
@@ -21,7 +23,7 @@ import ui_tree
 from test_fast_mode import FastSetup, call, quiet
 
 GERMAN, ENGLISH = 0x0407, 0x0409
-NOTHING = {"means": "", "task": False, "closes": "nothing", "tabs": False, "download": False, "send_it": False, "turns": "nothing"}
+NOTHING = {"means": "", "task": False, "closes": "nothing", "tabs": False, "download": False, "send_it": False, "turns": "nothing", "to_know": False}
 
 
 class Asked(FastSetup):
@@ -52,6 +54,87 @@ class Asked(FastSetup):
         if got is None:
             raise ConnectionError("busy")
         return {"for": got} if fields is small_ask.BOX else {**NOTHING, **got}
+
+
+class KeepsLooking(Asked):
+    """Real: "how many downloads my repo have" got "GitHub doesn't display the exact number", missing false, after two pages. The search step waits for missing true."""
+    ASKED = "Can you check how many downloads my repo have now?"
+    NOT_SHOWN = "I've checked your GitHub repository, but GitHub doesn't display the exact number of downloads."
+    says = {ASKED: {"to_know": True}, f"{NOT_SHOWN} > {ASKED}": {"told": "no"}, f"There are none yet. > {ASKED}": {"told": "yes"}, f"The tool is down. > {ASKED}": {"told": "no"},
+            f"I can't tell. Whose do you mean? > {ASKED}": {"told": "asks"}, "open my repo": {"task": True}}
+
+    def setUp(self):
+        super().setUp()
+        self.free = list(agents.HEARERS)
+        self.start(patch("agents.usual_hearers", side_effect=lambda: self.free))
+        self.opened, self.notes = [], []
+        self.start(patch.object(agent, "open_in_browser", side_effect=lambda url, *a, **k: (self.opened.append(url), {"ok": True})[1]))
+        self.start(patch.object(live_mode.Task, "browser_after_open", return_value=None))
+        self.start(patch("agents.where_to_look", side_effect=lambda notes, looked: self.notes.append(notes) or [("https://counter.example/tool", "Type the name.")]))
+
+    def asks(self, *answers, words=ASKED, steps=None):
+        return self.fast(words, (steps or [call("open_url", url="https://github.com/a/b")]) + [call("done", **{"missing": False, "seen": "nothing", **a}) for a in answers])
+
+    def test_it_goes_on_looking_when_the_answer_only_says_it_isnt_shown(self):
+        live = self.asks({"reply": self.NOT_SHOWN}, {"reply": "The tool counts all of them.", "seen": "Total"})
+        self.assertEqual(self.opened, ["https://github.com/a/b", "https://counter.example/tool"])
+        self.assertIn(self.NOT_SHOWN, self.notes[0])
+        self.assertIn("opened a page for you", live.answers[1][0]["response"]["check"])
+        self.assertEqual((self.finished, len(self.questions)), (["The tool counts all of them."], 2))   # what they want, and whether it's told: no more
+
+    def test_it_ends_when_no_page_shows_it(self):
+        self.asks({"reply": self.NOT_SHOWN}, {"reply": "The tool is down."}, {"reply": "The tool is down."}, {"reply": "The tool is down."})
+        self.assertEqual((len(self.finished), len(self.notes)), (1, live_mode.FIND_TIMES))
+        self.assertIn("The tool is down.", self.finished[0])
+
+    def test_what_is_answered_or_only_done_is_left_alone(self):
+        for words, answer, asked in ((self.ASKED, {"reply": "There are none yet."}, 2), (self.ASKED, {"reply": "I can't tell. Whose do you mean?"}, 2),
+                                     (self.ASKED, {"reply": "Whose do you mean?"}, 1),                           # only a question back
+                                     (self.ASKED, {"reply": "It has many.", "seen": "Many downloads"}, 1),       # read on a page
+                                     ("open my repo", {"reply": "I have opened it."}, 1)):                       # nothing to know
+            small_ask.ASKED.clear()
+            self.questions.clear()
+            self.finished.clear()
+            with self.subTest(answer=answer):
+                self.asks(answer, words=words)
+                self.assertEqual((self.finished, self.notes, len(self.questions)), ([answer["reply"]], [], asked))
+
+    def test_without_an_answer_from_the_small_model_its_as_before(self):
+        self.says = {}
+        self.asks({"reply": self.NOT_SHOWN})
+        self.assertEqual((self.finished, self.notes), ([self.NOT_SHOWN], []))
+
+    def test_hearing_comes_first_when_a_limit_is_used_up(self):
+        self.free = self.free[:1]
+        self.asks({"reply": self.NOT_SHOWN})
+        self.assertEqual((self.finished, self.questions), ([self.NOT_SHOWN], []))
+
+    def test_the_first_question_is_asked_while_it_works(self):
+        task, release = live_mode.Task(self.ASKED, quiet), threading.Event()
+        with patch("agents.understand", side_effect=lambda *a, **k: release.wait(2) and {**NOTHING, "to_know": True}), patch.object(live_mode, "is_browser", return_value=True):
+            began = time.time()
+            task.ask_ahead("scroll", {})
+            self.assertLess(time.time() - began, 0.2)                                              # nothing waits for it
+            release.set()
+            self.assertTrue(small_ask.about(self.ASKED)["to_know"])
+        for name, args, browser, done in (("press_keys", {"keys": "k"}, True, []), ("wait", {}, True, []), ("type_text", {"text": "a line"}, True, []), ("click", {}, False, []),
+                                          ("click", {}, True, ['type_text {"text": "a line in a form"}'])):
+            other = live_mode.Task(self.ASKED, quiet)
+            other.done = done
+            with self.subTest(name=name), patch.object(live_mode, "is_browser", return_value=browser), patch.object(small_ask, "about", side_effect=AssertionError("asked")):
+                other.ask_ahead(name, args)
+                self.assertIsNone(other.ahead)
+
+    def test_words_that_changed_since_are_not_waited_for(self):
+        task = live_mode.Task(self.ASKED, quiet)
+        with patch.object(live_mode, "is_browser", return_value=True):
+            task.ask_ahead("click", {})
+        task.done.append('click {"name": "Releases"}')
+        self.assertTrue(task.not_told({"reply": self.NOT_SHOWN, "seen": "nothing", "missing": False}))
+        self.assertFalse(task.not_told({"reply": self.NOT_SHOWN, "seen": "nothing", "missing": True}))   # Gemini says so itself: nothing to ask
+        task.prompt += " And close the tab."
+        with patch.object(small_ask, "about", side_effect=AssertionError("asked")):
+            self.assertFalse(task.not_told({"reply": self.NOT_SHOWN, "seen": "nothing", "missing": False}))
 
 
 class ShortRequests(Asked):
