@@ -68,6 +68,8 @@ VERSION_WORDS, VERSION_SHARE, JOINT = 8, 0.7, 5  # words a text has at least to 
 REPEAT_TEXT = 40  # characters: a text this long typed twice in one task is held once (a search typed again isn't)
 NUDGE_SILENT = 4.0  # seconds of silence with its turn not ended (it's still deciding), before it's told anyway
 NUDGE_AGAIN = 2.0  # seconds an answer to a nudge gets. One came every second: each cut off the answer to the one before, 14 s long, whenever Google needed over a second
+SLOW_TIMES, SLOW_MOST = 2.5, 6.0  # either is at least this many times what Gemini usually took for its last steps, and at most this long for that. Real: at 2.1 s a
+# step it was told to go on after 4, 6 and 8 s, each cut off its answer, and "I lost track there" came half a second before the last one
 QUIET_LIMIT = 4  # nudges in a row with nothing done (one that got no answer at all counts twice): Live has stalled, normal urPal takes over
 SPOKEN_WAIT = 4  # seconds for an answer that was said to come again, written out
 FIRST_WAIT = 12  # seconds for the first action after the request
@@ -1454,6 +1456,7 @@ def step_line(total, quiet_messages):
     known = sum(v for k, v in parts if not STEP.get("_inner_" + k))
     shown = " | ".join(f"{k} {v * 1000:.0f}" for k, v in parts)
     extra = f" | {quiet_messages} Gemini message(s) without an action" if quiet_messages else ""
+    extra += f" | {STEP.get('_read')} tokens read" if STEP.get("_read") else ""
     return f"FAST timing ms | {shown} | other {max(0.0, total - known) * 1000:.0f} | step {total * 1000:.0f}{extra}"
 
 
@@ -1722,6 +1725,12 @@ def card_for(combos, box, program="", typed=False, form=False):
         if is_composer(box) or box.get("kind") != "combobox" and box.get("search") is not True and not SEARCH_BOX.search(A_DETAIL.sub(" ", name) if form else name):
             return MAY_SEND
     return ""
+
+
+def unhurried(least, took):
+    """How long a silent Gemini is left alone (seconds): `least`, and longer when its last steps took long (`took`)."""
+    usual = sorted(took)[len(took) // 2] if took else 0
+    return max(least, min(SLOW_MOST, SLOW_TIMES * usual))
 
 
 def kinds_in(message):
@@ -2577,7 +2586,7 @@ class Task:
         self.drafts_told, self.chained = set(), False  # (window, text) of the drafts Gemini was told of; typing on in one keyboard call
         self.hours_told, self.ranges = set(), {}
         self.left_tabs, self.tabs_before, self.tabs_told = [], set(), set()  # ids: tabs it opened another one from; those there then; ones it was brought back from
-        self.opened = set()  # the pages opened in this task (site and path): opening one again only adds a tab
+        self.opened = {}  # the pages opened in this task (site and path), and the window of each: opening one again only adds a tab
         self.chrome_windows = set()  # urPal's own Chrome windows this task opened through the extension
         self.landed = {}  # where each of them ended up (gmail.com goes on to mail.google.com)
         self.titles = set()  # every title the windows and tabs worked in had during the task: those tabs are ours
@@ -5035,7 +5044,10 @@ class Task:
 
     def in_front(self, page):
         """Whether a page opened before is the one showing now. With two tabs open, the other one was in front and Gemini was
-        told it was on this one: it went round in circles until the time was up. An app that doesn't say counts as yes."""
+        told it was on this one: it went round in circles until the time was up. A browser that doesn't say counts as yes, but only the very window it
+        was opened in. Real, by voice: everything was closed, and "open YouTube" was "already open" in Claude, and then in a new, empty browser: 14 s."""
+        if self.opened.get(page, self.hwnd) != self.hwnd or not is_browser(self.hwnd):
+            return False
         now = site_page(address) if (address := ui_tree.document_url(self.hwnd)) else ""
         return not now or now in (page, self.landed.get(page))
 
@@ -6109,7 +6121,7 @@ class Task:
                 browser = in_chrome[0] if in_chrome and in_chrome[0] else self.browser_after_open(before, was)
                 if browser:
                     self.hwnd, self.opened_in = browser, self.reply_number
-                    self.opened.add(page)
+                    self.opened[page] = browser
                     point_at(self.emit, browser, "Opened " + (urlsplit(url).netloc or "the page"))
                     late = self.arrives(since, page_before)
                     if late:
@@ -9470,6 +9482,24 @@ def run(prompt, emit, voice=False, part=""):
         agent.log_line(f"FAST voice: listened once more, {time.time() - began:.1f}s | a request: {request} | {heard_now[:120]}")
         closer.append([number, piece, heard_now, request, words, answer])
 
+    def listen_aside(number, sound):
+        """Voice mode: somebody spoke softly in the middle of a task. Gemini drops its step for every sound it gets. Real: seven of them in 100 s, a video or
+        somebody in the room, each cost 3 to 6 s. A second listener hears it first; with none to ask, Gemini gets it as before."""
+        asked_for[:] = [at for at in asked_for if time.time() - at < 60]
+        if len(asked_for) < WRITTEN_DOWN * 2 // 3:  # the rest is for the user's own words
+            asked_for.append(time.time())
+            threading.Thread(target=aside, args=(pieces, number, sound), daemon=True, name="urPal aside").start()
+
+    def aside(listener, number, sound):
+        import agents
+        began = time.time()
+        try:
+            words, request = agents.listen_closer(sound, "", open_names(), accent_note())
+        except (OSError, ConnectionError, ValueError) as error:
+            return agent.log_line(f"FAST voice: soft words during a task go to Gemini, nobody else could listen ({type(error).__name__}: {str(error)[:80]})")
+        agent.log_line(f"FAST voice: soft words during a task, {time.time() - began:.1f}s | for urPal: {request} | {words[:120]}")
+        listener.heard_later(number, request != "no")
+
     def did_you_say(words):
         """Voice mode, on a thread of its own: a card with what they most likely said. Yes does it; No, other words or DID_YOU_SAY seconds take it away."""
         ident, entry = agent.uuid.uuid4().hex, {"event": threading.Event(), "decision": None, "folder": None, "card": {
@@ -9519,6 +9549,7 @@ def run(prompt, emit, voice=False, part=""):
             task.talking = lambda: bool(pieces) and pieces.talking()  # ends a wait: "pause it" was heard, and it went on waiting for the page
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
+            pieces.on_later = listen_aside
             pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
             feed.send_to(pieces)
             task.idle = True
@@ -9546,6 +9577,7 @@ def run(prompt, emit, voice=False, part=""):
         last_call, held = None, None  # the last action done, and a repeat of it that was held back once
         call_words = 0  # voice mode: the last piece with words when that action was done
         streak_on, streak, streak_shows = "", 0, set()  # the named thing clicked last, how many times in a row, and what the window showed before each
+        took = collections.deque(maxlen=5)  # how long Gemini took to decide on its last steps
         round_of, rounds = None, 0  # the last call as it was sent, and how many times in a row with nothing changed by it
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
@@ -9696,7 +9728,8 @@ def run(prompt, emit, voice=False, part=""):
                         continue
                     handover = "Gemini Live didn't start on the task"
                 elif acted and silent - (SLOW_PATIENCE if task.slow else 0) > (NUDGE_TURN if turn_over and not quiet else NUDGE_AFTER if turn_over
-                                         else NUDGE_AGAIN * (2 if thinking else 1) if quiet else THINK_QUIET + 1 if thinking else NUDGE_SILENT):
+                                         else unhurried(NUDGE_AGAIN * (2 if thinking else 1), took) if quiet else THINK_QUIET + 1 if thinking
+                                         else unhurried(NUDGE_SILENT, took)):
                     # Gemini takes about a second to decide: a nudge at 1 s interrupted it, and it answered both (the
                     # same action twice). Only a turn it ended without acting, or a long silence, gets one, and the next one
                     # leaves that one time to be answered. A stall is found as fast as ever: silence counts twice.
@@ -9856,6 +9889,7 @@ def run(prompt, emit, voice=False, part=""):
                         pieces.mine_after_all()
                     send("text", HEARD_AGAIN.format(words=message["sure"]))
             said += words_in(message)
+            STEP["_read"] = (message.get("usageMetadata") or {}).get("promptTokenCount") or STEP.get("_read", 0)
             content = message.get("serverContent") or {}
             calls = (message.get("toolCall") or {}).get("functionCalls") or []
             called_at = time.time() if calls else called_at
@@ -9865,7 +9899,7 @@ def run(prompt, emit, voice=False, part=""):
                 quiet_messages += 1
                 # The turn that CARRY_ON or a nudge cuts off isn't Gemini stopping: it's deciding on the next step. Cut off by a sound, with nothing said by
                 # urPal just before, it is: then it's asked to go on at once.
-                cut = cut or bool(content.get("interrupted")) and time.time() - told_on < NUDGE_AGAIN
+                cut = cut or bool(content.get("interrupted")) and time.time() - told_on < unhurried(NUDGE_AGAIN, took)
                 if content.get("turnComplete"):
                     turn_over, cut = turn_over or not cut and time.time() - told_on > CUT_OFF, False
                 if pieces and content.get("interrupted"):
@@ -10305,6 +10339,7 @@ def run(prompt, emit, voice=False, part=""):
                 task.acted_at, task.touch = began, touches()
                 if "gemini deciding" not in STEP:
                     STEP["gemini deciding"] = began - asked
+                    took.append(began - asked)
                 try:
                     with timed(name):
                         result = task.late_download()

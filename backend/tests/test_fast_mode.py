@@ -1328,7 +1328,10 @@ class FastTask(FastSetup):
         self.assertEqual(live_mode.site_page("youtube.com"), live_mode.site_page("https://www.youtube.com/"))
         self.assertNotEqual(live_mode.site_page("youtube.com"), live_mode.site_page("youtube.com/results?q=a"))
         task = live_mode.Task("open youtube", lambda *a, **k: None)
-        task.opened = {live_mode.site_page("youtube.com")}
+        task.hwnd, task.opened = 5, {live_mode.site_page("youtube.com"): 5}
+        browser = patch.object(live_mode, "is_browser", return_value=True)
+        browser.start()
+        self.addCleanup(browser.stop)
         with patch.object(live_mode, "usable", return_value=True), \
              patch.object(agent, "open_in_browser") as opener:
             result = task.act("open_url", {"url": "https://www.youtube.com"})

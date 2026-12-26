@@ -242,6 +242,9 @@ class Pieces:
     LEFTOVER = 2.2          # while the PC plays, this many times is enough for that: what's left of a video's sound was 2.2 to 4.9 times softer than the user,
                             # and an ad's first words cut off "I clicked the video", which then came 2 s later. Their softest "pause it" was 2.0 times softer
     LATER = 50              # while a task is under way it waits for its end, or this many pieces, so it can't cut off a step; the user's voice goes at once
+    ASIDE, CHATTER, ANSWER = 25, 30, 20  # until then it's listened to on the side, once it ends or after this many pieces: what's nothing for urPal never reaches Gemini.
+                            # Talk that goes on after that is heard in longer parts: 15 of them in 100 s would use up the free requests. Once somebody
+                            # listens to it, it waits this many pieces longer than LATER for the answer, which takes 1 to 3 s
     RISE = 1.3              # one phrase raises how loud the user is known to be this much at most: after one shout 19 of 34 normal requests counted as a TV
     BRIDGE = 3              # pieces of sound without a voice that still go on with a sentence: typing right after a request kept it open for 6 s
     BANG = 1.5              # the loudest piece of a sentence counts at most as this many times the second loudest: a bang in it isn't its loudness
@@ -266,6 +269,9 @@ class Pieces:
         self.working, self.later = working, False  # whether a task is under way; whether soft speech waits for its end
         self.playing = lambda: False  # whether the PC plays sound right now: what comes through of it can be louder than the user, and says nothing about them
         self.played, self.guess = False, True  # whether it did during this piece; whether to tell voices apart at all: not after a wrong guess
+        self.on_later = None  # called with a number and the sound of soft speech that waits; heard_later(number, whether it's for urPal) is the answer
+        self.chatter = False  # whether the last one was nothing for urPal, in this task
+        self.side = [0, 0, None]  # that number, how many of the waiting pieces it was about (0: not asked), and the answer (None: not there yet)
         self.on_soft = None  # called before the end of a piece that's much softer than the user's voice
         self.joined = False  # what waited goes as one piece with what comes right after it: the user's words don't wait for the answer to a TV's
         self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=max(self.BEFORE, self.WHISPER)), collections.deque()
@@ -329,6 +335,7 @@ class Pieces:
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
         self.music = self.under = 0
         self.saying, self.broken, self.later, self.joined = [], False, False, False
+        self.side = [self.side[0], 0, None]
         self.waiting.extend(self.weigh(sound) for sound in begun + list(self.missed))  # begun before it was ready
         self.known, self.deciding, self.resting = self.count, 0, False
 
@@ -354,16 +361,39 @@ class Pieces:
         while self.waiting and not self.deciding:
             waited, self.later = self.later, not self.speaking and self.softly()
             if self.later:
-                return
+                if not self.not_for_us():
+                    return
+                continue
             self.joined = self.joined or waited
             self._pass_on(*self.waiting.popleft())
         self.joined = self.joined and bool(self.waiting)
         if not self.speaking and not self.deciding and self.quiet >= self.REST:
             self.first = True  # what comes next is a new request
 
+    def not_for_us(self):
+        """Soft speech waits: it's listened to on the side, once. True when that was nothing for urPal, and it's gone."""
+        number, many, wanted = self.side
+        if many and wanted is False:
+            for _ in range(min(many, len(self.waiting))):
+                self.waiting.popleft()
+            self.recent.clear()
+            self.side, self.later, self.chatter = [number, 0, None], False, True
+            return True
+        ended = len(self.waiting) > self.REST and not any(piece[1] for piece in list(self.waiting)[-self.REST:])
+        if self.on_later and not many and (len(self.waiting) >= self.CHATTER if self.chatter else ended or len(self.waiting) >= self.ASIDE):
+            self.side = [number + 1, len(self.waiting), None]
+            self.on_later(number + 1, b"".join(piece[0] for piece in [*self.recent, *self.waiting]))
+        return False
+
+    def heard_later(self, number, wanted):
+        """The answer to on_later, from another thread. One that comes too late, when the piece went to Gemini already, changes nothing."""
+        side = self.side
+        if side[0] == number:
+            side[2] = wanted
+
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
-        return bool(self.voice and len(self.waiting) < self.LATER and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
+        return bool(self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
                     and self.not_theirs(max(piece[3] for piece in [*self.recent, *self.waiting]), [piece[2] for piece in [*self.recent, *self.waiting] if piece[2]], self.MORE))
 
     def not_theirs(self, top, tones, least):
@@ -446,6 +476,7 @@ class Pieces:
             self.sung = len(self.tones)  # what made it speech counts too. Real: "open YouTube" has six of them, four were counted, and for "pause it" one of three:
                                          # nobody was asked for the words of a request that short. In 24 minutes that was so for 47 of 192, and 45 had words in them
             self.count += 1
+            self.side, self.chatter = [self.side[0], 0, None], False
             self.mark("activityStart")
             self.told = False
             self.tell()

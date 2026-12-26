@@ -246,6 +246,42 @@ class WhatCountsAsSpeech(unittest.TestCase):
             pieces(sound)
         self.assertEqual(marks, ["activityStart", "activityEnd"])
 
+    def beside_a_task(self, *said, wanted=None, after=8):
+        """What Gemini gets, and what is listened to on the side, while a task is under way. wanted: the answer to that, given `after` pieces later."""
+        marks, asked, sent = [], [], []
+        pieces = mic.Pieces(sent.append, lambda what: marks.append((what, at)), working=lambda: True)
+        pieces.voice, pieces.on_later = 4500, lambda number, sound: asked.append((number, at, len(sound) // 3200))
+        for at, sound in enumerate([*[QUIET] * 8, *said]):
+            pieces(sound)
+            if asked and wanted is not None and at == asked[-1][1] + after:
+                pieces.heard_later(asked[-1][0], wanted)
+        return marks, asked, pieces
+
+    def test_soft_talk_that_is_not_for_urpal_never_interrupts_a_task(self):
+        # Real: seven sounds in 100 s from a video or somebody in the room, each 5 s old when Gemini got it: it dropped its step and had to be told to go on.
+        soft = [voice(1300)] * 6 + [QUIET] * 60
+        marks, asked, pieces = self.beside_a_task(*soft, wanted=False)
+        self.assertEqual((marks, len(asked)), ([], 1))
+        self.assertLessEqual(asked[0][1], 8 + 6 + pieces.REST)  # as soon as it ends
+        self.assertGreaterEqual(asked[0][2], 6 + pieces.REST)  # and all of it
+        marks, asked, pieces = self.beside_a_task(*soft * 3, wanted=False)
+        self.assertEqual((marks, len(asked)), ([], 3))  # the next ones are listened to by themselves, in longer parts
+        self.assertGreaterEqual(asked[1][2], pieces.CHATTER)
+        # The user's own voice goes at once, also right after such a sound.
+        marks, _, _ = self.beside_a_task(*[voice(1300)] * 6, *[QUIET] * 20, *[voice(4500)] * 6, *[QUIET] * 8, wanted=False)
+        self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
+        self.assertLessEqual(marks[0][1], 8 + 26 + 3)
+
+    def test_soft_words_that_are_for_urpal_go_to_gemini_sooner(self):
+        marks, asked, pieces = self.beside_a_task(*[voice(1300)] * 6, *[QUIET] * 60, wanted=True)
+        self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
+        self.assertLess(marks[0][1], 8 + pieces.LATER - 20)
+        # Nobody else could listen, or too late: Gemini gets it as before.
+        for wanted, after in ((None, 0), (False, 62)):
+            marks, _, pieces = self.beside_a_task(*[voice(1300)] * 6, *[QUIET] * 80, wanted=wanted, after=after)
+            self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
+            self.assertLessEqual(marks[0][1], 8 + pieces.LATER + pieces.ANSWER)
+
     def test_a_sentence_ends_with_a_tv_on(self):
         ends, pieces = [], None
         pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
@@ -406,6 +442,32 @@ class Spoken(fast.FastSetup):
 
 
 class StepsAndSounds(Spoken):
+    def test_soft_words_during_a_task_are_listened_to_by_somebody_else_first(self):
+        import agents
+        told, answers = [], iter([("the weather today", "no"), ("stop that", "yes"), ConnectionError("busy")])
+
+        def closer(*_):
+            got = next(answers)
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        def act(name, args):
+            pieces = made[0]
+            for number in (1, 2, 3):
+                pieces.on_later(number, b"sound")
+                time.sleep(0.05)
+            return {"ok": True}
+        made, build = [], mic.Pieces
+
+        def pieces(*a, **k):
+            made.append(build(*a, **k))
+            made[-1].heard_later = lambda number, wanted: told.append((number, wanted))
+            return made[-1]
+        with patch.object(agents, "listen_closer", side_effect=closer), patch.object(mic, "Pieces", side_effect=pieces), patch.object(live_mode, "open_names", return_value=[]):
+            self.run_voice([said("press the first"), call("press", keys="1"), call("done", reply="Pressed."), self.CLOSED], acted=act)
+        self.assertEqual(told, [(1, False), (2, True)])  # nobody could listen to the third: Gemini gets it as before
+
     def test_a_step_waits_for_a_sound_and_is_then_done(self):
         # A cough: "the user is still talking" went back to Gemini, which then waited for words that never came.
         busy = iter([True] * 6)

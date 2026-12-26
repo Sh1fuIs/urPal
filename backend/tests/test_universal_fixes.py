@@ -2346,7 +2346,7 @@ class SweepOfNeverRules(unittest.TestCase):
 
     def _tab_key(self, keys, prompt="find the price", opened=()):
         task = live_mode.Task(prompt, lambda *a, **k: None)
-        task.hwnd, task.opened = 5, set(opened)
+        task.hwnd, task.opened = 5, dict.fromkeys(opened, 5)
         with patch.object(live_mode, "is_browser", return_value=True), patch.object(agent, "log_line"), \
              patch.object(task, "title", return_value="Shop - Chrome"), \
              patch.object(agent, "press_keys", return_value={"ok": True}), patch.object(live_mode.desktop_apps, "press", return_value={"ok": True}):
