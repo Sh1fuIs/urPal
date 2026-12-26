@@ -253,9 +253,9 @@ class Pieces:
                             # taken for theirs, and after it six of their requests were refused as somebody else's
     BEGINS, GOES_ON = 1.7, 1.2  # while the PC plays, a piece needs this many times what's usually left of the PC's sound (echo_out.py) to begin somebody's
                             # speech, and to go on with it: in 28 made-up rooms a video was taken for the user 127 s instead of 306, and no request was lost
-    DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on
-    FADED, FADES = 3, 10    # and this many in a row, all this many times softer than its loudest, are its end: they stopped, and something else goes on
-    TUNES, JUMP, ABOVE = 5, 2.2, 1.25  # music from another device: this many of the 2.5 s before they began had a pitch in them, and they're this many times
+    DIP = 8                 # inside a sentence: what's this many times softer than its loudest piece is a pause, also with a TV on. Only that: for one version 1 s
+                            # of sound 3 times softer was its end too, and in 26 minutes of real recordings it ended five requests, four of them in the middle
+    TUNES, JUMP, ABOVE, UNDER = 5, 2.2, 1.25, 10  # music from another device: this many of the 2.5 s before they began had a pitch in them, and they're this many times
                             # louder. Then what's no louder than it was (and a bit) isn't them. Their own recordings with a ring tone, an alarm or a video
                             # mixed in at a quarter of their voice: requests went out 0.6 to 1.4 s after the last word, half of them, and now 0.4 to 0.5
     FIRSTS = 5              # the first requests with words: when most of them would count as a TV's, the loud one was a shout. After a shout as the very first
@@ -276,8 +276,8 @@ class Pieces:
         self.tops, self.unsung = [0, 0], 0  # its two loudest 100 ms with a voice; how many without one went by since the last with one
         self.hushed = collections.deque(maxlen=100)  # whether the last ones had a voice in them that was too soft
         self.lately = collections.deque(maxlen=self.LATELY)  # how loud the last ones were
-        self.around, self.music, self.under, self.faded = collections.deque(maxlen=25), 0, 0, 0  # (how loud, whether with a pitch) of what isn't them; how loud
-                            # the music is while they speak; how many in a row were no louder than that, or much softer than this piece's loudest
+        self.around, self.music, self.under = collections.deque(maxlen=25), 0, 0  # (how loud, whether with a pitch) of what isn't them; how loud the music is while
+                            # they speak; how many in a row were no louder than that
         self.firsts = []    # how loud their first requests were
         self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
         self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST, its tones, whether the PC played]
@@ -327,7 +327,7 @@ class Pieces:
         self.recent.clear()
         self.waiting.clear()
         self.speaking, self.first, self.quiet, self.gap, self.length = False, True, 99, 0, 0
-        self.music = self.under = self.faded = 0
+        self.music = self.under = 0
         self.saying, self.broken, self.later, self.joined = [], False, False, False
         self.waiting.extend(self.weigh(sound) for sound in begun + list(self.missed))  # begun before it was ready
         self.known, self.deciding, self.resting = self.count, 0, False
@@ -439,7 +439,7 @@ class Pieces:
                 self.noisy, was = sum(level > 0 for level in last) >= self.STARTS or self.noisy and any(last), self.noisy
                 self.sounds += was and not self.noisy
                 return
-            self.speaking, self.noisy, self.gap, self.length, self.under, self.faded = True, False, 0, 0, 0, 0
+            self.speaking, self.noisy, self.gap, self.length, self.under = True, False, 0, 0, 0
             self.tops, self.unsung = ([0, 0] + sorted(was for _, _, sung, was in self.recent if sung))[-2:], 0
             self.top = self.height() or max(was for _, _, _, was in self.recent)
             self.tones, self.played = [sung for _, _, sung, _ in self.recent if sung], self.playing()
@@ -468,11 +468,10 @@ class Pieces:
         goes_on = loud and level * self.DIP > self.top and (self.unsung <= self.BRIDGE or not self.tops[1])  # somebody who whispers has no pitch at all
         self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + (voiced > 0)
         self.under = self.under + 1 if level <= self.music * self.ABOVE else 0
-        self.faded = self.faded + 1 if level * self.FADED < self.top else 0
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST \
-                or max(self.under, self.faded) >= self.FADES and not (self.joined and self.waiting):
+                or self.under >= self.UNDER and not (self.joined and self.waiting):
             self.speaking, self.first, self.deciding, self.music = False, False, time.time(), 0
             self.ended, self.sang = self.deciding, self.sung
             self.story.append([self.count, int(self.top), self.ended, None, self.length >= self.LONGEST, self.tones, self.played])

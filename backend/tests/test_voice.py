@@ -182,6 +182,18 @@ class WhatCountsAsSpeech(unittest.TestCase):
         said = [voice(int(6000 - 4400 * n / 39)) if n % 4 < 3 else QUIET for n in range(39)]
         self.assertEqual(self.after_the_last_word(None, *said), [mic.Pieces.FIRST])
 
+    def test_a_sentence_that_starts_loud_and_goes_on_softer_is_one(self):
+        # Real recordings: five requests in 26 minutes were ended after 1 s of softer words, four of them in the middle.
+        for softer in (3.5, 5):
+            said = [voice(6000)] * 9 + [voice(int(6000 / softer / (1, 1.3, 1.1)[n % 4])) if n % 4 < 3 else QUIET for n in range(27)]
+            for name, before in (("a quiet room", [QUIET] * 30), ("a knock before it", [QUIET] * 20 + [voice(4000)] + [QUIET] * 9), ("voice mode was just opened", [QUIET] * 2)):
+                ends = []
+                pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at - len(before)) if what == "activityEnd" else None)
+                for at, sound in enumerate([*before, *said, *[QUIET] * 20]):
+                    pieces(sound)
+                self.assertEqual(len(ends), 1, (name, softer))
+                self.assertGreaterEqual(ends[0], len(said), (name, softer))
+
     def test_a_quiet_microphone_is_heard(self):
         for loudness in (150, 100):  # (60 and 40 on average): nothing under 60 counted
             marks = []
