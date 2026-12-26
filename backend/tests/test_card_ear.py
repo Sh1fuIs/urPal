@@ -31,13 +31,13 @@ class CardSetup(unittest.TestCase):
         self.addCleanup(agent.PENDING.clear)
         self.events = []
 
-    def ask(self, **more):
+    def ask(self, title="Press keys in Chat", question="Send Hello to Priya?", confirm="Press", **more):
         """A send card that waits on a thread of its own, as a step does. [whether it was allowed], once it's answered."""
         allowed = []
 
         def step():
             agent.TASK.declined = set()
-            allowed.append(agent.ask_on_card("keys", "Press keys in Chat", "enter", "Send Hello to Priya?", lambda kind, **k: self.events.append((kind, k)), confirm="Press",
+            allowed.append(agent.ask_on_card("keys", title, "enter", question, lambda kind, **k: self.events.append((kind, k)), confirm=confirm,
                                              always_ask=True, **more))
         self.step = threading.Thread(target=step, daemon=True)
         self.step.start()
@@ -135,6 +135,42 @@ class TheMicrophoneAnswers(CardSetup):
             self.assertNotIn("enter", asked[0][1])
             agent.let_go_of_cards()
             self.step.join(2)
+
+    def test_reading_the_button_out_loud_sends(self):
+        # Real: the button says Press, "press" was heard well by both ("press", "Press keys"), and as something else it took the card away unsent.
+        allowed, (pieces, live, _) = self.ask(question=live_mode.send_words({"name": "Prompt"}, "check the log")), self.ears(
+            [{"heard": "press", "answer": "something_else"}, {"heard": "Press keys", "answer": "something_else"}])
+        self.say(pieces)
+        self.assertTrue(self.until(lambda: allowed))
+        self.assertEqual((allowed, live.sound), ([True], []))
+
+    def test_reading_the_button_of_a_card_that_deletes_never_deletes(self):
+        allowed, (pieces, _, asked) = self.ask("Delete by dragging in Files", "This drops it in the bin: a.txt.", "Delete"), self.ears({"heard": "Delete", "answer": "something_else"})
+        self.say(pieces)
+        self.assertTrue(self.until(lambda: asked))
+        time.sleep(0.05)
+        self.assertNotIn(True, allowed)
+
+    def test_what_counts_as_reading_the_button(self):
+        other = lambda heard, **more: {"heard": heard, "answer": "something_else", "talking_to": "assistant", **more}  # noqa: E731
+        sends = {"title": "Press keys in Chat", "explanation": live_mode.send_words({"name": "Prompt"}, "check the log"), "confirm": "Press"}
+        for card, got, answer in (
+                (sends, [other("press"), other("press")], "yes"), (sends, [other("Send"), other("send.")], "yes"), (sends, [other("Press!"), other("yes", answer="yes")], "yes"),
+                ({**sends, "explanation": live_mode.send_words(None)}, [other("press")] * 2, "yes"),       # "It may send what's typed."
+                (sends, [other("press"), other("", answer="nothing")], "nothing"),                         # only one of them heard it
+                (sends, [other("press"), other("press", talking_to="somebody_else")], "nothing"),
+                (sends, [other("send"), other("said", answer="nothing")], "nothing"),                      # a word like it is no yes
+                (sends, [other("Press keys")] * 2, "something_else"),                                      # the title's words, and nobody heard the button itself
+                (sends, [other("press"), other("Yes, and press the other one")], "something_else"),        # they want more than that
+                (sends, [other("press it on Friday")] * 2, "something_else"),
+                # A card that warns, pays, deletes or runs something is answered as before.
+                ({**sends, "explanation": "You sent this already. " + sends["explanation"]}, [other("press")] * 2, "something_else"),
+                ({**sends, "title": "Click in Shop", "explanation": "Click Place order?", "confirm": "Click"}, [other("click")] * 2, "something_else"),
+                ({**sends, "title": "Delete by dragging in Files", "explanation": "This drops it in the bin: a.txt.", "confirm": "Delete"}, [other("Delete")] * 2, "something_else"),
+                ({**sends, "risk": "Deletes files"}, [other("press")] * 2, "something_else")):
+            with self.subTest(card=card["explanation"], got=[one["heard"] for one in got]), patch.object(agents, "understand", return_value=got) as asked:
+                self.assertEqual(card_ear.meant(b"", card)[0], answer)
+                self.assertNotIn("button", asked.call_args[0][1])                                          # they aren't told its words: one that was heard "enter" in a fan
 
     def test_one_listener_alone_is_asked_again_before_its_yes_counts(self):
         yes = {"heard": "yes", "answer": "yes"}

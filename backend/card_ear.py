@@ -1,6 +1,7 @@
 """Cards answered out loud. A card waits for a click; in voice mode a spoken yes or no does the same, in any language and wording.
 What's said while a card is up comes here first and not to Gemini Live: in the middle of a step a "yes" counts there as more of the request, and
 the step could be done twice."""
+import re
 import threading
 import time
 
@@ -36,18 +37,43 @@ def expected():
     return waiting() is not None
 
 
+def sends(says):
+    """Whether all that a card asks is to send something, the way urPal words it (live_mode.send_words): its question begins with Send "these words", or with Press
+    Enter? It may send. Not when a warning comes first, nor a card that may delete or pay."""
+    return not says.get("risk") and bool(re.match(r"Send \u201c|Press Enter\? It may send ", str(says.get("explanation") or "")))
+
+
+def plain(words):
+    return re.findall(r"\w+", str(words or "").casefold())
+
+
+def button_read(one, says):
+    """Whether somebody read the button of a card that only sends out loud, by what one listener heard: "button" for its own words, "title" when it goes on as the title
+    does ("Press keys"), else "". Every other card is answered as before. Real: "press", heard well by both on a card whose button is Press, was something else, and the card went away unsent. They aren't told the button's words: one
+    that knew them heard "enter" in a fan."""
+    heard, button = plain(one.get("heard")), plain(says.get("confirm"))
+    if not heard or not sends(says) or one.get("talking_to") != "assistant" or one.get("answer") not in ("yes", "something_else"):
+        return ""
+    if heard in (button, ["send"]):
+        return "button"
+    return "title" if button and heard[:len(button)] == button and plain(says.get("title"))[:len(heard)] == heard else ""
+
+
 def meant(sound, says):
     """(the answer, the words) of a spoken answer to a card, when two of urPal's listening models say the same by themselves. Real Gemini, asked once: only
     a fan was heard as "enter", a yes, and "Yes Mom, I'm coming" would have sent the message."""
     import agents
     question = QUESTION.format(**{part: str(says.get(part) or "")[:600] for part in ("title", "explanation")})
     got = agents.understand(sound, question, ANSWER, "minimal", every=True)
-    if len(got) < 2 and got[0].get("answer") == "yes":  # the other one is busy or slow: the same question once more
+    if len(got) < 2 and (got[0].get("answer") == "yes" or button_read(got[0], says)):  # the other one is busy or slow: the same question once more
         got.append(agents.understand(sound, question, ANSWER, "minimal"))
     heard = [" ".join(str(one.get("heard") or "").split())[:200] for one in got]
     answers = {one.get("answer") if words and one.get("talking_to") == "assistant" else "nothing" for one, words in zip(got, heard)}
     if not answers <= {"yes", "no", "something_else"}:
         return "nothing", " / ".join(heard)
+    read = [button_read(one, says) for one in got]
+    if len(got) > 1 and "button" in read and all(how or one.get("answer") == "yes" for how, one in zip(read, got)):
+        return "yes", " / ".join(heard)
     return answers.pop() if len(answers) == 1 else "something_else", " / ".join(heard)
 
 
