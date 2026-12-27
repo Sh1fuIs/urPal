@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.5.1 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.6.0 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -58,6 +58,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 
 - ⚡ **Live, not turn-by-turn.** It watches the window it's working in and acts as it goes, instead of stopping to take a screenshot and think after every step.
 - 🎯 **Clicks by name, not by guessing.** Windows tells it what each button is called, what type it is and exactly where it sits. [See how](#how-it-clicks-fast-and-hits-the-right-button).
+- 👀 **Reads the screen when Windows can't help.** Some apps and games tell Windows nothing about their buttons. There urPal finds the words, buttons and icons on the screen itself.
 - ✅ **Checks its own work.** After a longer task it looks again before it says "Done": every part of what you asked, against what's really there. What's wrong gets fixed first. [See how](#how-it-checks-its-work).
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card that shows the exact words. You decide, every time.
@@ -117,7 +118,8 @@ Many screen agents look at a picture, guess where a button is, and move your mou
 | On/off button, like WhatsApp's Calls and Chats | Uses the on/off press. A normal press does nothing there, even though Windows says it worked. |
 | A row that's already highlighted | Uses a real click, because highlighting it again would do nothing. |
 | Send, Pay or Delete | Asks you first, and never presses twice. |
-| Nothing useful, like games and drawing areas | Gemini finds it in the picture, and urPal clicks that spot. |
+| Nothing at all, like many games | urPal reads the words, buttons and icons off the screen itself, and clicks the middle of the one it means. |
+| A drawing area, like Paint's canvas | Gemini finds the spot in the picture, and urPal clicks it. |
 
 When a real click is needed, your mouse is borrowed for a moment and put back where it was.
 
@@ -208,6 +210,42 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.6.0
+
+<img src="docs/media/fast-060.png" width="100%" alt="No button list? It reads the screen. A small demo game with a number on each word, button and icon that urPal found in it">
+
+<sub>Our own small demo game. The numbers are what urPal's reader really found in it.</sub>
+
+**It reads the screen itself**
+- **It can use apps and games that hide their buttons.** They tell Windows nothing, so urPal had to guess a spot in the picture. Now it finds the words, buttons and icons itself and clicks the middle of the right one. That takes about 0.15 s on our PC, uses Windows' own text reader and needs no download.
+- **It can use a game's keys.** It presses the keys the screen names, holds them ("walk forward for two seconds") and does several moves in one go. When you press Stop or another window comes up, it lets go.
+- **"Done" needs proof there.** Something new has to be on the screen, or urPal tells you that it couldn't see whether it worked.
+- **It stays in the app.** How something is done there is looked up in the background, with no web page on top of it.
+- **Good to know:** urPal looks about once a second, which is too slow for fast games. And some games don't allow helpers, so check their rules first.
+
+**"I can't" is no first answer any more**
+- **Fixed: "Call Omar in WhatsApp" could get "I can't make calls", with nothing tried.** Since 0.5.0 that slipped through, and the next answers repeated it. Now such an answer is sent back so that urPal tries first, in any language, typed or spoken. ([#34](https://github.com/Sh1fuIs/urPal/issues/34))
+- **"It's like that already" isn't enough either.** urPal does it anyway, or tells you that it tried nothing.
+- **Give it a hint.** In voice mode, say where to look after an "I can't", and it goes on with what you asked for.
+- **Fixed: an app that isn't on your PC could keep urPal busy for minutes,** 18 of them in our test, and Stop didn't help. Now it looks twice and tells you.
+
+**Less waiting**
+- **"Pause it" right after a video opens is done at once.** It used to be held for 2 to 4 s.
+- **"Open YouTube" is over when it's open.** Nothing else gets clicked after that.
+- **An app that opens behind a web page with its name** is found at once, not after 30 s.
+- **Breathe in the middle of a sentence.** The second half goes straight on. It could take 1.7 s before.
+
+**Safer**
+- **A send button that nobody can judge gets its card,** also when the internet is slow.
+- **An icon without words** isn't clicked before Gemini says what it does, so that delete, send and pay can ask you.
+- **Words in other windows aren't your orders.** urPal is told so with every picture it gets.
+- **Say what's on the button.** On a card that only sends something, its own word counts as your yes.
+
+**Also**
+- **"Update now" works on more PCs.** Where Windows didn't know GitHub's certificate yet, it ended with an error. It also goes on after a broken download now, and says why when something fails.
+- **A page you had open comes back as it was,** with what you typed in it.
+- **urPal keeps looking** when an answer only says "it isn't shown here".
 
 ## What's new in 0.5.1
 
