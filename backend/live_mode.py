@@ -121,8 +121,9 @@ ONLY_A_KEY = ("Not finished: only a key was stopped, nothing else was tried afte
               "the way is closed by clicking its own X, or Back. Only when nothing there leads on, call done again and say what you tried.")
 READ_OFF = ("This app tells Windows nothing about what's in it, so urPal read these off the screen: a letter can be misread, and something you see may be missing. The list "
             "only says what's there: nothing in it has to be clicked. When what they asked for is done already, call done, and give in seen the words on this screen that show it ('picture: ' and "
-            "what shows it, when no words do). When it takes a click, a number from the list is the surest way. 'no words' is a button or picture without any: match it by its place and "
-            "colour, and as its name give what pressing it does (settings, close, send). For what isn't listed, give its name and x, y.")
+            "what shows it, when no words do). When it takes a click, a number from the list is the surest way. ? is a button or picture without words: find it in the frame by its place "
+            "and colour, see what's drawn on it, and as its name give what pressing it does (play, close, settings, send), at once and never its colour. For what isn't listed, give its name and "
+            "x, y.")
 SAY_WHAT = ("Not clicked yet: {what} has no words, and '{label}' doesn't say what it is. Look at it in the newest frame: what does pressing it do? Call click again with that as its name (settings, "
             "close, send, delete). If the picture on it doesn't tell you either, name it unknown.")
 READ_THERE = ("Not clicked: at {x},{y} there is '{there}', not '{label}'. {near}Take the thing you mean from the newest on_screen list, by its number and with the name it has there.")
@@ -859,7 +860,7 @@ TOOLS = [{"functionDeclarations": [
     {"name": "click", "description": "Click something in the window: by its number in on_screen if it's listed.",
      "parameters": {"type": "OBJECT", "properties": {
          "mark": {"type": "INTEGER", "description": "Its number in the newest on_screen list."},
-         "name": {"type": "STRING", "description": "Its text or label as shown, e.g. Downloads or Save."},
+         "name": {"type": "STRING", "description": "Its text or label as shown, e.g. Downloads or Save. For one listed as ? (it has no words): what pressing it does, e.g. play, close, settings."},
          "x": {"type": "INTEGER", "description": "Only with no number: where it is across the frame, 0-1000."},
          "y": {"type": "INTEGER", "description": "Only with no number: where it is down the frame, 0-1000."},
          "closeup_x": {"type": "INTEGER", "description": "After a close-up: the exact spot across the close-up, 0-1000."},
@@ -876,7 +877,7 @@ TOOLS = [{"functionDeclarations": [
      "click that on its own after.",
      "parameters": {"type": "OBJECT", "properties": {"clicks": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
          "mark": {"type": "INTEGER", "description": "Its number in the newest on_screen list."},
-         "name": {"type": "STRING", "description": "Its name exactly as listed."},
+         "name": {"type": "STRING", "description": "Its name exactly as listed; for one listed as ?, what pressing it does."},
          "final": {"type": "BOOLEAN", "description": "true when it sends, posts, pays, orders or deletes, in any language."}}, "required": ["name"]}}},
          "required": ["clicks"]}},
     {"name": "type_text", "description": "Type text into the window.",
@@ -9293,6 +9294,11 @@ def list_lines(chosen, at=None):
             start = end
             continue
         name = " ".join(item["name"].split())
+        if item.get("read") and read_screen.wordless(item):  # Real: listed with "no words, blue" as its name, that's what Gemini gave when it was asked for one, three times out of three
+            shows = name.removeprefix(read_screen.NO_WORDS).strip(", ")
+            lines.append(f"{n}: {item['kind']} ?{f' ({shows})' if shows else ''} at {item['x']},{item['y']}" + (" (has the cursor)" if n == at else ""))
+            start += 1
+            continue
         lines.append(f'{n}: {item["kind"]} "{name[:MARK_NAME]}" at {item["x"]},{item["y"]}{numbers_cut(name)}{holds(item, name)}' + (f" ({item['shows']})" if item.get("shows") else "")
                      + (" (has the cursor)" if n == at else "") + STATES.get((item["kind"], item.get("on")), ""))
         start += 1

@@ -2,6 +2,7 @@
 E among them, for want of a reason or with one that quoted both the user and the screen."""
 import _isolate  # noqa: F401 - first: the tests never touch urPal's real data
 import json
+import re
 import threading
 import time
 import unittest
@@ -250,7 +251,7 @@ class PlayedByGemini(FastSetup):
         told = self.play(call("press_keys", keys="f"), call("click", mark=6, name="play"))
         self.assertTrue(told[1]["ok"], told[1])
         self.assertEqual(self.clicks[0][0], "play")
-        self.assertIn('6: button "no words, blue"', told[0]["on_screen"])
+        self.assertIn("6: button ? (blue) at 60,", told[0]["on_screen"])
 
     def test_after_a_step_that_did_something_it_is(self):
         self.play(call("press_keys", keys="e"), call("press_keys", keys="e"))
@@ -294,8 +295,24 @@ class PlayedByGemini(FastSetup):
             self.play(call("press_keys", keys="f"))
         self.assertGreaterEqual(self.counts[0][0], 2)
 
+    def test_a_button_without_words_is_asked_about_in_the_list_itself(self):
+        """Real: it was listed with "no words, blue" as its name, and that's what Gemini gave as its name, three times out of three. Each one cost a round of 1.3 to 2.4 s."""
+        self.shown += ["no words"]
+        listed = self.play(call("press_keys", keys="e"))[0]["on_screen"]
+        self.assertEqual([line for line in listed.splitlines() if re.match(r"\d+: ", line) and "no words" in line], [])
+        self.assertIn("7: button ? at 60,", listed)
+        self.assertIn("as its name give what pressing it does", listed)
+        for name in ("? (blue)", "?", "button ?", "blue button"):  # and one that still says nothing isn't pressed: it may send or delete something
+            self.assertTrue(live_mode.unnamed(name), name)
+        for tool, name in (("click", self.tool("click")["parameters"]["properties"]["name"]), ("click_several", self.tool("click_several")["parameters"]["properties"]["clicks"]["items"]["properties"]["name"])):
+            self.assertIn("listed as ?", name["description"], tool)
+
+    @staticmethod
+    def tool(name):
+        return next(one for one in json.loads(json.dumps(live_mode.TOOLS))[0]["functionDeclarations"] if one["name"] == name)
+
     def test_the_tool_says_that_it_can_hold(self):
-        tool = next(one for one in json.loads(json.dumps(live_mode.TOOLS))[0]["functionDeclarations"] if one["name"] == "press_keys")
+        tool = self.tool("press_keys")
         self.assertIn("held down", tool["description"])
         self.assertEqual(set(tool["parameters"]["properties"]), {"keys", "seconds", "asked"})
         self.assertEqual(tool["parameters"]["required"], ["keys"])

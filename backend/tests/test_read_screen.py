@@ -254,7 +254,7 @@ class InTheApp(unittest.TestCase):
 
     def test_a_thing_without_words_is_named_before_it_is_pressed(self):
         """Real: two icons without a word were pressed in a game, and nobody had said what they are. One that sends or deletes would have gone through without its card."""
-        number = self.number(self.task.listing(), "no words, blue")
+        number = self.number(self.task.listing(), "? (blue)")
         x, y = 475, 340
         for name in ("no words, blue", "icon", "button", "blue button", "", "white icon at 475, 340"):
             with self.subTest(name=name):
@@ -274,7 +274,7 @@ class InTheApp(unittest.TestCase):
 
     def test_the_user_may_call_it_by_its_colour(self):
         self.task = self.new("click the blue button please")
-        number = self.number(self.task.listing(), "no words, blue")
+        number = self.number(self.task.listing(), "? (blue)")
         self.assertTrue(self.click(mark=number, name="blue button")["ok"])
         self.assertTrue(self.click(mark=number, name="the blue button")["ok"])
         self.assertFalse(self.click(mark=number, name="icon")["ok"])
@@ -295,7 +295,7 @@ class InTheApp(unittest.TestCase):
 
     def test_the_list_says_what_is_there_and_that_it_was_read(self):
         screen = self.task.listing()
-        for line in ('words "Home" at 62,197', 'button "no words, blue" at 47', 'button "Notify" at', 'icon "no words" at'):
+        for line in ('words "Home" at 62,197', 'button ? (blue) at 47', 'button "Notify" at', 'icon ? at'):
             self.assertIn(line, screen)
         self.assertIn(live_mode.READ_OFF, screen)
         self.assertEqual(self.task.ahead_picture[2], b"picture")  # Gemini's picture was taken while the words were read
@@ -339,7 +339,7 @@ class InTheApp(unittest.TestCase):
         read.assert_not_called()
 
     def test_a_click_by_number_is_on_its_very_middle(self):
-        number = self.number(self.task.listing(), "no words, blue")
+        number = self.number(self.task.listing(), "? (blue)")
         self.assertTrue(self.click(mark=number, name="Play")["ok"])
         x, y, name, more = self.clicks[0]
         self.near((x, y), (475, 340))
@@ -379,12 +379,12 @@ class InTheApp(unittest.TestCase):
         number = self.number(self.task.listing(), '"Delete"')
         self.click(mark=number, name="Delete")
         self.assertTrue(agent.risky_click(self.clicks[0][2]))
-        self.click(mark=self.number(self.task.listing(), "no words, blue"), name="Buy")
+        self.click(mark=self.number(self.task.listing(), "? (blue)"), name="Buy")
         self.assertEqual(self.clicks[0][2], "Buy")
         self.assertTrue(agent.risky_click("Buy"))
-        self.click(mark=self.number(self.task.listing(), "no words, blue"), name="Senden", final=True)
+        self.click(mark=self.number(self.task.listing(), "? (blue)"), name="Senden", final=True)
         self.assertTrue(self.clicks[0][3]["says_final"])
-        refused = self.task.click_several("Game", [{"mark": 2, "name": "Home"}, {"mark": self.number(self.task.listing(), "no words, blue"), "name": "Buy"}])
+        refused = self.task.click_several("Game", [{"mark": 2, "name": "Home"}, {"mark": self.number(self.task.listing(), "? (blue)"), "name": "Buy"}])
         self.assertIn("final button", refused["error"])
 
     def test_a_misread_letter_doesnt_get_past_the_card(self):
@@ -408,7 +408,7 @@ class InTheApp(unittest.TestCase):
     def test_a_click_that_changes_nothing_twice_ends_it(self):
         self.changes = False
         with patch.object(agent, "screen_moved", return_value=False):
-            number = self.number(self.task.listing(), "no words, blue")
+            number = self.number(self.task.listing(), "? (blue)")
             self.assertEqual(self.click(mark=number, name="Play")["check"], live_mode.NO_REACTION)
             self.assertEqual(self.click(mark=number, name="Play")["check"], live_mode.DID_NOTHING)
 
@@ -433,7 +433,7 @@ class InTheApp(unittest.TestCase):
     def test_several_clicks_at_once(self):
         screen = self.task.listing()
         with patch.object(live_mode, "is_calculator", return_value=False):
-            result = self.task.click_several("Game", [{"mark": self.number(screen, '"Home"'), "name": "Home"}, {"mark": self.number(screen, "no words, blue"), "name": "the blue one"}])
+            result = self.task.click_several("Game", [{"mark": self.number(screen, '"Home"'), "name": "Home"}, {"mark": self.number(screen, "? (blue)"), "name": "the blue one"}])
         self.assertTrue(result["ok"], result)
         self.near(self.clicks[0][:2], (62, 197))
         self.near(self.clicks[1][:2], (475, 340))
