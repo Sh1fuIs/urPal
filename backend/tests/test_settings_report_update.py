@@ -4,10 +4,12 @@ import io
 import json
 import tempfile
 import os
+import ssl
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -157,6 +159,104 @@ class UpdateNow(unittest.TestCase):
             self.assertEqual(library.app_version(), (0, 0, 0))
             (root / "backend" / "version.txt").write_text("0.1.9")
             self.assertEqual(library.app_version(), (0, 1, 9))
+
+    # "Update now" said on another laptop to do it by hand, and nothing told why.
+    def fetched(self, *answers, start=None, **asset):
+        """update_now with the file's answers played one after another: bytes, an error, or (status, bytes, an error after them). Gives (code, result, Popen, the requests for the file, the log)."""
+        release, asked, waiting, log = self.release(), [], list(answers), []
+        release["assets"][0].update({"url": library.SETUP_ASSET + "123", **asset})
+
+        class Answer(io.BytesIO):
+            status, broken = 200, None
+
+            def read(self, most=-1):
+                chunk = super().read(most)
+                if not chunk and self.broken:
+                    raise self.broken
+                return chunk
+
+        def fake_urlopen(request, timeout=0):
+            if request.full_url == library.RELEASES_API:
+                return io.BytesIO(json.dumps([release]).encode())
+            asked.append((request.full_url, request.get_header("Range"), request.get_header("Accept")))
+            answer = waiting.pop(0) if len(waiting) > 1 else waiting[0]
+            if isinstance(answer, Exception):
+                raise answer
+            status, body, broken = answer if isinstance(answer, tuple) else (200, answer, None)
+            found = Answer(body)
+            found.status, found.broken = status, broken
+            return found
+        with patch.object(library, "urlopen", side_effect=fake_urlopen), patch.object(library.subprocess, "Popen", side_effect=start) as started, \
+                patch.object(library, "FETCH_WAIT", 0), patch.object(agent, "log_line", side_effect=log.append):
+            code, result = library.update_now()
+        return code, result, started, asked, log
+
+    UNKNOWN = URLError(ssl.SSLCertVerificationError(1, "certificate verify failed: unable to get local issuer certificate"))
+
+    def test_the_file_comes_from_where_the_check_was_answered(self):
+        code, result, started, asked, log = self.fetched(self.BODY)
+        self.assertEqual((code, result["started"]), (200, True))
+        self.assertEqual(asked, [(library.SETUP_ASSET + "123", None, "application/octet-stream")])
+        self.assertEqual(Path(started.call_args[0][0][0]).read_bytes(), self.BODY)
+        self.assertIn("Setup is started", log[-1])
+
+    def test_a_site_this_pc_doesnt_trust_yet_isnt_the_end(self):
+        code, result, _, asked, _ = self.fetched(self.UNKNOWN, self.BODY)
+        self.assertEqual((code, result["started"]), (200, True))
+        self.assertEqual([url for url, *_ in asked], [library.SETUP_ASSET + "123", SETUP])
+
+    def test_when_neither_is_trusted_it_says_so_at_once_and_the_log_says_why(self):
+        code, result, started, asked, log = self.fetched(self.UNKNOWN)
+        self.assertEqual((code, len(asked)), (502, 2))  # each asked once: waiting doesn't help
+        self.assertIn("didn't finish", result["message"])
+        self.assertIn("unable to get local issuer certificate", log[-1])
+        started.assert_not_called()
+
+    def test_a_broken_connection_goes_on_where_it_stopped(self):
+        for broken in (ConnectionResetError("reset"), TimeoutError("timed out"), None):
+            code, result, started, asked, _ = self.fetched((200, self.BODY[:5], broken), (206, self.BODY[5:], None))
+            self.assertEqual((code, result["started"]), (200, True), broken)
+            self.assertEqual([after for _, after, _ in asked], [None, "bytes=5-"])
+            self.assertEqual(Path(started.call_args[0][0][0]).read_bytes(), self.BODY)
+
+    def test_the_whole_file_again_doesnt_end_up_behind_the_first_part(self):
+        code, _, started, _, _ = self.fetched((200, self.BODY[:5], ConnectionResetError()), self.BODY)
+        self.assertEqual(code, 200)
+        self.assertEqual(Path(started.call_args[0][0][0]).read_bytes(), self.BODY)
+
+    def test_it_gives_up_when_nothing_new_comes(self):
+        with patch.object(library, "FETCH_PATIENCE", 0.05):
+            code, result, started, asked, log = self.fetched((200, self.BODY[:5], ConnectionResetError("cut off")))
+        self.assertEqual(code, 502)
+        self.assertGreater(len(asked), 1)
+        self.assertIn("didn't finish", result["message"])
+        self.assertIn("cut off", log[-1])
+        started.assert_not_called()
+        self.assertEqual(list((agent.DATA / "updates").glob("*.exe")), [])
+
+    def test_an_address_that_says_no_isnt_asked_again(self):
+        no = HTTPError(library.SETUP_ASSET + "123", 403, "rate limit exceeded", {}, None)
+        code, _, _, asked, _ = self.fetched(no, (200, self.BODY[:5], ConnectionResetError()), (206, self.BODY[5:], None))
+        self.assertEqual(code, 200)
+        self.assertEqual([url for url, *_ in asked], [library.SETUP_ASSET + "123", SETUP, SETUP])
+
+    def test_a_setup_that_may_not_start_is_said_and_logged(self):
+        code, result, _, _, log = self.fetched(self.BODY, start=OSError(22, "the file contains a virus or potentially unwanted software", None, 225))
+        self.assertEqual(code, 502)  # the card got no answer at all
+        self.assertIn("Windows or a virus scanner", result["message"])
+        self.assertIn("potentially unwanted software", log[-1])
+        self.assertEqual(list((agent.DATA / "updates").glob("*.exe")), [])
+
+    def test_only_its_own_address_counts(self):
+        _, _, _, asked, _ = self.fetched(self.BODY, url="https://api.github.com/repos/someone/else/releases/assets/123")
+        self.assertEqual([url for url, *_ in asked], [SETUP])
+
+    def test_without_github_it_doesnt_say_youre_up_to_date(self):
+        with patch.object(library, "urlopen", side_effect=URLError("offline")), patch.object(library.subprocess, "Popen") as started:
+            code, result = library.update_now()
+        self.assertEqual(code, 502)
+        self.assertIn("couldn't reach GitHub", result["message"])
+        started.assert_not_called()
 
     def test_nothing_happens_when_up_to_date(self):
         release = self.release()

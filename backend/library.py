@@ -4,6 +4,7 @@ Keys never leave this module: the page only ever sees the last four characters.
 """
 import ctypes
 import hashlib
+import ssl
 import subprocess
 import sys
 import json
@@ -17,6 +18,7 @@ import webbrowser
 import winreg
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -393,7 +395,9 @@ def update_check(force=False):
 
 
 SETUP_FROM = "https://github.com/Sh1fuIs/urPal/releases/download/"
+SETUP_ASSET = "https://api.github.com/repos/Sh1fuIs/urPal/releases/assets/"  # the same file by its number
 SETUP_MAX = 200 * 1024 * 1024
+FETCH_PATIENCE, FETCH_WAIT = 60, 2  # seconds without anything new before a download gives up, and before it asks again
 # A private or hand-managed copy can turn "Update now" off by placing this file next to the backend.
 NO_SELF_UPDATE = Path(__file__).resolve().parent / "no-self-update.txt"
 
@@ -409,8 +413,46 @@ def setup_asset(release):
         url, digest, size = asset.get("browser_download_url"), asset.get("digest"), asset.get("size")
         if (isinstance(url, str) and url.startswith(SETUP_FROM) and "/../" not in url and isinstance(digest, str)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and isinstance(size, int) and 0 < size <= SETUP_MAX):
-            return {"url": url, "sha256": digest[7:], "size": size}
+            by_number = asset.get("url")
+            first = [by_number] if isinstance(by_number, str) and re.fullmatch(re.escape(SETUP_ASSET) + r"\d{1,20}", by_number) else []
+            return {"urls": [*first, url], "sha256": digest[7:], "size": size}
     return None
+
+
+def fetch_setup(setup, target):
+    """Writes the Setup to target and gives its size and SHA-256. It's asked for where the update check asks (api.github.com) and only then at github.com: another authority vouches for that
+    one, and Python knows just the ones Windows has fetched for its own programs so far. On such a PC the card came up and the download failed. A broken connection goes on where it stopped."""
+    ways, digest, size, most, moved = list(setup["urls"]), hashlib.sha256(), 0, 0, time.time()
+    with open(target, "wb") as out:
+        while size < setup["size"]:
+            way, why, refused = ways[0], ConnectionError("the connection ended too early"), False
+            try:
+                headers = {"User-Agent": "urPal-update", "Accept": "application/octet-stream", **({"Range": f"bytes={size}-"} if size else {})}
+                with urlopen(Request(way, headers=headers), timeout=20) as response:
+                    if size and getattr(response, "status", 200) != 206:  # the whole file again, not the rest
+                        out.seek(0)
+                        out.truncate()
+                        digest, size = hashlib.sha256(), 0
+                    while chunk := response.read(1 << 16):
+                        size += len(chunk)
+                        if size > setup["size"]:  # not this file
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                        if size > most:
+                            most, moved = size, time.time()
+            except HTTPError as error:
+                why, refused = error, error.code < 500
+            except (OSError, HTTPException) as error:
+                why, refused = error, isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError)
+            if size >= setup["size"]:
+                break
+            ways = ways[1:] + ([] if refused else [way])  # the other address next; one that says no isn't asked again
+            if not ways or time.time() - moved > FETCH_PATIENCE:
+                raise why
+            if not refused:
+                time.sleep(FETCH_WAIT)
+    return size, digest.hexdigest()
 
 
 def update_now():
@@ -420,37 +462,38 @@ def update_now():
         return 409, {"message": "This copy of urPal is updated by hand. Download the new version from GitHub."}
     info = update_check(force=True)
     setup = update_cache["setup"]
+    if not info.get("latest"):
+        return 502, {"message": "urPal couldn't reach GitHub. Check your internet and try again."}
     if not info.get("newer"):
         return 200, {"started": False, "message": "You already have the newest urPal."}
     if not setup:
         return 502, {"message": "urPal couldn't find the new Setup on GitHub. Try again later, or download it from GitHub."}
     folder = agent.DATA / "updates"
-    folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob(SETUP_NAME + "-*.exe"):
-        try:
-            old.unlink()
-        except OSError:
-            pass
+
+    def clear():
+        for old in folder.glob(SETUP_NAME + "-*.exe"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
     target = folder / f"{SETUP_NAME}-{info['latest']}.exe"
-    digest, size = hashlib.sha256(), 0
+    problem = "The download didn't finish. Check your internet and try again."
     try:
-        with urlopen(Request(setup["url"], headers={"User-Agent": "urPal-update"}), timeout=60) as response, \
-                open(target, "wb") as out:
-            while chunk := response.read(1 << 16):
-                size += len(chunk)
-                if size > SETUP_MAX:
-                    raise ValueError("too big")
-                digest.update(chunk)
-                out.write(chunk)
-    except Exception:
-        target.unlink(missing_ok=True)
-        return 502, {"message": "The download didn't finish. Check your internet and try again."}
-    if size != setup["size"] or digest.hexdigest() != setup["sha256"]:
-        target.unlink(missing_ok=True)
-        return 502, {"message": "The download didn't match the one on GitHub, so urPal deleted it. Try again later."}
-    # Detached, so it keeps running when Setup closes urPal (and this backend) to replace its files.
-    subprocess.Popen([str(target), "/S"], cwd=str(folder), close_fds=True,
-                     creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        folder.mkdir(parents=True, exist_ok=True)
+        clear()
+        size, digest = fetch_setup(setup, target)
+        if size != setup["size"] or digest != setup["sha256"]:
+            problem = "The download didn't match the one on GitHub, so urPal deleted it. Try again later."
+            raise ValueError(f"{size} bytes instead of {setup['size']}, or other ones")
+        problem = "The new version is downloaded, but Windows or a virus scanner didn't let its Setup start."
+        # Detached, so it keeps running when Setup closes urPal (and this backend) to replace its files.
+        subprocess.Popen([str(target), "/S"], cwd=str(folder), close_fds=True,
+                         creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    except Exception as error:  # the card says what went wrong, the log says why: a start that was refused gave the card no answer at all
+        agent.log_line(f"UPDATE to {info['latest']} failed: {problem} | {type(error).__name__}: {error}")
+        clear()
+        return 502, {"message": problem}
+    agent.log_line(f"UPDATE to {info['latest']}: downloaded and checked, its Setup is started")
     return 200, {"started": True, "version": info["latest"]}
 
 
