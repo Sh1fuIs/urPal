@@ -252,6 +252,11 @@ class Pieces:
     FURTHER = 1.4           # speech this many times softer than the user's, and this much higher or lower, is somebody else in the room: a voice that gets
     HIGHER, LOWER = 1.12, 1.25  # softer gets lower, not higher. Real: the user was at 105 to 133 Hz in all of 40 sentences, the others in the room at 143 to
                             # 211 and about half as loud, and what they said became "Play the movie 'urPal'", "File Explorer" and "portfolio"
+    AGREE = 1.2             # more than half of the heights in a sentence are within this much of its middle one, or it says nothing about how high their voice is.
+                            # Real: "open YouTube" was 400, 400, 210, 137, 133, 400 and 129 Hz, overtones of a voice at 133. Taken for 210, the user counted as
+                            # somebody else until they spoke up. In 67 sentences of theirs that had 62% to 100% within it; the two learned wrong had 14% and 50%
+    BREATH = 10             # speech that begins within this many pieces after the end of the last one, about as loud and as high as that, is the same person going on:
+                            # "Open", a breath, "Roblox". The second half was listened to on the side first, 1.7 s. In 32 minutes of recordings nobody else went on so
     FAR = 1.6               # with a video on, the user spoke at 137 instead of 121 Hz. The video's own voice, at 266 and three times as loud as them, was once
                             # taken for theirs, and after it six of their requests were refused as somebody else's
     BEGINS, GOES_ON = 1.7, 1.2  # while the PC plays, a piece needs this many times what's usually left of the PC's sound (echo_out.py) to begin somebody's
@@ -273,6 +278,7 @@ class Pieces:
         self.chatter = False  # whether the last one was nothing for urPal, in this task
         self.side = [0, 0, None]  # that number, how many of the waiting pieces it was about (0: not asked), and the answer (None: not there yet)
         self.alone = 0  # the number of the last one that nobody could listen to
+        self.went_on = 0  # the number of the last one that was the rest of the one before it
         self.on_soft = None  # called before the end of a piece that's much softer than the user's voice
         self.joined = False  # what waited goes as one piece with what comes right after it: the user's words don't wait for the answer to a TV's
         self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=max(self.BEFORE, self.WHISPER)), collections.deque()
@@ -399,8 +405,23 @@ class Pieces:
 
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
-        return bool(self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] and self.alone != self.side[0] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
-                    and self.not_theirs(max(piece[3] for piece in [*self.recent, *self.waiting]), [piece[2] for piece in [*self.recent, *self.waiting] if piece[2]], self.MORE))
+        if not (self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] and self.alone != self.side[0] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()):
+            return False
+        heard = [*self.recent, *self.waiting]
+        top, tones = max(piece[3] for piece in heard), [piece[2] for piece in heard if piece[2]]
+        return self.not_theirs(top, tones, self.MORE) and not self.goes_on(heard, top, tones)
+
+    def goes_on(self, heard, top, tones):
+        """Whether it's the rest of the last piece, after a breath: Gemini got the first half, so it gets this one too. Once, or a TV that got one sentence in would
+        get all the others in; and not while the PC plays, what's left of a video goes on like that as well."""
+        if not self.story or self.playing() or self.went_on == self.count or top * self.FURTHER < self.story[-1][1] or not (tones and self.story[-1][5]):
+            return False
+        since = self.quiet - len(heard) + next(n for n, piece in enumerate(heard) if piece[2])
+        own, this = sorted(self.story[-1][5])[len(self.story[-1][5]) // 2], sorted(tones)[len(tones) // 2]
+        if since > self.BREATH or not own / self.LOWER < this < own * self.LOWER:
+            return False
+        self.went_on = self.count + 1
+        return True
 
     def not_theirs(self, top, tones, least):
         """Whether speech this loud and this high is most likely not the user's: much softer than theirs, or softer and another voice."""
@@ -605,7 +626,8 @@ class Pieces:
                 piece[3], self.worded = time.time() - piece[2], self.worded + 1
                 if piece[6] or self.stranger(piece[1], piece[5]):
                     continue
-                if not piece[1] * self.SOFTER < self.voice:
+                middle = sorted(piece[5])[len(piece[5]) // 2] if piece[5] else 0
+                if not piece[1] * self.SOFTER < self.voice and sum(middle / self.AGREE < was < middle * self.AGREE for was in piece[5]) * 2 > len(piece[5]):
                     self.mine.extend(piece[5])
                 self.voice = max(min(piece[1], self.voice * self.RISE) if self.voice else piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
                 if len(self.firsts) < self.FIRSTS:

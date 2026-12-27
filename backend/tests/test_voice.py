@@ -1683,6 +1683,57 @@ class WhoSpeaks(unittest.TestCase):
         self.say(pieces, 5000, 120, words=False)
         self.assertEqual(marks, ["activityStart", "activityEnd"])  # the user goes at once
 
+    def test_overtones_teach_nothing_about_how_high_they_speak(self):
+        # Real: "open YouTube", the first thing they said, was 400, 400, 210, 137, 133, 400 and 129 Hz. With 210 as their voice every normal sentence was somebody else's.
+        for heights, softer in (((400, 400, 210, 137, 133, 400, 129), False), ((133, 137, 137, 133, 129, 121, 400), True)):
+            pieces = self.pieces()
+            for sound in [QUIET] * 8 + [voice(6000, high) for high in heights] + [QUIET] * 8:
+                pieces(sound)
+                pieces.answered()
+            pieces.words_came()
+            self.assertGreater(pieces.voice, 2000)  # how loud they are is known all the same
+            self.assertEqual(bool(pieces.mine), softer)
+            self.say(pieces, 2600, 131, words=False)
+            self.assertFalse(pieces.faint(), heights)
+            self.say(pieces, 2600, 210, words=False)
+            self.assertEqual(pieces.faint(), softer)  # once their voice is known, another one is told from it as before
+        self.say(pieces, 5000, 133)
+        self.assertAlmostEqual(sorted(pieces.mine)[len(pieces.mine) // 2], 133, delta=1)
+
+    def test_the_rest_of_a_sentence_goes_straight_on(self):
+        """Real: "Open", a breath of 0.3 s, "Roblox". The first half had begun a task, so the second one, just as soft, was listened to on the side first: 1.7 s."""
+        after = mic.Pieces.BREATH
+        for name, pause, loudness, high, playing, goes in (("the same", 3, 1500, 124, False, True), ("a bit softer", 3, 1250, 118, False, True), ("a longer breath", after - 2, 1500, 121, False, True),
+                                                           ("much later", after + 4, 1500, 121, False, False), ("much softer", 3, 1000, 121, False, False),
+                                                           ("another voice", 3, 1500, 170, False, False), ("a video", 3, 1500, 121, True, False)):
+            with self.subTest(name):
+                marks, asked, working = [], [], [False]
+                pieces = self.pieces((6000, 120), (6000, 120), marks=marks, working=lambda: working[0])
+                pieces.on_later = lambda number, sound: asked.append(number)
+                for sound in [QUIET] * 20 + [voice(1600, 121)] * 5 + [QUIET] * pieces.REST:
+                    pieces(sound)
+                    pieces.answered()
+                pieces.words_came()
+                marks.clear()
+                working[0], pieces.playing = True, lambda: playing
+                for sound in [QUIET] * pause + [voice(loudness, high)] * 5 + [QUIET] * 8:
+                    pieces(sound)
+                    pieces.answered()
+                self.assertEqual((marks, len(asked)), (["activityStart", "activityEnd"], 0) if goes else ([], 1))
+
+    def test_only_one_rest_goes_straight_on(self):
+        # A TV that got one sentence in while nothing was under way would get all the others in too, and Gemini drops its step for each.
+        marks, working = [], [False]
+        pieces = self.pieces((6000, 120), (6000, 120), marks=marks, working=lambda: working[0])
+        pieces.on_later = lambda number, sound: None
+        marks.clear()
+        for n in range(4):
+            for sound in [QUIET] * 3 + [voice(1500, 121)] * 5 + [QUIET] * pieces.REST:
+                pieces(sound)
+                pieces.answered()
+            working[0] = True
+        self.assertEqual(marks.count("activityStart"), 2)
+
     def test_it_was_them_after_all(self):
         pieces = self.pieces((6000, 120), (5000, 118))
         self.say(pieces, 2600, 170)
