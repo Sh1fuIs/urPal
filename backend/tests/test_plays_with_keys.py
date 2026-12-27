@@ -1,8 +1,11 @@
 """Playing a game. Real, by voice: "fly the kite" took 57 s and then 27 s for nothing. The game's screen said "Fly the kite E"; F was pressed instead, and 11 of 13 keys were stopped as a guess,
 E among them, for want of a reason or with one that quoted both the user and the screen."""
 import _isolate  # noqa: F401 - first: the tests never touch urPal's real data
+import json
+import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import agent
@@ -10,6 +13,7 @@ import desktop_apps
 import desktop_keys
 import live_mode
 import read_screen
+from test_fast_mode import WINDOW, FakeLive, FastSetup, call
 from test_in_a_game import Reading, in_game
 
 
@@ -177,6 +181,124 @@ class Held(unittest.TestCase):
         self.assertLess(self.sent[-1][2] - self.sent[0][2], 0.5)
         for given, seconds in ((3, 3.0), ("2.5", 2.5), (None, 0.0), ("long", 0.0), (-1, 0.0), (99, 10.0), (float("nan"), 0.0)):
             self.assertEqual(live_mode.held_for({"seconds": given}), seconds, given)
+
+
+class PlayedByGemini(FastSetup):
+    """The whole loop in a game: what Gemini calls, what it hears back, and how often the screen is read for it: 1 s each time while the game runs, and 0.25 s for a picture."""
+
+    def setUp(self):
+        super().setUp()
+        self.reads, self.pictures, self.pressed, self.moves = 0, 0, [], False
+        self.shown = ["Fly the kite E", "Shop", "Level 11", "Coins", "Friends", "no words, blue"]
+        self.asked, self.box = 0, None
+        user32 = desktop_apps.user32
+        for p in (patch.object(read_screen, "read", side_effect=self.read), patch.object(read_screen, "still", side_effect=lambda item: not self.moves), patch.object(live_mode, "is_browser", return_value=False),
+                  patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 2000, 1000)), patch.object(user32, "WindowFromPoint", return_value=WINDOW), patch.object(user32, "GetAncestor", return_value=WINDOW),
+                  patch.object(user32, "GetForegroundWindow", return_value=WINDOW), patch.object(live_mode, "REPEAT_GAP", 0),
+                  patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos, *held: self.pressed.append(("+".join(combos[0]), *held[:1])) or {"ok": True}),
+                  patch.object(live_mode.small_ask, "about", return_value={"to_know": False}), patch.object(desktop_apps, "_capture", side_effect=self.picture),
+                  patch.object(live_mode.ui_tree, "focus_info", side_effect=self.focus)):
+            self.start(p)
+
+    def focus(self):
+        self.asked += threading.current_thread() is threading.main_thread()
+        return self.box
+
+    def read(self, hwnd, box, last=None, meanwhile=None):
+        self.reads += 1
+        if meanwhile:
+            meanwhile()
+        return SimpleNamespace(hwnd=hwnd, box=box, why="", items=[dict(at(name, 100, 100 + 60 * n), kind="button" if name.startswith("no") else "words", enabled=True, x=60, y=112 + 60 * n, size=(60, 24),
+                                                                       read=(4, b"")) for n, name in enumerate(self.shown)])
+
+    def picture(self, *_, **__):
+        self.pictures += threading.current_thread() is threading.main_thread()  # not those of the stream
+        return b"png", None
+
+    def play(self, *steps, said="fly the kite"):
+        """What Gemini heard back after each step, and in self.counts how often the screen had been read and pictured by then."""
+        self.counts, self.asks, real = [], [], FakeLive.answer
+
+        def answer(live, responses):
+            self.counts.append((self.reads, self.pictures))
+            self.asks.append(self.asked)
+            return real(live, responses)
+        with patch.object(FakeLive, "answer", answer):
+            live = self.fast(said, [*steps, *[call("done", reply="The kite is up.", missing=False, seen="picture: a kite in the air")] * 5])
+        return [r["response"] for answers in live.answers for r in answers]
+
+    def test_the_key_is_told_and_then_pressed_and_held(self):
+        told = self.play(call("press_keys", keys="f"), call("press_keys", keys="e"), call("press_keys", keys="e", seconds=2))
+        self.assertIn("e: Fly the kite", told[0]["error"])
+        self.assertEqual([one["ok"] for one in told[:3]], [False, True, True])
+        self.assertEqual(self.pressed, [("e",), ("e", 2.0)])
+        self.assertIn("Held down for", told[2]["note"])
+        self.assertNotIn("note", told[1])
+
+    def test_after_a_step_that_did_nothing_the_screen_isnt_read_again(self):
+        for step in (call("press_keys", keys="f"), call("click", mark=6, name="no words, blue")):
+            with self.subTest(step=step):
+                self.reads = self.pictures = 0
+                told = self.play(step, step, step)
+                self.assertEqual([one["ok"] for one in told[:3]], [False] * 3)
+                self.assertEqual({one[0] for one in self.counts[:3]}, {1})  # for the start of the task
+                self.assertEqual(len({one[1] for one in self.counts[:3]}), 1)
+                self.assertIn('"Fly the kite E"', told[1]["on_screen"])
+                self.assertIn(live_mode.READ_OFF, told[1]["on_screen"])
+
+    def test_a_number_from_that_list_is_still_the_same_thing(self):
+        told = self.play(call("press_keys", keys="f"), call("click", mark=6, name="play"))
+        self.assertTrue(told[1]["ok"], told[1])
+        self.assertEqual(self.clicks[0][0], "play")
+        self.assertIn('6: button "no words, blue"', told[0]["on_screen"])
+
+    def test_after_a_step_that_did_something_it_is(self):
+        self.play(call("press_keys", keys="e"), call("press_keys", keys="e"))
+        (reads, pictures), (more, others) = self.counts[:2]
+        self.assertEqual((reads, more - reads, others - pictures), (2, 1, 1))
+
+    def test_what_was_read_for_the_step_itself_is_enough_and_its_picture_comes(self):
+        self.moves = True  # the thing is gone: it was looked for in a new reading
+        started = call("click", mark=2, name="Shop")
+        real = self.read
+
+        def read(*a, **k):
+            if self.reads == 1:
+                self.shown = ["Fly the kite E", "Sky", "Cloud", "Sun", "Roof"]
+            return real(*a, **k)
+        with patch.object(read_screen, "read", side_effect=read):
+            told = self.play(started)
+        self.assertIn("isn't there any more", told[0]["error"])
+        self.assertIn('"Cloud"', told[0]["on_screen"])
+        self.assertEqual(self.counts[0][0], 2)
+        self.assertGreater(self.counts[0][1], 1)  # the picture it had was of the screen before
+
+    def test_where_its_keyboard_is_is_asked_now_and_then(self):
+        """A running game took up to half a second to say that it doesn't know, for each of three questions in every step."""
+        press = call("press_keys", keys="e")
+        self.play(press, press, press)
+        self.assertEqual(len(set(self.asks[:3])), 1)
+        self.play(press, call("click", mark=2, name="Shop"), press)  # a click can put the cursor somewhere
+        self.assertGreater(self.asks[1], self.asks[0])
+        self.play(press, call("press_keys", keys="tab", asked="screen: Tab"), press)
+        self.assertGreater(self.asks[1], self.asks[0])
+        with patch.object(live_mode, "BARE_AGAIN", 0):
+            self.play(press, press)
+        self.assertGreater(self.asks[1], self.asks[0])
+        self.box = {"kind": 50004, "name": "Chat", "rect": (0, 0, 9, 9), "text": True, "language": 0}  # it does say something: asked each time
+        self.play(press, press)
+        self.assertGreater(self.asks[1], self.asks[0])
+
+    def test_an_old_reading_isnt_used_again(self):
+        with patch.object(live_mode, "JUST_READ", 0):
+            self.play(call("press_keys", keys="f"))
+        self.assertGreaterEqual(self.counts[0][0], 2)
+
+    def test_the_tool_says_that_it_can_hold(self):
+        tool = next(one for one in json.loads(json.dumps(live_mode.TOOLS))[0]["functionDeclarations"] if one["name"] == "press_keys")
+        self.assertIn("held down", tool["description"])
+        self.assertEqual(set(tool["parameters"]["properties"]), {"keys", "seconds", "asked"})
+        self.assertEqual(tool["parameters"]["required"], ["keys"])
 
 
 if __name__ == "__main__":

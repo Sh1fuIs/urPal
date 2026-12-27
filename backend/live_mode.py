@@ -104,6 +104,7 @@ RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or clos
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
 TITLE_BAR = 40  # pixels at 100%: how far down a window's own buttons reach
+MOVES_FOCUS = re.compile(r"(?i)tab|enter|return")  # keys that can put the cursor into another box
 BARE_NOW, BARE_SURE, BARE_AGAIN = 3.0, 3.0, 5.0  # seconds: a list that's fresh enough for a click; how long a window has listed nothing before it's asked less, and how often then
 MOVES_ON = 4  # looks in a row (0.25 s apart) that all moved: a game, not something that will be done soon
 MOVES_BY_ITSELF = ("This window moves by itself all the time, as a game does, so waiting tells you nothing. Go on with what the newest frame shows. Wait again only when it shows "
@@ -2862,9 +2863,25 @@ class Task:
 
     reading, ahead_picture = None, None  # the last reading of such a window (read_screen); (window, when, the picture for Gemini that was taken while its words were read)
 
-    def read_off(self, listed=(), ahead=False):
+    focused = None  # (the window, when it was asked, what it said) for focus()
+
+    def focus(self):
+        """What has the keyboard (ui_tree.focus_info). A window that lists nothing knows of no box either, and a running game took 0.1 to 0.5 s to say so, up to three times in each step: there
+        it's asked again only now and then, as listed() does, and after a step that can have put the cursor somewhere."""
+        window, at, said = self.focused or (None, 0.0, None)
+        if window == self.hwnd == front_window() and self.lists_nothing() and not (said or {}).get("text") and time.time() - at < BARE_AGAIN:
+            return said
+        said = ui_tree.focus_info()
+        self.focused = self.hwnd, time.time(), said
+        return said
+
+    turned_down = False  # the last step was turned down before it did anything: what was read for it, or before it, still holds
+    read_for, same_look = None, False  # the reading the last list was made from; whether this one is made from it again, so that Gemini has the picture that goes with it
+
+    def read_off(self, listed=(), ahead=False, anew=True):
         """The words and buttons of a window that lists nothing, read off the screen itself: 0.13 s, or 0.04 when it looks just as it did the last time. Without them Gemini went by
-        eye there, each click with a close-up of 1 s, and missed: "Play" hit the game's title. listed: what Windows does know of. ahead: takes the picture that goes to Gemini meanwhile."""
+        eye there, each click with a close-up of 1 s, and missed: "Play" hit the game's title. listed: what Windows does know of. ahead: takes the picture that goes to Gemini meanwhile.
+        anew: False for the last reading once more. While a game runs it takes 1 s, and a picture 0.25: also after each step that was turned down and changed nothing."""
         if agent.PRIVATE_TITLE.search(self.title()):
             return []
 
@@ -2872,8 +2889,9 @@ class Task:
             self.ahead_picture = self.hwnd, time.time(), self.picture()
         try:
             last = self.reading
-            self.reading = read_screen.read(self.hwnd, desktop_apps.visible_rect(self.hwnd), last, picture if ahead else None)
-            self.read_at = time.time()
+            if anew or not self.just_read():
+                self.reading = read_screen.read(self.hwnd, desktop_apps.visible_rect(self.hwnd), last, picture if ahead else None)
+                self.read_at = time.time()
         except Exception as error:  # noqa: BLE001 - can't be read: by eye, as before
             agent.log_line(f"FAST the screen can't be read: {type(error).__name__}: {str(error)[:100]}")
             self.reading = None
@@ -2896,7 +2914,7 @@ class Task:
         """The on_screen list Gemini gets as text: each thing it can click or type in, numbered, with its name and
         place. Numbers drawn on the frames didn't work: Live shrinks the video and Gemini misread them (it asked for
         83 again and again); text it reads reliably. The numbers are remembered to click the exact thing."""
-        canvas, items = None, []
+        canvas, items, self.same_look = None, [], False
         if self.hwnd and desktop_apps.user32.IsHungAppWindow(self.hwnd):  # microseconds; asking it for its things would only wait for nothing
             with self.lock:
                 self.marks, self.canvas, self.app_words, self.document = [], None, None, ""
@@ -2904,9 +2922,10 @@ class Task:
             return FROZEN
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
-            items = in_view(self.hwnd, self.listed()) if box else []
+            items = in_view(self.hwnd, self.listed(just_now=self.turned_down)) if box else []
             if box and self.lists_nothing():
-                items = items + self.read_off(items, ahead=True)
+                items = items + self.read_off(items, ahead=True, anew=not self.turned_down)
+                self.same_look, self.read_for = self.turned_down and bool(self.reading) and self.reading is self.read_for, self.reading
             show_choices(items)
             chosen = pick_marks(items, box) if box else []
             self.remember_addresses(items)
@@ -2991,7 +3010,7 @@ class Task:
         window in front (another one's cursor isn't where urPal would type)."""
         if not box or front_window() != self.hwnd:
             return "", None
-        focus = ui_tree.focus_info()
+        focus = self.focus()
         if not focus:
             return "", None
         l, t, r, b = focus["rect"]
@@ -4051,7 +4070,7 @@ class Task:
         """Voice mode puts its own here: whether the user is saying something now."""
         return False
 
-    def let_go(self):
+    def let_keys_up(self):
         """Asked while a key is held down: whether it's to come up now, as they're saying something. Stop ends it too."""
         agent.check_stop()
         return self.talking()
@@ -5693,7 +5712,7 @@ class Task:
         """Closes a message inside the window that has the keyboard and offers nothing but OK, and returns what it
         said; "" when there's none. Notepad's "Cannot find the index.txt file" (its folder had been recycled) took
         every shortcut, twice, and nothing said why. One look at the focus; the rest only when it's on an OK."""
-        info = ui_tree.focus_info() or {}
+        info = self.focus() or {}
         if info.get("kind") != BUTTON or agent._plain(info.get("name")) != "ok" or not info.get("rect"):
             return ""
         if desktop_apps.user32.GetForegroundWindow() != self.hwnd:
@@ -6090,7 +6109,7 @@ class Task:
             point_at(self.emit, self.hwnd, "Pressing " + text[:40], button[0], button[1])
         elif shortcut_place(combos):
             point_at(self.emit, self.hwnd, "Pressing " + text[:40], *shortcut_place(combos))
-        elif not point_at_focus(self.emit, "Pressing " + text[:40]):
+        elif self.lists_nothing() or not point_at_focus(self.emit, "Pressing " + text[:40]):
             point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
         # What has the keyboard, when it's one key: a button, a link or a row is no box with a message in it. Enter on "Next" asked "Enter may send or post what was typed".
         on = (ui_tree.focus_info() or {}) if box is None and not typed and [tuple(c) for c in combos] in ([("enter",)], [("space",)]) else {}
@@ -6176,7 +6195,7 @@ class Task:
         else:
             closing = self.title() if pressed & CLOSES_TAB else ""
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
-                began, result = time.time(), desktop_apps.press(self.hwnd, combos, seconds, self.let_go) if seconds else desktop_apps.press(self.hwnd, combos)
+                began, result = time.time(), desktop_apps.press(self.hwnd, combos, seconds, self.let_keys_up) if seconds else desktop_apps.press(self.hwnd, combos)
             if seconds and result.get("ok"):
                 result = noting(result, f"Held down for {round(min(time.time() - began, seconds * len(combos)), 1):g} s.")
             if closing and result.get("ok"):
@@ -6436,7 +6455,9 @@ class Task:
     def act(self, name, args):
         """Run one tool. Returns what Gemini is told."""
         agent.check_stop()
-        self.ahead_picture, self.key_stopped = None, False  # from before this step
+        self.ahead_picture, self.key_stopped, self.turned_down = None, False, False  # from before this step
+        if name != "wait" and (name != "press_keys" or MOVES_FOCUS.search(str(args.get("keys") or ""))):
+            self.focused = None
         if name != "wait":
             self.unseen = None  # what's done now is judged by itself
         agent.TASK.more_after = agent.TASK.close_looks = True  # no screenshot after each action: Gemini sees the video
@@ -8158,6 +8179,7 @@ class Task:
             if found:
                 return found
             if self.nobody_named(label) and None not in (seen_x, seen_y):
+                self.turned_down = True
                 return {"ok": False, "error": SAY_WHAT.format(what=f"what's at {seen_x},{seen_y}", label=label[:60])}
         away = other_months(items)
         items = [i for i in items if id(i) not in away] if away else items
@@ -8242,11 +8264,13 @@ class Task:
         written on it or what Gemini calls it sends, pays or deletes."""
         if read_screen.wordless(item) and self.nobody_named(label):
             agent.log_line(f"FAST not clicked yet: it has no words, and nobody said what it is | {which}{label[:60]}")
+            self.turned_down = True
             return {"ok": False, "error": SAY_WHAT.format(what=which.rstrip(": ") or f"what's at {item['x']},{item['y']}", label=label[:60])}
         self.in_sight()
         now = item if read_screen.still(item) else read_screen.again(item, self.read_off())
         if now is None:
             agent.log_line(f"FAST not clicked: it isn't there any more | {item['name'][:60]}")
+            self.turned_down = True
             return {"ok": False, "error": READ_GONE.format(name=item["name"][:80])}
         self.closeup, self.clicked_kind, own = None, now["kind"], now["name"]
         self.vain_no_more()
@@ -8272,6 +8296,7 @@ class Task:
         named = [(read_as(label, i["name"]), -apart(i), n) for n, i in enumerate(read) if not read_screen.wordless(i)]
         best = max((one for one in named if one[0] and one[1] >= -NEAR), default=None)
         if best and None in (x, y) and sum(one[0] == best[0] for one in named) > 1:
+            self.turned_down = True
             return {"ok": False, "error": READ_SEVERAL.format(label=label[:80])}
         if best:
             return self.click_read(where, read[best[2]], label, double, says)
@@ -8284,6 +8309,7 @@ class Task:
             return self.click_read(where, there, label, double, says)
         near = sorted((i for i in read if read_screen.wordless(i) and i["kind"] == "button" and apart(i) <= NEAR), key=apart)[:3]
         agent.log_line(f"FAST not clicked: '{there['name'][:60]}' is there, not '{label[:60]}'")
+        self.turned_down = True
         return {"ok": False, "error": READ_THERE.format(x=x, y=y, there=there["name"][:80], label=label[:80], near=READ_NEAR.format(
             near=", ".join(f"{i['name'].removeprefix(read_screen.NO_WORDS + ', ')} at {i['x']},{i['y']}" for i in near)) if near else "")}
 
@@ -8382,7 +8408,7 @@ class Task:
         does = {key: words for key, words in self.keys_here().items() if words and key not in alone}
         named = "; ".join(f"{key}: {does[key][:KEY_SAYS]}" for key in sorted(does, key=lambda key: -read_screen.alike(does[key], self.prompt))[:KEYS_MOST])
         agent.log_line(f"FAST keys refused: a guess in a window that lists nothing | {str(keys)[:40]} | {str(asked or '')[:60]} | the screen names {named[:160] or 'none'}")
-        self.key_stopped = True
+        self.key_stopped = self.turned_down = True
         return KEY_GUESSED.format(keys=str(keys)[:40], named=KEYS_NAMED.format(keys=named) if named else "")
 
     def key_is_fine(self, alone, asked):
@@ -11330,7 +11356,7 @@ def run(prompt, emit, voice=False, part=""):
                         last["response"]["text"] = read = words
             with timed("taking the frame"):
                 saved, task.to_show = task.to_show, None
-                png = closeup or (saved[1] if saved else task.picture())
+                png = closeup or (saved[1] if saved else None if task.same_look and task.turned_down else task.picture())
             task.hold = closeup is not None
             with timed("sending"), slow_net(task, SLOW_SEND):
                 if png:
