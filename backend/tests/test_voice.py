@@ -282,6 +282,26 @@ class WhatCountsAsSpeech(unittest.TestCase):
             self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
             self.assertLessEqual(marks[0][1], 8 + pieces.LATER + pieces.ANSWER)
 
+    def test_with_nobody_to_listen_soft_words_wait_no_longer(self):
+        # The limit used up, no internet, or a ninth sound in a minute: they still waited for an answer that couldn't come, 7 s instead of 5.
+        marks, pieces = [], mic.Pieces(lambda sound: None, lambda what: marks.append((what, at)), working=lambda: True)
+        pieces.voice, pieces.on_later = 4500, lambda number, sound: pieces.nobody_listens(number)
+        for at, sound in enumerate([*[QUIET] * 8, *[voice(1300)] * 6, *[QUIET] * 80]):
+            pieces(sound)
+        self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
+        self.assertLessEqual(marks[0][1], 8 + pieces.LATER + 1)
+
+    def test_an_answer_that_comes_late_is_not_for_the_next_sound(self):
+        # The user's own loud words took the soft ones along. "For urPal" came after that, and the next talk in the room interrupted the task.
+        for late in (True, None):
+            marks, asked, pieces = self.beside_a_task(*[voice(1300)] * 6, *[QUIET] * 8, *[voice(4500)] * 6, *[QUIET] * 8)
+            self.assertEqual(([what for what, _ in marks], len(asked)), (["activityStart", "activityEnd"], 1))
+            if late:
+                pieces.heard_later(asked[0][0], True)
+            for sound in [voice(1300)] * 6 + [QUIET] * 3:
+                pieces(sound)
+            self.assertEqual(len(marks), 2, late)
+
     def test_a_sentence_ends_with_a_tv_on(self):
         ends, pieces = [], None
         pieces = mic.Pieces(lambda sound: None, lambda what: ends.append(at) if what == "activityEnd" else None)
@@ -444,9 +464,10 @@ class Spoken(fast.FastSetup):
 class StepsAndSounds(Spoken):
     def test_soft_words_during_a_task_are_listened_to_by_somebody_else_first(self):
         import agents
-        told, answers = [], iter([("the weather today", "no"), ("stop that", "yes"), ConnectionError("busy")])
+        told, busy_with, answers = [], [], iter([("the weather today", "no"), ("stop that", "yes"), ConnectionError("busy")])
 
-        def closer(*_):
+        def closer(*_, doing=""):
+            busy_with.append(doing)
             got = next(answers)
             if isinstance(got, Exception):
                 raise got
@@ -463,10 +484,12 @@ class StepsAndSounds(Spoken):
         def pieces(*a, **k):
             made.append(build(*a, **k))
             made[-1].heard_later = lambda number, wanted: told.append((number, wanted))
+            made[-1].nobody_listens = lambda number: told.append((number, "nobody"))
             return made[-1]
         with patch.object(agents, "listen_closer", side_effect=closer), patch.object(mic, "Pieces", side_effect=pieces), patch.object(live_mode, "open_names", return_value=[]):
             self.run_voice([said("press the first"), call("press", keys="1"), call("done", reply="Pressed."), self.CLOSED], acted=act)
-        self.assertEqual(told, [(1, False), (2, True)])  # nobody could listen to the third: Gemini gets it as before
+        self.assertEqual(told, [(1, False), (2, True), (3, "nobody")])  # nobody could listen to the third: Gemini gets it as before
+        self.assertEqual(set(busy_with), {"press the first"})  # "the second one" is a remark to somebody who doesn't know that
 
     def test_a_step_waits_for_a_sound_and_is_then_done(self):
         # A cough: "the user is still talking" went back to Gemini, which then waited for words that never came.
@@ -1406,6 +1429,9 @@ class ListensOnceMore(Spoken):
             self.assertIn("Notepad", told)
             self.assertIs(asked.call_args.args[2], agents.CLOSER)
             self.assertIn("Nothing could be done with that", told)
+        with patch.object(agents, "understand", return_value={}) as asked:
+            agents.listen_closer(b"sound", "", [], doing="buy the running shoes")
+        self.assertIn("in the middle of a task now. It was asked: buy the running shoes", asked.call_args.args[1])
         with patch.object(agents, "understand", return_value={}) as asked:
             agents.listen_closer(b"sound", "I've been cloned", [], "", "That sounds interesting!")
         self.assertIn("only answered: That sounds interesting!", asked.call_args.args[1])

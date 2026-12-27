@@ -388,6 +388,37 @@ class FilledIn(FastSetup):
         with patch.object(agent, "open_in_browser", side_effect=AssertionError("loaded again")):
             self.assertIn("everything you filled in", self.task.act("open_url", {"url": self.PAGE})["check"])
 
+    def from_another_window(self, prompt="book a room", there=True, comes=True):
+        """open_url with the form's address while window 9 is in front; the form was filled in in window 5. What it said, None when it was loaded."""
+        task = live_mode.Task(prompt, quiet)
+        task.hwnd, task.opened, task.filled = 9, {live_mode.site_page(self.PAGE): 5}, dict(self.task.filled)
+        loaded = []
+        with patch.object(live_mode, "is_browser", lambda hwnd: hwnd == 5), patch.object(live_mode.desktop_apps.user32, "IsWindow", lambda hwnd: there), \
+                patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: self.address if hwnd == 5 else ""), patch.object(agent, "bring_up", return_value=comes), \
+                patch.object(live_mode, "front_window", return_value=None), patch.object(agent, "open_in_browser", side_effect=lambda url, *a, **k: loaded.append(url) or {"ok": False}):
+            result = task.act("open_url", {"url": self.PAGE})
+        return None if loaded else (task.hwnd, result["check"])
+
+    def test_a_form_left_for_another_app_comes_back_as_it_was(self):
+        # Half filled in, a look into Notepad, then open_url with its address: it was loaded once more, empty.
+        window, says = self.from_another_window()
+        self.assertEqual(window, 5)
+        self.assertIn("still open", says)
+
+    def test_it_comes_back_from_another_tab_of_its_window_too(self):
+        self.tab, self.address = "Weather - Google Chrome", "https://weather.example/"
+        window, says = self.from_another_window()
+        self.assertEqual((window, self.tab), (5, "Booking - Google Chrome"))
+        self.assertIn("everything you filled in", says)
+
+    def test_it_is_loaded_when_its_window_cant_come_back(self):
+        self.assertIsNone(self.from_another_window(there=False))
+        self.assertIsNone(self.from_another_window(comes=False))
+        self.assertIsNone(self.from_another_window("open the booking page in a new tab"))
+        self.task.filled = {}
+        self.tab, self.address = "Weather - Google Chrome", "https://weather.example/"
+        self.assertIsNone(self.from_another_window())
+
     def test_already_on_it_nothing_is_loaded_and_twice_it_is(self):
         self.assertIn("still there", self.task.go_to(self.PAGE, "")["check"])
         self.assertEqual(self.went, [])

@@ -316,16 +316,77 @@ class Buttons(Asked):
         self.assertEqual(self.questions, [])
         self.assertEqual([bool(k.get("says_final")) for _, k in self.asked], [False, False, True, True])
 
-    def test_with_nobody_to_ask_it_clicks_as_before(self):
+    def pressed(self, name, **args):
+        """(what the click said, what the card was told) for one click; None when nothing was clicked."""
+        self.asked.clear()
+        self.task.marks = [{1: button(name), 2: self.box}]
+        self.controls = list(self.task.marks[0].values())
+        return self.task.click("Chat", {"mark": 1, "name": name, **args}), self.asked[-1][1] if self.asked else None
+
+    def test_with_nobody_to_ask_typed_words_never_go_out_without_a_card(self):
+        """A slow internet or the key's limit: "Senden" that Gemini didn't call final sent the message, with no card."""
         small_ask.DOWN[0] = time.time() + 60
-        self.assertNotIn("says_final", self.click("Weiter"))
-        self.assertIs(self.click("Senden", final=True).get("says_final"), True)  # what Gemini says counts all the same
+        for name in ("Senden", "\u092d\u0947\u091c\u0947\u0902", "Skicka"):
+            _, told = self.pressed(name)
+            self.assertEqual((told["words"], told["to"], told["unsure"]), ("bis morgen", "Nachricht an Priya", True), name)
+        self.assertEqual(self.pressed("Senden", final=True)[1], {**self.pressed("Senden", final=True)[1], "says_final": True, "words": "bis morgen"})
+        self.assertEqual(self.questions, [])  # and it costs no wait
+
+    def test_with_nobody_to_ask_gemini_says_it_once(self):
+        small_ask.DOWN[0], self.box["value"] = time.time() + 60, ""
+        for name, final, told_final in (("L\u00f6schen", True, True), ("Weiter", False, None), ("Zur\u00fcck", None, None)):
+            held, told = self.pressed(name)
+            self.assertEqual((held["ok"], told), (False, None), name)
+            self.assertIn("with final true", held["error"])
+            result, told = self.pressed(name, **({} if final is None else {"final": final}))
+            self.assertTrue(result["ok"], name)  # never held twice
+            self.assertEqual(told.get("says_final"), told_final, name)
+        self.assertTrue(self.pressed("Speichern", final=False)[0]["ok"])  # it had said so by itself
+        self.task.start_over()
+        self.assertFalse(self.pressed("Weiter")[0]["ok"])  # another request, by voice
+
+    def test_an_old_draft_beside_it_is_not_what_was_typed(self):
+        small_ask.DOWN[0], self.box["value"] = time.time() + 60, "ein alter Entwurf"
+        self.assertIn("with final true", self.pressed("Senden")[0]["error"])
+
+    def test_an_app_that_doesnt_say_its_language_on_an_english_pc(self):
+        self.page_is = 0
+        with patch.object(live_mode, "program_of", return_value="chat.exe"):
+            self.assertEqual(self.pressed("Senden")[1]["words"], "bis morgen")
+            self.assertNotIn("words", self.pressed("Weiter")[1])
+            small_ask.KNOWN.clear()
+            small_ask.ASKED.clear()
+            small_ask.DOWN[0] = time.time() + 60
+            self.assertIn("with final true", self.pressed("Senden")[0]["error"])  # held, not a card: most of these are English, and "Emoji" would ask too
+            self.assertIs(self.pressed("Senden", final=True)[1]["says_final"], True)
+
+    def test_an_english_app_waits_for_nobody(self):
+        self.page_is = 0
+        for program, browser, typed, value in (("notepad.exe", False, ["bis morgen"], "bis morgen"), ("chrome.exe", True, ["bis morgen"], "bis morgen"), ("chat.exe", False, [], "")):
+            agent.TASK.typed, self.box["value"] = typed, value
+            with patch.object(live_mode, "program_of", return_value=program), patch.object(live_mode, "is_browser", return_value=browser):
+                self.assertTrue(self.pressed("Next")[0]["ok"], program)
+        self.assertEqual(self.questions, [])
+
+    def test_a_button_clicked_by_its_name_alone_is_judged_too(self):
+        # Not in Gemini's list yet, so it had no number: it was clicked with no look at what it does.
+        def by_name(name):
+            self.asked.clear()
+            self.task.marks, self.controls = [], [button(name), self.box]
+            return self.task.click("Chat", {"name": name}), self.asked[-1][1] if self.asked else None
+        self.assertEqual(by_name("Senden")[1]["words"], "bis morgen")
+        self.assertIs(by_name("L\u00f6schen")[1]["says_final"], True)
+        self.assertNotIn("says_final", by_name("Weiter")[1])
 
     def test_a_spot_picked_by_eye(self):
         with patch.object(desktop_apps, "make_way"):
             for name, kind, final in (("Senden", "button", True), ("Weiter", "button", False), ("Senden", "link", False), ("Send", "button", True)):
                 with patch.object(ui_tree, "pressable_at", return_value=(name, kind)):
                     self.assertEqual(agent.final_at(5, 1, 1), name if final else "", (name, kind))
+            small_ask.KNOWN.clear()
+            small_ask.DOWN[0] = time.time() + 60  # nobody can say: it asks
+            with patch.object(ui_tree, "pressable_at", return_value=("Senden", "button")):
+                self.assertEqual(agent.final_at(5, 1, 1), "Senden")
 
     def test_what_counts_as_another_language(self):
         for name, says, windows, foreign in (("Weiter", GERMAN, ENGLISH, True), ("Weiter", 0, ENGLISH, False), ("Weiter", 0, GERMAN, True), ("Next", ENGLISH, GERMAN, False), ("5", GERMAN, GERMAN, False),

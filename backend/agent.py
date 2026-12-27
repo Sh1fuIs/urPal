@@ -3116,7 +3116,7 @@ def final_at(hwnd, x, y):
             return name
         if kind in BUTTONS and foreign(name, lambda: ui_tree.language_at(sx, sy)):
             import small_ask  # here, not at the top: it imports this
-            return name if small_ask.button(name) in ("sends", "final") else ""
+            return "" if small_ask.button(name) in ("comment", "plain") else name  # nobody can say: then it asks too
     except Exception:  # noqa: BLE001 - can't tell: judged by the name it was given
         pass
     return ""
@@ -3156,9 +3156,9 @@ def went_on(place):
 PICKS = {"listitem", "dataitem", "treeitem", "tabitem", "link"}  # a click on one of these goes to something else
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to=""):
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to="", unsure=False):
     """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
-    target is only what it looked like. words: what a send button would send, for the card; to: the name of the box they are in ("Message to Priya"). says_final: Gemini says that it sends, pays or deletes, whatever its name.
+    target is only what it looked like. words: what a send button would send, for the card; to: the name of the box they are in ("Message to Priya"). unsure: nobody can say whether it sends them. says_final: Gemini says that it sends, pays or deletes, whatever its name.
     in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name."""
     hwnd, error = target_window(query, emit)
     if error:
@@ -3207,7 +3207,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         TASK.approval_at = (hwnd, int(x), int(y))  # an agent's own window shows the card right beside this spot
         try:
             allowed = ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
-                                   warning + (question + " " if question else "") + (f"Send \u201c{words}\u201d?" if words else f"Click {target}?"), emit, confirm="Click",
+                                   warning + (question + " " if question else "") + (
+                                       f"Click {target}? It may send \u201c{words}\u201d." if words and unsure else f"Send \u201c{words}\u201d?" if words else f"Click {target}?"), emit, confirm="Click",
                                    app=autopilot.from_window(window, exe), always_ask=bool(warning))
         finally:
             TASK.approval_at = None

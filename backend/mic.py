@@ -272,6 +272,7 @@ class Pieces:
         self.on_later = None  # called with a number and the sound of soft speech that waits; heard_later(number, whether it's for urPal) is the answer
         self.chatter = False  # whether the last one was nothing for urPal, in this task
         self.side = [0, 0, None]  # that number, how many of the waiting pieces it was about (0: not asked), and the answer (None: not there yet)
+        self.alone = 0  # the number of the last one that nobody could listen to
         self.on_soft = None  # called before the end of a piece that's much softer than the user's voice
         self.joined = False  # what waited goes as one piece with what comes right after it: the user's words don't wait for the answer to a TV's
         self.room, self.recent, self.waiting = self.QUIETEST, collections.deque(maxlen=max(self.BEFORE, self.WHISPER)), collections.deque()
@@ -388,12 +389,17 @@ class Pieces:
     def heard_later(self, number, wanted):
         """The answer to on_later, from another thread. One that comes too late, when the piece went to Gemini already, changes nothing."""
         side = self.side
-        if side[0] == number:
+        if side[0] == number and side[1]:  # nothing waits for it any more: it said "for urPal" of the next talk in the room, and that interrupted the task
             side[2] = wanted
+
+    def nobody_listens(self, number):
+        """No answer will come: a used-up limit, no internet, or too many sounds in a minute. What waits goes to Gemini after LATER, as if nobody had been asked."""
+        if self.side[0] == number:
+            self.alone = number
 
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
-        return bool(self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
+        return bool(self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] and self.alone != self.side[0] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()
                     and self.not_theirs(max(piece[3] for piece in [*self.recent, *self.waiting]), [piece[2] for piece in [*self.recent, *self.waiting] if piece[2]], self.MORE))
 
     def not_theirs(self, top, tones, least):

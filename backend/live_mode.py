@@ -1648,6 +1648,8 @@ MAY_SEND = "Enter may send or post what was typed"
 # its box; without any it only opens the box, so it isn't among agent's final buttons.
 SENDS_WORDS = re.compile(r"(?i)\b(?:send|post|reply|tweet|publish)\b|^comment$")
 BESIDE_ITS_BOX = 200  # pixels a send button is from its box at most
+NOBODY_KNOWS = ("Not clicked yet: nobody could tell what '{name}' does. Say so in final: click it once more, with final true when pressing it sends, posts, pays, orders or "
+                "deletes something, in whatever language its name is, and with final false when it doesn't.")
 PRESSED_BY_KEYS = {50000, 50011, 50031}  # UI Automation's button, menu item and split button: Enter and the space bar press them
 OPENED_BY_ENTER = {50005, 50007, 50019, 50024, 50029}  # its link, row, tab and rows of a tree or a table: Enter opens or picks one, as a click does
 OLD_WORDS = ("Not sent: you typed nothing there, so this would send what was in the box before: \"{held}\". If that is exactly what the user wants sent, do it once more. "
@@ -2599,6 +2601,7 @@ class Task:
         self.boxes_held = set()  # what the boxes and sliders in its lists held, for found_it()
         self.judged_spot, self.worked_spots = None, []  # the last click looked at; clicks that changed the window
         self.switches_told = set()  # switches it was told about, once each
+        self.unsure_told = set()  # (window, name) of buttons nobody could judge, that Gemini was asked about, once each
         self.closeup = None  # the close-up's area on the 0-1000 grid (x1, y1, x2, y2), until it's used
         self.marks = []  # the numbers on the last few frames, newest last: [{number: control}]
         self.entered = None  # how the browser looked just before Enter (before_enter); False: Enter was held, not pressed
@@ -2631,7 +2634,7 @@ class Task:
         for told in self.TOLD_ONCE:
             self.__dict__.pop(told, None)
         self.repeat_told, self.judged_spot, self.worked_spots = set(), None, []
-        self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed = set(), set(), set(), set(), set()
+        self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed, self.unsure_told = set(), set(), set(), set(), set(), set()
 
     @property
     def prompt(self):
@@ -5454,6 +5457,22 @@ class Task:
             if page:
                 self.filled[page] = (self.hwnd, tab)
 
+    def back_to_its_window(self, page):
+        """A page this task opened or filled in, asked for while another window is in front: that window comes back when it still has the page, as it was. Real test: a form
+        half filled in, a look into Notepad, and the form's address loaded it once more, empty. True when it's in front now, on that page or with its tab there."""
+        filled, tab = self.filled.get(page, (None, ""))
+        for window in dict.fromkeys((filled, self.opened.get(page))):
+            if not window or window == self.hwnd or self.part or not desktop_apps.user32.IsWindow(window) or not is_browser(window):
+                continue
+            address = ui_tree.document_url(window)
+            shows = bool(address) and site_page(address) in (page, self.landed.get(page))
+            if not shows and not (window == filled and page not in self.back_told and tab_name(desktop_apps.describe(window)["title"]) != tab) or not agent.bring_up(window):
+                continue
+            self.hwnd = window
+            agent.log_line(f"FAST back in the window that has the page{'' if shows else ' in another tab'} | {page[:80]}")
+            return True
+        return False
+
     def filled_in(self, url):
         """Instead of loading a page this task filled in: goes back to its tab, or says it's here. None when the page may be loaded: it wasn't filled in,
         its tab is gone, or it was asked for twice. Real: the form's address typed over another tab, and everything filled in a second time."""
@@ -5915,7 +5934,11 @@ class Task:
             return "final" if not sends else "sends" if agent.risky_click(name) else "comment"
         if not agent.foreign(name, language or (lambda: self.language_there(item))):
             return "plain"
-        return small_ask.button(name, [i["name"] for i in (self.marks[-1] if self.marks else {}).values() if i["kind"] in agent.BUTTONS]) or ""
+        return small_ask.button(name, self.other_buttons()) or ""
+
+    def other_buttons(self):
+        """The names of the buttons in the newest list: asked about in one go, so the next one on the same page is known already."""
+        return [i["name"] for i in (self.marks[-1] if self.marks else {}).values() if i["kind"] in agent.BUTTONS]
 
     def language_there(self, item):
         """Windows' number for the language of the page or window this thing is in, 0 when it doesn't say. Asked once for each page, a few ms."""
@@ -6162,6 +6185,9 @@ class Task:
                 return {"ok": False, "error": f"'{url[:60]}' isn't a website's address. To click something in the window, "
                         "use click with its name."}  # "Blue", for a colour in Paint
             page = site_page(url)
+            if not AGAIN_ASKED.search(self.prompt) and self.back_to_its_window(page) and self.in_front(page):
+                point_at(self.emit, self.hwnd, "Back to the page")
+                return {"ok": True, "check": STILL_IN_WINDOW}
             if page in self.opened and usable(self.hwnd) and not AGAIN_ASKED.search(self.prompt) and self.in_front(page):
                 # youtube.com, then www.youtube.com: the same page, so no second tab
                 return {"ok": True, "check": "Already open: that's the tab you're working in now. Don't open it "
@@ -6748,7 +6774,7 @@ class Task:
             if args.get(mark) not in (None, "") and None not in at and self.stray_number(args[mark], what, at, end):
                 tool = self.tool_meant(args[mark], what, at) if end == "start" else None
                 if tool and not tool["on"]:
-                    picked = self.click(where, {"mark": args[mark], "name": tool["name"]})
+                    picked = self.click(where, {"mark": args[mark], "name": tool["name"], "final": False})  # a tool to draw with
                     if not picked.get("ok"):
                         return dict(picked, error=f"Not dragged: '{tool['name'][:60]}' has to be picked first, and that didn't work. {picked.get('error') or ''}")
                     self.tell_story("click", {"name": tool["name"]}, True)
@@ -7521,7 +7547,7 @@ class Task:
         if not clicks or len(clicks) > MAX_STEPS:
             return {"ok": False, "error": f"Give 1 to {MAX_STEPS} clicks, each with its number and name from the newest on_screen, like "
                     '{"clicks": [{"mark": 5, "name": "Medium"}, {"mark": 9, "name": "Bacon"}]}.'}
-        items = []
+        items, finals = [], []
         for spot in clicks:
             label = " ".join(str(spot.get("name") or "").split())[:120]
             exact = self.named_exactly(label)
@@ -7541,6 +7567,7 @@ class Task:
                 return {"ok": False, "error": f"Nothing clicked: '{item['name'][:60]}' is a final button. Click the others "
                         "in one go, look, then click that one on its own."}
             items.append(item)
+            finals.append(spot.get("final"))
         pad = pad_keys([i["name"] for i in items]) if len(items) > 1 and is_calculator(self.hwnd) else ""
         if pad:
             agent.log_line(f"FAST {pad} pressed for {len(items)} clicks on Calculator's buttons")
@@ -7558,8 +7585,8 @@ class Task:
                     continue
                 agent.TASK.series = at + 1 < len(items)  # the waits after a click (a download, the new frame) once, at the end
                 number = next((n for n, i in self.marks[-1].items() if i is item), None)
-                result = self.click(where, dict({"mark": number, "name": item["name"]}, **({"also": True} if together and at else {})) if number is not None
-                                    else {"name": item["name"], "x": item["x"], "y": item["y"]})
+                result = self.click(where, dict({"mark": number, "name": item["name"]} if number is not None else {"name": item["name"], "x": item["x"], "y": item["y"]},
+                                                **({"also": True} if together and at and number is not None else {}), **({"final": False} if finals[at] is False else {})))
                 error = "" if result.get("ok") else result.get("error") or "it didn't work."
                 if not error:
                     did.append(item["name"][:60])
@@ -7582,24 +7609,64 @@ class Task:
 
     goes_to = ""  # the name of the box whose words the button clicked last would send ("Message to Priya")
 
-    def words_to_go(self, item):
-        """What a button that sends or posts would send: the text in the box it belongs to, the nearest one; "" when it's no such button, or nothing is in it."""
-        self.goes_to = ""
-        if item.get("kind") in agent.TEXT_BOXES or item.get("kind") == "link" or not item.get("rect") \
-                or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])) and self.does(item) not in ("sends", "comment"):
-            return ""
+    def judge(self, item, args, double=False):
+        """Before a click on a thing in the window: (what agent's card is told, the words it would send, why it isn't clicked yet). Gemini doesn't always say that "Senden"
+        sends, and with a slow internet or a used-up limit nobody else can: the message went out with no card. When nobody can say what a button does, words that this task
+        typed in the box beside it count as going out, and for any other one Gemini is asked, once. By then the small model's answer is often there too."""
+        says, does = {"says_final": True} if args.get("final") is True else {}, self.does(item)
+        english = does == "plain" and not says and self.beside_typed_words(item)  # most likely, but nothing says so
+        if english:
+            does = small_ask.button(item["name"], self.other_buttons()) or ""
+        if does in ("sends", "final"):
+            says = {"says_final": True}  # "Senden", "Löschen": Gemini didn't say so, and no English word tells
+        unsure = item.get("kind") in agent.BUTTONS and str(item.get("name") or "").strip() and not does and not says
+        words = "" if double or unsure and english else self.words_to_go(item, does)
+        if unsure and words:
+            if not self.typed_here(words):
+                words = ""
+            else:
+                says = {"unsure": True}
+        old = self.old_words(words)
+        key = (self.title(), item.get("name"))
+        if not old and unsure and not words and args.get("final") is not False and key not in self.unsure_told:
+            self.unsure_told.add(key)
+            agent.log_line(f"FAST held once: nobody can say what this button does | {item['name'][:60]}")
+            return says, words, NOBODY_KNOWS.format(name=item["name"][:80])
+        return says, words, old
+
+    def beside_typed_words(self, item):
+        """Whether a button that no English word calls final stands by a box this task typed in, in an app that doesn't say which language it's in: a German one on an English
+        Windows. Not in a browser, where a page mostly says it, nor in an app that sends nothing. No time at all: it goes by the newest list."""
+        if not (getattr(agent.TASK, "typed", None) or getattr(self, "typed_all", None)) or item.get("kind") not in agent.BUTTONS or not item.get("rect") \
+                or not any(c.isalpha() for c in str(item.get("name") or "")) or SENDS_WORDS.search(str(item["name"])) or is_browser(self.hwnd) \
+                or program_of(self.hwnd) in ENTER_IS_LOCAL | TERMINALS or not self.box_beside(item, self.marks[-1].values() if self.marks else ()):
+            return False
+        return not self.language_there(item)
+
+    @staticmethod
+    def box_beside(item, items):
+        """The text box a button belongs to: the nearest one, None when there's none within reach."""
         left, top, right, bottom = item["rect"]
-        try:
-            now = agent.visible_controls(self.hwnd) or []  # as it is now: a text typed a moment ago isn't in Gemini's list yet
-        except Exception:  # noqa: BLE001 - a window that can't be listed: what Gemini's list shows has to do
-            now = []
 
         def gap(box):
             one = box["rect"]
             return max(one[1] - bottom, top - one[3], 0) + max(one[0] - right, left - one[2], 0) / 4  # over or under it counts more than beside it
-        boxes = [i for i in now or (self.marks[-1].values() if self.marks else ()) if i["kind"] == "textbox" and i.get("rect") and not is_search_box(i)
-                 and not i.get("password") and not is_ad(i["name"]) and gap(i) <= BESIDE_ITS_BOX]
-        box = min(boxes, key=gap, default=None)
+        return min((i for i in items if i["kind"] == "textbox" and i.get("rect") and not is_search_box(i) and not i.get("password") and not is_ad(i["name"])
+                    and gap(i) <= BESIDE_ITS_BOX), key=gap, default=None)
+
+    def words_to_go(self, item, does):
+        """What a button that sends or posts would send: the text in the box it belongs to, the nearest one; "" when it's no such button, or nothing is in it.
+        does: what it does (self.does), "" when nobody can say: then it may be one."""
+        self.goes_to = ""
+        if item.get("kind") in agent.TEXT_BOXES or item.get("kind") == "link" or not item.get("rect") \
+                or not SENDS_WORDS.search(" ".join(str(item.get("name") or "").split()[:agent.RISKY_WORDS])) \
+                and does not in (("sends", "comment", "") if item.get("kind") in agent.BUTTONS else ("sends", "comment")):
+            return ""
+        try:
+            now = agent.visible_controls(self.hwnd) or []  # as it is now: a text typed a moment ago isn't in Gemini's list yet
+        except Exception:  # noqa: BLE001 - a window that can't be listed: what Gemini's list shows has to do
+            now = []
+        box = self.box_beside(item, now or (self.marks[-1].values() if self.marks else ()))
         held = " ".join(str((box or {}).get("value") or "").split())
         self.goes_to = " ".join(str((box or {}).get("name") or "").split())[:120]
         return "" if held.casefold() == self.goes_to.casefold() else held[:300]
@@ -7607,15 +7674,19 @@ class Task:
     def old_words(self, held):
         """What to say, once for each text, instead of sending words this task didn't type; "" when it did, or there are none. Real: "say hi to him", and Send was
         clicked at once: what went out was what had been left in the box before."""
-        plain = held.casefold()
-        typed = [" ".join(str(t).split()).casefold()[:300] for t in [*(getattr(agent.TASK, "typed", None) or []), *getattr(self, "typed_all", [])]]
-        if not held or any(t and (t in plain or plain in t) for t in typed) or (self.hwnd, held) in self.old_told:
+        if not held or self.typed_here(held) or (self.hwnd, held) in self.old_told:
             return ""
         if self.asks("send_it"):
             return ""  # "send it": these are the words they mean, and the card shows them
         self.old_told = self.old_told | {(self.hwnd, held)}
         agent.log_line(f"FAST not sent: the box holds {len(held)} characters this task didn't type")
         return OLD_WORDS.format(held=held)
+
+    def typed_here(self, held):
+        """Whether what a box holds is what this task typed."""
+        plain = held.casefold()
+        typed = [" ".join(str(t).split()).casefold()[:300] for t in [*(getattr(agent.TASK, "typed", None) or []), *getattr(self, "typed_all", [])]]
+        return any(t and (t in plain or plain in t) for t in typed)
 
     def speaks_of(self, name):
         """Whether their request has this name in it, or what it means in English does: "Wi-Fi" for "turn off wifi"."""
@@ -7679,12 +7750,9 @@ class Task:
                 agent.log_line(f"FAST click refused: the window's Close button | {where[:60]}")
                 return {"ok": False, "error": CLOSE_REFUSED}
             moved = self.moved_away(item)
-            if not says and self.does(item) in ("sends", "final"):
-                says = {"says_final": True}  # "Senden", "Löschen": Gemini didn't say so, and no English word tells
-            words = "" if double else self.words_to_go(item)
-            old = self.old_words(words)
-            if old:
-                return {"ok": False, "error": old}
+            says, words, not_yet = self.judge(item, args, double)
+            if not_yet:
+                return {"ok": False, "error": not_yet}
             if moved and not self.off_limits(item["x"], item["y"], ads=False) and (
                     words or says or agent.risky_click(item["name"], self.click_kind(item)) or agent.confirms_loss(self.title(), item["name"], self.hwnd)):
                 # A final button gets its card on this way too. Real: WhatsApp's Send was pressed by its name, without one, and an old draft went out.
@@ -7783,10 +7851,13 @@ class Task:
                          and max(abs(i["x"] - item["x"]), abs(i["y"] - item["y"])) < SAME_ROW), None)
             if same is not None:
                 return self.click(where, dict(args, mark=same, name=item["name"][:120]))
+            says, words, not_yet = self.judge(item, args, double)  # not in Gemini's list yet, so it came by its name alone: judged all the same
+            if not_yet:
+                return {"ok": False, "error": not_yet}
             shows = {"kind": "link"} if self.click_kind(item) == "link" != item.get("kind") else {}
             put = "" if double else self.put_down(item)
-            result = (None if double or says else self.by_shortcut(where, item)) or agent.click_in_window(
-                where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows, **says)
+            result = (None if double or says or words else self.by_shortcut(where, item)) or agent.click_in_window(
+                where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows, **({"words": words, "to": self.goes_to} if words else {}), **says)
             return dict(result, clicked="by name" + put) if result.get("ok") else result
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
@@ -8362,6 +8433,7 @@ CLOSES_TAB = {("ctrl", "w"), ("ctrl", "f4")}
 TAB_WAIT = 0.5  # seconds at most for a tab that was picked to show; it's over as soon as it does
 STILL_FILLED = ("You're on that page now, and what you filled in is still there: it wasn't loaded again, that would empty it. Read what the boxes hold in the list. "
                 "Really want it empty? Ask for it once more.")
+STILL_IN_WINDOW = "That page was still open in its own window: you're back in it, as you left it, and nothing was loaded again. Carry on there."
 BACK_IN_TAB = ("That page was still open in its own tab: you're back in it, with everything you filled in, and nothing was loaded again. Read what the boxes "
                "hold in the list.")
 NO_SUCH_TAB = "The tab you filled in isn't open any more, and nothing was loaded over this one. Open the page in a new tab with open_url and fill it in there."
@@ -9552,14 +9624,17 @@ def run(prompt, emit, voice=False, part=""):
         asked_for[:] = [at for at in asked_for if time.time() - at < 60]
         if len(asked_for) < WRITTEN_DOWN * 2 // 3:  # the rest is for the user's own words
             asked_for.append(time.time())
-            threading.Thread(target=aside, args=(pieces, number, sound), daemon=True, name="urPal aside").start()
+            threading.Thread(target=aside, args=(pieces, number, sound, task.prompt), daemon=True, name="urPal aside").start()
+        else:
+            pieces.nobody_listens(number)
 
-    def aside(listener, number, sound):
+    def aside(listener, number, sound, doing):
         import agents
         began = time.time()
         try:
-            words, request = agents.listen_closer(sound, "", open_names(), accent_note())
+            words, request = agents.listen_closer(sound, "", open_names(), accent_note(), doing=doing)
         except (OSError, ConnectionError, ValueError) as error:
+            listener.nobody_listens(number)
             return agent.log_line(f"FAST voice: soft words during a task go to Gemini, nobody else could listen ({type(error).__name__}: {str(error)[:80]})")
         agent.log_line(f"FAST voice: soft words during a task, {time.time() - began:.1f}s | for urPal: {request} | {words[:120]}")
         listener.heard_later(number, request != "no")
