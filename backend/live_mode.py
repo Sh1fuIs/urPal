@@ -888,11 +888,13 @@ TOOLS = [{"functionDeclarations": [
          "same_file": {"type": "BOOLEAN", "description": "true only to add to or change a document you already saved "
                        "as a file, when the text belongs in that same file. Never for another file's text."}},
          "required": ["text"]}},
-    {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'. "
+    {"name": "press_keys", "description": "Press keys or shortcuts, e.g. 'ctrl+s' or 'alt+left, enter'. In a game you can play with it too: with seconds a key is held down that long (to walk, "
+     "steer, pull, fly), and 'w+space' holds both. "
      "win+d minimizes every window, only when the user asks for that; no other Windows key. The PC's own sound keys work from any window: volumeup and volumedown (one press is "
      "only 2 of 100, hardly heard: for plain louder or quieter give it 5 times, 'volumeup, volumeup, volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
      "nexttrack, previoustrack.",
-     "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}, "asked": {"type": "STRING", "description":
+     "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}, "seconds": {"type": "NUMBER", "description": "Only to hold them down, in a game: how long, up to 10."},
+                    "asked": {"type": "STRING", "description":
          "Only when on_screen says 'nothing listed', or that urPal read it off the screen (a game, say), for a single key: why this one. 'user: ' and their words that ask for it, or 'screen: ' and the words on the screen that say what it does. "
          "In a game look first which key the screen names for it (often a letter beside what it does), and press that one."}},
          "required": ["keys"]}},
@@ -4049,6 +4051,11 @@ class Task:
         """Voice mode puts its own here: whether the user is saying something now."""
         return False
 
+    def let_go(self):
+        """Asked while a key is held down: whether it's to come up now, as they're saying something. Stop ends it too."""
+        agent.check_stop()
+        return self.talking()
+
     def after_wait(self, result):
         """A second wait on a page that doesn't change: Gemini gets the page's words, whatever its picture shows. A page with none is
         loaded again, once, and after that it goes elsewhere. Real: 10 waits, 29 s, for a project's page "to load"."""
@@ -6006,7 +6013,7 @@ class Task:
         have = desktop_apps.control_text(self.hwnd)
         return "" if have is not None and not have.strip() else name
 
-    def keys(self, where, text, box, typed=False):
+    def keys(self, where, text, box, typed=False, seconds=0):
         """Presses keys. Fast urPal does every task itself, messages and posts too, so a key that could send or destroy
         something gets a card (a click on Send or Post gets one in agent.click_in_window): Enter in a box that isn't
         for searching (card_for), and the RISKY ones. Ordinary keys (k to pause, alt+left, arrows) and Enter to
@@ -6121,8 +6128,8 @@ class Task:
             def look():
                 self.entered = self.before_enter(box, asked=True) if ("enter",) in {tuple(c) for c in combos} else None
             return agent.press_keys(where, text, send_words(box, held) if why == MAY_SEND else f"Fast urPal: {why}", self.emit, self.prompt, just_before=look)
-        agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}")
-        self.emit("status", label=f"Pressing {text[:40]}")
+        agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}" + (f" | held for {seconds:g} s" if seconds else ""))
+        self.emit("status", label=f"{'Holding' if seconds else 'Pressing'} {text[:40]}")
         spots = key_spots(combos, list(newest.values()))
         if len(spots) >= 2:  # a run of keys on buttons you can see (Calculator): the cursor follows them
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
@@ -6169,7 +6176,9 @@ class Task:
         else:
             closing = self.title() if pressed & CLOSES_TAB else ""
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
-                result = desktop_apps.press(self.hwnd, combos)
+                began, result = time.time(), desktop_apps.press(self.hwnd, combos, seconds, self.let_go) if seconds else desktop_apps.press(self.hwnd, combos)
+            if seconds and result.get("ok"):
+                result = noting(result, f"Held down for {round(min(time.time() - began, seconds * len(combos)), 1):g} s.")
             if closing and result.get("ok"):
                 result = self.closed_with_it(closing, result)
         if tab and result.get("ok"):
@@ -6861,12 +6870,13 @@ class Task:
             if guessed:
                 return {"ok": False, "error": guessed}
             undo = self.picture_before(UNDO_KEYS.search(self.last_keys))
+            seconds = held_for(args)
             if self.lists_nothing():
-                before_it, result = self.reading, self.keys(where, str(args.get("keys") or ""), typed_into)
+                before_it, result = self.reading, self.keys(where, str(args.get("keys") or ""), typed_into, seconds=seconds)
                 if result.get("ok"):
                     self.to_prove(f"pressing {str(args.get('keys'))[:40]}", before_it)
                 return result
-            return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into))
+            return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into, seconds=seconds))
         if name == "scroll":
             # "up, seconds:1" was taken as down: the first word decides.
             direction = "up" if re.match(r"\W*up\b", str(args.get("direction") or "").casefold()) else "down"
@@ -9611,6 +9621,14 @@ class slow_net:
 
 DOING = {"click": "clicking", "click_several": "clicking", "type_text": "typing", "press_keys": "pressing", "keyboard": "typing", "open_app": "opening",
          "open_url": "opening", "go_to": "opening", "scroll": "scrolling", "find_on_page": "looking for", "drag": "dragging", "wait": "waiting"}
+
+
+def held_for(args):
+    """How many seconds press_keys is to hold the keys down; 0 for a plain press."""
+    try:
+        return min(desktop_apps.HOLD_MOST, max(0.0, float(args.get("seconds") or 0)))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def step_words(name, args):

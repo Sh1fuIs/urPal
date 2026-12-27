@@ -730,16 +730,25 @@ def focus_is_document(hwnd):
 
 
 KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
+HOLD_MOST, HOLD_LOOK = 10.0, 0.02  # seconds: how long keys are held down at most, all together, and between two looks whether to let go
 
 
-def press(hwnd, combos):
+def press(hwnd, combos, seconds=0, over=None):
+    """seconds: how long each of them is held down, as games want it to walk, pull or fly. over: asked meanwhile; at True they come up, as when another window comes to the front."""
+    until = {}
+    if seconds:
+        def held():
+            end = time.time() + min(seconds, HOLD_MOST / len(combos))
+            while time.time() < end and user32.GetForegroundWindow() == hwnd and not (over and over()):
+                time.sleep(HOLD_LOOK)
+        until["until"] = held
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
     for index, combo in enumerate(combos):
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
-        keys.tap(*on_this_keyboard(combo, hwnd))
+        keys.tap(*on_this_keyboard(combo, hwnd), **until)
         # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
         # made "1991-1956=" take 2.5 s.
         time.sleep(KEY_GAP if index < len(combos) - 1 else KEY_SETTLE)

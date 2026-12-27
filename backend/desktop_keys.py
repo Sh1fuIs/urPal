@@ -291,15 +291,20 @@ def send_letters(text):
 EXTENDED = {*range(0x21, 0x29), 0x2D, 0x2E}
 
 
-def tap(*keys):
+def tap(*keys, until=None):
+    """until: called while they're all down, to hold them. They come up again whatever happens in it: a key left down would go on walking."""
     codes = [k if isinstance(k, int) else VK[k] for k in keys]  # a name, or Windows' own number for a key without one
     codes = [(code, user32.MapVirtualKeyW(code, 0), 1 if code in EXTENDED else 0) for code in codes]  # KEYEVENTF_EXTENDEDKEY
-    for code, scan, mark in codes:
-        user32.keybd_event(code, scan, mark, 0)
-        time.sleep(0.02)
-    for code, scan, mark in reversed(codes):
-        user32.keybd_event(code, scan, KEYUP | mark, 0)
-        time.sleep(0.02)
+    try:
+        for code, scan, mark in codes:
+            user32.keybd_event(code, scan, mark, 0)
+            time.sleep(0.02)
+        if until:
+            until()
+    finally:
+        for code, scan, mark in reversed(codes):
+            user32.keybd_event(code, scan, KEYUP | mark, 0)
+            time.sleep(0.02)
 
 
 def focus(hwnd):

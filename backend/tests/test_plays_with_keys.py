@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import agent
+import desktop_apps
+import desktop_keys
 import live_mode
 import read_screen
 from test_in_a_game import Reading, in_game
@@ -114,6 +116,67 @@ class Keys(unittest.TestCase):
         task = in_game("fly the kite", bare={})
         with patch.object(live_mode, "usable", return_value=False):
             self.assertEqual((task.guessed_key("f", None), self.reads), ("", 0))
+
+
+class Held(unittest.TestCase):
+    """In a game a key is held down, not only tapped: "I lack the necessary interaction tools" was right."""
+
+    def setUp(self):
+        self.sent, self.front, self.speaks = [], 7, False
+        for p in (patch.object(desktop_keys.user32, "keybd_event", side_effect=lambda code, scan, how, more: self.sent.append((chr(code), "up" if how & desktop_keys.KEYUP else "down", time.time()))),
+                  patch.object(desktop_apps.user32, "GetForegroundWindow", side_effect=lambda: self.front), patch.object(desktop_apps, "bring_to_front", return_value=True),
+                  patch.object(desktop_keys, "title", return_value="Game"), patch.object(desktop_apps, "KEY_SETTLE", 0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def press(self, keys, seconds=0, over=None):
+        return desktop_apps.press(7, desktop_apps.parse_keys(keys), seconds, over)
+
+    def order(self):
+        return [(key, way) for key, way, _ in self.sent]
+
+    def test_its_down_that_long_and_comes_up(self):
+        self.assertTrue(self.press("w", 0.3)["ok"])
+        self.assertEqual(self.order(), [("W", "down"), ("W", "up")])
+        self.assertAlmostEqual(self.sent[1][2] - self.sent[0][2], 0.32, delta=0.06)
+
+    def test_two_at_once_and_one_after_another(self):
+        self.press("w+e", 0.05)
+        self.assertEqual(self.order(), [("W", "down"), ("E", "down"), ("E", "up"), ("W", "up")])
+        self.sent.clear()
+        self.press("w, e", 0.05)
+        self.assertEqual(self.order(), [("W", "down"), ("W", "up"), ("E", "down"), ("E", "up")])
+
+    def test_a_plain_press_is_as_short_as_before(self):
+        self.press("w")
+        self.assertLess(self.sent[1][2] - self.sent[0][2], 0.05)
+
+    def test_it_comes_up_at_once_when_they_speak_or_another_window_comes(self):
+        def speaks():
+            return time.time() - self.sent[0][2] > 0.1
+
+        def comes():
+            self.front = 9 if time.time() - self.sent[0][2] > 0.1 else 7
+            return False
+        for over in (speaks, comes):
+            self.sent.clear()
+            self.press("w", 5, over)
+            self.assertEqual(self.order(), [("W", "down"), ("W", "up")])
+            self.assertLess(self.sent[1][2] - self.sent[0][2], 0.4)
+
+    def test_stop_lets_go_of_it(self):
+        def stop():
+            raise agent.Stopped()
+        with self.assertRaises(agent.Stopped):
+            self.press("w+e", 5, stop)
+        self.assertEqual(self.order()[-2:], [("E", "up"), ("W", "up")])
+
+    def test_never_longer_than_the_limit(self):
+        with patch.object(desktop_apps, "HOLD_MOST", 0.2):
+            self.press("w, e", 60)
+        self.assertLess(self.sent[-1][2] - self.sent[0][2], 0.5)
+        for given, seconds in ((3, 3.0), ("2.5", 2.5), (None, 0.0), ("long", 0.0), (-1, 0.0), (99, 10.0), (float("nan"), 0.0)):
+            self.assertEqual(live_mode.held_for({"seconds": given}), seconds, given)
 
 
 if __name__ == "__main__":
