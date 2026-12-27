@@ -10,6 +10,14 @@ import live_mode
 from test_fast_mode import control
 
 
+class Reading:
+    """The screen as it was read (read_screen.Reading)."""
+    hwnd = 7
+
+    def __init__(self, names):
+        self.items = [{"name": name} for name in names]
+
+
 def in_game(prompt="", **more):
     task = live_mode.Task.__new__(live_mode.Task)
     task.hwnd, task.prompt, task.part, task.done, task.closeup, task.canvas = 7, prompt, "", [], None, None
@@ -106,6 +114,18 @@ class Keys(unittest.TestCase):
                                   ("jump over it", "space", "user: jump"), ("save it", "ctrl+s", None), ("spring", "space", "spring")):
             self.assertFalse(self.refused(said, keys, asked), (said, keys, asked))
 
+    def test_as_the_first_step_the_window_is_asked_what_it_is(self):
+        rect = (0, 300, 50, 330)
+        for items, browser, refused in (([], False, True), ([dict(control("button", "Save", 100, 300), rect=rect)], False, False), ([], True, False)):
+            task = in_game("switch account", bare={})
+            with patch.object(agent, "visible_controls", return_value=items) as asked, patch.object(live_mode, "is_browser", return_value=browser), patch.object(live_mode, "usable", return_value=True), \
+                    patch.object(live_mode.Task, "title", return_value="Game"), patch.object(desktop_apps, "visible_rect", return_value=(0, 100, 900, 600)), patch.object(agent, "log_line"):
+                self.assertEqual(bool(task.guessed_key("escape", None)), refused)
+                task.guessed_key("escape", None)
+                self.assertEqual(asked.call_count, 0 if browser else 1)  # once, and never for keys pressed together
+                self.assertEqual(in_game("copy it", bare={}).guessed_key("ctrl+c", None), "")
+                self.assertEqual(asked.call_count, 0 if browser else 1)
+
     def test_other_windows_and_after_typing_as_before(self):
         self.assertFalse(self.refused("click not now", "escape", bare={}))
         self.assertFalse(self.refused("say hello", "enter", typed_all=["hello"]))
@@ -119,44 +139,86 @@ class TheirWord(unittest.TestCase):
 
 
 class Done(unittest.TestCase):
+    """What shows that the last step did it has to be on the screen, and new there."""
+
+    def game(self, said, step, now=(), before=(), told=False, **more):
+        task = in_game(said)
+        task.to_prove(step, Reading(before) if before is not None else None, **more)
+        task.unseen_told = task.done if told else None
+        task.read_off = lambda *a, **k: [{"name": name} for name in now]
+        return task
+
     def test_the_next_spoken_task_starts_without_it(self):
-        task = in_game("punch", unseen="pressing x")
+        task = self.game("punch", "pressing x")
         task.unseen_told = task.done
         task.start_over()
         self.assertEqual((task.unseen, task.unseen_told), (None, None))
 
-    def test_what_nothing_shows_is_asked_about_once(self):
-        task = in_game("punch", unseen="pressing x")
-        done = {"reply": "I performed the punch action.", "missing": False, "seen": "nothing"}
-        self.assertIn("pressing x", task.unseen_work(done))
-        self.assertEqual(task.unseen_work(done), "")
+    def held(self, task, **more):
+        with patch.object(agent, "log_line"):
+            return task.unseen_work({"reply": "I have done it.", "missing": False, "seen": "nothing", **more})
 
-    def test_nothing_is_asked_when_its_seen_said_or_proven(self):
-        for more, unseen in (({"seen": "picture: the game's own screen"}, "pressing x"), ({"reply": "I pressed x, but I can't see whether it worked."}, "pressing x"), ({"missing": True}, "pressing x"), ({}, None)):
-            task = in_game("punch", unseen=unseen)
-            self.assertEqual(task.unseen_work({"reply": "Punched.", "missing": False, "seen": "nothing", **more}), "", more)
+    def test_what_nothing_shows_is_asked_about_once_and_then_told(self):
+        task = self.game("punch", "pressing x", ["Health"], ["Health"])
+        told = self.held(task)
+        self.assertIn("pressing x", told)
+        self.assertIn(live_mode.NONE_SINCE.strip(), told)
+        self.assertEqual(self.held(task), "")
+        self.assertTrue(task.unseen)  # the user is told that nobody can see it
 
-    def test_a_click_that_showed_nothing_is_remembered_and_one_that_did_isnt(self):
-        for judged, page, wanted in ((None, False, "the click on 'Play'"), (False, False, "the click on 'Play'"), (True, False, "the click on 'Play'"), (True, True, None)):
+    def test_nothing_is_asked_when_its_not_claimed_or_theres_nothing_to_prove(self):
+        for more in ({"reply": "I pressed x, but I can't see whether it worked."}, {"missing": True}, {"reply": "Which account do you want?"}):
+            self.assertEqual(self.held(self.game("punch", "pressing x", ["Health"], ["Health"]), **more), "", more)
+        self.assertEqual(self.held(in_game("open the game")), "")
+
+    def test_the_words_have_to_be_there_and_new(self):
+        before, now = ["Settings", "Switch accounts", "R11"], ["Account switcher", "R11", "Add account"]
+        for seen, ok, why in (("Account switcher", True, ""), ("accoumt switcher", True, ""), ("Welcome back, Sam", False, "isn't on the screen now"), ("R11", False, "before that step already"), ("nothing", False, "nothing shows")):
+            task = self.game("switch account", "the click on 'Switch accounts'", now, before)
+            told = self.held(task, seen=seen)
+            self.assertEqual(not told, ok, seen)
+            self.assertIn(why, told)
+            self.assertEqual(bool(task.unseen), not ok)
+
+    def test_it_hears_what_is_new_there(self):
+        # Real: "I have switched to the R11 account for you", with the accounts still to choose from.
+        told = self.held(self.game("switch account", "the click on 'Switch accounts'", ["Account switcher", "R11", "Add account"], ["Settings", "Switch accounts", "R11"]))
+        self.assertIn("New on the screen since then: 'Account switcher', 'Add account'.", told)
+        self.assertIn("Does it take another step? Do that now.", told)
+        self.assertNotIn("on the screen since then", self.held(self.game("switch account", "the click", ["R11"], None)))  # what was there before isn't known
+
+    def test_asked_once_the_words_only_have_to_be_there(self):
+        for seen, proven in (("R11", True), ("picture: R11's page", True), ("Welcome back, Sam", False), ("nothing", False)):
+            task = self.game("switch account", "the click on 'R11'", ["R11"], ["R11"], told=True)
+            self.assertEqual((self.held(task, seen=seen), not task.unseen), ("", proven), seen)
+
+    def test_a_picture_counts_when_the_window_became_another_one(self):
+        for changed in (True, False):
+            self.assertEqual(not self.held(self.game("click play", "the click on 'Play'", ["Loading"], ["Play"], changed=changed), seen="picture: the game is loading"), changed)
+
+    def test_typed_words_show_it_by_themselves(self):
+        self.assertEqual(self.held(self.game("say hello there", "typing 'hello there'", ["Chat", "hello there"], ["Chat"], words="hello there")), "")
+        self.assertTrue(self.held(self.game("say hello there", "typing 'hello there'", ["Chat"], ["Chat"], words="hello there")))
+
+    def test_another_window_or_one_that_cant_be_read_asks_for_nothing_more(self):
+        task = self.game("click play", "the click on 'Play'", ["Play"], ["Play"])
+        task.unseen.window = 8
+        self.assertEqual((self.held(task), task.unseen), ("", None))
+        self.assertEqual(self.held(self.game("click play", "the click on 'Play'", [], ["Play"]), seen="Loading"), "")
+
+    def test_every_click_there_has_to_be_shown(self):
+        for judged, page in ((None, False), (False, False), (True, False), (True, True)):
             task = in_game("click play", emit=None)
+            task.reading = Reading(["Play"])
 
             def click(*a, **k):
                 self.assertTrue(k["bare"])
                 agent.TASK.judged, agent.TASK.new_page = judged, page
                 return {"ok": True}
-            with patch.object(agent, "click_in_window", side_effect=click), patch.object(agent, "window_sample", return_value=b"after"):
+            with patch.object(agent, "click_in_window", side_effect=click):
                 task.click_spot("Game", 460, 240, "Play", False, {}, False)
-            self.assertEqual((task.unseen, task.unseen_look), (wanted, b"after" if judged else None))
+            self.assertEqual((task.unseen.step, task.unseen.changed, task.unseen.before), ("the click on 'Play'", bool(judged and page), ["Play"]))
         self.addCleanup(setattr, agent.TASK, "judged", None)
-
-
-    def test_a_window_that_goes_on_changing_proves_nothing(self):
-        # My own always moving window: a click on nothing "worked", as something moved right after it.
-        for now, asked in ((b"after", False), (b"other", True)):
-            task = in_game("click play", unseen="the click on 'Play'", unseen_look=b"after")
-            with patch.object(agent, "window_sample", return_value=now), patch.object(live_mode, "screen_moved", side_effect=lambda a, b: a != b):
-                self.assertEqual(bool(task.unseen_work({"reply": "Clicked.", "missing": False, "seen": "nothing"})), asked)
-                self.assertEqual(bool(task.unseen), asked)
 
 
 class NoQuestions(unittest.TestCase):

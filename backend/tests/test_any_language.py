@@ -536,6 +536,14 @@ class TheQuestionItself(Asked):
         self.assertEqual(sent[0]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "minimal"})
 
 
+class WhichLanguage(unittest.TestCase):
+    def test_an_app_that_says_it_has_none_isnt_a_foreign_one(self):
+        # Real: eleven tests failed while such an app was open, and in the app each of its buttons would have been asked about.
+        for says, number in ((0x7F, 0), (None, 0), (0, 0), (GERMAN, GERMAN), (ENGLISH, ENGLISH)):
+            with patch.object(ui_tree.ui_focus, "_says", return_value=says):
+                self.assertEqual(ui_tree._language(object()), number, says)
+
+
 import agents  # noqa: E402
 REAL_UNDERSTAND = agents.understand
 

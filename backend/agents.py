@@ -1189,6 +1189,7 @@ GO_THERE = {"name": "go_there", "description": "Tells the agent which page to op
     "required": ["tools", "guide", "then"]}}
 FINDER_WAIT = 8  # seconds at most for each of its two questions (they took 1 to 3): one in 17 was never answered
 FINDER_SEARCH = 6  # seconds at most for the search itself (it took 0.8)
+TOLD_RESULTS = 5  # results whose words are handed over when nothing is opened (how_its_done)
 
 
 def without_names(search, names):
@@ -1205,16 +1206,15 @@ def without_names(search, names):
     return " ".join(kept)[:200] if len(kept) > 1 else ""
 
 
-def where_to_look(notes, looked=()):
-    """Where what the notes are about can be seen: [(address, what to do there)], the best first; [] when it doesn't know. Only addresses the search
-    really found; None when the agent only asks the user something. 3 to 5 s with the real Gemini: two questions to a session that thinks, and a search that opens no window. looked: the pages the agent looked at. One shop's own
-    price counts only there: the real Gemini gave a shop's agent two price trackers one time in two, so then only pages of the sites looked at are kept."""
+def look_up(notes, looked=(), in_app=False):
+    """A web search for what the notes are about, with no window: (its words, the results); [] when there's nothing to search for or nothing was found, None when the agent only asks the
+    user something. in_app: it's about doing something in an app. What only concerns the window in front is searched for then too: how it's done there is what is wanted."""
     began, found, who = time.time(), [], f"{live_mode.mine().name} " if live_mode.mine() else ""  # both of the two can be in here at once
     got = ask(FINDER, LOOK_UP, notes, "low", wait=FINDER_WAIT)
     if got.get("asked_about") == ASKS:
         agent.log_line(f"FIND OUT {who}no search: it asks the user something ({time.time() - began:.1f}s)")
         return None
-    search = "" if got.get("asked_about") == HERE else without_names(str(got.get("search") or ""), got.get("own_names"))
+    search = "" if got.get("asked_about") == HERE and not in_app else without_names(str(got.get("search") or ""), got.get("own_names"))
     service = " ".join(str(got.get("service") or "").split())[:40]
     if search and service and without_names(f"{service} x", got.get("own_names")) and service.casefold().split(".")[0] not in search.casefold():
         search = f"{service} {search}"  # "app downloads" alone found the app stores, for a project on GitHub
@@ -1227,7 +1227,8 @@ def where_to_look(notes, looked=()):
             found.extend(agent.web_results(search, 10))
         except (OSError, ValueError) as error:
             agent.log_line(f"FIND OUT {who}search failed: {type(error).__name__}")
-    live_mode.Ready.prepare(question(FINDER, GO_THERE, "low"))  # the second question's session connects during the search
+    if not in_app:
+        live_mode.Ready.prepare(question(FINDER, GO_THERE, "low"))  # the second question's session connects during the search
     looking, asked = threading.Thread(target=look, daemon=True, name="urPal search"), time.time()
     looking.start()
     while looking.is_alive() and time.time() - asked < FINDER_SEARCH:
@@ -1238,9 +1239,27 @@ def where_to_look(notes, looked=()):
         there = {site_of(host_of(page)) for page in map(address, looked) if page and not live_mode.SEARCH_PAGES.match(live_mode.site_page(page))}
         results = [r for r in results if site_of(host_of(r["url"])) in there]
     agent.log_line(f"FIND OUT {who}searched '{search}': {len(results)} results, {time.time() - began:.1f}s so far")
-    if not results:
+    if not results and not in_app:
         live_mode.Ready.drop()
-        return []
+    return (search, results) if results else []
+
+
+def how_its_done(notes):
+    """What the web says about how something is done in an app: the first results' own words, "" when there are none. Nothing is opened: they stay in the app. 1.3 to 2.7 s in the user's
+    log, for one question and the search."""
+    got = look_up(notes, in_app=True)
+    return "\n".join(f"- {' '.join(r['title'].split())[:100]}: {' '.join(r['snippet'].split())[:300]}" for r in got[1][:TOLD_RESULTS]) if got else ""
+
+
+def where_to_look(notes, looked=()):
+    """Where what the notes are about can be seen: [(address, what to do there)], the best first; [] when it doesn't know. Only addresses the search
+    really found; None when the agent only asks the user something. 3 to 5 s with the real Gemini: two questions to a session that thinks, and a search that opens no window. looked: the pages the agent looked at. One shop's own
+    price counts only there: the real Gemini gave a shop's agent two price trackers one time in two, so then only pages of the sites looked at are kept."""
+    began, who = time.time(), f"{live_mode.mine().name} " if live_mode.mine() else ""
+    found = look_up(notes, looked)
+    if not found:
+        return found
+    search, results = found
     listed = "\n".join(f"{n}. {r['title'][:120]}\n   {r['url'][:200]}{' [a code project]' if CODE.match(r['url']) else ''}\n   {r['snippet'][:300]}" for n, r in enumerate(results, 1))
     got = ask(FINDER, GO_THERE, f"{notes}\n\nYou searched for: {search}\nWhat it found:\n{listed}", "low", wait=FINDER_WAIT)
     then, pages = " ".join(str(got.get("then") or "").split())[:400], []

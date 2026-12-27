@@ -1232,6 +1232,7 @@ class FastTask(FastSetup):
     def test_going_back_and_forth_between_two_folders_is_stopped(self):
         # The real loop: enter opened archive again after every alt+left, 30 s lost.
         place, pressed = ["agent-test-04"], []
+        self.controls = [dict(control("listitem", "archive", 300, 400), rect=(100, 300, 500, 330))]  # a window that lists nothing at all would be a game
 
         def keys(task, where, text, box):
             pressed.append(text)

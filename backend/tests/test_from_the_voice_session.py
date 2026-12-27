@@ -17,6 +17,7 @@ import agents
 import chrome_agents
 import desktop_apps
 import live_mode
+import small_ask
 import ui_focus
 import ui_tree
 from test_fast_mode import FastSetup, call, control, quiet
@@ -259,12 +260,12 @@ class AQuestionToTheUser(FastSetup):
             self.assertIsNone(agents.where_to_look("The agent says: which photo do you mean?"))
 
     def test_it_is_shown_at_once(self):
-        for reply, searches in (("Tell me which photo you want there.", 1), ("Which photo do you want there?", None)):
-            with patch.object(agents, "where_to_look", return_value=None) as look:
+        for reply, browser, searches in (("Tell me which photo you want there.", True, 1), ("Tell me which photo you want there.", False, 0), ("Which photo do you want there?", False, None)):
+            with patch.object(agents, "where_to_look", return_value=None) as look, patch.object(live_mode, "is_browser", return_value=browser), patch.object(small_ask, "told", return_value="asks"):
                 self.controls = [control("button", "Like", 30, 30)]
                 self.fast("open the album, like it and add the photo", [call("click", x=30, y=30, name="Like"), call("done", reply=reply, missing=True)])
             self.assertTrue(self.finished[-1].startswith(reply), self.finished[-1])
-            if searches:
+            if searches is not None:
                 self.assertEqual(look.call_count, searches)
 
 

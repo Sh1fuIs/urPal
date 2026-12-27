@@ -1003,9 +1003,13 @@ def focus_info():
 def _language(element):
     """Windows' number for the language a thing is in, 0 when it doesn't say."""
     try:
-        return ui_focus._says(element, ui_focus.CULTURE) or 0
+        number = ui_focus._says(element, ui_focus.CULTURE) or 0
     except OSError:
         return 0
+    return 0 if number & 0x3FF == NO_LANGUAGE else number
+
+
+NO_LANGUAGE = 0x7F  # some apps say this one, which is none at all. Taken for a foreign one, somebody was asked what each button does there, up to 2 s each
 
 
 def language_at(x, y):
