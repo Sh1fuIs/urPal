@@ -937,7 +937,7 @@ def _read_start_apps():
     return [apps] if isinstance(apps, dict) else apps
 
 
-def open_app(name, emit, prompt, wait=None):
+def open_app(name, emit, prompt, wait=None, again=True):
     want = name.casefold().strip()
     if not want:
         return {"ok": False, "error": "No app name given."}
@@ -945,7 +945,7 @@ def open_app(name, emit, prompt, wait=None):
     exact = [a for a in apps if a["Name"].casefold() == want]
     close = sorted((a for a in apps if want in a["Name"].casefold()), key=lambda a: len(a["Name"]))
     pick = (exact or close or [None])[0]
-    if pick is None and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
+    if pick is None and again and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
         return open_app_fresh(name, emit, prompt, wait)  # installed since the list was read? read it again once
     if pick is None:
         folder = FOLDERS.get(want) or (str(Path.home() / name.strip()) if (Path.home() / name.strip()).is_dir() else "") or folder_shown_as(want)
@@ -1026,8 +1026,10 @@ FOLDERS = {"documents": "shell:Personal", "my documents": "shell:Personal", "dow
 
 
 def open_app_fresh(name, emit, prompt, wait=None):
+    """With the list read anew, once. Its age counts from the start of the reading: where that takes more than a second, the new list was too old again at once, and an app that
+    isn't installed had it read over and over, for minutes, with "Working on it" on the screen and no way to stop it."""
     start_apps(fresh=True)
-    return open_app(name, emit, prompt, wait)
+    return open_app(name, emit, prompt, wait, again=False)
 
 
 def bring_up(hwnd):

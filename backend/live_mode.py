@@ -261,7 +261,8 @@ ASKS_BACK = ("Held, once. Is the user's sentence unfinished, or can't you tell w
              "out or done, don't ask: do the next step now.")
 # Real: "Can you get two agents, one for WhatsApp and one for Discord?" got "I cannot set up specific agents", twice, with the tool for it at hand and nothing
 # tried. The next session read that answer among the earlier ones and said it again, word for word.
-CANT_YET = ("Not shown yet: nothing was tried for these words. Can your tools do it, or a first part of it (open the site or the app, look further down, "
+CANT_YET = ("Not shown yet: nothing was tried for these words. What a person can click or press on this PC, your tools can too, a call or a vote as well. Can they do it, or a "
+            "first part of it (open the site or the app, look further down, "
             "search)? Is it about this PC (what's in it, how it's set, a file on it)? Its Settings and File Explorer show it: open_app. Then do that now, as your next call.{look}{agents} That you said before that it can't be done counts for nothing: it was never tried. Is their sentence "
             "unfinished, or can only they know what's missing? Then call done again with only that one short question. If it's really nothing your tools "
             "can do, or your rules don't allow it, call done again and say so in one short sentence.")
@@ -436,7 +437,8 @@ SYSTEM = (
     "(right-click it and pick Save as, or a video player's menu and Download; Chrome saves to the Downloads folder) "
     "and attaching one (the page's Upload or Attach button, then type the file's full path into the Open box). "
     "When the task is about a page (a GitHub project, an article), read that page first and use what it says. "
-    "Never tell the user you can't do something before trying it on screen. In an app with no text box "
+    "Never tell the user you can't do something before trying it on screen: what a person can click or press there, you can "
+    "too, like starting a call, skipping ahead in a video, voting or switching the account. In an app with no text box "
     "(Calculator), type with press_keys: \"1991-1956=\" presses each key. Do every task yourself on "
     "screen, messages, emails and posts too: write it, then press Send or Post; that click waits for the user's OK "
     "on a card, so never stop before it or hand the task on. Never type passwords, keys or card numbers. If the user's words aren't a clear task (a greeting, "
@@ -989,13 +991,13 @@ TOOLS = [{"functionDeclarations": [
          "true when something they asked to know or find isn't in your reply, because you didn't find it or a page doesn't show it. Then the reply says you couldn't find it and where you looked, "
          "never that it isn't public or doesn't exist, unless a page says so. Else false, also when your reply asks the user for something only they can tell (the words to write, who they mean)."},
          "sent": {"type": "BOOLEAN", "description": "Only when the reply says that you sent, posted or submitted something in this task: true."},
-         "undone": {"type": "BOOLEAN", "description": "Only when the reply says that something they asked for wasn't done or didn't work: true."}, "seen": {"type": "STRING", "description":
+         "undone": {"type": "BOOLEAN", "description": "true when the reply says that something they asked for wasn't done, didn't work or can't be done. Else false."}, "seen": {"type": "STRING", "description":
          "When they asked to know or find something: the exact words on the page that say the answer, copied as they are: its number or name with the words beside it that say what it is "
          "(short; for several, the main ones with ... between). Checked against the pages you opened. Nothing looked up: 'nothing'."},
          "did": {"type": "STRING", "enum": [IN_WORDS, DID_IT, SO_ALREADY, NOT_ABLE, ONLY_TALK], "description":
          f"What you did for it. {IN_WORDS}: they asked for an answer in words, and reply is that. {DID_IT}: a tool did it. {SO_ALREADY}: they asked for something to be done (open, scroll, play, "
          f"close), and you called no tool, as you think that it is so or was done before. {NOT_ABLE}: no tool either, as it can't be done. {ONLY_TALK}: they asked for nothing."}},
-         "required": ["reply", "missing", "seen", "did"]}},
+         "required": ["reply", "missing", "undone", "seen", "did"]}},  # undone too: what isn't required is left out, and "I can't" without it looks like any other answer
 ]}]
 
 
@@ -2888,6 +2890,11 @@ class Task:
         agent.log_line(f"FAST the website of {name} is in front, and its app is on this PC: Gemini is told | {', '.join(apps)}")
         return ALSO_AN_APP.format(site=name, apps=" or ".join(f'"{app}"' for app in apps))
 
+    def wants_it_done(self):
+        """Whether they asked for something to be done, not for an answer in words. By what the small model has said of it by now, in any language: nobody waits for it."""
+        wants = small_ask.known(self.job()) if self.prompt != UNWRITTEN else {}
+        return wants.get("task") is True and wants.get("to_know") is False
+
     def picture(self):
         if not usable(self.hwnd):
             return None
@@ -3269,8 +3276,7 @@ class Task:
         if args.get("did") in (IN_WORDS, ONLY_TALK, NOT_ABLE):
             return False
         wants = small_ask.known(self.job()) if self.prompt != UNWRITTEN else {}
-        return args.get("did") in (DID_IT, SO_ALREADY) and wants.get("task") is not False and wants.get("to_know") is not True or not args.get("did") and wants.get("task") is True \
-            and wants.get("to_know") is False
+        return args.get("did") in (DID_IT, SO_ALREADY) and wants.get("task") is not False and wants.get("to_know") is not True or not args.get("did") and self.wants_it_done()
 
     not_done = False  # whether the answer says that what they asked for isn't done
     left_open = None  # voice mode: [what they asked for, what they were told, when, whether a "done" was held for it], as long as that isn't done
@@ -10807,6 +10813,7 @@ def run(prompt, emit, voice=False, part=""):
                     continue
                 if spoken_answer and not acted and silent > SPOKEN_WAIT:
                     reply = spoken_answer  # asked to write it out, and quiet: what it said is the answer, as it was before
+                    agent.TASK.tried = not task.wants_it_done()
                     continue
                 if not acted and silent > (THINK_QUIET + 1 if thinking else FIRST_WAIT):
                     if voice:  # what was heard wasn't a task Gemini took up (noise, talk to someone else)
@@ -11308,7 +11315,10 @@ def run(prompt, emit, voice=False, part=""):
                     agent.log_line(f"FAST voice: the last answer again, asked for a new one: {task.prompt[:80]}")
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": OLD_ANSWER}})
                     continue
-                untried = name == "done" and (args.get("missing") is True or args.get("did") == NOT_ABLE) and not part and all(step.startswith("wait ") for step in task.done)
+                # Real, in 0.5.0 and 0.5.1: "I can't make calls in WhatsApp" was the answer, with nothing tried. It comes as undone since that mark is there, only missing was
+                # looked at, and so it was also kept as an answer and said again the next time.
+                gives_up = args.get("missing") is True or args.get("undone") is True or args.get("did") == NOT_ABLE
+                untried = name == "done" and gives_up and not part and all(step.startswith("wait ") for step in task.done)
                 if untried and cant_told != turn and not task.attempts and not ONLY_ASKS.fullmatch(str(args.get("reply") or "").strip()):
                     cant_told = half_told = turn
                     agent.log_line(f"FAST can't, with nothing tried: sent back once | {str(args.get('reply'))[:120]}")
