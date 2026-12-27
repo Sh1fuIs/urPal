@@ -6335,7 +6335,8 @@ class Task:
         else:
             closing = self.title() if pressed & CLOSES_TAB else ""
             with ui_tree._turn():  # the keys way: the keyboard is one agent's at a time
-                began, result = time.time(), desktop_apps.press(self.hwnd, combos, seconds, self.let_keys_up) if seconds else desktop_apps.press(self.hwnd, combos)
+                least = {"least": desktop_apps.HOLD_LEAST} if self.lists_nothing() else {}  # a game, say
+                began, result = time.time(), desktop_apps.press(self.hwnd, combos, *([seconds, self.let_keys_up] if seconds else []), **least)
             if seconds and result.get("ok"):
                 most = sum(seconds) if isinstance(seconds, list) else seconds * len(combos)
                 result = noting(result, f"Held down for {round(min(time.time() - began, most), 1):g} s{' in all' if len(combos) > 1 else ''}."

@@ -134,8 +134,8 @@ class Held(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def press(self, keys, seconds=0, over=None):
-        return desktop_apps.press(7, desktop_apps.parse_keys(keys), seconds, over)
+    def press(self, keys, seconds=0, over=None, **more):
+        return desktop_apps.press(7, desktop_apps.parse_keys(keys), seconds, over, **more)
 
     def order(self):
         return [(key, way) for key, way, _ in self.sent]
@@ -155,6 +155,17 @@ class Held(unittest.TestCase):
     def test_a_plain_press_is_as_short_as_before(self):
         self.press("w")
         self.assertLess(self.sent[1][2] - self.sent[0][2], 0.05)
+
+    def test_a_tap_in_a_game_lasts_longer_than_a_picture_of_it(self):
+        """A game that looks at the keys once for each picture it draws missed one of 21 taps of 0.02 s."""
+        def down():
+            return [round(self.sent[i + 1][2] - self.sent[i][2], 2) for i in range(0, len(self.sent), 2)]
+        self.press("w, d", least=desktop_apps.HOLD_LEAST)
+        self.assertTrue(all(0.045 <= long <= 0.09 for long in down()), down())
+        self.sent.clear()
+        self.press("w, space, d", [0.2, 0, 0.1], None, least=desktop_apps.HOLD_LEAST)  # a tap between two that are held, too
+        for long, meant in zip(down(), (0.22, 0.05, 0.12)):
+            self.assertAlmostEqual(long, meant, delta=0.04)
 
     def test_it_comes_up_at_once_when_they_speak_or_another_window_comes(self):
         def speaks():
@@ -232,7 +243,7 @@ class PlayedByGemini(FastSetup):
 
     def setUp(self):
         super().setUp()
-        self.reads, self.pictures, self.pressed, self.moves = 0, 0, [], False
+        self.reads, self.pictures, self.pressed, self.least, self.moves = 0, 0, [], [], False
         self.waited_for = 0  # those readings the step itself waited for
         self.shown = ["Fly the kite E", "Shop", "Level 11", "Coins", "Friends", "no words, blue"]
         self.asked, self.box, self.thinks = 0, None, 0  # thinks: seconds Gemini takes for its next step
@@ -241,7 +252,7 @@ class PlayedByGemini(FastSetup):
         for p in (patch.object(read_screen, "read", side_effect=self.read), patch.object(read_screen, "still", side_effect=lambda item: not self.moves), patch.object(live_mode, "is_browser", return_value=False),
                   patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 2000, 1000)), patch.object(user32, "WindowFromPoint", return_value=WINDOW), patch.object(user32, "GetAncestor", return_value=WINDOW),
                   patch.object(user32, "GetForegroundWindow", return_value=WINDOW), patch.object(live_mode, "REPEAT_GAP", 0),
-                  patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos, *held: self.pressed.append(("+".join(combos[0]), *held[:1])) or {"ok": True}),
+                  patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos, *held, least=0: self.least.append(least) or self.pressed.append(("+".join(combos[0]), *held[:1])) or {"ok": True}),
                   patch.object(live_mode.small_ask, "about", return_value={"to_know": False}), patch.object(desktop_apps, "_capture", side_effect=self.picture),
                   patch.object(live_mode.ui_tree, "focus_info", side_effect=self.focus)):
             self.start(p)
@@ -275,6 +286,10 @@ class PlayedByGemini(FastSetup):
             live = self.fast(said, [*steps, *[call("done", reply="The kite is up.", missing=False, seen="picture: a kite in the air")] * 5])
         return [r["response"] for answers in live.answers for r in answers]
 
+    def test_a_tap_is_held_long_enough_for_a_game(self):
+        self.play(call("press_keys", keys="f"), call("press_keys", keys="e"))
+        self.assertEqual((self.pressed, self.least), ([("e",)], [desktop_apps.HOLD_LEAST]))
+
     def test_the_key_is_told_and_then_pressed_and_held(self):
         told = self.play(call("press_keys", keys="f"), call("press_keys", keys="e"), call("press_keys", keys="e", seconds=2))
         self.assertIn("e: Fly the kite", told[0]["error"])
@@ -284,7 +299,7 @@ class PlayedByGemini(FastSetup):
         self.assertNotIn("note", told[1])
 
     def test_several_moves_go_in_one_call(self):
-        def press(hwnd, combos, seconds=0, over=None):
+        def press(hwnd, combos, seconds=0, over=None, least=0):
             self.pressed.append((["+".join(combo) for combo in combos], seconds))
             return {"ok": True, **({"left": "space"} if len(self.pressed) > 1 else {})}
         with patch.object(desktop_apps, "press", side_effect=press):

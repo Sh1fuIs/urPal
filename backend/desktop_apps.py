@@ -755,18 +755,19 @@ def focus_is_document(hwnd):
 
 KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
 HOLD_MOST, HOLD_LOOK = 10.0, 0.02  # seconds: how long keys are held down at most, all together, and between two looks whether to let go
+HOLD_LEAST = 0.03  # seconds a tap lasts longer in a game: one that looks at the keys once for each picture it draws missed a tap of 0.02 s
 
 
-def press(hwnd, combos, seconds=0, over=None):
+def press(hwnd, combos, seconds=0, over=None, least=0):
     """seconds: how long each of them is held down, as games want it to walk, pull or fly: one time for all, or a list with one for each. over: asked meanwhile; at True they come up, as
-    when another window comes to the front, and the rest isn't pressed ("left" says which)."""
+    when another window comes to the front, and the rest isn't pressed ("left" says which). least: how much longer than a plain tap (0.02 s) each one is down at the least."""
     times = [*seconds, *[0] * len(combos)] if isinstance(seconds, list) else [min(seconds, HOLD_MOST / len(combos))] * len(combos)
     room = HOLD_MOST
 
     def hold(most):
         end = time.time() + most
         while time.time() < end and user32.GetForegroundWindow() == hwnd and not (over and over()):
-            time.sleep(HOLD_LOOK)
+            time.sleep(min(HOLD_LOOK, max(0, end - time.time())))
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
@@ -775,7 +776,7 @@ def press(hwnd, combos, seconds=0, over=None):
             return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
         if index and over and over():
             return {"ok": True, "window": name, "left": ", ".join("+".join(map(str, combo)) for combo in combos[index:])}
-        held, room = min(times[index], room), room - min(times[index], room)
+        held, room = max(min(times[index], room), least), room - min(times[index], room)
         keys.tap(*on_this_keyboard(combo, hwnd), **({"until": lambda held=held: hold(held)} if held else {}))
         # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
         # made "1991-1956=" take 2.5 s.
