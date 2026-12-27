@@ -380,6 +380,87 @@ class TheSameByVoice(Opening):
         self.assertEqual(self.kept, [("open roblox", True), ("on my laptop", False)])  # nothing was tried for those words, and it's kept that way
 
 
+class Heard(FakeLive):
+    """A script in which the user can also begin to speak: SPEAKS."""
+
+    def next(self, timeout):
+        speaks = self.script and self.script[0] is SPEAKS
+        for sound in [_isolate.VOICE] * 4 * bool(speaks) + [bytes(3200)] * live_mode.mic.Pieces.REST:  # a microphone never stops
+            if FakeMic.opened:
+                FakeMic.opened[-1].on_sound(sound)
+        if speaks:
+            self.script.pop(0)
+            time.sleep(0.15)  # their words come a moment after they began
+            return None
+        return super().next(timeout)
+
+
+SPEAKS = object()
+
+
+class AHintForWhatIsntDone(Opening):
+    """Real: "Can you fly the kite?" got "I cannot play the game". Told where its controls are, it said "I can see the controls list on the left side of the screen", and that was all."""
+    says = {**Opening.says, "fly the kite": {"task": True}, "you can see the controls on the left side": {"task": False, "to_know": False}, "okay": {"task": False, "to_know": False},
+            "scroll to the top": {"task": True}, "why not": {"task": False, "to_know": True}}
+    CANT, HINT = "I cannot play the game.", "you can see the controls on the left side"
+    voice = TheSameByVoice.voice
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch("agents.listen_closer", return_value=("", "no")))
+        self.start(patch.object(sys.modules[__name__], "FakeLive", Heard))
+        for name, seconds in (("HOLD", 0), ("SPARE", 0), ("UNHEARD", 0), ("WORDLESS", 60)):
+            self.start(patch.object(live_mode.mic.Pieces, name, seconds))
+
+    def fails(self):
+        """The first task: it can't, says so once more after it was sent back, and the user begins to speak again."""
+        return [said("fly the kite"), *[done(self.CANT, live_mode.NOT_ABLE)] * 2, None, None, SPEAKS]
+
+    def test_what_they_say_next_may_help_with_it(self):
+        lives, answers, scrolls = self.voice([*self.fails(), said(self.HINT), done("I can see the controls list on the left side.", live_mode.ONLY_TALK), call("scroll", direction="down"),
+                                              done("The kite is flying.", live_mode.DID_IT), None, None, SPEAKS, None, TheSameByVoice.OVER])
+        self.assertEqual((answers, len(scrolls)), ([self.CANT, "The kite is flying."], 1))
+        still = [text for text in lives[0].texts if "isn't done yet" in text]
+        self.assertEqual(still, [live_mode.STILL_OPEN.format(asked="fly the kite", said=self.CANT)])  # told as they begin to speak, and no more once it's done
+        self.assertEqual([told.get("error") for name, told in self.steps(lives[0]) if name == "done"][2:], [live_mode.HINT_HELD.format(asked="fly the kite"), None])
+
+    def test_a_remark_is_held_once_and_no_more(self):
+        lives, answers, _ = self.voice([*self.fails(), said("okay"), *[done("All right.", live_mode.ONLY_TALK)] * 2, None, None, SPEAKS, said("okay"), done("Sure.", live_mode.ONLY_TALK),
+                                        None, None, TheSameByVoice.OVER])
+        self.assertEqual(answers, [self.CANT, "All right.", "Sure."])
+        self.assertEqual(sum("isn't done yet" in text for text in lives[0].texts), 2)  # a remark in between doesn't close it
+
+    def test_a_question_about_it_is_answered(self):
+        lives, answers, _ = self.voice([*self.fails(), said("why not"), done("I have no way to move in there.", live_mode.IN_WORDS), None, None, TheSameByVoice.OVER])
+        self.assertEqual((answers, len(self.steps(lives[0]))), ([self.CANT, "I have no way to move in there."], 3))
+
+    def test_nothing_stays_open_when_it_was_done_or_long_ago(self):
+        did = [said("scroll to the top"), call("scroll", direction="up", to_end=True), done("You're at the top now.", live_mode.DID_IT), None, None, SPEAKS]
+        for first, answer, ago in ((did, "You're at the top now.", 600), (self.fails(), self.CANT, 0), ([*self.fails(), *did], "You're at the top now.", 600)):
+            with self.subTest(answer=answer, ago=ago), patch.object(live_mode, "FOLLOWS", ago):
+                lives, answers, _ = self.voice([*first, said("okay"), done("Sure.", live_mode.ONLY_TALK), None, None, TheSameByVoice.OVER])
+                self.assertEqual(answers[-2:], [answer, "Sure."])
+                self.assertLessEqual(sum("isn't done yet" in text for text in lives[0].texts), len(first) > 8)
+
+    def test_a_hint_that_doesnt_help_either_keeps_the_first_request(self):
+        task = live_mode.Task("", lambda *a, **k: None)
+        for asked, reply in (("fly the kite", self.CANT), (self.HINT, "I still can't.")):
+            task.prompt, task.not_done, task.done = asked, True, []
+            task.leave_open(reply)
+        self.assertEqual(task.still_open()[:2], [f"fly the kite {self.HINT}", "I still can't."])
+        task.prompt, task.done = "open roblox", ["open_app Roblox"]
+        task.leave_open("Roblox is open.")
+        self.assertIsNone(task.still_open())
+        task.prompt, task.not_done, task.done = live_mode.UNWRITTEN, True, []
+        task.leave_open("I can't.")
+        self.assertIsNone(task.still_open())  # nobody knows what it was
+        for said_no, still in (({"send"}, None), ({"contact"}, "send hi to dad"), (set(), "send hi to dad")):  # after their Cancel it isn't sent for the next thing they say
+            task.prompt, task.not_done, task.left_open = "send hi to dad", True, None
+            with patch.object(agent.TASK, "declined", said_no, create=True):
+                task.leave_open("I didn't send it.")
+            self.assertEqual((task.still_open() or [None])[0], still)
+
+
 class ByVoice(Opening):
     CLOSED = {"_closed": "1000 session over"}
 
