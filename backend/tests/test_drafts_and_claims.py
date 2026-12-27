@@ -783,7 +783,7 @@ class PalTalks(FastSetup):
 
     def test_fact_or_task_is_asked_right_under_the_request(self):
         first = self.fast("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal", [call("done", reply="Done.")]).texts[0]
-        self.assertTrue(first.startswith("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal\n\n" + live_mode.FACT_OR_TASK + "\n\non_screen:"))
+        self.assertTrue(first.startswith("Our app is urPal, on GitHub: github.com/Sh1fuIs/urPal\n\n" + live_mode.FACT_OR_TASK + "\n\n" + live_mode.JUST_A_PICTURE + "\non_screen:"))
 
     def test_not_found_on_one_page_is_looked_for_elsewhere_once(self):
         live = self.fast("how many total views", [call("done", reply="They aren't shown publicly.", missing=True),

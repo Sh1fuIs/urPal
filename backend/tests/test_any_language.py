@@ -23,7 +23,8 @@ import ui_tree
 from test_fast_mode import FastSetup, call, quiet
 
 GERMAN, ENGLISH = 0x0407, 0x0409
-NOTHING = {"means": "", "task": False, "closes": "nothing", "tabs": False, "download": False, "send_it": False, "turns": "nothing", "to_know": False}
+NOTHING = {"means": "", "task": False, "closes": "nothing", "tabs": False, "download": False, "send_it": False, "turns": "nothing", "to_know": False, "only_opens": "",
+           "is_open": ""}
 
 
 class Asked(FastSetup):
@@ -143,7 +144,7 @@ class ShortRequests(Asked):
 
     def test_a_request_in_another_language_is_done(self):
         for words in ("abre youtube", "\u6253\u5f00\u5fae\u4fe1"):
-            live = self.fast(words, [call("wait", seconds=0.01), call("done", reply="Listo.")])
+            live = self.fast(words, [call("click", x=500, y=300, name="YouTube"), call("done", reply="Listo.")])
             self.assertIn(words, live.texts[0])
             self.assertIn("on_screen", live.texts[0])
         self.assertEqual((self.finished, self.normal, len(self.questions)), (["Listo."] * 2, [], 2))
@@ -171,7 +172,7 @@ class ShortRequests(Asked):
 
     def test_a_short_answer_to_its_question_goes_on_with_the_task(self):
         self.said_before("Which folder?")
-        live = self.fast("desktop", [call("wait", seconds=0.01), call("done", reply="It's on the desktop.")])
+        live = self.fast("desktop", [call("click", x=500, y=300, name="Desktop"), call("done", reply="It's on the desktop.")])
         self.assertIn("Which folder?", live.texts[0])
         self.assertIn("on_screen", live.texts[0])
         self.assertEqual((self.finished, self.normal), (["It's on the desktop."], []))

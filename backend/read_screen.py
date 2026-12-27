@@ -28,6 +28,8 @@ NO_SPACE = re.compile("(?<=[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]) (?=[\u3040
 STRETCH = re.compile(r"(.)\1{2,}", re.S)  # three pixels or more of one colour in a row
 NEXT_TO = frozenset(r * 4096 + g * 64 + b for r in (-1, 0, 1) for g in (-1, 0, 1) for b in (-1, 0, 1))  # colours this far apart are one, with 64 steps for each part
 OTHER, MOVED = 24, 0.15  # levels between two colours that aren't the same any more; the part of a thing that has to differ to call it another one
+STROKES, DIGITS = str.maketrans("1i0", "llo"), str.maketrans("oil|", "0111")  # what looks the same on a screen, as one letter, and as a digit
+SAME_STROKES = 0.98  # how much two names are the same that only differ in such letters: one that's the same to the letter comes first
 ALIKE, SAME_NAME = 0.6, 0.8  # how much of two names has to be the same: "SECRCT" is SECRET, a little misread; for the same thing in a newer reading
 MOST_WORDS = 0.8  # of a few words that something says are on the screen, this many are enough: the reader misses one now and then
 SAME_PLACE, BESIDE = 25, 6  # on the 0-1000 grid: how far a thing without words can have moved and still be the same one; how far beside a thing a spot still means it
@@ -439,6 +441,7 @@ def again(item, items):
         near = [i for i in items if wordless(i) and apart(i) <= SAME_PLACE]
     else:
         near = [i for i in items if not wordless(i) and alike(i["name"], item["name"]) >= SAME_NAME]
+        near = [i for i in near if drawn(i["name"]) == drawn(item["name"])] or near  # "Level 10" before "Level 11", which is nearer now
     return min(near, key=apart, default=None)
 
 
@@ -463,6 +466,16 @@ def plain(text):
     return NO_SPACE.sub("", " ".join(re.findall(r"\w+", str(text or "").casefold())))
 
 
+def drawn(text):
+    """A name by how it's drawn: 1, l and I are one stroke, 0 and O a circle. Real: the account "R11" was read as "Ril", and nobody finds it under its name then."""
+    return plain(re.sub(r"(?<=\w)\||\|(?=\w)", "l", str(text or ""))).translate(STROKES)
+
+
+def as_numbers(text):
+    """A name with what stands in its numbers and looks like a digit taken for one: "Level 1O" is level 10. A word without any digit stays as it is."""
+    return re.sub(r"[oil|]*\d[\doil|]*", lambda number: number.group().translate(DIGITS), str(text or "").casefold())
+
+
 def wordless(item):
     return item["name"].startswith(NO_WORDS)
 
@@ -477,20 +490,23 @@ def shows(names, words):
     """Whether these words are among the names that were read, wherever they are and a letter misread or not. A number has to be just that one."""
     want, whole = plain(words).split(), plain(" ".join(names))
     there = set(whole.split())
+    strokes = set(drawn(" ".join(names)).split())
 
     def misread(word):  # one letter in five, and none more or less: "accounts" is another word than "account"
         return word.isalpha() and any(len(other) == len(word) and sum(a != b for a, b in zip(word, other)) <= len(word) // 5 for other in there)
-    found = sum(word in there or word[0] > "\u2e7f" and word in whole or misread(word) for word in want)
+    found = sum(word in there or drawn(word) in strokes or word[0] > "\u2e7f" and word in whole or misread(word) for word in want)
     return bool(want) and found >= len(want) * MOST_WORDS
 
 
 def alike(one, other):
     """Whether two names are the same thing's, though a letter or two were misread, or one says more than the other: from 0 (no) to 1."""
-    one, other = plain(one), plain(other)
+    if plain(one) and plain(one) == plain(other):
+        return 1.0
+    one, other = drawn(one), drawn(other)
     if not one or not other:
         return 0.0
     if one == other:
-        return 1.0
+        return SAME_STROKES
     if min(len(one), len(other)) >= 3 and (f" {one} " in f" {other} " or f" {other} " in f" {one} "):
         return 0.9
     if min(len(one), len(other)) < 5 and len(one) != len(other):

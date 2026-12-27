@@ -252,6 +252,33 @@ class InTheApp(unittest.TestCase):
         self.task = self.new()
         self.addCleanup(setattr, agent.TASK, "judged", None)
 
+    def test_a_thing_without_words_is_named_before_it_is_pressed(self):
+        """Real: two icons without a word were pressed in a game, and nobody had said what they are. One that sends or deletes would have gone through without its card."""
+        number = self.number(self.task.listing(), "no words, blue")
+        x, y = 475, 340
+        for name in ("no words, blue", "icon", "button", "blue button", "", "white icon at 475, 340"):
+            with self.subTest(name=name):
+                said = self.click(mark=number, name=name)
+                self.assertEqual((said["ok"], self.clicks), (False, []))
+                self.assertIn("what does pressing it do?", said["error"])
+        self.assertIn(f"number {number} has no words", self.click(mark=number, name="icon")["error"])
+        self.assertIn("what does pressing it do?", self.click(name="icon", x=x, y=y)["error"])  # by its spot too
+        self.assertIn("what does pressing it do?", self.click(name="button", x=300, y=900)["error"])  # and where nothing at all was read
+        for name in ("settings", "unknown", "papierkorb"):
+            with self.subTest(name=name):
+                self.assertTrue(self.click(mark=number, name=name)["ok"])
+                self.assertEqual(self.clicks[0][2], name)
+        self.click(mark=number, name="Delete account")
+        self.assertTrue(agent.risky_click(self.clicks[0][2]))  # what the card goes by
+        self.assertTrue(self.click(mark=self.number(self.task.listing(), '"Home"'), name="Home")["ok"])  # with words of its own nothing changes
+
+    def test_the_user_may_call_it_by_its_colour(self):
+        self.task = self.new("click the blue button please")
+        number = self.number(self.task.listing(), "no words, blue")
+        self.assertTrue(self.click(mark=number, name="blue button")["ok"])
+        self.assertTrue(self.click(mark=number, name="the blue button")["ok"])
+        self.assertFalse(self.click(mark=number, name="icon")["ok"])
+
     def new(self, said="click play"):
         task = in_game(said, emit=lambda *a, **k: None, marks=[], bare={}, lock=live_mode.threading.Lock(), ranges={}, boxes_held=set(), links={}, numbers=None)
         return task

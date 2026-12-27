@@ -184,6 +184,11 @@ def called(colour):
     return ("dark " if most < 150 else "" if full >= 0.5 else "pale " if most > 200 else "greyish ") + name
 
 
+def every_name():
+    """All the names that called() gives a colour."""
+    return {called((red, green, blue)) for red in range(0, 256, 17) for green in range(0, 256, 17) for blue in range(0, 256, 17)}
+
+
 def told(thing, step=1):
     x1, y1, x2, y2 = (v * step for v in thing["box"])
     where = f"from ({x1}, {y1}) to ({x2}, {y2}): "

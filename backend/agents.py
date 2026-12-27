@@ -752,8 +752,9 @@ class Member:
     def with_options(tools):
         """The tools of a single agent, where done also asks for every option there was."""
         done = next(t for t in tools if t["name"] == "done")
-        asked = dict(done["parameters"], properties={"choosing": CHOOSING, "options": OPTIONS, "best_total": BEST, "asked_for": ASKED_FOR, "found_on": FOUND_ON, **done["parameters"]["properties"]},
-                     required=["choosing", "options", "best_total", "asked_for", "found_on", *done["parameters"].get("required", [])])
+        own = {name: field for name, field in done["parameters"]["properties"].items() if name != "did"}  # an agent always did something: its report says what
+        asked = dict(done["parameters"], properties={"choosing": CHOOSING, "options": OPTIONS, "best_total": BEST, "asked_for": ASKED_FOR, "found_on": FOUND_ON, **own},
+                     required=["choosing", "options", "best_total", "asked_for", "found_on", *(name for name in done["parameters"].get("required", []) if name in own)])
         # Agents work on websites: an app they could name but never open only cost them steps (Notepad, twice in one part).
         return [dict(done, parameters=asked) if t is done else t for t in tools if t["name"] != "open_app"]
 

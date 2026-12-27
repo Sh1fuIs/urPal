@@ -1035,7 +1035,10 @@ class PicturesMakeItSlow(Spoken):
             if full:
                 self.assertIn("'A song - YouTube'", named[0])
                 self.assertIn("not said by the user", named[0])
-                self.assertEqual(live.sound[0], "activityStart")  # inside what they say: on its own Gemini would answer it
+            # Real: "Open Roblox", with a chat in front in which steps for Roblox stood, and those were done too. In every window, along with its picture.
+            self.assertEqual([t for t in live.texts if t == live_mode.JUST_A_PICTURE], [live_mode.JUST_A_PICTURE])
+            self.assertTrue(live.frames)
+            self.assertEqual(live.sound[0], "activityStart")  # inside what they say: on its own Gemini would answer it
 
     def test_the_island_hears_that_they_speak_only_between_tasks(self):
         made = []
