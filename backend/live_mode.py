@@ -124,6 +124,12 @@ READ_OFF = ("This app tells Windows nothing about what's in it, so urPal read th
             "what shows it, when no words do). When it takes a click, a number from the list is the surest way. ? is a button or picture without words: find it in the frame by its place "
             "and colour, see what's drawn on it, and as its name give what pressing it does (play, close, settings, send), at once and never its colour. For what isn't listed, give its name and "
             "x, y.")
+# After a key in a window that lists nothing (playing a game), instead of the whole list: only what's new, and Gemini doesn't wait for it to be read.
+NEW_THERE = "New on the screen{when}; the rest of your list still holds:"
+NOTHING_NEW = "No new words on the screen so far, and the numbers in your list still hold."
+READS_ON = "What's on it now is read while you go on, and comes with your next step. The numbers in your list still hold; for what isn't in it, give its name and its x, y in the frame."
+JUST_BEFORE = ", as it was just before this step"
+PLAYED_MOST = 15  # steps in a row with only what's new, then the whole list once more: a long session forgets its beginning
 SAY_WHAT = ("Not clicked yet: {what} has no words, and '{label}' doesn't say what it is. Look at it in the newest frame: what does pressing it do? Call click again with that as its name (settings, "
             "close, send, delete). If the picture on it doesn't tell you either, name it unknown.")
 READ_THERE = ("Not clicked: at {x},{y} there is '{there}', not '{label}'. {near}Take the thing you mean from the newest on_screen list, by its number and with the name it has there.")
@@ -2652,6 +2658,27 @@ OPENS_PAGES = {"link", "tabitem", "listitem", "treeitem", "dataitem"}
 MOVES_KEYS = {"pagedown", "pageup", "home", "end", "esc", "escape", "alt+left", "alt+right", "f5", "browserback"}
 
 
+class ReadAhead:
+    """The words on the screen, read on a thread of its own while a key shows what it does and Gemini thinks about its next step (Task.read_meanwhile)."""
+
+    def __init__(self, hwnd, last, told, own):
+        self.hwnd, self.at, self.over = hwnd, time.time(), threading.Event()
+        self.reading, self.why, self.things, self.now, self.new, self.lost = None, "", 0, {}, [], set()
+        threading.Thread(target=self.read, args=(last, told, own), daemon=True, name="urPal reads on").start()
+
+    def read(self, last, told, own):
+        try:
+            box = desktop_apps.visible_rect(self.hwnd)
+            reading = read_screen.read(self.hwnd, box, last)
+            items = [item for _, item in pick_marks(own(self.hwnd, reading), box)]
+            self.now, self.new, self.lost = read_screen.compared(told, items)
+            self.things, self.why, self.reading = len(items), reading.why, reading
+        except Exception as error:  # noqa: BLE001 - can't be read: Gemini goes by the frame, as it did before
+            self.why = f"{type(error).__name__}: {str(error)[:100]}"
+        finally:
+            self.over.set()
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -2869,6 +2896,7 @@ class Task:
         return self.hwnd in self.__dict__.get("bare", {})
 
     reading, ahead_picture = None, None  # the last reading of such a window (read_screen); (window, when, the picture for Gemini that was taken while its words were read)
+    frame_due, acted_at = 0, 0  # since when a picture is on its way with the answer to a step (the live view takes none meanwhile: it took that one, and a second was made); when it began
 
     focused = None  # (the window, when it was asked, what it said) for focus()
 
@@ -2895,6 +2923,8 @@ class Task:
         def picture():
             self.ahead_picture = self.hwnd, time.time(), self.picture()
         try:
+            if not anew:
+                self.read_by_now()
             last = self.reading
             if anew or not self.just_read():
                 self.reading = read_screen.read(self.hwnd, desktop_apps.visible_rect(self.hwnd), last, picture if ahead else None)
@@ -2907,23 +2937,94 @@ class Task:
             return []
         if self.reading.why and self.reading is not last:
             agent.log_line(f"FAST reading the screen: {self.reading.why}")
+        return self.own_things(self.hwnd, self.reading, listed)
+
+    def own_things(self, hwnd, reading, listed=()):
+        """What was read that is the window's own and in view, with its names put right. listed: what Windows does know of."""
         user32, found = desktop_apps.user32, []
-        for item in in_view(self.hwnd, self.reading.items):
+        for item in in_view(hwnd, reading.items):
             x, y = (item["rect"][0] + item["rect"][2]) // 2, (item["rect"][1] + item["rect"][3]) // 2
             if any(i.get("rect") and i["rect"][0] <= x < i["rect"][2] and i["rect"][1] <= y < i["rect"][3] for i in listed):
                 continue  # Windows knows this one: a button of the title bar
             island = user32.GetAncestor(user32.WindowFromPoint(desktop_apps.POINT(x, y)), 2)
-            if island != self.hwnd and desktop_apps.urpal_at(x, y) and read_screen.in_copies(island):
+            if island != hwnd and desktop_apps.urpal_at(x, y) and read_screen.in_copies(island):
                 continue  # urPal's own words: only there when the user lets it show up in recordings
             item["name"] = mended(without_secrets(item["name"]))
             found.append(item)
         return found
 
-    def listing(self):
+    reads_on, untold, played, reread = None, (), 0, False  # what's being read meanwhile (ReadAhead); numbers of what's new and not told yet; steps told that way; whether the whole list is due
+
+    def goes_by_frame(self, name, result):
+        """Whether Gemini can go on by the frame after this step, with only what's new for a list: a key that was pressed in a window that lists nothing and of which a list was made."""
+        return name == "press_keys" and isinstance(result, dict) and result.get("ok") is True and self.lists_nothing() and bool(self.marks and self.marks[-1]) and self.marks_for == self.hwnd \
+            and self.marks_page == (self.hwnd, self.title()) and not agent.PRIVATE_TITLE.search(self.title()) and usable(self.hwnd) and not desktop_apps.user32.IsHungAppWindow(self.hwnd)
+
+    def read_meanwhile(self):
+        """Begins to read the screen after such a key: while the key shows what it does and Gemini thinks about the next one, not before it can begin to. That took 0.2 s of each step, 1 s
+        on a slow PC. One at a time: what comes too late for the answer to this step goes along with the next one."""
+        if self.reads_on and not self.reads_on.over.is_set():
+            return
+        self.take_in()
+        known = self.__dict__.get("bare", {}).get(self.hwnd) or {}
+        self.reads_on = ReadAhead(self.hwnd, self.reading, self.marks[-1], lambda hwnd, reading: self.own_things(hwnd, reading, known.get("items") or ()))
+
+    def read_by_now(self, wait=False):
+        """What was read meanwhile counts as the last reading. wait: also when it's still being read, which is over sooner than a new one. False when there's none."""
+        job = self.reads_on
+        if not job or job.hwnd != self.hwnd:
+            return False
+        end = time.time() + AHEAD_MOST
+        while not job.over.wait(0.02 if wait else 0):
+            agent.check_stop()
+            if not wait or time.time() > end:
+                return False
+        if job.reading and job.at > self.read_at:
+            self.reading, self.read_at = job.reading, job.at
+        return self.reading is job.reading is not None
+
+    def take_in(self):
+        """What was read meanwhile goes into the list. Whether it was read after this step: what's older is taken as well, as long as it isn't from another task."""
+        job = self.reads_on
+        if not job or not job.over.is_set() or time.time() - job.at > JUST_READ:
+            return False
+        self.read_by_now()
+        self.reads_on = None
+        if job.why:
+            agent.log_line(f"FAST reading the screen: {job.why}")
+        if job.hwnd != self.hwnd or not job.reading:
+            return False
+        with self.lock:
+            self.marks = (self.marks + [job.now])[-MARKS_KEPT:]
+        self.untold = [n for n in dict.fromkeys([*self.untold, *job.new]) if n not in job.lost]
+        self.reread = self.reread or 2 * len(job.new) > job.things or 2 * len(job.lost) > len(job.now) - len(job.new)  # another screen
+        self.note_numbers(" ".join(str(job.now[n]["name"]) for n in job.new))
+        return job.at >= self.acted_at
+
+    def whats_new(self):
+        """on_screen after such a key: what's new there, as far as it's read by now. On another screen the whole list, and that is waited for: Gemini goes on with it."""
+        now = self.take_in()
+        self.played += 1
+        if self.reread or self.played > PLAYED_MOST:
+            self.read_by_now(wait=True)
+            return self.listing(anew=self.read_at < self.acted_at)
+        self.read_meanwhile()  # once more, now that the key has shown what it does: for the next step, whatever that is
+        untold, self.untold = sorted(self.untold), ()
+        lines = list_lines([(n, self.marks[-1][n]) for n in untold if n in self.marks[-1]])[:MARK_LIMIT]
+        if lines:
+            agent.log_line(f"FAST read meanwhile{'' if now else ', a step late'}: {len(lines)} new | {', '.join(str(self.marks[-1][n]['name'])[:30] for n in untold)[:160]}")
+            lines.insert(0, NEW_THERE.format(when="" if now else JUST_BEFORE))
+        return "\n".join(lines + ([READS_ON] if lines or not now else [NOTHING_NEW]))
+
+    def listing(self, anew=True):
         """The on_screen list Gemini gets as text: each thing it can click or type in, numbered, with its name and
         place. Numbers drawn on the frames didn't work: Live shrinks the video and Gemini misread them (it asked for
-        83 again and again); text it reads reliably. The numbers are remembered to click the exact thing."""
-        canvas, items, self.same_look = None, [], False
+        83 again and again); text it reads reliably. The numbers are remembered to click the exact thing.
+        anew: False when the screen was only just read (read_off)."""
+        canvas, items, self.same_look, anew = None, [], False, anew and not self.turned_down
+        if not anew:
+            self.read_by_now()
+        self.reads_on, self.untold, self.played, self.reread = None, (), 0, False
         if self.hwnd and desktop_apps.user32.IsHungAppWindow(self.hwnd):  # microseconds; asking it for its things would only wait for nothing
             with self.lock:
                 self.marks, self.canvas, self.app_words, self.document = [], None, None, ""
@@ -2931,9 +3032,9 @@ class Task:
             return FROZEN
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
-            items = in_view(self.hwnd, self.listed(just_now=self.turned_down)) if box else []
+            items = in_view(self.hwnd, self.listed(just_now=not anew)) if box else []
             if box and self.lists_nothing():
-                items = items + self.read_off(items, ahead=True, anew=not self.turned_down)
+                items = items + self.read_off(items, ahead=True, anew=anew)
                 self.same_look, self.read_for = self.turned_down and bool(self.reading) and self.reading is self.read_for, self.reading
             show_choices(items)
             chosen = pick_marks(items, box) if box else []
@@ -6494,6 +6595,7 @@ class Task:
         """Run one tool. Returns what Gemini is told."""
         agent.check_stop()
         self.ahead_picture, self.key_stopped, self.turned_down = None, False, False  # from before this step
+        self.take_in()  # what was read while Gemini thought about it
         if name != "wait" and (name != "press_keys" or MOVES_FOCUS.search(str(args.get("keys") or ""))):
             self.focused = None
         if name != "wait":
@@ -8325,14 +8427,18 @@ class Task:
         """A click by its name in a window that lists nothing: the thing with that name on the screen, or the one without words at the spot. None when nothing was read there: then
         it's clicked by eye. Real: "Play" by eye hit the game's title above it, twice, and the close-up after that was answered without a look at it."""
         self.in_sight()
-        read = self.read_off(listed)
-        if not read:
-            return None
 
         def apart(item):
             return 0 if x is None or y is None else max(abs(item["x"] - x), abs(item["y"] - y))
-        named = [(read_as(label, i["name"]), -apart(i), n) for n, i in enumerate(read) if not read_screen.wordless(i)]
-        best = max((one for one in named if one[0] and one[1] >= -NEAR), default=None)
+        self.read_by_now(wait=True)
+        for anew in (False, True) if self.just_read() else (True,):  # the last reading will do when it's in there: click_read looks whether it still is
+            read = self.read_off(listed, anew=anew)
+            named = [(read_as(label, i["name"]), -apart(i), n) for n, i in enumerate(read) if not read_screen.wordless(i)]
+            best = max((one for one in named if one[0] and one[1] >= -NEAR), default=None)
+            if best:
+                break
+        if not read:
+            return None
         if best and None in (x, y) and sum(one[0] == best[0] for one in named) > 1:
             self.turned_down = True
             return {"ok": False, "error": READ_SEVERAL.format(label=label[:80])}
@@ -8436,9 +8542,11 @@ class Task:
             self.listed()  # the very first step: no list of this window was made yet
         if not alone or not self.lists_nothing():
             return ""
+        self.read_by_now()
         another = self.key_is_fine(alone, asked)
-        if another is not True and not self.just_read():  # by voice the first step comes before any list. This one is the list that goes with the answer
-            self.read_off()
+        if another is not True and (self.read_by_now(wait=True) or not self.just_read()):  # by voice the first step comes before any list. This one is the list that goes with the answer
+            if not self.just_read():
+                self.read_off()
             another = self.key_is_fine(alone, asked)
         if another is True:
             return ""
@@ -8503,7 +8611,7 @@ class Task:
     def to_prove(self, step, before, changed=False, words=""):
         """Windows says nothing of what a step did in such a window, so "done" has to show it (unseen_work). before: the screen as it was read before the step. changed: most of the window
         was another one at once. words: what was typed, which shows it by itself."""
-        self.unseen = SimpleNamespace(step=step, window=self.hwnd, changed=changed, words=words,
+        self.unseen = SimpleNamespace(step=step, window=self.hwnd, changed=changed, words=words, at=time.time(),
                                       before=[i["name"] for i in before.items if not read_screen.wordless(i)] if before and before.hwnd == self.hwnd else None)
 
     def unseen_work(self, args):
@@ -8516,13 +8624,14 @@ class Task:
             self.unseen = None  # another window came of it
             return ""
         seen, given = " ".join(str(args.get("seen") or "").split()), looked_up(args)
-        drawn = bool(re.match(r"(?i)picture\s*:", seen))
-        now = [i["name"] for i in self.read_off() if not read_screen.wordless(i)]
-        before = last.before or []
-        there = given and not drawn and (not now or read_screen.shows(now, seen))  # nothing can be read here: nobody can check it
-        if last.words and read_screen.shows(now, last.words) or drawn and (asked or last.changed) or there and (asked or not read_screen.shows(before, seen)):
-            self.unseen = None
-            return ""
+        drawn, before = bool(re.match(r"(?i)picture\s*:", seen)), last.before or []
+        self.read_by_now(wait=True)
+        for anew in (False, True) if self.just_read() and self.read_at >= last.at else (True,):  # read since that step, while Gemini thought: a new look only when that doesn't show it
+            now = [i["name"] for i in self.read_off(anew=anew) if not read_screen.wordless(i)]
+            there = given and not drawn and (not now or read_screen.shows(now, seen))  # nothing can be read here: nobody can check it
+            if last.words and read_screen.shows(now, last.words) or drawn and (asked or last.changed) or there and (asked or not read_screen.shows(before, seen)):
+                self.unseen = None
+                return ""
         if asked:
             return ""
         self.unseen_told = self.done
@@ -10088,7 +10197,8 @@ def run(prompt, emit, voice=False, part=""):
 
     def brief(new, words=""):
         """The window, what's done and read so far and the task, for a session that takes over. words: what the one before it was saying."""
-        nonlocal read
+        nonlocal read, listed_to
+        listed_to = new
         png, in_frame[0] = task.picture(), None
         if png:
             new.frame(png)
@@ -10163,7 +10273,7 @@ def run(prompt, emit, voice=False, part=""):
         while not over.is_set():
             began, idle, look = time.time(), task.idle, looks()
             same = look and in_frame[0] and len(look) == len(in_frame[0]) and agent.pixels_moved(in_frame[0], look)[0] < SAME_LOOK
-            if not task.busy and not task.hold and not same:
+            if not task.busy and not task.hold and not same and began - task.frame_due > AHEAD_MOST:
                 png = task.picture()
                 # Taking it takes a moment (the numbers are read first): an action may have begun meanwhile, and
                 # Gemini must never get a frame from before an action as if it were after.
@@ -10231,6 +10341,7 @@ def run(prompt, emit, voice=False, part=""):
     caption, last_words, is_muted, mute_looked = "", 0, "", 0
     STEP.clear()
     last_screen = None  # the on_screen list Gemini got last: a click that leaves it the same changed nothing
+    listed_to = None  # the session that got a list of the window: only that one can go on with what's new in it (Task.whats_new)
     restarts, aloud, fresh_at = 0, 0, 0  # aloud: how many times in a row Gemini said something where a tool call belonged
     spoken_answer = ""  # what Gemini said in place of an answer before anything was done
     unwritten = ""  # what it said out loud and was asked to write out, until it does something
@@ -10412,7 +10523,7 @@ def run(prompt, emit, voice=False, part=""):
             send("text", ONLY_SAID.format(words=json.dumps(prompt, ensure_ascii=False)))
             emit("status", label="Answering")
         else:
-            last_screen = task.listing()
+            last_screen, listed_to = task.listing(), live
             read = page_text() if part else ""  # an agent reads its page whole from the start: no scrolling in half a screen
             says = task.new_words(reading) if reading or task.document else ""  # what's in front: "what's the price on this page?"
             if says and task.first_look:
@@ -11237,6 +11348,8 @@ def run(prompt, emit, voice=False, part=""):
                             task.listen(name, args)
                             enough = "" if part else task.enough(name, args)
                             result = {"ok": False, "error": enough} if enough else mine().act(task, name, args) if part else task.act(name, args)
+                    if listed_to is live and not (thoughts or part) and task.goes_by_frame(name, result):
+                        task.read_meanwhile()
                     if isinstance(result, dict) and result.get("closeup"):
                         closeup, moved = result["closeup"], None
                     else:
@@ -11361,10 +11474,12 @@ def run(prompt, emit, voice=False, part=""):
                 send("answer", responses)
                 continue
             if responses and closeup is None:
+                task.frame_due = time.time()
                 with timed("listing the window"):
-                    reading = None if thoughts or part else task.read_page()  # those get the whole page's words
-                    screen = task.early_list(task.listing())
-                    fresh = "" if thoughts or part else task.new_words(reading)
+                    by_frame = listed_to is live and not (thoughts or part) and all(r["name"] == "press_keys" for r in responses) and task.goes_by_frame(name, responses[-1]["response"])
+                    reading = None if thoughts or part or by_frame else task.read_page()  # those get the whole page's words
+                    screen, listed_to = task.whats_new() if by_frame else task.early_list(task.listing()), live
+                    fresh = "" if thoughts or part or by_frame else task.new_words(reading)
                     if task.early:  # what it showed, for page_moved_on()
                         task.early["lines"] = (getattr(task, "page_lines", None) or ("", set()))[1]
                         task.early["opened"] = task.title() != title_before
@@ -11418,6 +11533,7 @@ def run(prompt, emit, voice=False, part=""):
                     if closeup is None and not saved:
                         agent.TASK.unchecked_typing = False  # it sees what it typed: the next click on Send was held back every time, 2 s, to show it that
                 send("answer", responses)
+            task.frame_due = 0
             if pieces and pieces.talking():
                 pieces.carry_on()
             elif pieces and CARRY_ON:

@@ -190,8 +190,10 @@ class PlayedByGemini(FastSetup):
     def setUp(self):
         super().setUp()
         self.reads, self.pictures, self.pressed, self.moves = 0, 0, [], False
+        self.waited_for = 0  # those readings the step itself waited for
         self.shown = ["Fly the kite E", "Shop", "Level 11", "Coins", "Friends", "no words, blue"]
-        self.asked, self.box = 0, None
+        self.asked, self.box, self.thinks = 0, None, 0  # thinks: seconds Gemini takes for its next step
+        self.start(patch.object(live_mode, "SETTLE", 0.05))  # the time a key has to show what it does: the words are read meanwhile
         user32 = desktop_apps.user32
         for p in (patch.object(read_screen, "read", side_effect=self.read), patch.object(read_screen, "still", side_effect=lambda item: not self.moves), patch.object(live_mode, "is_browser", return_value=False),
                   patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 2000, 1000)), patch.object(user32, "WindowFromPoint", return_value=WINDOW), patch.object(user32, "GetAncestor", return_value=WINDOW),
@@ -207,6 +209,7 @@ class PlayedByGemini(FastSetup):
 
     def read(self, hwnd, box, last=None, meanwhile=None):
         self.reads += 1
+        self.waited_for += threading.current_thread() is threading.main_thread()
         if meanwhile:
             meanwhile()
         return SimpleNamespace(hwnd=hwnd, box=box, why="", items=[dict(at(name, 100, 100 + 60 * n), kind="button" if name.startswith("no") else "words", enabled=True, x=60, y=112 + 60 * n, size=(60, 24),
@@ -221,8 +224,9 @@ class PlayedByGemini(FastSetup):
         self.counts, self.asks, real = [], [], FakeLive.answer
 
         def answer(live, responses):
-            self.counts.append((self.reads, self.pictures))
+            self.counts.append((self.reads, self.pictures, self.waited_for))
             self.asks.append(self.asked)
+            time.sleep(self.thinks)
             return real(live, responses)
         with patch.object(FakeLive, "answer", answer):
             live = self.fast(said, [*steps, *[call("done", reply="The kite is up.", missing=False, seen="picture: a kite in the air")] * 5])
@@ -255,12 +259,13 @@ class PlayedByGemini(FastSetup):
 
     def test_after_a_step_that_did_something_it_is(self):
         self.play(call("press_keys", keys="e"), call("press_keys", keys="e"))
-        (reads, pictures), (more, others) = self.counts[:2]
-        self.assertEqual((reads, more - reads, others - pictures), (2, 1, 1))
+        (reads, pictures, waited), (more, others, still) = self.counts[:2]
+        self.assertGreater(more, reads)
+        self.assertEqual((waited, still - waited, others - pictures), (1, 0, 1))  # nobody waits for it: the one is for the list at the start
 
     def test_one_picture_for_each_step_however_long_the_reading_takes(self):
         """Taken while the words were read, 1 s in a running game, it counted as too old, and a second one was taken: 0.25 s in every step."""
-        real, press = self.read, call("press_keys", keys="e")
+        real = self.read
         for slow, most, each in ((0.35, 1.5, 1), (0.35, 0.2, 2)):  # one that's older than that is taken again
 
             def read(*a, **k):
@@ -268,8 +273,107 @@ class PlayedByGemini(FastSetup):
                 time.sleep(slow)
                 return got
             with self.subTest(most=most), patch.object(read_screen, "read", side_effect=read), patch.object(live_mode, "AHEAD_MOST", most):
-                self.play(press, press)
+                self.play(call("click", mark=2, name="Shop"), call("click", mark=3, name="Level 11"))
                 self.assertEqual(self.counts[1][1] - self.counts[0][1], each)
+
+    def slowly(self, seconds):
+        """The screen takes this long to read from the second time on, as on a slow PC with a game running."""
+        real = self.read
+
+        def read(*a, **k):
+            got = real(*a, **k)
+            if self.reads > 1:
+                time.sleep(seconds)
+            return got
+        self.start(patch.object(read_screen, "read", side_effect=read))
+
+    def test_after_a_key_only_whats_new_is_told(self):
+        """The whole list came after every key: Gemini waited for it to be read, and then read it all itself."""
+        def key(*_, **__):
+            self.shown = ["Pull S", *self.shown[1:], "Release W"]
+            return {"ok": True}
+        with patch.object(desktop_apps, "press", side_effect=key):
+            told = self.play(call("press_keys", keys="e"))
+        self.assertEqual(told[0]["on_screen"].splitlines()[0], live_mode.NEW_THERE.format(when=""))
+        self.assertIn('1: words "Pull S" at', told[0]["on_screen"])  # it stands where the first thing stood
+        self.assertIn('7: words "Release W" at', told[0]["on_screen"])
+        self.assertNotIn("Shop", told[0]["on_screen"])
+
+    def test_nobody_waits_for_a_slow_reading_and_it_comes_a_step_later(self):
+        self.slowly(0.6)
+        self.thinks, began = 0.7, []
+
+        def key(*_, **__):
+            began.append(time.time())
+            if len(began) == 1:
+                self.shown = [*self.shown, "Pull S"]
+            return {"ok": True}
+        with patch.object(desktop_apps, "press", side_effect=key):
+            told = self.play(*[call("press_keys", keys="e")] * 3)
+        self.assertEqual(told[0]["on_screen"], live_mode.READS_ON)
+        self.assertIn('7: words "Pull S" at', told[1]["on_screen"])
+        self.assertIn(live_mode.JUST_BEFORE, told[1]["on_screen"])
+        self.assertLess(began[1] - began[0], 1.1)  # 0.7 of it is Gemini's
+
+    def test_another_screen_is_told_whole(self):
+        def key(*_, **__):
+            self.shown = ["Resume", "Settings", "Leave", "Report", "Help"]
+            return {"ok": True}
+        with patch.object(desktop_apps, "press", side_effect=key):
+            told = self.play(call("press_keys", keys="e"), call("click", mark=3, name="Leave the game"))
+        self.assertIn(live_mode.READ_OFF, told[0]["on_screen"])
+        self.assertIn('3: words "Leave" at', told[0]["on_screen"])
+        self.assertTrue(told[1]["ok"], told[1])
+
+    def test_a_new_number_can_be_clicked_and_the_old_ones_too(self):
+        def key(*_, **__):
+            self.shown = [*self.shown, "Drop it"]
+            return {"ok": True}
+        with patch.object(desktop_apps, "press", side_effect=key):
+            told = self.play(call("press_keys", keys="e"), call("click", mark=7, name="Drop it"), call("press_keys", keys="e"), call("click", mark=2, name="Shop"))
+        self.assertEqual([one["ok"] for one in told[:4]], [True] * 4, told[:4])
+        self.assertEqual([one[0] for one in self.clicks[:2]], ["Drop it", "Shop"])
+
+    def test_a_click_by_name_right_after_doesnt_wait_for_a_reading(self):
+        """What it names was read while Gemini thought about it, and whether it's still there is looked at in the click."""
+        self.play(call("press_keys", keys="e"), call("click", name="Shop", x=60, y=172))
+        self.assertEqual([one[0] for one in self.clicks[:1]], ["Shop"])
+        self.assertEqual(self.counts[1][2] - self.counts[0][2], 1)  # for the whole list after the click
+
+    def test_what_has_gone_again_isnt_told_as_new(self):
+        seen = [["Pull S"], []]
+
+        def key(*_, **__):
+            self.shown = ["Fly the kite E", "Shop", "Level 11", "Coins", "Friends", *(seen.pop(0) if seen else [])]
+            return {"ok": True}
+        self.slowly(0.1)
+        self.thinks = 0.4
+        with patch.object(desktop_apps, "press", side_effect=key):
+            told = self.play(call("press_keys", keys="e"), call("press_keys", keys="e"), call("press_keys", keys="e"))
+        self.assertNotIn("Pull S", told[2]["on_screen"])
+
+    def test_a_window_with_a_private_title_isnt_read(self):
+        with patch.object(agent, "PRIVATE_TITLE", re.compile("window")), patch.object(live_mode.Task, "title", return_value="a private window"), \
+                patch.object(live_mode.Task, "lists_nothing", return_value=True):
+            task = live_mode.Task("fly the kite", lambda *_, **__: None)
+            task.hwnd, task.marks, task.marks_for, task.marks_page = WINDOW, [{1: {"name": "Close", "rect": (0, 0, 1, 1)}}], WINDOW, (WINDOW, "a private window")
+            self.assertFalse(task.goes_by_frame("press_keys", {"ok": True}))
+            with patch.object(agent, "PRIVATE_TITLE", re.compile("password")):
+                self.assertTrue(task.goes_by_frame("press_keys", {"ok": True}))
+
+    def test_done_right_after_a_key_is_checked_in_what_was_read_meanwhile(self):
+        def key(*_, **__):
+            self.shown = [*self.shown[:5], "The kite is up"]
+            return {"ok": True}
+        with patch.object(desktop_apps, "press", side_effect=key):
+            self.play(call("press_keys", keys="e"), call("done", reply="The kite is up.", missing=False, seen="The kite is up"))
+        self.assertEqual(self.waited_for, 1)
+
+    def test_now_and_then_the_whole_list_comes_again(self):
+        with patch.object(live_mode, "PLAYED_MOST", 2):
+            told = self.play(*[call("press_keys", keys="e")] * 4)
+        self.assertEqual([live_mode.READ_OFF in one["on_screen"] for one in told[:4]], [False, False, True, False])
+        self.assertEqual(told[0]["on_screen"], live_mode.NOTHING_NEW)
 
     def test_what_was_read_for_the_step_itself_is_enough_and_its_picture_comes(self):
         self.moves = True  # the thing is gone: it was looked for in a new reading
@@ -311,7 +415,7 @@ class PlayedByGemini(FastSetup):
     def test_a_button_without_words_is_asked_about_in_the_list_itself(self):
         """Real: it was listed with "no words, blue" as its name, and that's what Gemini gave as its name, three times out of three. Each one cost a round of 1.3 to 2.4 s."""
         self.shown += ["no words"]
-        listed = self.play(call("press_keys", keys="e"))[0]["on_screen"]
+        listed = self.play(call("press_keys", keys="f"))[0]["on_screen"]
         self.assertEqual([line for line in listed.splitlines() if re.match(r"\d+: ", line) and "no words" in line], [])
         self.assertIn("7: button ? at 60,", listed)
         self.assertIn("as its name give what pressing it does", listed)

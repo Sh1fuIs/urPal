@@ -448,6 +448,47 @@ def again(item, items):
     return min(near, key=apart, default=None)
 
 
+def compared(told, items):
+    """A list that was told, {number: thing}, brought up to date with a newer reading: (the list now, the numbers in it of what's new there or says something else, those of what wasn't
+    found any more). A thing keeps its number as long as it's found: by its name, by its place when it says something else now (a score, a clock) or has no words. What isn't found stays in
+    the list as well: a letter can be misread, and whether it's still there is looked at when it's clicked."""
+    left, now, new, names = {n: item for n, item in told.items() if item.get("read")}, dict(told), [], {}
+    for n, item in left.items():
+        if not wordless(item):
+            names.setdefault(plain(item["name"]), []).append(n)
+
+    def apart(n, item):
+        return max(abs(left[n]["x"] - item["x"]), abs(left[n]["y"] - item["y"]))
+    others = []
+    for item in items:  # most names are the same to the letter: comparing each one with every other takes long
+        same = [] if wordless(item) else [n for n in names.get(plain(item["name"]), ()) if n in left]
+        if same:
+            n = min(same, key=lambda n: apart(n, item))
+            now[n] = item
+            del left[n]
+        else:
+            others.append(item)
+    most = max(told, default=0)
+    for item in others:
+        same = again(item, list(left.values()))
+        if same and not wordless(item) and numbers(same["name"]) != numbers(item["name"]):
+            same = None  # "Level 11" isn't "Level 10" gone on, unless it stands in its place
+        there = same or next((i for i in left.values() if not wordless(item) and not wordless(i) and (within(*middle(i["rect"]), item["rect"]) or within(*middle(item["rect"]), i["rect"]))), None)
+        n = next((n for n, i in left.items() if i is there), None)
+        if n is None:
+            n = most = most + 1
+        else:
+            del left[n]
+        if not same:
+            new.append(n)
+        now[n] = item
+    return now, new, set(left)
+
+
+def numbers(text):
+    return re.findall(r"\d+", as_numbers(text))
+
+
 def at_spot(items, x, y):
     """The thing at a spot of the window (0-1000 grid), the smallest one there; None when nothing was read there."""
     there = [i for i in items if reaches(i, x, y)]

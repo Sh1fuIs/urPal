@@ -203,6 +203,42 @@ class Names(unittest.TestCase):
         self.assertIsNone(read_screen.again(thing("Chat", 20, 160), now))
 
 
+class WhatsNew(unittest.TestCase):
+    """While a game is played only what's new is told: a list Gemini has is brought up to date with a newer reading, and a thing keeps its number."""
+
+    def setUp(self):
+        self.told = {1: self.at("Fly the kite E", 100, 100), 2: self.at("Score 12", 800, 20), 3: self.at("Shop", 100, 300), 4: self.at("no words, blue", 900, 500, "button"),
+                     5: {"kind": "button", "name": "Close", "x": 990, "y": 5, "rect": (0, 0, 1, 1)}}
+
+    @staticmethod
+    def at(name, x, y, kind="words"):
+        return {"kind": kind, "name": name, "x": x, "y": y, "rect": (2 * x, y, 2 * x + 9 * len(name), y + 24), "read": (4, b"")}
+
+    def test_nothing_new(self):
+        now, new, lost = read_screen.compared(self.told, [self.at("Shop", 101, 300), self.at("Fly the kite E", 100, 101), self.at("Score 12", 800, 20), self.at("no words, blue", 902, 499, "button")])
+        self.assertEqual((new, lost, sorted(now)), ([], set(), [1, 2, 3, 4, 5]))
+        self.assertEqual((now[1]["y"], now[3]["x"], now[5]["name"]), (101, 101, "Close"))  # where they are now, and Windows' own button as it was
+
+    def test_other_words_in_its_place_keep_its_number(self):
+        for name in ("Pull S", "Fly the kite higher and higher E"):  # shorter and longer
+            now, new, lost = read_screen.compared(self.told, [self.at(name, 100, 100), self.at("Score 13", 800, 20)])
+            self.assertEqual((sorted(new), now[1]["name"], now[2]["name"]), ([1, 2], name, "Score 13"))
+            self.assertEqual(lost, {3, 4})
+
+    def test_what_wasnt_there_gets_a_number_of_its_own(self):
+        now, new, _ = read_screen.compared(self.told, [*list(self.told.values())[:4], self.at("Level 11", 400, 700), self.at("no words, red", 700, 500, "button")])
+        self.assertEqual(([now[n]["name"] for n in new], new), (["Level 11", "no words, red"], [6, 7]))
+
+    def test_a_misread_letter_is_nothing_new(self):
+        _, new, lost = read_screen.compared(self.told, [self.at("Fly the kitc E", 100, 100), self.at("Score 12", 800, 20), self.at("Shop", 100, 300), self.at("no words, blue", 900, 500, "button")])
+        self.assertEqual((new, lost), ([], set()))
+
+    def test_two_of_the_same_name_keep_their_places(self):
+        told = {1: self.at("Buy", 100, 100), 2: self.at("Buy", 100, 500)}
+        now, new, _ = read_screen.compared(told, [self.at("Buy", 100, 502), self.at("Buy", 100, 99)])
+        self.assertEqual((new, now[1]["y"], now[2]["y"]), ([], 99, 502))
+
+
 class Slow(unittest.TestCase):
     def test_on_a_slow_pc_the_next_picture_is_smaller_and_places_stay_right(self):
         sizes = []
