@@ -1080,24 +1080,28 @@ def wait_for_window(name, seconds=None, before=None):
     """After opening an app, waits for its window (title or program name) to appear; None if it never does. An
     updater or splash window doesn't count: urPal waits for the real one. before: the windows from before it was opened. A new one
     that stays in front is the app's, though it's called something else: Git Bash's says "MINGW64:/c/Users", 7-Zip's "C:\\", and
-    urPal looked for their names for all 30 s, then said that no window had appeared."""
+    urPal looked for their names for all 30 s, then said that no window had appeared. Real: with the page "Home - Roblox" in front, the Roblox app came up behind it, only
+    the page was looked at, and it took all 30 s, twice."""
     front, front_since = None, 0.0
     words = [w for w in re.findall(r"[a-z0-9]{3,}", name.casefold()) if w not in ("microsoft", "the", "app")]
     queries = [name] + words[:1]
     switch = stopping()
     end = time.time() + (APP_START_WAIT if seconds is None else seconds)
+
+    def its_own(window):  # "Notepad - Google Search" is a browser tab, not Notepad
+        return not is_browser_page(window, name) and real_window(window.get("title", ""), name)
     while True:
         for query in queries:
             try:
                 hwnd = desktop_apps.find(query)
+                window = desktop_apps.describe(hwnd) if hwnd else None
+                if hwnd and not its_own(window):
+                    hwnd = desktop_apps.find(query, lambda one: its_own(desktop_apps.describe(one)))  # the app's own can lie right behind that one
+                    window = desktop_apps.describe(hwnd) if hwnd else None
             except Exception:  # noqa: BLE001 - a window closing mid-look
                 hwnd = None
             if hwnd:
-                window = desktop_apps.describe(hwnd)
-                if is_browser_page(window, name):
-                    continue  # "Notepad - Google Search" is a browser tab, not Notepad
-                if real_window(window.get("title", ""), name):
-                    return dict(window, hwnd=hwnd)
+                return dict(window, hwnd=hwnd)
         if before is not None:
             now = new_in_front(before, name)
             if now != front:

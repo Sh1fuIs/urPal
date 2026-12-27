@@ -23,7 +23,7 @@ class RealWindow(unittest.TestCase):
 
     def test_waiting_skips_the_updater_until_the_real_window_shows(self):
         titles = iter(["Discord Updater", "Discord Updater", "Friends - Discord"])
-        with patch.object(agent.desktop_apps, "find", return_value=7), \
+        with patch.object(agent.desktop_apps, "find", side_effect=lambda query, fits=None: None if fits else 7), \
              patch.object(agent.desktop_apps, "describe", side_effect=lambda h: {"title": next(titles), "app": "Discord"}), \
              patch.object(agent, "stopping", return_value=None), patch.object(agent.time, "sleep"):
             window = agent.wait_for_window("Discord", seconds=60)

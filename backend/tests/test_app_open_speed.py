@@ -123,6 +123,35 @@ class LookingForTheWindow(unittest.TestCase):
             return 5
         self.assertEqual(self.opened("Git Bash", windows, front)[0], 6)
 
+    def comes_up(self, name, windows, late, front=1, seconds=2.0):
+        """What is found, and how long after it was there. windows: {number: (title, program)}, the front-most first; late: the one that isn't there yet."""
+        shows_at = time.time() + 0.15
+        with patch.object(desktop_apps, "all_windows", side_effect=lambda: [h for h in windows if h != late or time.time() >= shows_at]), patch.object(desktop_apps.keys, "title", side_effect=lambda h: windows[h][0]), \
+                patch.object(desktop_apps.keys, "program", side_effect=lambda h: windows[h][1]), patch.object(desktop_apps.user32, "GetForegroundWindow", return_value=front), \
+                patch.object(agent, "stopping", return_value=None):
+            found = agent.wait_for_window(name, seconds, before={h for h in windows if h != late})
+        return found and found["hwnd"], time.time() - shows_at
+
+    def test_an_app_that_comes_up_behind_a_page_with_its_name_is_found_at_once(self):
+        # Real: "open the roblox app" with roblox.com in front took all 30 s, twice.
+        page, app, mail = ("Home - Roblox - Google Chrome", "chrome.exe"), ("Roblox", "RobloxPlayerBeta.exe"), ("Inbox", "outlook.exe")
+        for windows in ({1: page, 9: app, 2: mail}, {2: mail, 1: page, 9: app}, {1: page, 3: ("Roblox - Wikipedia - Mozilla Firefox", "firefox.exe"), 9: app}, {1: ("Discord Updater", "Update.exe"), 9: ("Friends - Discord", "Discord.exe")}):
+            with self.subTest(windows):
+                hwnd, took = self.comes_up("Discord" if "Discord" in windows[9][0] else "Roblox Player", windows, 9)
+                self.assertEqual(hwnd, 9)
+                self.assertLess(took, 0.15)
+
+    def test_the_page_itself_is_never_taken_for_the_app(self):
+        self.assertIsNone(self.comes_up("Roblox Player", {1: ("Home - Roblox - Google Chrome", "chrome.exe")}, None, seconds=0.3)[0])
+        self.assertEqual(self.comes_up("Google Chrome", {1: ("Home - Roblox - Google Chrome", "chrome.exe")}, None, seconds=0.3)[0], 1)  # it is the app, then
+
+    def test_a_window_can_be_looked_for_behind_others_with_that_name(self):
+        windows = {1: ("Notepad help - Google Chrome", "chrome.exe"), 2: ("Notepad", "tool.exe"), 3: ("a.txt", "notepad.exe"), 4: ("b.txt", "notepad.exe")}
+        with patch.object(desktop_apps, "all_windows", return_value=list(windows)), patch.object(desktop_apps.keys, "title", side_effect=lambda h: windows[h][0]), \
+                patch.object(desktop_apps.keys, "program", side_effect=lambda h: windows[h][1]):
+            for fits, found in ((None, 3), (lambda h: h != 3, 4), (lambda h: h < 3, 1), (lambda h: h == 2, 2), (lambda h: False, None)):
+                self.assertEqual(desktop_apps.find("notepad", fits), found)
+
     def test_a_short_look_for_a_window_ends_on_time(self):
         with patch.object(desktop_apps, "find", return_value=None):
             began = time.time()

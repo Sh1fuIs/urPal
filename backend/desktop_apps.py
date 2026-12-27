@@ -111,18 +111,18 @@ def list_open_windows():
     return [describe(h) for h in all_windows()][:25]
 
 
-def find(query):
+def find(query, fits=None):
     """The front-most window of the program with exactly this name, else the first whose title or program name contains it
-    (case-insensitive): a page called "Notepad++ download" isn't Notepad."""
+    (case-insensitive): a page called "Notepad++ download" isn't Notepad. fits(window): only one it says yes to, however many others with that name lie over it."""
     want = query.casefold().strip()
     if not want:
         return None
     close = None
     for hwnd in all_windows():
         program = keys.program(hwnd).casefold()
-        if want in (program, program.removesuffix(".exe")):
+        if want in (program, program.removesuffix(".exe")) and (fits is None or fits(hwnd)):
             return hwnd
-        if close is None and (want in program or want in keys.title(hwnd).casefold()):
+        if close is None and (want in program or want in keys.title(hwnd).casefold()) and (fits is None or fits(hwnd)):
             close = hwnd
     return close
 
