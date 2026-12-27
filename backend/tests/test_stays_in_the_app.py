@@ -1,6 +1,7 @@
 """What is asked for in an app is done in that app. Real, in a game: a key wasn't pressed as it was only a guess, and with the right panel open it gave up there; an article about it was opened
 over the game; "go to Roblox" then stayed on that article, which has the word in its title."""
 import _isolate  # noqa: F401 - first: the tests never touch urPal's real data
+import time
 import unittest
 from unittest.mock import patch
 
@@ -183,6 +184,64 @@ class GoTo(unittest.TestCase):
         self.assertEqual(self.go("plan - Notepad", [self.NOTES, self.PAGE], self.PAGE, [self.PAGE, self.NOTES])[0], [self.NOTES])
         self.assertEqual(self.go("notepad", [self.NOTES, self.PAGE], self.PAGE, [self.PAGE, self.NOTES])[0], [self.NOTES])
         self.assertFalse(self.go("Spotify", [self.NOTES], self.NOTES, [self.NOTES])[1]["ok"])
+
+
+class TheAppOfASite(FastSetup):
+    """Real: "open the roblox app and click charts there", with roblox.com in front, was done on that page, twice. Gemini saw "Roblox" and took it for the app."""
+    APPS = [{"Name": name, "AppID": name} for name in ("Roblox Studio", "Roblox Player", "NVIDIA App", "Google Chrome", "Microsoft Edge", "Microsoft Store", "WhatsApp", "Click to Do")]
+    SAID = "open the roblox app and click charts there"
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode, "LOOK_FIRST", 0.1))
+        self.start(patch.object(live_mode, "is_browser", side_effect=lambda hwnd: self.browser))
+        self.start(patch.object(agent, "_apps_cache", [0.0, self.APPS]))
+        self.browser, self.address = True, "https://www.roblox.com/home"
+
+    def first(self, said):
+        """The first message Gemini gets, up to what's on the screen."""
+        return self.fast(said, [call("done", reply="Done.", missing=False, seen="Charts")]).texts[0].split("on_screen:")[0]
+
+    def test_gemini_is_told_that_the_page_isnt_the_app(self):
+        told = self.first(self.SAID)
+        note = live_mode.ALSO_AN_APP.format(site="roblox", apps='"Roblox Player" or "Roblox Studio"')
+        self.assertEqual(told.count(note), 1)
+        self.assertLess(told.index(live_mode.JUST_A_PICTURE), told.index(note))
+        self.assertTrue(told.startswith(self.SAID))  # what they said still comes first
+        self.assertIn("not said by the user", note)
+
+    def test_nothing_is_said_when_theres_nothing_to_mix_up(self):
+        for what, browser, address, said, apps in (("the app itself in front", False, "", self.SAID, self.APPS), ("another page", True, "https://www.youtube.com/", self.SAID, self.APPS),
+                                                   ("they didn't name it", True, self.address, "click charts", self.APPS), ("no such app here", True, self.address, self.SAID, self.APPS[2:]),
+                                                   ("no address", True, "", self.SAID, self.APPS), ("the list of apps isn't read yet", True, self.address, self.SAID, []),
+                                                   ("only a browser has the name", True, "https://www.google.com/", "google the weather", self.APPS)):
+            with self.subTest(what), patch.object(agent, "_apps_cache", [0.0, apps]):
+                self.browser, self.address = browser, address
+                self.assertNotIn(live_mode.ALSO_AN_APP[:60], self.first(said))
+                self.address = "https://www.roblox.com/home"
+
+    def test_the_address_is_only_asked_for_when_an_app_is_named(self):
+        with patch.object(live_mode.ui_tree, "document_url", return_value=self.address) as asked:
+            self.first("scroll down a bit")
+            asked.assert_not_called()
+            self.first(self.SAID)
+            asked.assert_called_once()
+
+    def test_nobody_waits_for_a_slow_address(self):
+        with patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: time.sleep(0.6) or self.address):
+            began = time.time()
+            self.assertNotIn(live_mode.ALSO_AN_APP[:60], self.first(self.SAID))
+            self.assertLess(time.time() - began, 0.45)
+
+    def test_the_name_of_a_site(self):
+        for url, name in (("https://www.roblox.com/home", "roblox"), ("https://web.whatsapp.com/", "whatsapp"), ("open.spotify.com/album/1", "spotify"), ("https://www.bbc.co.uk/news", "bbc"),
+                          ("https://www.amazon.co.uk/", "amazon"), ("https://x.com/home", "x"), ("chrome://newtab", ""), ("file:///C:/a.html", ""), ("http://localhost:3000/", ""), ("", ""), ("https://[bad", "")):
+            self.assertEqual(live_mode.site_name(url), name, url)
+
+    def test_the_apps_with_a_name_in_it(self):
+        for words, first, found in (("roblox", "", ["Roblox Player", "Roblox Studio"]), ("roblox", "open roblox studio", ["Roblox Studio", "Roblox Player"]), ("google", "", []),
+                                    ("microsoft", "", ["Microsoft Store"]), ("Whats App", "", ["NVIDIA App"]), ("to do", "", []), ("", "", [])):
+            self.assertEqual(live_mode.apps_named(words, first), found, words)
 
 
 if __name__ == "__main__":

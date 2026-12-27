@@ -1040,6 +1040,19 @@ class PicturesMakeItSlow(Spoken):
             self.assertTrue(live.frames)
             self.assertEqual(live.sound[0], "activityStart")  # inside what they say: on its own Gemini would answer it
 
+    def test_the_website_of_an_app_is_named_while_they_speak_or_not_at_all(self):
+        # Real: "open the roblox app and click charts there", with roblox.com in front, was done on that page.
+        for what, takes, apps, told in (("in time", 0, ["Roblox Player"], True), ("too late: they may be done", live_mode.TALKS + 0.05, ["Roblox Player"], False), ("no app of it", 0, ["WhatsApp"], False)):
+            with self.subTest(what), patch.object(live_mode, "is_browser", return_value=True), patch.object(agent, "_apps_cache", [0.0, [{"Name": name, "AppID": "x"} for name in apps]]), \
+                    patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: time.sleep(takes) or "https://www.roblox.com/home"), \
+                    patch.object(live_mode, "front_window", return_value=5), patch.object(mic, "Pieces", side_effect=self.speaks_once):
+                (live,), _, _ = self.run_voice([None] * 12, stop_after=150)
+            named = [t for t in live.texts if t.startswith(live_mode.ALSO_AN_APP[:60])]
+            self.assertEqual(len(named), told)
+            if told:
+                self.assertIn('"Roblox Player"', named[0])
+                self.assertEqual(live.sound[0], "activityStart")
+
     def test_the_island_hears_that_they_speak_only_between_tasks(self):
         made = []
 
