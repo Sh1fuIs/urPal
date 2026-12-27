@@ -1829,6 +1829,7 @@ class VoiceMode(FastSetup):
 
     def test_each_spoken_task_starts_over(self):
         # "Next video", "next", "next": the third was refused as the same click twice in a row.
+        self.controls = [control("button", "Back", 20, 40)]
         script = []
         for _ in range(3):
             script += [said("next video"), call("click", name="Next", x=420, y=610), call("done", reply="Next one.")]

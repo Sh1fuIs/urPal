@@ -101,6 +101,19 @@ BUSY_RESTARTS, BUSY_GAPS = 5, (2, 4, 6, 8)  # tries, and the seconds before each
 RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or closes, before normal urPal takes over
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
+TITLE_BAR = 40  # pixels at 100%: how far down a window's own buttons reach
+BARE_NOW, BARE_SURE, BARE_AGAIN = 3.0, 3.0, 5.0  # seconds: a list that's fresh enough for a click; how long a window has listed nothing before it's asked less, and how often then
+MOVES_ON = 4  # looks in a row (0.25 s apart) that all moved: a game, not something that will be done soon
+MOVES_BY_ITSELF = ("This window moves by itself all the time, as a game does, so waiting tells you nothing. Go on with what the newest frame shows. Wait again only when it shows "
+                   "that something is still loading.")
+GENERAL_KEYS = {"escape": ("escape", "esc"), "esc": ("escape", "esc"), "enter": ("enter", "return"), "return": ("enter", "return"), "tab": ("tab",), "backspace": ("backspace",)}
+KEY_GUESSED = ("Not pressed: here '{keys}' is a guess. This window lists nothing (a game, say), and there any key does something: escape often opens a menu. Click what you see instead. "
+               "If the user's words ask for this key, or the screen says what it does, call press_keys again with those words in asked. If you don't know which key they mean, ask them in done.")
+DID_NOTHING = ("Nothing on screen changed after this click either. Don't click it again and don't try keys. If something else on screen leads to the same place, use that. Otherwise end "
+               "with done and tell the user that it didn't react.")
+UNSEEN = ("Not finished: nothing showed that your last step, {step}, did anything. Look at the newest frame. If it shows that what the user wanted has happened, call done again with "
+          "'picture: ' and what shows it in seen. If not, say in the reply what you did and that you can't see whether it worked. Don't do anything more for it.")
+NOT_SEEN = " (I can't see on the screen whether that worked.)"
 EMPTY_WIDTH, EMPTY_DIFF = 110, 10  # the look for an empty spot: places across, and grey levels that are still the same colour
 LOOK_CLOSER = ("Nothing on screen changed after this click. If that's what you see too, give the same thing's x and y once more: you get a close-up of it this time. If that does "
                "nothing either, it can't be pressed that way.")
@@ -832,7 +845,9 @@ TOOLS = [{"functionDeclarations": [
      "win+d minimizes every window, only when the user asks for that; no other Windows key. The PC's own sound keys work from any window: volumeup and volumedown (one press is "
      "only 2 of 100, hardly heard: for plain louder or quieter give it 5 times, 'volumeup, volumeup, volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
      "nexttrack, previoustrack.",
-     "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}}, "required": ["keys"]}},
+     "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}, "asked": {"type": "STRING", "description":
+         "Only when on_screen says 'nothing listed' (a game, say), for a single key: why this one. 'user: ' and their words that ask for it, or 'screen: ' and the words on the screen that say what it does."}},
+         "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
      "tells you if one doesn't work. Examples: a new folder in File Explorer: keys ctrl+shift+n, text inbox with "
@@ -2641,7 +2656,7 @@ class Task:
         nothing done were never looked at again."""
         for told in self.TOLD_ONCE:
             self.__dict__.pop(told, None)
-        self.repeat_told, self.judged_spot, self.worked_spots = set(), None, []
+        self.repeat_told, self.judged_spot, self.worked_spots, self.unseen, self.unseen_told = set(), None, [], None, None
         self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed, self.unsure_told, self.doubted = set(), set(), set(), set(), set(), set(), set()
 
     @property
@@ -2763,6 +2778,27 @@ class Task:
             text = f"{page}\n...\n{text}"
         return PART_OF_PAGE + text + FIND_MORE if text else ""
 
+    def listed(self, just_now=False):
+        """The window's things, from Windows. One that lists nothing below its title bar, as games do, still takes 0.2 s to say so, up to 0.9 while a game runs, at every step and before
+        every click: it's asked again only now and then, and never twice for one click (just_now). What appears meanwhile is still found at the spot itself (agent.final_at)."""
+        hwnd, now, title = self.hwnd, time.time(), self.title()
+        bare = self.__dict__.setdefault("bare", {})
+        known = bare.get(hwnd)
+        if known and known["title"] == title and (just_now and now - known["asked"] < BARE_NOW or known["times"] >= 3 and known["asked"] - known["since"] >= BARE_SURE and now - known["asked"] < BARE_AGAIN):
+            return list(known["items"])
+        items = agent.visible_controls(hwnd)
+        if items is None or is_browser(hwnd) or not only_title_bar(hwnd, items):
+            bare.pop(hwnd, None)
+        elif known and known["title"] == title:
+            known.update(asked=now, times=known["times"] + 1, items=items)
+        else:
+            bare[hwnd] = {"title": title, "since": now, "asked": now, "times": 1, "items": items}
+        return items or []
+
+    def lists_nothing(self):
+        """Whether the window worked in told Windows of nothing that can be pressed in it: a game, say."""
+        return self.hwnd in self.__dict__.get("bare", {})
+
     def listing(self):
         """The on_screen list Gemini gets as text: each thing it can click or type in, numbered, with its name and
         place. Numbers drawn on the frames didn't work: Live shrinks the video and Gemini misread them (it asked for
@@ -2775,7 +2811,7 @@ class Task:
             return FROZEN
         try:
             box = desktop_apps.visible_rect(self.hwnd) if usable(self.hwnd) else None
-            items = in_view(self.hwnd, agent.visible_controls(self.hwnd) or []) if box else []
+            items = in_view(self.hwnd, self.listed()) if box else []
             show_choices(items)
             chosen = pick_marks(items, box) if box else []
             self.remember_addresses(items)
@@ -3738,7 +3774,7 @@ class Task:
         except (TypeError, ValueError):
             limit = WAIT_DEFAULT  # no time given: a short wait (Reddit's page never went still, and 30 s were lost)
         self.emit("status", label=("Waiting for " + what)[:60] if what else "Waiting")
-        began, last, still_since, loaded_at = time.time(), self.look(), time.time(), None
+        began, last, still_since, loaded_at, on_end = time.time(), self.look(), time.time(), None, 0
         while self.coming and self.coming[0] == self.hwnd:  # nothing moves until the site answers, so a second of that means nothing
             came, took = self.comes(*self.coming, most=0.5), round(time.time() - began, 1)
             if came or came is False and (self.talking() or took >= limit):
@@ -3754,7 +3790,12 @@ class Task:
             if self.talking():
                 return {"ok": True, "waited_seconds": round(time.time() - began, 1), "screen": "the user is saying something, so the wait is over"}
             now = self.look()
-            if screen_moved(last, now):
+            on_end = on_end + 1 if screen_moved(last, now) else 0
+            if on_end >= MOVES_ON and self.lists_nothing():
+                # Real: 19 s in five waits "for the pop-up to close", in a game, each one told that it was still changing.
+                self.calm = None
+                return {"ok": True, "waited_seconds": round(time.time() - began, 1), "screen": "it keeps moving by itself", "check": MOVES_BY_ITSELF}
+            if on_end:
                 last, still_since = now, time.time()
                 if (not self.waits or not what and not seconds) and is_browser(self.hwnd):
                     # A video never stands still: 5 s for "loading the video page", twice. An upload does look the same, so the next wait takes its whole time,
@@ -6159,6 +6200,8 @@ class Task:
     def act(self, name, args):
         """Run one tool. Returns what Gemini is told."""
         agent.check_stop()
+        if name != "wait":
+            self.unseen = self.unseen_look = None  # what's done now is judged by itself
         agent.TASK.more_after = agent.TASK.close_looks = True  # no screenshot after each action: Gemini sees the video
         agent.TASK.watch_later = True  # settle() watches for a download together with a new page
         agent.TASK.streak = ("", 0)  # many clicks in one window are normal here; MAX_ACTIONS bounds the task
@@ -6296,6 +6339,10 @@ class Task:
         if name == "keyboard":
             steps = args.get("steps") if args.get("steps") or getattr(self, "only_writes", False) else [{k: args[k] for k in ("keys", "text", "enter") if k in args}]
             # {"keys": "ctrl+s"} alone
+            guessed = next(filter(None, (self.guessed_key(step.get("keys"), None) for step in steps if isinstance(step, dict))), "") \
+                if isinstance(steps, list) and not args.get("app") and not any(isinstance(step, dict) and step.get("text") for step in steps) else ""
+            if guessed:
+                return {"ok": False, "error": guessed}
             try:
                 return self.keyboard(steps, " ".join(str(args.get("app") or "").split())[:60])
             finally:
@@ -6582,7 +6629,15 @@ class Task:
             self.last_keys, self.keys_after = str(args.get("keys") or "").replace(" ", "").casefold(), len(getattr(self, "typed_all", []))
             if self.last_keys in ("esc", "escape") and self.words_down():
                 return noting({"ok": True}, "Esc throws words on a drawing away, so a click beside them put them down instead.")
+            guessed = self.guessed_key(args.get("keys"), args.get("asked"))
+            if guessed:
+                return {"ok": False, "error": guessed}
             undo = self.picture_before(UNDO_KEYS.search(self.last_keys))
+            if self.lists_nothing():
+                result = self.keys(where, str(args.get("keys") or ""), typed_into)
+                if result.get("ok"):
+                    self.unseen = f"pressing {str(args.get('keys'))[:40]}"
+                return result
             return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into))
         if name == "scroll":
             # "up, seconds:1" was taken as down: the first word decides.
@@ -7147,7 +7202,11 @@ class Task:
     def click_spot(self, where, x, y, label, double, says, drawing):
         """A click aimed by eye. On a drawing it's remembered: a box for words that starts there afterwards, and wasn't open before, is new and empty (room_for)."""
         before = (ui_tree.focus_info() or {}).get("rect") if drawing and not double else None
-        result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=drawing, **says)
+        result = agent.click_in_window(where, x, y, label or "that spot", double, self.emit, self.prompt, by_eye=True, in_drawing=drawing, **({"bare": True} if self.lists_nothing() and not drawing else {}), **says)
+        if self.lists_nothing() and result.get("ok"):
+            judged = getattr(agent.TASK, "judged", None)
+            self.unseen = None if judged and getattr(agent.TASK, "new_page", False) else f"the click on '{label[:60]}'"
+            self.unseen_look = agent.window_sample(self.hwnd) if judged else None
         if drawing and not double and result.get("ok"):
             try:
                 self.new_box = self.hwnd, self.done, desktop_apps.screen_point(self.hwnd, x, y), before
@@ -7838,10 +7897,12 @@ class Task:
                 return {"ok": False, "error": blocked}
             result = self.click_spot(where, x, y, label, double, says, self.on_canvas(x, y))
             if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
+                if self.lists_nothing():
+                    result = dict(result, check=DID_NOTHING)
                 self.missed.add((self.title(), label.casefold()))
                 self.vain_look = agent.window_sample(self.hwnd)
             return dict(result, clicked="at the spot you picked in the close-up")
-        items = agent.visible_controls(self.hwnd) or []
+        items = self.listed(just_now=True)
         away = other_months(items)
         items = [i for i in items if id(i) not in away] if away else items
         item, why = agent.find_named(items, label) if label else (None, "missing")
@@ -7916,6 +7977,8 @@ class Task:
         deletes, nor for one that was clicked this way and did nothing, nor on an empty part of the window."""
         if says or not label or agent.risky_click(label, "") or (self.title(), label.casefold()) in self.doubted | self.missed:
             return False
+        if not self.they_named(label):
+            return False
         if not items and is_browser(self.hwnd) or any(abs(i["x"] - x) <= CLOSE and abs(i["y"] - y) <= CLOSE for i in items):
             return False
         return not self.nothing_there(x, y)
@@ -7973,6 +8036,46 @@ class Task:
         size = len(look) // 3
         return size > 0 and all(max(part) - min(part) <= 4 for part in (look[:size], look[size:2 * size], look[2 * size:]))
 
+    def guessed_key(self, keys, asked):
+        """Why a key isn't pressed in a window that lists nothing: neither the user nor the screen names it, so it's a guess, and in a game any key does something. Real: "click not
+        now" pressed escape, which opened the game's own menu. "" when it's fine. The words are checked where they can be: the user's against what they said."""
+        if not self.lists_nothing() or getattr(self, "typed_all", None):
+            return ""
+        try:
+            alone = {combo[0] for combo in desktop_apps.parse_keys(str(keys or "")) if len(combo) == 1}
+        except ValueError:
+            return ""  # keys() says what's wrong with it
+        if not alone:
+            return ""
+        whose, colon, words = str(asked or "").partition(":")
+        whose, words = (whose.strip().casefold(), words) if colon else ("", whose)
+        quote = plain_words(words)
+        if quote.strip():
+            named = all(any(f" {name} " in quote for name in names) for key, names in GENERAL_KEYS.items() if key in alone)
+            if whose == "screen" or quote in plain_words(self.prompt) and named:
+                return ""
+        agent.log_line(f"FAST keys refused: a guess in a window that lists nothing | {str(keys)[:40]} | {str(asked or '')[:60]}")
+        return KEY_GUESSED.format(keys=str(keys)[:40])
+
+    def they_named(self, label):
+        """Whether the user said a word of this button's name. Not a proof, only a reason to look closer when they didn't: "DAY" was clicked for "click play"."""
+        words = plain_words(label).split()
+        said = set(plain_words(f"{self.prompt} {getattr(self, 'part', '')}").split())
+        return any(word in said for word in [w for w in words if len(w) >= 4] or words)
+
+    unseen_look = None  # the window right after a click that changed something: when it goes on changing, that may not have been the click
+    unseen, unseen_told = None, None  # the last thing done in a window that lists nothing, when nothing showed that it worked; the task that was asked about it
+
+    def unseen_work(self, args):
+        """Before "done": a click or key of which nothing showed that it did anything. Asked once, about 1 s: does the newest picture show it? Real: "I performed the punch action"."""
+        if not self.unseen or args.get("missing") is True or says_undone(args) or looked_up(args) or self.unseen_told is self.done:
+            return ""
+        if self.unseen_look and not screen_moved(self.unseen_look, agent.window_sample(self.hwnd)):
+            self.unseen = None  # it stands still, so what changed was the click
+            return ""
+        self.unseen_told = self.done
+        return UNSEEN.format(step=self.unseen)
+
     def on_canvas(self, x, y):
         """In the picture itself, where any spot can be meant: a click there for the text, then one for the paint."""
         area = getattr(self, "canvas", None)
@@ -8002,6 +8105,19 @@ class Task:
             return self.click(self.where(), {"name": label, "x": x, "y": y})
         self.closeup = (x1, y1, x2, y2)
         return {"ok": False, "closeup": png, "label": label}
+
+
+def only_title_bar(hwnd, items):
+    """Whether a window's things are only those every window has (minimize, close): nothing of its own."""
+    if not items:
+        return True
+    if len(items) > 6:
+        return False
+    try:
+        top, dpi = desktop_apps.visible_rect(hwnd)[1], desktop_apps.user32.GetDpiForWindow(hwnd) or 96
+        return all(i["rect"][3] <= top + TITLE_BAR * dpi // 96 for i in items)
+    except Exception:  # noqa: BLE001 - can't be measured: an ordinary window
+        return False
 
 
 def in_view(hwnd, items):
@@ -10480,7 +10596,7 @@ def run(prompt, emit, voice=False, part=""):
                     if helped:
                         name, args, find_says = "open_url", {"url": helped[0]}, helped[1]
                         key = f"found {helped[0]}"
-                missed = (task.wordless(args, said) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "")
+                missed = (task.wordless(args, said) or (not part and task.unseen_work(args)) if name == "done" else "") or (task.wrong_types() if name == "done" and not part else "") or (task.look_elsewhere(args) if name == "done" else "")
                 if name == "done" and not part:
                     missed = missed or task.claimed_missing(args.get("reply")) or task.asked_file_missing() or ("" if args.get("missing") is True else task.not_on_disk() or task.doubled_space()) \
                         or ("" if args.get("missing") is True or getattr(task, "answered", False) else task.unproven(args))
@@ -10521,6 +10637,9 @@ def run(prompt, emit, voice=False, part=""):
                         and args.get("missing") is not True and not getattr(task, "failed_last", None) and not says_undone(dict(args, reply=reply))
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
+                    elif not part and task.unseen and task.unseen_told is task.done and not says_undone(args) and not looked_up(args):
+                        agent.log_line(f"FAST nothing shows that it worked: the user is told | {task.unseen[:60]}")
+                        reply += NOT_SEEN
                     if told_unsent and getattr(agent.TASK, "allowed", 0) == allowed_first and says_sent(dict(args, reply=reply), itself=True):
                         # Real: "I sent it" was held, said again, and shown. The user believed it.
                         agent.log_line("FAST it says again that it sent something: the user is told to look")

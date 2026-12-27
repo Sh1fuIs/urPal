@@ -2376,6 +2376,7 @@ def click_did_nothing(hwnd, before, spot, x, y):
             return False
         changed, places = pixels_moved(before, after)
         if changed > places * BIG_CHANGE:
+            TASK.new_page = True
             return False
         time.sleep(PRESS_LOOK)
     return press_did_nothing(hwnd, before, spot, x, y)
@@ -3174,10 +3175,12 @@ def went_on(place):
 PICKS = {"listitem", "dataitem", "treeitem", "tabitem", "link"}  # a click on one of these goes to something else
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to="", unsure=False):
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to="", unsure=False, bare=False):
     """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
     target is only what it looked like. words: what a send button would send, for the card; to: the name of the box they are in ("Message to Priya"). unsure: nobody can say whether it sends them. says_final: Gemini says that it sends, pays or deletes, whatever its name.
     in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name."""
+    # bare: the window lists nothing for Windows, so there's no button to press through it: asking for one by its spot and its name took 0.25 s in a game.
+    TASK.judged, TASK.new_page = None, False  # new_page: most of the window was another one at once. judged: True once the window showed that the click did something, False when nothing changed; None: can't tell
     hwnd, error = target_window(query, emit)
     if error:
         return error
@@ -3267,8 +3270,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         if not pressed:
             return {"ok": False, "error": f"Not clicked: '{target[:60]}' can't be reached now, something lies over it. Look at the newest frame."}
         log_line(f"PRESSED by name (its spot is covered) | {str(target)[:60]}")
-    elif in_drawing or not double and exe in mouse_apps():
-        ui_tree.LAST.miss, pressed = "a spot of the drawing" if in_drawing else "this app ignores presses", None
+    elif in_drawing or bare or not double and exe in mouse_apps():
+        ui_tree.LAST.miss, pressed = "a spot of the drawing" if in_drawing else "this window lists nothing" if bare else "this app ignores presses", None
     else:
         pressed_at = time.time()
         pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
@@ -3306,7 +3309,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         if result.get("ok") and before and not moving:
             seen_through = by_eye and not in_drawing and not result.get("in_page")
             TASK.waited = seen_through  # the window has had its time to change: no fixed wait on top
-            if (click_did_nothing if seen_through else press_did_nothing)(hwnd, before, small, x, y):
+            TASK.judged = not (click_did_nothing if seen_through else press_did_nothing)(hwnd, before, small, x, y)
+            if not TASK.judged:
                 log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
                 if result.get("in_page") and not risky:  # the real mouse next time
                     TASK.dead_press, doubt = (hwnd, str(target)), RETRY
@@ -3314,6 +3318,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
                     doubt = NO_CHANGE_FINAL if risky else NO_CHANGE
             elif retry:
                 learn_mouse_app(exe)
+        elif bare:
+            TASK.waited = True  # it never stands still: with_screenshot() waits its longest already
     if doubt and result.get("ok"):
         result["check"] = doubt
     if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
@@ -3338,6 +3344,8 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         return downloaded
     if "whatsapp" in exe and result.get("ok"):
         TASK.unknown_chat = False  # the chat on screen is now one urPal picked itself, by the person's name
+    if bare and TASK.judged is False and getattr(TASK, "more_after", False):
+        return result  # a second went by and nothing moved: nothing to wait for
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
