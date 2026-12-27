@@ -1234,7 +1234,7 @@ class FastTask(FastSetup):
         place, pressed = ["agent-test-04"], []
         self.controls = [dict(control("listitem", "archive", 300, 400), rect=(100, 300, 500, 330))]  # a window that lists nothing at all would be a game
 
-        def keys(task, where, text, box):
+        def keys(task, where, text, box, seconds=0):
             pressed.append(text)
             place[0] = "archive" if text == "enter" else "agent-test-04"
             return {"ok": True}
