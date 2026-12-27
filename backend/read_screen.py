@@ -34,6 +34,9 @@ ALIKE, SAME_NAME = 0.6, 0.8  # how much of two names has to be the same: "SECRCT
 MOST_WORDS = 0.8  # of a few words that something says are on the screen, this many are enough: the reader misses one now and then
 SAME_PLACE, BESIDE = 25, 6  # on the 0-1000 grid: how far a thing without words can have moved and still be the same one; how far beside a thing a spot still means it
 SLOW = 0.6  # seconds: words that take longer than that to read are read in a picture half as big the next time
+KEY_NAMES = {"esc": "escape", "enter": "enter", "tab": "tab", "backspace": "backspace", "space": "space", "spacebar": "space", "shift": "shift", "ctrl": "ctrl", "alt": "alt",
+             **{f"f{number}": f"f{number}" for number in range(1, 13)}}  # as they're printed on keyboards
+KEY_FAR = 12  # times a key's own height: how far from it the words that say what it does can begin; a third of that above or below it
 
 
 gdi32, user32 = ctypes.WinDLL("gdi32"), desktop_apps.user32
@@ -484,6 +487,46 @@ def in_copies(hwnd):
     """Whether a window is there in a copy of the screen: one can ask Windows to leave it out."""
     hidden = wintypes.DWORD()
     return not (user32.GetWindowDisplayAffinity(hwnd, byref(hidden)) and hidden.value)
+
+
+def keys_named(items):
+    """{key: the words with it}: the keys a screen names itself, as games do. "Fly the kite E", "[Q] Drop it", "Press Shift to run", an "R" on its own beside "Reload". Known by how it's
+    written and not by the words, so in any language: a letter that stands alone is a key's when it's a capital, only not before a small word at the start of a line ("A new day")."""
+    found, alone = {}, []
+    for item in items:
+        words = [] if wordless(item) else [word for word in item["name"].split() if re.search(r"\w", word)]
+        for n, word in enumerate(words):
+            bare = re.sub(r"^\W+|\W+$", "", word)
+            key = KEY_NAMES.get(bare.casefold()) or (bare.casefold() if re.fullmatch("[A-Z]", bare) else "")
+            if not key:
+                continue
+            framed, letter = word[0] in "[({<" or word[-1] in "])}>:", len(bare) == 1
+            if len(words) == 1:
+                if framed or bare != "X" if letter else framed or item.get("kind") != "button":  # an X closes something, and "Enter" on a button is to be clicked
+                    alone.append((key, item))
+            elif framed or (bare[0].isupper() if n else words[1][0].isupper() and (letter or bare.isupper() and not item["name"].isupper())):
+                found.setdefault(key, " ".join(words[:n] + words[n + 1:]))
+    for key, item in alone:
+        words = "" if key in found else words_beside(item, items)
+        if words:
+            found[key] = words
+    return found
+
+
+def words_beside(item, items):
+    """The words that go with a key that stands on its own: the nearest ones in its row, or right above or below it."""
+    if not item.get("rect"):
+        return ""
+    left, top, right, bottom = item["rect"]
+    high, near = max(bottom - top, 1), []
+    for other in items:
+        if other is item or wordless(other) or not other.get("rect") or not re.search(r"[^\W\d_]{2}", other["name"]) or other["name"].casefold() in KEY_NAMES:
+            continue
+        a, b, c, d = other["rect"]
+        across, down = max(a - right, left - c, 0), max(b - bottom, top - d, 0)
+        if across + 3 * down <= KEY_FAR * high and not (across and down):
+            near.append((across + 3 * down, other["name"]))
+    return min(near, default=(0, ""))[1]
 
 
 def shows(names, words):

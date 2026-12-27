@@ -108,10 +108,14 @@ BARE_NOW, BARE_SURE, BARE_AGAIN = 3.0, 3.0, 5.0  # seconds: a list that's fresh 
 MOVES_ON = 4  # looks in a row (0.25 s apart) that all moved: a game, not something that will be done soon
 MOVES_BY_ITSELF = ("This window moves by itself all the time, as a game does, so waiting tells you nothing. Go on with what the newest frame shows. Wait again only when it shows "
                    "that something is still loading.")
-GENERAL_KEYS = {"escape": ("escape", "esc"), "esc": ("escape", "esc"), "enter": ("enter", "return"), "return": ("enter", "return"), "tab": ("tab",), "backspace": ("backspace",)}
-KEY_GUESSED = ("Not pressed: here '{keys}' is a guess. This window lists nothing (a game, say), and there any key does something: escape often opens a menu. Only this key was stopped, not the "
-               "task: look at the newest list and frame now, and click what leads on. If the user's words ask for this key, or the screen says what it does, call press_keys again with those words "
-               "in asked.")
+GENERAL_KEYS = {"escape": ("escape", "esc"), "enter": ("enter", "return"), "tab": ("tab",), "backspace": ("backspace",)}
+KEY_GUESSED = ("Not pressed: here '{keys}' is a guess. This window lists nothing (a game, say), and there any key does something: escape often opens a menu. {named}Only this key was stopped, not "
+               "the task: look at the newest list and frame now, and click what leads on. If the user's words ask for this key, or the screen says what it does, call press_keys again with those "
+               "words in asked.")
+KEYS_NAMED = "The screen itself says which key does what: {keys}. If one of them does what's asked for, press that one now: it goes through at once. "
+KEYS_MOST, KEY_SAYS = 8, 40  # of those keys, so many are told, each with so many letters of what it does
+JUST_READ = 4.0  # seconds the last reading of the screen is good enough for a step that did nothing: about as old as any list is when Gemini answers
+SAME_KEY = {"esc": "escape", "return": "enter", "del": "delete", "spacebar": "space"}  # two names for one key
 ONLY_A_KEY = ("Not finished: only a key was stopped, nothing else was tried after it. Look at the newest list and frame: what there leads to what they asked for? Click that. Something open that's in "
               "the way is closed by clicking its own X, or Back. Only when nothing there leads on, call done again and say what you tried.")
 READ_OFF = ("This app tells Windows nothing about what's in it, so urPal read these off the screen: a letter can be misread, and something you see may be missing. The list "
@@ -889,7 +893,8 @@ TOOLS = [{"functionDeclarations": [
      "only 2 of 100, hardly heard: for plain louder or quieter give it 5 times, 'volumeup, volumeup, volumeup, volumeup, volumeup'), volumemute, and for music or a video, also one in the background: mediastop, playpause, "
      "nexttrack, previoustrack.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}, "asked": {"type": "STRING", "description":
-         "Only when on_screen says 'nothing listed', or that urPal read it off the screen (a game, say), for a single key: why this one. 'user: ' and their words that ask for it, or 'screen: ' and the words on the screen that say what it does."}},
+         "Only when on_screen says 'nothing listed', or that urPal read it off the screen (a game, say), for a single key: why this one. 'user: ' and their words that ask for it, or 'screen: ' and the words on the screen that say what it does. "
+         "In a game look first which key the screen names for it (often a letter beside what it does), and press that one."}},
          "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
      "each. Use it whenever you know the shortcut for every step. It waits for what each step opens, and stops and "
@@ -2866,6 +2871,7 @@ class Task:
         try:
             last = self.reading
             self.reading = read_screen.read(self.hwnd, desktop_apps.visible_rect(self.hwnd), last, picture if ahead else None)
+            self.read_at = time.time()
         except Exception as error:  # noqa: BLE001 - can't be read: by eye, as before
             agent.log_line(f"FAST the screen can't be read: {type(error).__name__}: {str(error)[:100]}")
             self.reading = None
@@ -8343,27 +8349,63 @@ class Task:
 
     def guessed_key(self, keys, asked):
         """Why a key isn't pressed in a window that lists nothing: neither the user nor the screen names it, so it's a guess, and in a game any key does something. Real: "click not
-        now" pressed escape, which opened the game's own menu. "" when it's fine. The words are checked where they can be: the user's against what they said."""
+        now" pressed escape, which opened the game's own menu. "" when it's fine. The words are checked where they can be: the user's against what they said.
+        A key that the screen names itself (read_screen.keys_named), or that was fine once, is fine for the rest of the task: in a game 11 of 13 were stopped, also the one that stood right
+        beside "Fly the kite", for want of a reason. And when the screen names another one for the very thing asked for, that is told, once: F was pressed to fly it."""
         if getattr(self, "typed_all", None):
             return ""
         try:
-            alone = {combo[0] for combo in desktop_apps.parse_keys(str(keys or "")) if len(combo) == 1}
+            alone = {SAME_KEY.get(combo[0], combo[0]) for combo in desktop_apps.parse_keys(str(keys or "")) if len(combo) == 1}
         except ValueError:
             return ""  # keys() says what's wrong with it
         if alone and self.hwnd not in self.__dict__.get("asked_of", ()) and usable(self.hwnd) and not is_browser(self.hwnd):
             self.listed()  # the very first step: no list of this window was made yet
         if not alone or not self.lists_nothing():
             return ""
-        whose, colon, words = str(asked or "").partition(":")
-        whose, words = (whose.strip().casefold(), words) if colon else ("", whose)
-        quote = plain_words(words)
-        if quote.strip():
-            named = all(any(f" {name} " in quote for name in names) for key, names in GENERAL_KEYS.items() if key in alone)
-            if whose == "screen" or quote in plain_words(self.prompt) and named:
-                return ""
-        agent.log_line(f"FAST keys refused: a guess in a window that lists nothing | {str(keys)[:40]} | {str(asked or '')[:60]}")
+        another = self.key_is_fine(alone, asked)
+        if another is not True and not self.just_read():  # by voice the first step comes before any list. This one is the list that goes with the answer
+            self.read_off()
+            another = self.key_is_fine(alone, asked)
+        if another is True:
+            return ""
+        self.keys_told |= another
+        does = {key: words for key, words in self.keys_here().items() if words and key not in alone}
+        named = "; ".join(f"{key}: {does[key][:KEY_SAYS]}" for key in sorted(does, key=lambda key: -read_screen.alike(does[key], self.prompt))[:KEYS_MOST])
+        agent.log_line(f"FAST keys refused: a guess in a window that lists nothing | {str(keys)[:40]} | {str(asked or '')[:60]} | the screen names {named[:160] or 'none'}")
         self.key_stopped = True
-        return KEY_GUESSED.format(keys=str(keys)[:40])
+        return KEY_GUESSED.format(keys=str(keys)[:40], named=KEYS_NAMED.format(keys=named) if named else "")
+
+    def key_is_fine(self, alone, asked):
+        """True when these single keys may be pressed (guessed_key); else the keys that the screen names for what the reason given is about."""
+        fine = self.keys_here()
+        left = alone - fine.keys()
+        if not left:
+            return True
+        parts = re.split(r"(?i)\b(user|screen)\s*:", str(asked or ""))  # "user: fly the kite, screen: Fly the kite E" has both
+        theirs, there = (plain_words(" ".join(words for whose, words in zip(["user", *map(str.casefold, parts[1::2])], parts[::2]) if whose == which)) for which in ("user", "screen"))
+        named = all(any(f" {name} " in theirs for name in names) for key, names in GENERAL_KEYS.items() if key in left)
+        another = {key for key, does in fine.items() if does and any(read_screen.alike(does, words) >= read_screen.SAME_NAME for words in (theirs, there) if words.strip())}
+        if there.strip() and all(f" {key} " in there for key in left) or not another - self.keys_told and (there.strip() or theirs.strip() and theirs in plain_words(self.prompt) and named):
+            fine.update(dict.fromkeys(left, ""))
+            return True
+        return another
+
+    keys_fine, keys_told = None, frozenset()  # (the task, the window, {key: what it does there, "" when only a reason was given}); keys that were told as the right ones
+    read_at = 0.0  # when the screen was last read
+
+    def just_read(self):
+        """Whether the last reading of the screen (read_off) is of this window and new enough for a step that did nothing."""
+        return bool(self.reading) and self.reading.hwnd == self.hwnd and time.time() - self.read_at < JUST_READ
+
+    def keys_here(self):
+        """{key: what it does}: the single keys that are fine in this window for this task. Those the screen names, now or before in the task, and those a good reason was given for."""
+        task, window, fine = self.keys_fine or (None, None, {})
+        if task is not self.done or window != self.hwnd:
+            fine, self.keys_told = {}, frozenset()
+            self.keys_fine = self.done, self.hwnd, fine
+        if self.reading and self.reading.hwnd == self.hwnd:
+            fine.update(read_screen.keys_named(self.reading.items))
+        return fine
 
     key_stopped = False  # the last step was a key that wasn't pressed
 
