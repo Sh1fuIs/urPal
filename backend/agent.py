@@ -2363,6 +2363,24 @@ def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
         time.sleep(PRESS_LOOK)
 
 
+HOVER_GONE, BIG_CHANGE = 0.2, 0.25  # seconds a button gets to go dark again once the mouse has left it; the share of the window no lit-up button reaches
+
+
+def click_did_nothing(hwnd, before, spot, x, y):
+    """press_did_nothing() for a click with the mouse at a spot picked by eye. A button lights up under the mouse and goes dark again: that counted as "it worked", so a
+    Play button that took no notice was clicked over and over. A new page is seen at once; anything smaller counts once the light has had time to go."""
+    gone = time.time() + HOVER_GONE
+    while time.time() < gone:
+        after = close_look(hwnd) if hasattr(before, "close") else window_sample(hwnd)
+        if not after or len(after) != len(before):
+            return False
+        changed, places = pixels_moved(before, after)
+        if changed > places * BIG_CHANGE:
+            return False
+        time.sleep(PRESS_LOOK)
+    return press_did_nothing(hwnd, before, spot, x, y)
+
+
 def page_answered(hwnd, since):
     """Whether the browser being listened to said its page changed after the press at `since` (and was quiet before)."""
     news = getattr(TASK, "page_news", None)
@@ -3283,9 +3301,12 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
             log_line(f"PRESSED inside the page | {str(target)[:60]}")
         else:
             log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
-            result = desktop_apps.click(hwnd, x, y, double, **({"hold": desktop_apps.DRAWING_HOLD} if in_drawing and not double else {}))
+            # By eye there's no button Windows knows of: often a game, which looks at the mouse once a picture and misses a press that's over before the next one.
+            result = desktop_apps.click(hwnd, x, y, double, **({"hold": desktop_apps.DRAWING_HOLD} if (in_drawing or by_eye) and not double else {}))
         if result.get("ok") and before and not moving:
-            if press_did_nothing(hwnd, before, small, x, y):
+            seen_through = by_eye and not in_drawing and not result.get("in_page")
+            TASK.waited = seen_through  # the window has had its time to change: no fixed wait on top
+            if (click_did_nothing if seen_through else press_did_nothing)(hwnd, before, small, x, y):
                 log_line(f"CLICK CHANGED NOTHING | {str(target)[:60]}")
                 if result.get("in_page") and not risky:  # the real mouse next time
                     TASK.dead_press, doubt = (hwnd, str(target)), RETRY

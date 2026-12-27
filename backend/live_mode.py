@@ -101,6 +101,12 @@ BUSY_RESTARTS, BUSY_GAPS = 5, (2, 4, 6, 8)  # tries, and the seconds before each
 RESTARTS = 2  # fresh Live sessions a task may start when one goes quiet or closes, before normal urPal takes over
 FAIL_WARN = 3  # failed actions in a row before Gemini is told to stop repeating itself
 FAIL_STOP = 6  # failed actions in a row that end the task: it's going round in circles
+EMPTY_WIDTH, EMPTY_DIFF = 110, 10  # the look for an empty spot: places across, and grey levels that are still the same colour
+LOOK_CLOSER = ("Nothing on screen changed after this click. If that's what you see too, give the same thing's x and y once more: you get a close-up of it this time. If that does "
+               "nothing either, it can't be pressed that way.")
+IN_VAIN = ("Not clicked: '{}' was clicked twice where you see it, the second time with a close-up, and nothing happened. Windows doesn't know of a button there, so there's no other "
+           "way to press it. Don't try it again, and don't press keys in the hope that one works. If something else on screen leads to the same place, use that. Otherwise end with done "
+           "and tell the user in one sentence that this app didn't react to the click.")
 CLOSEUP_WIDTH = 900  # pixels: wide enough to be sharp (a crop of the real screen is seldom wider)
 BROWSER_WAIT = 3  # after open_url: seconds for the browser to come to the front
 PAGE_START = 0.6  # browser: seconds after a click for a new page to start loading (its title changes)
@@ -343,7 +349,7 @@ SYSTEM = (
     "count them (the second video is the second one that isn't an ad). Work only in the tab or window you opened "
     "or are working in for this task: the user's other tabs are theirs, so never switch to one unless the task asks "
     "for it. Only for something not in the list, give its name and where you "
-    "see it as x and y: you then get a sharp close-up of that area with a red cross on your guess, and you click again "
+    "see it as x and y, its exact middle: it's clicked there, or you first get a sharp close-up of that area with a red cross on your guess, and you click again "
     "with closeup_x and closeup_y on the exact spot in the close-up. After each action a fresh frame arrives: check the action worked, then do the next. "
     "When the task is finished, call done with a short reply for the user (one or two sentences; when they asked for a list or a text, "
     "the whole list or text). If the user only "
@@ -2596,6 +2602,8 @@ class Task:
         self.idle = False  # voice mode, between spoken tasks: listening, frames sent less often
         self.hold = False  # a close-up is the newest frame: no live frames until Gemini has clicked in it
         self.missed = set()  # (window, name) aimed at by eye with nothing happening: not aimed at again
+        self.doubted = set()  # the same, clicked without a close-up: it gets one the next time
+        self.vain_look = b""  # the window as it was then: on another page both are forgotten, also when the window's title stays the same
         self.tabs_there = {}  # window: the tabs it had when this task first came to it
         self.new_windows = set()  # windows that weren't there before this task opened them
         self.boxes_held = set()  # what the boxes and sliders in its lists held, for found_it()
@@ -2634,7 +2642,7 @@ class Task:
         for told in self.TOLD_ONCE:
             self.__dict__.pop(told, None)
         self.repeat_told, self.judged_spot, self.worked_spots = set(), None, []
-        self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed, self.unsure_told = set(), set(), set(), set(), set(), set()
+        self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed, self.unsure_told, self.doubted = set(), set(), set(), set(), set(), set(), set()
 
     @property
     def prompt(self):
@@ -4547,7 +4555,9 @@ class Task:
             # Refused before anything was done, or the user said no: 0.2 to 1.7 s for a page that nothing was asked of.
             self.entered, self.unanswered, agent.TASK.watch_from = None, False, None
             return None
-        time.sleep(PAGE_PAINT if self.page_came else SETTLE)
+        waited, agent.TASK.waited = getattr(agent.TASK, "waited", False) and not is_browser(self.hwnd), False
+        if not waited:
+            time.sleep(PAGE_PAINT if self.page_came else SETTLE)
         self.page_came = False
         entered, self.entered, self.unanswered = self.entered, None, False
         loads = name == "click" or (name == "type_text" and args.get("enter")) or (
@@ -7829,6 +7839,7 @@ class Task:
             result = self.click_spot(where, x, y, label, double, says, self.on_canvas(x, y))
             if result.get("check") == agent.NO_CHANGE and not self.on_canvas(x, y):
                 self.missed.add((self.title(), label.casefold()))
+                self.vain_look = agent.window_sample(self.hwnd)
             return dict(result, clicked="at the spot you picked in the close-up")
         items = agent.visible_controls(self.hwnd) or []
         away = other_months(items)
@@ -7859,6 +7870,11 @@ class Task:
             result = (None if double or says or words else self.by_shortcut(where, item)) or agent.click_in_window(
                 where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows, **({"words": words, "to": self.goes_to} if words else {}), **says)
             return dict(result, clicked="by name" + put) if result.get("ok") else result
+        if (self.missed or self.doubted) and self.vain_look and agent.screen_moved(self.vain_look, agent.window_sample(self.hwnd)):
+            self.missed, self.doubted, self.vain_look = set(), set(), b""
+        unlisted = not is_browser(self.hwnd) and not any(seen_x is None or seen_y is None or abs(i["x"] - seen_x) <= CLOSE and abs(i["y"] - seen_y) <= CLOSE for i in items)
+        if unlisted and not self.closeup and (self.title(), label.casefold()) in self.missed and (None in (seen_x, seen_y) or not self.on_canvas(seen_x, seen_y)):
+            return {"ok": False, "error": IN_VAIN.format(label[:80])}
         if seen_x is None or seen_y is None:
             return {"ok": False, "error": f"'{label}' has no number and isn't in the window's list ({why}): give x "
                     "and y on the 0-1000 grid for where you see it." + self.alike(label)}
@@ -7882,7 +7898,58 @@ class Task:
                 return {"ok": False, "error": blocked}
             result = self.click_spot(where, seen_x, seen_y, label, double, says, True)
             return dict(result, clicked="at that spot of the picture")
+        if self.sure_aim(items, seen_x, seen_y, label, says):
+            blocked = self.off_limits(seen_x, seen_y)
+            if blocked:
+                return {"ok": False, "error": blocked}
+            result = self.click_spot(where, seen_x, seen_y, label, double, says, False)
+            if result.get("check") == agent.NO_CHANGE:
+                self.doubted.add((self.title(), label.casefold()))
+                self.vain_look = agent.window_sample(self.hwnd)
+                result = dict(result, check=LOOK_CLOSER)
+            return dict(result, clicked="at the spot where you see it")
         return self.close_up(seen_x, seen_y, label)
+
+    def sure_aim(self, items, x, y, label, says):
+        """Whether a spot picked by eye is clicked without a close-up first. Where Windows lists nothing around it, the close-up only said the same again: 17 of 19 times within
+        a few pixels, at 0.95 s each. Where things are listed and this one isn't, it may not be there at all: 4 of 5 far misses were such. Never for a button that sends, pays or
+        deletes, nor for one that was clicked this way and did nothing, nor on an empty part of the window."""
+        if says or not label or agent.risky_click(label, "") or (self.title(), label.casefold()) in self.doubted | self.missed:
+            return False
+        if not items and is_browser(self.hwnd) or any(abs(i["x"] - x) <= CLOSE and abs(i["y"] - y) <= CLOSE for i in items):
+            return False
+        return not self.nothing_there(x, y)
+
+    def nothing_there(self, x, y):
+        """Whether nothing is drawn at a spot: one colour close around it, which runs on from the top to the bottom of the area a close-up would show, or over most of it. The
+        inside of a big button ends sooner. True when it can't be seen. About 5 ms."""
+        try:
+            (left, top), (right, bottom) = (desktop_apps.screen_point(self.hwnd, max(0, x - CLOSE), max(0, y - CLOSE)),
+                                            desktop_apps.screen_point(self.hwnd, min(1000, x + CLOSE), min(1000, y + CLOSE)))
+            at_x, at_y = desktop_apps.screen_point(self.hwnd, x, y)
+            look = agent.window_sample(self.hwnd, EMPTY_WIDTH, (left, top, right - left, bottom - top))
+            wide = min(EMPTY_WIDTH, right - left)
+            size = len(look) // 3
+            high = size // wide
+            col, row = min(wide - 1, (at_x - left) * wide // (right - left)), min(high - 1, (at_y - top) * high // (bottom - top))
+        except Exception:  # noqa: BLE001 - can't look: a close-up then
+            return True
+        start = row * wide + col
+        colour = [look[start + part * size] for part in range(3)]
+
+        def same(at):
+            return all(abs(look[at + part * size] - colour[part]) <= EMPTY_DIFF for part in range(3))
+        if not all(same(r * wide + c) for r in range(max(0, row - 2), min(high, row + 3)) for c in range(max(0, col - 2), min(wide, col + 3))):
+            return False  # something is drawn right there
+        found, todo = {start}, [start]
+        while todo:
+            at = todo.pop()
+            c = at % wide
+            for near in ([at - 1] if c else []) + ([at + 1] if c < wide - 1 else []) + [at - wide, at + wide]:
+                if 0 <= near < size and near not in found and same(near):
+                    found.add(near)
+                    todo.append(near)
+        return len(found) > size * 0.6 or min(found) < wide and max(found) >= size - wide
 
     def closeup_spot(self, args):
         """Where in the window the spot is that was picked in the close-up; None when there's no close-up, or no spot in it."""

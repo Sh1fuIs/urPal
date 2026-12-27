@@ -990,7 +990,7 @@ def click_text_box(hwnd, x, y):
                     "was typed. Look at the screenshot and give the x and y of the middle of the box itself."}
 
 
-DRAWING_HOLD = 0.05  # seconds a click on a drawing is held: after one of 0 to 20 ms Paint showed the words put down by it only a step later, after 30 ms at once
+DRAWING_HOLD = 0.05  # seconds a click on a drawing, or on a button Windows knows nothing of, is held: after one of 0 to 20 ms Paint showed the words put down by it only a step later, after 30 ms at once
 
 
 def click(hwnd, x, y, double=False, hold=0):

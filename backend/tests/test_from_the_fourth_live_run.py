@@ -119,7 +119,7 @@ class FourthLiveRunTest(FastSetup):
             task.missed = {(task.title(), "canvas")}
             with patch.object(agent, "visible_controls", return_value=[]), patch.object(task, "close_up", return_value={"ok": True, "close": "up"}):
                 got = task.act("click", {"name": "Canvas", "x": spot[0], "y": spot[1]})
-            self.assertEqual("already hit nothing" in str(got.get("error")), refused, (area, spot))
+            self.assertEqual(str(got.get("error")).startswith("Not clicked"), refused, (area, spot))
 
     def test_a_file_of_its_own_isnt_old(self):
         task = self.task("x")
