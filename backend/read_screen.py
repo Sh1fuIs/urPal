@@ -383,6 +383,7 @@ class Reading:
 
     def __init__(self, hwnd, box, pixels):
         self.hwnd, self.box, self.pixels, self.items, self.why = hwnd, box, pixels, [], ""
+        self.own = None  # those of .items that are the window's own and in view, once somebody looked (live_mode.Task.own_things): this is a part of the screen, with whatever lies over it
 
 
 def read(hwnd, box, last=None, meanwhile=None):

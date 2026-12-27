@@ -106,13 +106,34 @@ class Keys(unittest.TestCase):
 
     def test_a_guess_isnt_pressed(self):
         for said, keys, asked in (("click not now", "escape", None), ("click not now", "escape", "user: click not now"), ("play the game", "enter", "user: play the game"),
-                                  ("dragon", "c", None), ("dragon", "c", "user: tackle him"), ("dragon", "c", "screen:"), ("play", "tab,tab,enter", None)):
+                                  ("dragon", "enter", "screen:"), ("play", "tab,tab,enter", None), ("walk to the shop and open it", "w, enter", None)):
             self.assertTrue(self.refused(said, keys, asked), (said, keys, asked))
 
     def test_what_they_or_the_screen_ask_for_is(self):
         for said, keys, asked in (("press escape", "escape", "user: press escape"), ("okay press Enter now", "enter", "user: press enter"), ("punch him", "x", "screen: X Punch"),
+                                  ("press escape", "escape", None), ("hit return for me", "enter", None), ("drück mal Esc", "escape", None),
                                   ("jump over it", "space", "user: jump"), ("save it", "ctrl+s", None), ("spring", "space", "spring")):
             self.assertFalse(self.refused(said, keys, asked), (said, keys, asked))
+
+    def test_the_keys_a_game_is_played_with_need_no_reason(self):
+        # Real, all of them stopped: Gemini leaves the reason out nearly every time.
+        for said, keys, held in (("play it, then walk forward a bit and jump 2 times", "w+space, space", [1.0, 0]), ("play it, then walk forward a bit and jump 2 times", "w, space, space", [1.0, 0, 0]),
+                                 ("play it, then walk forward a bit and jump 2 times", "w", 1.0), ("play it, then walk forward a bit and jump 2 times", "up, space, space", 0),
+                                 ("walk in a small square and jump at the end", "w, d, s, a, space", [1.0] * 4 + [0]), ("tackle him", "c", 0), ("take the second one", "2", 0)):
+            for asked in (None, "", "user: move", "to get there"):
+                with patch.object(agent, "log_line"):
+                    self.assertEqual(in_game(said).guessed_key(keys, asked, held), "", (said, keys, asked))
+
+    def test_one_that_was_stopped_goes_through_with_a_reason_of_its_own(self):
+        with patch.object(agent, "log_line"):
+            for reason, fine in (("press escape to open the menu and leave the game", True), ("to open the menu", True), ("screen: Esc Menu", True), (None, False), ("user: leave this game", False), ("user:", False)):
+                task = in_game("leave this game")
+                self.assertTrue(task.guessed_key("esc", None))
+                self.assertEqual(not task.guessed_key("esc", reason), fine, reason)
+                self.assertEqual(not task.guessed_key("escape", None), fine, reason)
+            task = in_game("leave this game")
+            self.assertIn("say so in asked", task.guessed_key("esc", "press escape to open the menu and leave the game"))  # the first time it's told to look at what's there
+            self.assertTrue(task.guessed_key("enter", "to open the menu"))  # another one than the one that was stopped
 
     def test_as_the_first_step_the_window_is_asked_what_it_is(self):
         rect = (0, 300, 50, 330)
@@ -191,6 +212,31 @@ class Done(unittest.TestCase):
         for seen, proven in (("R11", True), ("picture: R11's page", True), ("Welcome back, Sam", False), ("nothing", False)):
             task = self.game("switch account", "the click on 'R11'", ["R11"], ["R11"], told=True)
             self.assertEqual((self.held(task, seen=seen), not task.unseen), ("", proven), seen)
+
+    def test_an_answer_that_names_whats_new_shows_it_by_itself(self):
+        # Real: sent back, and then told to the user with "(I can't see on the screen whether that worked.)", with all of these on it.
+        before, now = ["Home", "Charts", "Marketplace", "R11"], ["Home", "Charts", "Marketplace", "Top Trending", "Up-and-Coming", "Top Playing Now", "Account", "R11", "1.1M"]
+        told = "I have navigated to the Charts section in Roblox, which displays Top Trending, Up-and-Coming, and Top Playing Now charts."
+        for reply, known, ok in ((told, True, True), (told, False, False), ("The Charts are open.", True, False), ("I opened Marketplace, Charts and Home for you.", True, False),
+                                 ("I have switched to the R11 account for you.", True, False), ("It has 1.1M players.", True, False), ("Top Trendy games are there.", True, False)):
+            task = self.game("click charts", "the click on 'Charts'", now, before if known else None)
+            self.assertEqual(not self.held(task, reply=reply, seen="10: button 'Charts'" if known else "nothing"), ok, (reply, known))
+            self.assertEqual(not task.unseen, ok)
+
+    def test_what_is_given_as_the_list_has_it_is_known_too(self):
+        for seen in ("10: button 'Charts'", '10: words "Charts"', "Charts", "10: button \u201cCharts\u201d"):
+            task = self.game("click charts", "the click on 'Charts'", ["Charts", "Games"], ["Charts"], told=True)
+            self.assertEqual((self.held(task, seen=seen), task.unseen), ("", None), seen)  # so nothing is added to the answer
+            self.assertIn("'Charts" if seen == "Charts" else "Charts", self.held(self.game("click charts", "the click", ["Charts", "Games"], ["Charts"]), seen=seen))
+
+    def test_keys_they_asked_for_by_name_are_done_when_pressed(self):
+        for said, keys, reply, ok in (("hold w for 2 seconds then press space 2 times", "w, space, space", "I held W for 2 seconds and pressed Space twice.", True), ("press escape", "esc", "I pressed Escape.", True),
+                                      ("hold w for 2 seconds then press space 2 times", "w, space", "I walked forward and jumped.", False), ("click not now", "escape", "I pressed escape, and it's closed.", False),
+                                      ("walk in a small square", "w, d, s, a", "I pressed w, d, s and a.", False), ("press blob", "blob", "I pressed blob.", False),
+                                      ("press e", "e", "I pressed the E key.", True), ("hold w for 2 seconds", "w", "I held W for 2 seconds.", True), ("press a and d", "a, d", "I pressed A and D.", True),
+                                      ("walk to a house", "a", "I walked to a house.", False), ("can I see my inventory", "i", "I opened your inventory.", False)):
+            task = self.game(said, f"pressing {keys}", ["Health"], ["Health"], keys=keys)
+            self.assertEqual(not self.held(task, reply=reply), ok, (said, reply))
 
     def test_a_picture_counts_when_the_window_became_another_one(self):
         for changed in (True, False):

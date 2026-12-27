@@ -109,10 +109,10 @@ BARE_NOW, BARE_SURE, BARE_AGAIN = 3.0, 3.0, 5.0  # seconds: a list that's fresh 
 MOVES_ON = 4  # looks in a row (0.25 s apart) that all moved: a game, not something that will be done soon
 MOVES_BY_ITSELF = ("This window moves by itself all the time, as a game does, so waiting tells you nothing. Go on with what the newest frame shows. Wait again only when it shows "
                    "that something is still loading.")
-GENERAL_KEYS = {"escape": ("escape", "esc"), "enter": ("enter", "return"), "tab": ("tab",), "backspace": ("backspace",)}
+GENERAL_KEYS = {"escape", "enter", "tab", "backspace"}  # what they do depends on what's open there, so they take a reason; the others are how a game is played
 KEY_GUESSED = ("Not pressed: here '{keys}' is a guess. This window lists nothing (a game, say), and there any key does something: escape often opens a menu. {named}Only this key was stopped, not "
-               "the task: look at the newest list and frame now, and click what leads on. If the user's words ask for this key, or the screen says what it does, call press_keys again with those "
-               "words in asked.")
+               "the task: look at the newest list and frame now, and click what leads on. If the user's words ask for this key, the screen says what it does, or nothing there leads on and you know what "
+               "it does here, call press_keys again and say so in asked.")
 KEYS_NAMED = "The screen itself says which key does what: {keys}. If one of them does what's asked for, press that one now: it goes through at once. "
 KEYS_MOST, KEY_SAYS = 8, 40  # of those keys, so many are told, each with so many letters of what it does
 JUST_READ = 4.0  # seconds the last reading of the screen is good enough for a step that did nothing: about as old as any list is when Gemini answers
@@ -149,6 +149,8 @@ NOTHING_SHOWS, ISNT_THERE = "nothing shows that what they asked for has happened
 THERE_BEFORE = "'{seen}', what you give in seen, was on the screen before that step already, so it doesn't show that it worked."
 NEW_SINCE, NONE_SINCE, NEW_MOST = "New on the screen since then: {words}. ", "No new words are on the screen since then. ", 12
 NOT_SEEN = " (I can't see on the screen whether that worked.)"
+NEW_SAID = 10  # so many letters of what's new on the screen, named in the answer itself, show that the step worked: one short word ("Account") can be in any answer
+LISTED_AS = re.compile(r"^\W*\d+\s*:\s*[^\W\d_]+\s+(?=['\"\u2018\u201c])")  # seen given as the list has it: 10: button 'Charts'
 EMPTY_WIDTH, EMPTY_DIFF = 110, 10  # the look for an empty spot: places across, and grey levels that are still the same colour
 LOOK_CLOSER = ("Nothing on screen changed after this click. If that's what you see too, give the same thing's x and y once more: you get a close-up of it this time. If that does "
                "nothing either, it can't be pressed that way.")
@@ -910,7 +912,7 @@ TOOLS = [{"functionDeclarations": [
      "nexttrack, previoustrack.",
      "parameters": {"type": "OBJECT", "properties": {"keys": {"type": "STRING"}, "seconds": {"type": "NUMBER", "description": "Only in a game, when no key has a time of its own: how long each is held down, up to 10."},
                     "asked": {"type": "STRING", "description":
-         "Only when on_screen says 'nothing listed', or that urPal read it off the screen (a game, say), for single keys: why these. 'user: ' and their words that ask for it, or 'screen: ' and the words on the screen that say what it does. "
+         "Only for escape, enter, tab or backspace, when on_screen says 'nothing listed', or that urPal read it off the screen (a game, say): why. 'user: ' and their words that ask for it, 'screen: ' and the words on the screen that say what it does, or what it does here. No other key needs it. "
          "In a game look first which key the screen names for it (often a letter beside what it does), and press that one."}},
          "required": ["keys"]}},
     {"name": "keyboard", "description": "Do several keyboard steps in one go, in any app: much faster than one call "
@@ -2952,6 +2954,7 @@ class Task:
                 continue  # urPal's own words: only there when the user lets it show up in recordings
             item["name"] = mended(without_secrets(item["name"]))
             found.append(item)
+        reading.own = found
         return found
 
     reads_on, untold, played, reread = None, (), 0, False  # what's being read meanwhile (ReadAhead); numbers of what's new and not told yet; steps told that way; whether the whole list is due
@@ -7034,7 +7037,7 @@ class Task:
             self.last_keys, self.keys_after = str(args.get("keys") or "").replace(" ", "").casefold(), len(getattr(self, "typed_all", []))
             if self.last_keys in ("esc", "escape") and self.words_down():
                 return noting({"ok": True}, "Esc throws words on a drawing away, so a click beside them put them down instead.")
-            guessed = self.guessed_key(args.get("keys"), args.get("asked"))
+            guessed = self.guessed_key(args.get("keys"), args.get("asked"), held_for(args))
             if guessed:
                 return {"ok": False, "error": guessed}
             undo = self.picture_before(UNDO_KEYS.search(self.last_keys))
@@ -7042,7 +7045,7 @@ class Task:
             if self.lists_nothing():
                 before_it, result = self.reading, self.keys(where, str(args.get("keys") or ""), typed_into, seconds=seconds)
                 if result.get("ok"):
-                    self.to_prove(f"pressing {str(args.get('keys'))[:40]}", before_it)
+                    self.to_prove(f"pressing {str(args.get('keys'))[:40]}", before_it, keys=args.get("keys"))
                 return result
             return self.taken_back(undo, self.keys(where, str(args.get("keys") or ""), typed_into, seconds=seconds))
         if name == "scroll":
@@ -8534,52 +8537,62 @@ class Task:
         size = len(look) // 3
         return size > 0 and all(max(part) - min(part) <= 4 for part in (look[:size], look[size:2 * size], look[2 * size:]))
 
-    def guessed_key(self, keys, asked):
-        """Why a key isn't pressed in a window that lists nothing: neither the user nor the screen names it, so it's a guess, and in a game any key does something. Real: "click not
-        now" pressed escape, which opened the game's own menu. "" when it's fine. The words are checked where they can be: the user's against what they said.
-        A key that the screen names itself (read_screen.keys_named), or that was fine once, is fine for the rest of the task: in a game 11 of 13 were stopped, also the one that stood right
-        beside "Fly the kite", for want of a reason. And when the screen names another one for the very thing asked for, that is told, once: F was pressed to fly it."""
+    def guessed_key(self, keys, asked, held=0):
+        """Why a key isn't pressed in a window that lists nothing; "" when it's fine. held: how long it's held down.
+        Escape, Enter, Tab and Backspace (GENERAL_KEYS) do something in any window, so the user or the screen has to name them. Real: "click not now" pressed escape, which opened the game's own
+        menu. Any other key is how a game is played, and goes through at once: the real Gemini hardly ever says why, and "walk in a small square and jump" was stopped for want of it, as were
+        10 more that were right. One thing is told, once: when it's a tap, and the screen names another key for the very thing asked for (read_screen.keys_named). F was pressed for "Fly the
+        kite E", seven times. What the screen names, or was fine once, is fine for the rest of the task."""
         if getattr(self, "typed_all", None):
             return ""
         try:
-            alone = {SAME_KEY.get(combo[0], combo[0]) for combo in desktop_apps.parse_keys(desktop_apps.timed_keys(str(keys or ""))[0]) if len(combo) == 1}
+            plain, times = desktop_apps.timed_keys(str(keys or ""))
+            combos = desktop_apps.parse_keys(plain)
         except ValueError:
             return ""  # keys() says what's wrong with it
+        alone = {SAME_KEY.get(combo[0], combo[0]) for combo in combos if len(combo) == 1}
+        tap = len(set(combos)) == 1 and not times and not held  # several keys, or one held down, are a move: "w 2s, space"
         if alone and self.hwnd not in self.__dict__.get("asked_of", ()) and usable(self.hwnd) and not is_browser(self.hwnd):
             self.listed()  # the very first step: no list of this window was made yet
         if not alone or not self.lists_nothing():
             return ""
         self.read_by_now()
-        another = self.key_is_fine(alone, asked)
+        another = self.key_is_fine(alone, asked, tap)
         if another is not True and (self.read_by_now(wait=True) or not self.just_read()):  # by voice the first step comes before any list. This one is the list that goes with the answer
             if not self.just_read():
                 self.read_off()
-            another = self.key_is_fine(alone, asked)
+            another = self.key_is_fine(alone, asked, tap)
         if another is True:
             return ""
         self.keys_told |= another
+        self.keys_held |= alone
         does = {key: words for key, words in self.keys_here().items() if words and key not in alone}
         named = "; ".join(f"{key}: {does[key][:KEY_SAYS]}" for key in sorted(does, key=lambda key: -read_screen.alike(does[key], self.prompt))[:KEYS_MOST])
         agent.log_line(f"FAST keys refused: a guess in a window that lists nothing | {str(keys)[:40]} | {str(asked or '')[:60]} | the screen names {named[:160] or 'none'}")
         self.key_stopped = self.turned_down = True
         return KEY_GUESSED.format(keys=str(keys)[:40], named=KEYS_NAMED.format(keys=named) if named else "")
 
-    def key_is_fine(self, alone, asked):
-        """True when these single keys may be pressed (guessed_key); else the keys that the screen names for what the reason given is about."""
+    def key_is_fine(self, alone, asked, tap=False):
+        """True when these single keys may be pressed (guessed_key); else the keys that the screen names for what the reason given is about, or for what the user said when there's none."""
         fine = self.keys_here()
         left = alone - fine.keys()
         if not left:
             return True
         parts = re.split(r"(?i)\b(user|screen)\s*:", str(asked or ""))  # "user: fly the kite, screen: Fly the kite E" has both
         theirs, there = (plain_words(" ".join(words for whose, words in zip(["user", *map(str.casefold, parts[1::2])], parts[::2]) if whose == which)) for which in ("user", "screen"))
-        named = all(any(f" {name} " in theirs for name in names) for key, names in GENERAL_KEYS.items() if key in left)
-        another = {key for key, does in fine.items() if does and key not in alone and any(read_screen.alike(does, words) >= read_screen.SAME_NAME for words in (theirs, there) if words.strip())}
-        if there.strip() and all(f" {key} " in there for key in left) or not another - self.keys_told and (there.strip() or theirs.strip() and theirs in plain_words(self.prompt) and named):
+        said = plain_words(f"{self.prompt} {self.part or ''}")
+        about = [words for words in (theirs, there) if words.strip()] or [said] * tap
+        another = {key for key, does in fine.items() if does and key not in alone and any(read_screen.alike(does, words) >= read_screen.SAME_NAME for words in about)}
+        # Stopped before, and now with a reason that's more than their words said again. Real: "press escape to open the menu and leave the game" was stopped too, and then the whole app closed.
+        insists = there.strip() or theirs.strip() and theirs not in said
+        if there.strip() and all(f" {key} " in there for key in left) or not another - self.keys_told and all(
+                key not in GENERAL_KEYS or there.strip() or names_key(said, key) or key in self.keys_held and insists for key in left):
             fine.update(dict.fromkeys(left, ""))
             return True
         return another
 
-    keys_fine, keys_told = None, frozenset()  # (the task, the window, {key: what it does there, "" when only a reason was given}); keys that were told as the right ones
+    keys_fine, keys_told = None, frozenset()  # (the task, the window, {key: what it does there, "" when it was only fine}); keys that were told as the right ones
+    keys_held = frozenset()  # keys that were stopped once
     read_at = 0.0  # when the screen was last read
 
     def just_read(self):
@@ -8587,13 +8600,13 @@ class Task:
         return bool(self.reading) and self.reading.hwnd == self.hwnd and time.time() - self.read_at < JUST_READ
 
     def keys_here(self):
-        """{key: what it does}: the single keys that are fine in this window for this task. Those the screen names, now or before in the task, and those a good reason was given for."""
+        """{key: what it does}: the single keys that are fine in this window for this task. Those the screen names, now or before in the task, and those that were fine already."""
         task, window, fine = self.keys_fine or (None, None, {})
         if task is not self.done or window != self.hwnd:
-            fine, self.keys_told = {}, frozenset()
+            fine, self.keys_told, self.keys_held = {}, frozenset(), frozenset()
             self.keys_fine = self.done, self.hwnd, fine
         if self.reading and self.reading.hwnd == self.hwnd:
-            fine.update(read_screen.keys_named(self.reading.items))
+            fine.update(read_screen.keys_named(own_items(self.reading)))
         return fine
 
     key_stopped = False  # the last step was a key that wasn't pressed
@@ -8615,11 +8628,24 @@ class Task:
 
     unseen, unseen_told = None, None  # the last step in a window that lists nothing, until it's shown that it worked (to_prove); the task that was asked about it
 
-    def to_prove(self, step, before, changed=False, words=""):
+    def to_prove(self, step, before, changed=False, words="", keys=""):
         """Windows says nothing of what a step did in such a window, so "done" has to show it (unseen_work). before: the screen as it was read before the step. changed: most of the window
-        was another one at once. words: what was typed, which shows it by itself."""
-        self.unseen = SimpleNamespace(step=step, window=self.hwnd, changed=changed, words=words, at=time.time(),
-                                      before=[i["name"] for i in before.items if not read_screen.wordless(i)] if before and before.hwnd == self.hwnd else None)
+        was another one at once. words: what was typed, which shows it by itself. keys: what was pressed."""
+        self.unseen = SimpleNamespace(step=step, window=self.hwnd, changed=changed, words=words, keys=keys, at=time.time(),
+                                      before=[i["name"] for i in own_items(before) if not read_screen.wordless(i)] if before and before.hwnd == self.hwnd else None)
+
+    def only_pressed(self, keys, reply):
+        """Whether to press these keys was what the user asked for, by their names, and the answer says just that: "press space 2 times", "I pressed Space twice". Nothing on the screen has
+        to show it. Not when the answer leaves the keys out ("I jumped over it"). A letter alone has to be the last thing they said, or have a number after it ("hold w for 2 seconds"): in
+        "walk to a house" and "can I see it" it's a word."""
+        try:
+            pressed = {SAME_KEY.get(key, key) for combo in desktop_apps.parse_keys(desktop_apps.timed_keys(str(keys or ""))[0]) for key in combo}
+        except ValueError:
+            return False
+        said, letter = plain_words(self.part or self.prompt), min(pressed, key=len, default="")
+        if len(pressed) == 1 == len(letter) and not re.search(rf" {re.escape(letter)} (?:$|(?:[^ ]{{1,3}} )?\d)", said):
+            return False
+        return bool(pressed) and all(names_key(words, key) for words in (said, plain_words(reply)) for key in pressed)
 
     def unseen_work(self, args):
         """Before "done" in a window that lists nothing: does the screen show it? The words given for it have to be there now, and not before the last step. Else it's asked once, about 1 s,
@@ -8630,13 +8656,17 @@ class Task:
         if self.hwnd != last.window or not self.lists_nothing():
             self.unseen = None  # another window came of it
             return ""
-        seen, given = " ".join(str(args.get("seen") or "").split()), looked_up(args)
+        if self.only_pressed(last.keys, args.get("reply")):
+            self.unseen = None
+            return ""
+        seen, given = LISTED_AS.sub("", " ".join(str(args.get("seen") or "").split())), looked_up(args)
         drawn, before = bool(re.match(r"(?i)picture\s*:", seen)), last.before or []
         self.read_by_now(wait=True)
         for anew in (False, True) if self.just_read() and self.read_at >= last.at else (True,):  # read since that step, while Gemini thought: a new look only when that doesn't show it
             now = [i["name"] for i in self.read_off(anew=anew) if not read_screen.wordless(i)]
             there = given and not drawn and (not now or read_screen.shows(now, seen))  # nothing can be read here: nobody can check it
-            if last.words and read_screen.shows(now, last.words) or drawn and (asked or last.changed) or there and (asked or not read_screen.shows(before, seen)):
+            if last.words and read_screen.shows(now, last.words) or drawn and (asked or last.changed) or there and (asked or not read_screen.shows(before, seen)) \
+                    or names_new(args.get("reply"), now, last.before):
                 self.unseen = None
                 return ""
         if asked:
@@ -8677,6 +8707,27 @@ class Task:
             return self.click(self.where(), {"name": label, "x": x, "y": y})
         self.closeup = (x1, y1, x2, y2)
         return {"ok": False, "closeup": png, "label": label}
+
+
+def names_key(words, key):
+    """Whether these words (plain_words) name this key, by any of its names."""
+    return any(f" {name} " in words for name in (key, *(other for other, its in SAME_KEY.items() if its == key)))
+
+
+def own_items(reading):
+    """What was read of the window itself. Real: a film's name in a notification over the game was taken for a key that the game names."""
+    own = getattr(reading, "own", None)
+    return reading.items if own is None else own
+
+
+def names_new(reply, now, before):
+    """Whether the answer itself names what's on the screen now and wasn't before the last step. Real: "which displays Top Trending, Up-and-Coming and Top Playing Now", all of it new, was sent back
+    for a proof, as the word given for one was on the button too; the user was told then that nobody could see whether it worked. before: None when it isn't known."""
+    if before is None:
+        return False
+    said = f" {read_screen.plain(reply)} "
+    new = {name for name in map(read_screen.plain, now) if len(name) > 3 and f" {name} " in said and not read_screen.shows(before, name)}
+    return sum(len(name.replace(" ", "")) for name in new) >= NEW_SAID
 
 
 def only_title_bar(hwnd, items):

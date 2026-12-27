@@ -65,14 +65,15 @@ class Keys(unittest.TestCase):
         self.assertEqual(self.reads, 0)
 
     def test_and_for_the_rest_of_the_task(self):
+        self.shown = ["Players Tab"]
         task = self.task()
-        self.assertEqual(task.guessed_key("e", None), "")
-        self.shown = ["Pull Q"]
+        self.assertEqual(task.guessed_key("tab", None), "")
+        self.shown = ["Close Esc"]
         self.read(task)
-        self.assertEqual((task.guessed_key("e", None), task.guessed_key("q", None), task.guessed_key("e, q", None)), ("", "", ""))
+        self.assertEqual((task.guessed_key("tab", None), task.guessed_key("esc", None), task.guessed_key("tab, escape", None)), ("", "", ""))
         task.done = []  # the next spoken task
-        self.assertTrue(task.guessed_key("e", None))
-        self.assertEqual(task.guessed_key("q", None), "")
+        self.assertTrue(task.guessed_key("tab", None))
+        self.assertEqual(task.guessed_key("esc", None), "")
 
     def test_a_guess_is_told_which_keys_there_are(self):
         self.shown = ["Fly the kite E", "Q Drop it", "Shop"]
@@ -80,13 +81,35 @@ class Keys(unittest.TestCase):
         self.assertIn("e: Fly the kite; q: Drop it", told)
         self.assertIn("click what leads on", told)
         self.shown = ["Shop"]
-        self.assertNotIn("The screen itself", self.task().guessed_key("f", None))
+        self.assertNotIn("The screen itself", self.task().guessed_key("tab", None))
 
     def test_another_key_than_the_one_named_for_it_is_told_once(self):
-        for reason in ("Fly the kite", "user: fly the kite", "screen: Fly the kite"):
+        for reason in ("Fly the kite", "user: fly the kite", "screen: Fly the kite", None):  # with none, it's what the user said that counts
             task = self.task()
             self.assertIn("e: Fly the kite", task.guessed_key("f", reason), reason)
             self.assertEqual(task.guessed_key("f", reason), "", reason)
+
+    def test_a_move_isnt_held_against_the_words_on_the_screen(self):
+        self.shown = ["Run Shift", "Jump Space", "Shop M"]
+        for keys, held in (("w", 2.0), ("w, d", [2.0, 1.0]), ("w, space", 0), ("w, space, space", [1.0, 0, 0])):
+            self.assertEqual(self.task("run to the shop and jump over the wall").guessed_key(keys, None, held), "", keys)
+        self.assertIn("m: Shop", self.task("run to the shop").guessed_key("b", None))
+        self.assertEqual(self.task("walk about").guessed_key("b", None), "")
+
+    def test_the_words_of_what_lies_over_the_window_name_no_key(self):
+        # Real: a film's name in a notification over the game's corner, and "o" was told as the key that does it.
+        user32, over = desktop_apps.user32, lambda point: 55 if point.y > 600 else 7
+        task = self.task("fly the kite")
+        reading = read_screen.Reading(7, (0, 0, 1000, 800), b"")
+        reading.items = [at("Fly the kite E", 100, 100), at("Now on: Fly the kite O", 700, 700)]
+        with patch.object(live_mode, "is_browser", return_value=False), patch.object(user32, "WindowFromPoint", side_effect=over), patch.object(user32, "GetAncestor", side_effect=lambda hwnd, _: hwnd), \
+                patch.object(desktop_apps, "own_popup", return_value=False), patch.object(desktop_apps, "is_urpal", return_value=False):
+            self.assertEqual([item["name"] for item in task.own_things(7, reading)], ["Fly the kite E"])
+        task.reading = reading
+        self.assertEqual(task.keys_here(), {"e": "Fly the kite"})
+        self.assertNotIn("Now on", task.guessed_key("f", None))
+        task.to_prove("pressing e", reading)
+        self.assertEqual(task.unseen.before, ["Fly the kite E"])
 
     def test_a_letter_the_reader_missed_is_taken_from_the_reason(self):
         self.shown = ["Fly the kite", "Shop"]
@@ -95,32 +118,40 @@ class Keys(unittest.TestCase):
         self.assertEqual(self.task().guessed_key("e", "screen: Fly the kite E"), "")
 
     def test_what_was_fine_once_needs_no_reason_again(self):
-        task = self.task("move forward and jump")
-        self.assertTrue(task.guessed_key("w", None))
-        self.assertEqual([task.guessed_key("w", "user: move forward"), task.guessed_key("w", None), task.guessed_key("w, w", None)], ["", "", ""])
-        self.assertTrue(task.guessed_key("w, x", None))
+        task = self.task("show me who's playing")
+        self.assertTrue(task.guessed_key("tab", None))
+        self.assertEqual([task.guessed_key("tab", "screen: Players Tab"), task.guessed_key("tab", None), task.guessed_key("tab, tab", None)], ["", "", ""])
+        self.assertTrue(task.guessed_key("tab, enter", None))
 
     def test_a_random_one_is_still_stopped(self):
-        for key, reason in (("escape", None), ("escape", "user: fly the kite"), ("enter", "user: cut everyone's"), ("f", "user: open the shop door"), ("tab", "")):
+        for key, reason in (("escape", None), ("escape", "user: fly the kite"), ("enter", "user: cut everyone's"), ("backspace", "user: open the shop door"), ("tab", "")):
             self.assertTrue(self.task().guessed_key(key, reason), (key, reason))
         self.shown = ["ESC Close"]
         self.assertEqual([self.task().guessed_key(name, None) for name in ("esc", "escape")], ["", ""])
 
     def test_the_screen_is_read_before_a_key_is_stopped_but_not_twice(self):
+        self.shown = ["Players Tab"]
         task = self.task(read=False)
-        self.assertEqual((task.guessed_key("e", None), self.reads), ("", 1))
+        self.assertEqual((task.guessed_key("tab", None), self.reads), ("", 1))
+        self.shown = ["Fly the kite E"]
         task = self.task(read=False)
-        self.assertTrue(task.guessed_key("f", None))
-        self.assertTrue(task.guessed_key("f", None))
+        self.assertTrue(task.guessed_key("tab", None))
+        self.assertTrue(task.guessed_key("tab", None))
         self.assertEqual(self.reads, 2)
         task.read_at -= live_mode.JUST_READ  # what's there may be something else by now
-        self.shown = ["Punch F"]
-        self.assertEqual((task.guessed_key("f", None), self.reads), ("", 3))
+        self.shown = ["Players Tab"]
+        self.assertEqual((task.guessed_key("tab", None), self.reads), ("", 3))
+
+    def test_nobody_reads_the_screen_for_a_key_that_goes_through_anyway(self):
+        task = self.task("walk to the shop", read=False)
+        with patch.object(live_mode.Task, "read_by_now", side_effect=lambda wait=False: self.assertFalse(wait)):
+            self.assertEqual([task.guessed_key(keys, None, held) for keys, held in (("w", 2.0), ("w, space", 0), ("f", 0))], ["", "", ""])
+        self.assertEqual(self.reads, 0)
 
     def test_other_windows_are_never_read_for_it(self):
         task = in_game("fly the kite", bare={})
         with patch.object(live_mode, "usable", return_value=False):
-            self.assertEqual((task.guessed_key("f", None), self.reads), ("", 0))
+            self.assertEqual((task.guessed_key("escape", None), self.reads), ("", 0))
 
 
 class Held(unittest.TestCase):
@@ -311,7 +342,7 @@ class PlayedByGemini(FastSetup):
         self.assertIn("this wasn't pressed any more: space", told[1]["note"])
 
     def test_after_a_step_that_did_nothing_the_screen_isnt_read_again(self):
-        for step in (call("press_keys", keys="f"), call("click", mark=6, name="no words, blue")):
+        for step in (call("press_keys", keys="tab"), call("click", mark=6, name="no words, blue")):
             with self.subTest(step=step):
                 self.reads = self.pictures = 0
                 told = self.play(step, step, step)
@@ -320,6 +351,12 @@ class PlayedByGemini(FastSetup):
                 self.assertEqual(len({one[1] for one in self.counts[:3]}), 1)
                 self.assertIn('"Fly the kite E"', told[1]["on_screen"])
                 self.assertIn(live_mode.READ_OFF, told[1]["on_screen"])
+
+    def test_moves_go_through_without_a_word_of_why(self):
+        # Real: four calls like these were stopped one after the other, and it gave up: "I cannot perform the requested movements inside the game."
+        told = self.play(call("press_keys", keys="w 1s, d 1s, s 1s, a 1s, space"), call("press_keys", keys="w", seconds=1), said="walk in a small square and jump at the end")
+        self.assertEqual([one["ok"] for one in told[:2]], [True, True], told[:2])
+        self.assertEqual(self.pressed, [("w", [1.0, 1.0, 1.0, 1.0, 0]), ("w", 1.0)])
 
     def test_a_number_from_that_list_is_still_the_same_thing(self):
         told = self.play(call("press_keys", keys="f"), call("click", mark=6, name="play"))
@@ -504,6 +541,8 @@ class PlayedByGemini(FastSetup):
         self.assertEqual(desktop_apps.timed_keys(re.search(r"in one call: '([^']+)'", tool["description"])[1]), ("w, space, d+space", [2.0, 0, 1.5]))  # its own example works
         self.assertEqual(set(tool["parameters"]["properties"]), {"keys", "seconds", "asked"})
         self.assertEqual(tool["parameters"]["required"], ["keys"])
+        for key in live_mode.GENERAL_KEYS:  # it says for which keys a reason is needed
+            self.assertIn(key, tool["parameters"]["properties"]["asked"]["description"])
 
 
 if __name__ == "__main__":
