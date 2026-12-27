@@ -130,6 +130,7 @@ READ_THERE = ("Not clicked: at {x},{y} there is '{there}', not '{label}'. {near}
 READ_NEAR = "Maybe you mean one of the buttons without words near there: {near}. "
 READ_SEVERAL = "Not clicked: more than one thing here is called '{label}'. Give the number of the one you mean from the newest on_screen list."
 AHEAD_FOR = 0.3  # seconds a picture taken while the list was made is as good as a new one
+AHEAD_MOST = 1.5  # counted from the end of a reading that took this long at most: the list is from that same moment. While a game runs it takes 1 s, and each step took a second picture, 0.25 s
 READ_GONE = "Not clicked: '{name}' isn't there any more, the screen changed since that list. Find what you mean in the newest on_screen list and use its number."
 NO_REACTION = ("Nothing on screen changed after this click, and it was right on it. The same click again does nothing. Look at the newest list and frame: maybe something lies over it and has "
                "to be closed or chosen first, or something else there leads to the same place. Click that.")
@@ -2898,6 +2899,8 @@ class Task:
             if anew or not self.just_read():
                 self.reading = read_screen.read(self.hwnd, desktop_apps.visible_rect(self.hwnd), last, picture if ahead else None)
                 self.read_at = time.time()
+                if ahead and self.ahead_picture and self.read_at - self.ahead_picture[1] < AHEAD_MOST:
+                    self.ahead_picture = self.ahead_picture[0], self.read_at, self.ahead_picture[2]
         except Exception as error:  # noqa: BLE001 - can't be read: by eye, as before
             agent.log_line(f"FAST the screen can't be read: {type(error).__name__}: {str(error)[:100]}")
             self.reading = None

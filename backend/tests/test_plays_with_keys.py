@@ -258,6 +258,19 @@ class PlayedByGemini(FastSetup):
         (reads, pictures), (more, others) = self.counts[:2]
         self.assertEqual((reads, more - reads, others - pictures), (2, 1, 1))
 
+    def test_one_picture_for_each_step_however_long_the_reading_takes(self):
+        """Taken while the words were read, 1 s in a running game, it counted as too old, and a second one was taken: 0.25 s in every step."""
+        real, press = self.read, call("press_keys", keys="e")
+        for slow, most, each in ((0.35, 1.5, 1), (0.35, 0.2, 2)):  # one that's older than that is taken again
+
+            def read(*a, **k):
+                got = real(*a, **k)
+                time.sleep(slow)
+                return got
+            with self.subTest(most=most), patch.object(read_screen, "read", side_effect=read), patch.object(live_mode, "AHEAD_MOST", most):
+                self.play(press, press)
+                self.assertEqual(self.counts[1][1] - self.counts[0][1], each)
+
     def test_what_was_read_for_the_step_itself_is_enough_and_its_picture_comes(self):
         self.moves = True  # the thing is gone: it was looked for in a new reading
         started = call("click", mark=2, name="Shop")
