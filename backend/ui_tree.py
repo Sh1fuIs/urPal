@@ -1121,9 +1121,21 @@ def _picked(auto, root, prop, wanted, most=20):
         _release(request)
 
 
+def _the_one_meant(there):
+    """Of things with one name, (how far away, kind, rect, ...) each: the nearest; when that's a row, what can be pressed in it."""
+    nearest = min(there, key=lambda one: one[0])
+    if nearest[1] in DEFAULT_ACTION:
+        return nearest
+    row = nearest[2]
+    inside = [one for one in there if one[1] in DEFAULT_ACTION and row.left <= (one[2].left + one[2].right) / 2 <= row.right and row.top <= (one[2].top + one[2].bottom) / 2 <= row.bottom]
+    return min(inside, key=lambda one: one[0], default=nearest)
+
+
 def _press_named(hwnd, name, x, y, rows=False):
     """Presses the control named exactly `name` in hwnd, the one nearest screen pixel (x, y), found by its name in
-    the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved."""
+    the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved. Of a row and the link in it, the link: they have one name and one
+    place on a web page, but Chrome presses a row with a click at its middle, and what lies over it gets that. Real: with an extension's box over roblox.com, "Charts" was
+    pressed four times, Windows said each time that it worked, and nothing opened."""
     from ui_focus import NAME, _kind
     auto = _automation()
     root, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
@@ -1135,7 +1147,7 @@ def _press_named(hwnd, name, x, y, rows=False):
             return None
         _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(
             auto, NAME, value, ctypes.byref(condition))  # CreatePropertyCondition
-        best, best_gap = None, None
+        there = []  # (how far away, kind, rect, element)
         for element in _picked(auto, root, NAME, name) if _dialog_inside(auto, hwnd) else _all_of(root, condition, found, 20):
             kind = _kind(element)
             # rows: a web page's list rows too (a search box's suggestions), whose default action is a click. Not in
@@ -1145,16 +1157,14 @@ def _press_named(hwnd, name, x, y, rows=False):
                 continue
             rect = RECT()
             _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(rect))  # get_CurrentBoundingRectangle
-            gap = abs((rect.left + rect.right) / 2 - x) + abs((rect.top + rect.bottom) / 2 - y)
-            if best_gap is None or gap < best_gap:
-                if best:
-                    _release(best[0])
-                best, best_gap = (element, kind), gap
-            else:
-                _release(element)
-        if not best:
+            there.append((abs((rect.left + rect.right) / 2 - x) + abs((rect.top + rect.bottom) / 2 - y), kind, rect, element))
+        if not there:
             return None
-        element, kind = best
+        best = _the_one_meant(there)
+        for other in there:
+            if other is not best:
+                _release(other[3])
+        _, kind, _, element = best
         try:
             if kind in INVOKABLE and _run(element, INVOKE_PATTERN, IID_INVOKE, 3):  # Invoke
                 return name

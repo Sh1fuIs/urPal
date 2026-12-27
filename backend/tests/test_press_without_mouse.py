@@ -103,6 +103,50 @@ class PressWithoutMouse(unittest.TestCase):
         self.assertEqual(windows.done, [])
 
 
+class PressedByName(unittest.TestCase):
+    """_press_named, with several things of that name in the window."""
+
+    def press(self, things, rows=True, at=(120, 22)):
+        """The number of the one that was pressed. things: (kind, its rect) each."""
+        pressed, freed = [], []
+
+        def method(obj, index, *types):
+            def call(*args):
+                if index == 6:  # ElementFromHandle
+                    args[-1]._obj.value = 99
+                elif index == 43:  # get_CurrentBoundingRectangle
+                    rect = args[-1]._obj
+                    rect.left, rect.top, rect.right, rect.bottom = things[obj.value - 1][1]
+                return 0
+            return call
+        with patch.object(ui_tree, "_automation", return_value=ctypes.c_void_p(99)), patch.object(ui_tree, "_method", side_effect=method), patch.object(ui_tree, "_dialog_inside", return_value=False), \
+                patch.object(ui_tree, "_all_of", return_value=[ctypes.c_void_p(n + 1) for n in range(len(things))]), patch.object(ui_tree, "_enabled", return_value=True), \
+                patch.object(ui_focus, "_kind", side_effect=lambda e: things[e.value - 1][0]), patch.object(ui_tree, "_run", side_effect=lambda element, *_: not pressed.append(element.value)), \
+                patch.object(ui_tree, "_release", side_effect=lambda e: freed.append(e.value)):
+            self.assertEqual(ui_tree._press_named(5, "Charts", *at, rows), "Charts" if pressed else None)
+        self.assertEqual(sorted(n for n in freed if n and n != 99), list(range(1, len(things) + 1)))  # each let go of, once
+        return pressed[0] if pressed else None
+
+    def test_the_link_in_a_row_is_pressed_and_not_the_row(self):
+        # Real: Roblox's menu, with a box over the page. Row and link have one name and one place; the row was pressed, and the box got the click. Windows calls that a success.
+        here, small, far = (0, 0, 240, 44), (10, 10, 70, 34), (900, 600, 960, 624)
+        for things, right in (([(LIST_ITEM, here), (LINK, here)], 2), ([(LINK, here), (LIST_ITEM, here)], 1), ([(LIST_ITEM, here), (LINK, small)], 2), ([(LIST_ITEM, here), (BUTTON, small), (LINK, far)], 2)):
+            self.assertEqual(self.press(things), right, things)
+
+    def test_a_row_without_a_link_is_pressed_itself(self):
+        here, far = (0, 0, 240, 44), (900, 600, 960, 624)
+        for things, right in (([(LIST_ITEM, here)], 1), ([(LINK, far), (LIST_ITEM, here)], 2), ([(LIST_ITEM, far), (LIST_ITEM, here), (LINK, far)], 2)):  # another one's link is another thing
+            self.assertEqual(self.press(things), right, things)
+
+    def test_of_several_links_the_nearest(self):
+        self.assertEqual(self.press([(LINK, (900, 600, 960, 624)), (LINK, (0, 0, 240, 44)), (BUTTON, (0, 90, 240, 134))]), 2)
+
+    def test_rows_only_where_they_may_be_pressed(self):
+        here, far = (0, 0, 240, 44), (900, 600, 960, 624)
+        self.assertIsNone(self.press([(LIST_ITEM, here)], rows=False))  # File Explorer: it would open the file
+        self.assertEqual(self.press([(LIST_ITEM, here), (LINK, far)], rows=False), 2)
+
+
 class FilesAreNotTextBoxes(unittest.TestCase):
     """A file in File Explorer has a value that can be changed (its name, for renaming): typing there would jump to a
     file by its letters, and Enter would open it."""
