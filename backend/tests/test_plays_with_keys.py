@@ -176,6 +176,49 @@ class Held(unittest.TestCase):
             self.press("w+e", 5, stop)
         self.assertEqual(self.order()[-2:], [("E", "up"), ("W", "up")])
 
+    def held(self):
+        """[(key, seconds it was down)], in the order they came up."""
+        down, held = {}, []
+        for key, way, at in self.sent:
+            if way == "down":
+                down[key] = at
+            else:
+                held.append((key, round(at - down[key], 2)))
+        return held
+
+    def test_each_move_has_its_own_time(self):
+        """Three moves were three calls, and each call takes Gemini a second."""
+        self.assertTrue(self.press(*desktop_apps.timed_keys("w 0.3s, space, d+space 0.15s"))["ok"])
+        self.assertEqual(self.order(), [("W", "down"), ("W", "up"), (" ", "down"), (" ", "up"), ("D", "down"), (" ", "down"), (" ", "up"), ("D", "up")])
+        for (key, seconds), meant in zip(self.held(), (0.32, 0.02, 0.17, 0.21)):
+            self.assertAlmostEqual(seconds, meant, delta=0.06, msg=key)
+
+    def test_how_a_time_can_be_written(self):
+        for text, keys, times in (("w 2s", "w", [2.0]), ("w 2 seconds, then a for 500ms", "w, a", [2.0, 0.5]), ("w a 3 sec", "w a", [0, 3.0]), ("W 2S, D", "W, D", [2.0, 0]), ("w: 2s", "w", [2.0]),
+                                  ("w, 2s, a", "w, a", [2.0, 0]), ("w+space 1.5s then e", "w+space, e", [1.5, 0])):
+            self.assertEqual(desktop_apps.timed_keys(text), (keys, times), text)
+        for text in ("ctrl+s", "12+144=", "5s", "1 2 s", "alt+left, enter", "f5", "", "volumeup, volumeup", "1, 5"):  # no time in these: a number is a key
+            self.assertEqual(desktop_apps.timed_keys(text), (text, []), text)
+
+    def test_the_rest_isnt_pressed_when_they_speak(self):
+        result = self.press("w, space, d", [0.5, 0, 1], lambda: time.time() - self.sent[0][2] > 0.1)
+        self.assertEqual(self.order(), [("W", "down"), ("W", "up")])
+        self.assertLess(self.held()[0][1], 0.3)
+        self.assertEqual((result["ok"], result["left"]), (True, "space, d"))
+
+    def test_nor_when_another_window_comes_to_the_front(self):
+        def comes():
+            self.front = 9
+            return False
+        self.assertFalse(self.press("w, space, d", [0.5, 0, 1], comes)["ok"])
+        self.assertEqual(self.order(), [("W", "down"), ("W", "up")])
+
+    def test_all_moves_together_stay_within_the_limit(self):
+        with patch.object(desktop_apps, "HOLD_MOST", 0.3):
+            self.press("w, a, d", [0.2, 5, 5])
+        for (key, seconds), meant in zip(self.held(), (0.22, 0.12, 0.02)):
+            self.assertAlmostEqual(seconds, meant, delta=0.06, msg=key)
+
     def test_never_longer_than_the_limit(self):
         with patch.object(desktop_apps, "HOLD_MOST", 0.2):
             self.press("w, e", 60)
@@ -239,6 +282,18 @@ class PlayedByGemini(FastSetup):
         self.assertEqual(self.pressed, [("e",), ("e", 2.0)])
         self.assertIn("Held down for", told[2]["note"])
         self.assertNotIn("note", told[1])
+
+    def test_several_moves_go_in_one_call(self):
+        def press(hwnd, combos, seconds=0, over=None):
+            self.pressed.append((["+".join(combo) for combo in combos], seconds))
+            return {"ok": True, **({"left": "space"} if len(self.pressed) > 1 else {})}
+        with patch.object(desktop_apps, "press", side_effect=press):
+            told = self.play(call("press_keys", keys="e 2s, space, w+space 500ms", asked="user: fly the kite"), call("press_keys", keys="e 1s, space"), call("press_keys", keys="space 1s, escape"),
+                             call("keyboard", steps=[{"keys": "e 1.5s"}]))
+        self.assertEqual(self.pressed, [(["e", "space", "w+space"], [2.0, 0, 0.5]), (["e", "space"], [1.0, 0]), (["e"], [1.5])])  # one guess among them stops the whole call
+        self.assertEqual([one["ok"] for one in told[:4]], [True, True, False, True], told[:4])
+        self.assertNotIn("pressed any more", told[0]["note"])
+        self.assertIn("this wasn't pressed any more: space", told[1]["note"])
 
     def test_after_a_step_that_did_nothing_the_screen_isnt_read_again(self):
         for step in (call("press_keys", keys="f"), call("click", mark=6, name="no words, blue")):
@@ -430,7 +485,8 @@ class PlayedByGemini(FastSetup):
 
     def test_the_tool_says_that_it_can_hold(self):
         tool = self.tool("press_keys")
-        self.assertIn("held down", tool["description"])
+        self.assertIn("holds it down that long", tool["description"])
+        self.assertEqual(desktop_apps.timed_keys(re.search(r"in one call: '([^']+)'", tool["description"])[1]), ("w, space, d+space", [2.0, 0, 1.5]))  # its own example works
         self.assertEqual(set(tool["parameters"]["properties"]), {"keys", "seconds", "asked"})
         self.assertEqual(tool["parameters"]["required"], ["keys"])
 

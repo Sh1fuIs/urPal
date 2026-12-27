@@ -203,6 +203,30 @@ def parse_keys(text):
     return combos
 
 
+HOLD_TIME = re.compile(r"(?i)(?<![\w.+-])(?:for\s+)?(\d+(?:\.\d+)?)(s|\s*secs?|\s*seconds?|\s*ms|\s*milliseconds?)(?![\w+])")
+
+
+def timed_keys(text):
+    """'w 2s, space, d+space 1.5s' -> ('w, space, d+space', [2.0, 0, 1.5]): the keys, and how many seconds each of them is held down; no list when no time is given. A number without
+    its unit is a key, and so is what stands at the very start."""
+    parts, times, at = [], [], 0
+    for given in HOLD_TIME.finditer(text):
+        part = re.sub(r"(?i)^[\s,:]*(?:then\s+)?", "", text[at:given.start()]).strip(" ,:")
+        if part:
+            parts.append((part, float(given[1]) / (1000 if "m" in given[2].casefold() else 1)))
+            at = given.end()
+    if not parts:
+        return text, []
+    parts.append((re.sub(r"(?i)^[\s,]*(?:then\s+)?", "", text[at:]).strip(" ,"), 0))
+    plain = ", ".join(part for part, _ in parts if part)
+    try:
+        for part, seconds in parts:
+            times += [0] * (len(parse_keys(part)) - 1) + [seconds] if part else []
+    except ValueError:
+        times = []  # an unknown key: whoever presses them says so
+    return plain, times
+
+
 def screen_locked():
     """Windows is on its lock screen: nothing can be seen, clicked or typed until the user unlocks it. Asks Windows
     for this session's lock state (WTSSessionInfoEx); if it can't say, assumes unlocked so work goes on as before."""
@@ -734,21 +758,25 @@ HOLD_MOST, HOLD_LOOK = 10.0, 0.02  # seconds: how long keys are held down at mos
 
 
 def press(hwnd, combos, seconds=0, over=None):
-    """seconds: how long each of them is held down, as games want it to walk, pull or fly. over: asked meanwhile; at True they come up, as when another window comes to the front."""
-    until = {}
-    if seconds:
-        def held():
-            end = time.time() + min(seconds, HOLD_MOST / len(combos))
-            while time.time() < end and user32.GetForegroundWindow() == hwnd and not (over and over()):
-                time.sleep(HOLD_LOOK)
-        until["until"] = held
+    """seconds: how long each of them is held down, as games want it to walk, pull or fly: one time for all, or a list with one for each. over: asked meanwhile; at True they come up, as
+    when another window comes to the front, and the rest isn't pressed ("left" says which)."""
+    times = [*seconds, *[0] * len(combos)] if isinstance(seconds, list) else [min(seconds, HOLD_MOST / len(combos))] * len(combos)
+    room = HOLD_MOST
+
+    def hold(most):
+        end = time.time() + most
+        while time.time() < end and user32.GetForegroundWindow() == hwnd and not (over and over()):
+            time.sleep(HOLD_LOOK)
     name = keys.title(hwnd)
     if not bring_to_front(hwnd):
         return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
     for index, combo in enumerate(combos):
         if user32.GetForegroundWindow() != hwnd:
             return {"ok": False, "error": f"'{name}' lost focus, so the remaining keys weren't pressed."}
-        keys.tap(*on_this_keyboard(combo, hwnd), **until)
+        if index and over and over():
+            return {"ok": True, "window": name, "left": ", ".join("+".join(map(str, combo)) for combo in combos[index:])}
+        held, room = min(times[index], room), room - min(times[index], room)
+        keys.tap(*on_this_keyboard(combo, hwnd), **({"until": lambda held=held: hold(held)} if held else {}))
         # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
         # made "1991-1956=" take 2.5 s.
         time.sleep(KEY_GAP if index < len(combos) - 1 else KEY_SETTLE)
