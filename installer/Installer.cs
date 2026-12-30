@@ -4,7 +4,7 @@
 //   uninstall.exe  - no payload: removes urPal.
 //   urPal-Setup.exe - embeds the app as "payload.zip" and uninstall.exe, and installs for the current
 //                    user only (no admin): %LOCALAPPDATA%\Programs\urPal
-// Both run without any window when given /S (also /silent, /quiet or /verysilent), for package managers
+// Except for the in-app privacy prompt, both run without any window when given /S (also /silent, /quiet or /verysilent), for package managers
 // like winget: "urPal-Setup.exe /S" installs or updates, keeping the key, history and settings, and
 // "uninstall.exe /uninstall /S" removes the app but keeps them. The exit code is 0 on success, 1 on failure.
 // On Windows the app is plain "urPal" (Start menu, Apps list, file names), so it's easy to search for;
@@ -95,9 +95,23 @@ static class Setup {
         }
         if (!hasPayload || (args.Length > 0 && args[0] == "/uninstall"))
             return silent ? UninstallQuietly() : AskAndUninstall();
-        if (silent) return InstallQuietly();
+        if (silent) {
+            // Older clients launch the downloaded installer with /S. Their popup predates
+            // the new sharing details. Keep ordinary unattended installs noninteractive.
+            if (InAppUpdate(Assembly.GetExecutingAssembly().Location)) {
+                using (var prompt = new FastSetupForm(true)) {
+                    if (prompt.ShowDialog() != DialogResult.OK) return 1602;
+                }
+            }
+            return InstallQuietly();
+        }
         Application.Run(new FastSetupForm());
         return 0;
+    }
+
+    internal static bool InAppUpdate(string path) {
+        string expected = Path.Combine(DataDir, "updates", "FastUrPal-Setup-" + Version + ".exe");
+        return string.Equals(path, expected, StringComparison.OrdinalIgnoreCase);
     }
 
     /// Installs or updates with no window. An existing key, history and settings are kept, and so is an
