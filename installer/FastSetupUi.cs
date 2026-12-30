@@ -244,7 +244,7 @@ class FastSetupForm : Form {
 
     void ShowWelcome() {
         Reset(Page.Welcome, "Install Fast urPal", "Works on your screen while you watch, live");
-        lines = new[] { "Shares only the window it works in, only during a task",
+        lines = new[] { "Shares open windows with Gemini only during a task",
                         "Asks before anything that can't be undone",
                         "Uses your own free Gemini key, kept on this PC" };
         glyphs = new[] { "", "", "" };              // view, shield, key
@@ -345,7 +345,7 @@ class FastSetupForm : Form {
     void StartInstall() {
         string key = keyBox.Text.Trim();
         Reset(Page.Installing, "Installing Fast urPal", "Works on your screen while you watch, live");
-        lines = new[] { "Shares only the window it works in, only during a task",
+        lines = new[] { "Shares open windows with Gemini only during a task",
                         "Asks before anything that can't be undone",
                         "Uses your own free Gemini key, kept on this PC" };
         glyphs = new[] { "", "", "" };

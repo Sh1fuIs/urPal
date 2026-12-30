@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.6.0 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.7.0 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -64,7 +64,7 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card that shows the exact words. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
 - ✏️ **It draws the answer.** When a picture says it better than words, a paper plane draws it under the island: steps, a comparison, a timeline, how something works. It decides by itself, and the answer never waits for it.
-- 🔒 **Private by design.** Only the window it works in is shared, and only during a task. Your key, your PC.
+- 🔒 **Private by design.** urPal shares the window it works in, and when a request needs them the other windows you have open, only with Gemini and only during a task. Windows with "password" or "API key" in the title are left out. Your key, your PC.
 - 🐟 **A tiny koi pond.** A small orb with Pal's eyes at the top of your screen. Talk to it and it opens into moving water, with your words and its steps on it. Four looks, behind the three dots.
 - 🌊 **Never in the way.** When urPal has to click something under the pond, it dives away and comes up somewhere else.
 
@@ -185,7 +185,7 @@ Before urPal says "Done" after a longer task, a second Gemini session that think
 
 ### How it stays fast and safe
 
-Fast urPal keeps a live view of only the one window it's working in, so it can act the moment something changes instead of waiting and re-checking. Anything that can't be undone, like sending, buying or deleting, still waits for your OK, and the view stops the moment the task ends. Your key and your history never leave your PC except to talk to Google's Gemini. When urPal can't find an answer, it sends a few search words to DuckDuckGo, and tries to leave your own names out of them.
+Fast urPal keeps a live view of the one window it's working in, and takes a look at the others when a longer request needs them, so it can act the moment something changes instead of waiting and re-checking. Anything that can't be undone, like sending, buying or deleting, still waits for your OK, and the view stops the moment the task ends. Your key and your history never leave your PC except to talk to Google's Gemini. When urPal can't find an answer, it sends a few search words to DuckDuckGo, and tries to leave your own names out of them.
 
 ## Why Fast urPal
 
@@ -207,9 +207,79 @@ Fast urPal keeps a live view of only the one window it's working in, so it can a
 
 **How to quit:** right-click Pal's eyes in the taskbar, by the clock, then choose **Quit Fast urPal**.
 
-> Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share.
+> Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share. That goes for the other windows that are open, too.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.7.0
+
+**It remembers what it just did**
+- **Fixed: right after a task, urPal had forgotten what it did.** It kept your words and its own last sentence, and nothing else. After a "Saved.", a "now make the title bold" came with nothing about where. Now the next request also hears which windows it worked in, what it did there step by step, and which files came of it. Then "it", "that file" and "the same for the other one" have something to point to, typed or spoken, in any language.
+- **Also when a task didn't end well.** After Stop, an error, or voice turned off in the middle, "go on with it" knows how far it got. A spoken task that broke off used to be forgotten completely.
+- **A "thanks" or a question in between doesn't wipe it.**
+- **You don't wait for it.** It takes your PC less than a thousandth of a second, and nothing extra is asked or looked up.
+- **What stays out:** the words of messages, passwords and keys. When words from an earlier task are about to go into a message, urPal checks first whether you meant that.
+
+**Long tasks go on to their end**
+- **Fixed: urPal stopped every task after 90 steps or 5 minutes,** also when it was going well. Now it goes on as long as something new happens. Only a task that goes round in circles is ended, and urPal says so.
+- **When Gemini's per-minute limit is reached halfway, it waits for room and goes on,** with voice too. The task used to end there.
+- **It's told that no request is too long,** so it does your list to the last part and doesn't ask you to split it up. **Stop** ends it whenever you like.
+
+**It knows what's on your screen**
+- **Speak of what's already open.** "Put the total from that photo into the sheet on the left." For a typed request urPal now hears which windows are open and where they are, so it goes there instead of opening its own.
+- **Longer requests are thought through while they begin.** A model that thinks looks at the windows in view and works out which is which, the values and the steps. What writes, draws or closes something waits for that, 14 s at the most. Short requests start as they did.
+- **Five windows with the same name?** Each gets a number, and urPal can go to them, close them or put them side by side by it. It's also told when it made the same change in two of them, so that the wrong one gets put right.
+- **"Done" is looked at by somebody else.** When no words on the screen show that it worked, a second model checks a picture of the window, in about 0.8 s.
+
+**Apps, games and pages that are only a drawing**
+- **Sliders, dials and plus and minus buttons are set to your number in one step.** urPal turns one notch, sees which number changes and by how much, and goes the rest of the way.
+- **Text boxes that a page draws by itself can be typed into.** The first letter goes in, and once it shows up, the rest follows letter by letter.
+- **Mazes and boards made of squares:** urPal reads the board square by square, works out the way on your PC and plays it key by key.
+- **Every key is watched.** It stops at the first one that did nothing, tries the other usual keys and the mouse, and stays in the game while it does.
+- **Displays that turn their own pages** are watched until every page was seen.
+- **Several lines or clicks in a drawing go in one step,** and a line that shows a way goes round the walls.
+- **Which tab or day is chosen is measured** from its colours. A tick in a small box and a single letter on a button are seen now, too.
+- **Good to know:** games that need quick hands are still too fast for it. And some games don't allow helpers, so check their rules first.
+
+**It does what you named**
+- **Fixed: closing a message on a page could close the whole browser.** A press by name on a page can't reach the window's own buttons any more, in any language.
+- **Fixed: it could open another thing than the one you named and call it right.** Now it compares the names, and tells you when yours isn't there.
+- **The app on your PC comes before the website of the same name.**
+- **"Close them" knows what "them" is,** also when the connection to Gemini was renewed in between.
+- **It looks before it asks you.** Ask whether something came in the mail, and it opens your mail and looks before it asks which one you mean.
+- **It doesn't give up after one try,** and it doesn't wait for an answer that you didn't ask for.
+
+**Messages and files**
+- **Fixed: new words could end up beside an old draft.** Now they take its place, also in chat apps with an editor of their own.
+- **"Send Priya a message" gets a question back:** what it should say. It doesn't make something up.
+- **It doesn't type into somebody else's chat** when another name stands at the top.
+- **A copy goes beside the file you have open** when you ask for that, and the file type in a Save window is set by itself.
+
+**Fewer cards, and the right ones**
+- **No card any more** for a help question that only unfolds, for settings you asked it to apply, for a new line in a text, for a search inside a game, or for saving its own file once more.
+- **Fixed: a Send button in another language could go without its card** when the page said it was English. Now Windows itself tells which language the words are in, on your PC. Please update.
+- **Apps that were set to send without asking in an older version ask again.**
+- **A test or an exam isn't begun or handed in** before you say so, unless you asked for just that.
+- **With voice on, the card says that a yes or a no will do,** and shows what it heard when that was something else. What can't be undone still needs your click.
+
+**Less waiting**
+
+| | 0.6.0 | now |
+|---|---|---|
+| Typing into a box and pressing Enter, where the page answers in place | 2.5 s | **1.0 s** |
+| A click that does nothing | 1.5 s | **1.0 s** |
+| An arrow key in a game | 0.54 s | **0.35 s** |
+| A request of 19 steps | 43 s | **36 s** |
+
+<sub>Measured on a rented Windows PC, both versions twice. The first three are urPal's own part of a step. The last is the whole request, with a script in Gemini's place that answers after 1 s. The real Gemini can take longer.</sub>
+
+- **A Gemini model that doesn't answer is left sooner** and the next one is asked.
+- **Letters are typed one by one, as before.**
+
+**Good to know: what Gemini gets to see**
+- **For a typed request it's told which windows are open** (title, app and place, up to 14). For a longer one it also gets pictures and words of up to 5 windows in view, and words of windows behind them that share a title or that you named.
+- **It's told what urPal did for your last requests:** the windows, the steps and the files, without the words of messages.
+- **Windows with "password" or "API key" in their title are left out.** Close what you don't want to share before you ask. When you speak, it's the window it works in, as before, and those with the same title as the one you named. [The privacy page](PRIVACY.md) has all of it.
 
 ## What's new in 0.6.0
 

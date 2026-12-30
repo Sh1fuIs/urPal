@@ -4,7 +4,7 @@ Source lives in `backend/` (the Python part: Gemini Live, clicks, typing, the lo
 
 - **Island:** in `frontend/project`, install with pnpm, then `pnpm exec next build --webpack`. The page is in `out/`.
 - **Backend:** create `backend/api_key.txt`, then from the repo root run `py -3.12 backend/server.py`. It prints its local URL.
-- **Echo filter:** `py -3.12 -m pip install numpy --target backend/lib`. Run from its source without it, urPal uses Windows' own echo filter, and the filter's tests are skipped.
+- **Echo filter:** `py -3.12 -m pip install numpy --target backend/lib`. Run from its source without it, urPal uses Windows' own echo filter, and the filter's tests are skipped. Reading a drawn board, finding the way through it, typing into drawn boxes and seeing which tab is chosen need numpy too, and are off without it.
 - **Tests:** `py -3.12 -m unittest discover -s backend/tests`
 - **Launcher:** compile it with the x64 .NET Framework C# compiler built into Windows:
 

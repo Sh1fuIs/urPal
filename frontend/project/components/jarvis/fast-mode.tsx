@@ -59,7 +59,7 @@ export function FastConsent({ look, onCancel, onContinue }: { look: FastLook; on
     <PondCard look={look} role="dialog" aria-label="Before you start" {...move} className="w-full max-w-[400px]">
       <p className="pond-card-title">Before you start</p>
       <p className="mt-2 text-[14px] leading-snug font-medium">
-        While a task runs, Google&apos;s Gemini sees the window urPal works in. With a free key, Google may use that to improve its products. Risky steps still ask you first.
+        While a task runs, Google&apos;s Gemini sees the window urPal works in, and for some requests your other open windows too. With a free key, Google may use that to improve its products. Risky steps still ask you first.
       </p>
       <div className="mt-4 flex gap-2">
         <button type="button" onClick={onCancel} className="pond-card-second">Cancel</button>
