@@ -125,7 +125,7 @@ class FastSetupForm : Form {
     [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
     [StructLayout(LayoutKind.Sequential)] struct BitmapHeader { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, X, Y, Used, Important; }
 
-    const int W = 470, H = 366, Pad = 26, Edge = 22;   // logical px; Edge: see-through room round the card, for its shadow
+    const int W = 470, H = 462, Pad = 26, Edge = 22;   // logical px; Edge: see-through room round the card, for its shadow
     const int StripTop = 22, StripLow = 54, Words = 78;   // the koi swim by between the first two; the words begin at the third
     const int RestAfter = 30000;                          // ms with nothing pressed or moved: the water stands still, until there is
     readonly bool haveKey;
@@ -167,7 +167,7 @@ class FastSetupForm : Form {
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(Ui.S(W + 2 * Edge), Ui.S(H + 2 * Edge));
         title = Ui.Title(16f);
-        subtitle = Ui.Body(10f); privacy = Ui.Semi(11f);
+        subtitle = Ui.Body(10f); privacy = new Font(subtitle.FontFamily, 10.5f, FontStyle.Bold);
         body = Ui.Body(10f);
         small = Ui.Body(9f);
         icon = Sunset.IconFace != "" ? new Font(Sunset.IconFace, 11f) : null;
@@ -247,14 +247,16 @@ class FastSetupForm : Form {
 
     void ShowWelcome(bool update) {
         Reset(Page.Welcome, update ? "Update to Fast urPal " + Setup.Version + "?" : "Install Fast urPal",
-              "Important privacy change in 0.7.0");
+              "Working across windows means sharing more with Gemini.");
         lines = new[] {
-            "Typed requests share titles, apps and positions of up to 14 open windows with Gemini.",
-            "Longer tasks can also share screenshots of up to 5 windows and text from other windows.",
-            "A privacy switch is coming. It will limit some features. To share less, stay on 0.6.0 for now."
+            "Fewer instructions, even across apps",
+            "urPal can find the right windows and remember recent steps. Try “Put the receipt total in the sheet on the left,” then “Make it bold.”",
+            "What Gemini sees during tasks",
+            "Gemini gets recent steps and file paths. Typed requests share titles, apps and positions of up to 14 open windows. Longer tasks can include screenshots of up to 5 windows and text from others.",
+            "Prefer to share less?",
+            "Keep 0.6.0 to avoid this extra sharing. A privacy switch is coming later. With it on, you may need to point out the window or repeat details yourself."
         };
-        glyphs = new[] { "", "", "" };
-        var cancel = new SunsetPill(update ? "Later" : "Cancel", false);
+        var cancel = new SunsetPill(update ? "Keep my version" : "Cancel", false);
         cancel.Click += delegate { Close(); };
         var install = new SunsetPill(update ? "Update now" : "Install", true);
         install.Click += delegate {
@@ -551,6 +553,14 @@ class FastSetupForm : Form {
 
             // The short lines, each with its icon (or a step number in a small circle).
             for (int i = 0; i < lines.Length; i++) {
+                if (page == Page.Welcome) {
+                    bool label = i % 2 == 0;
+                    Font face = label ? privacy : body;
+                    var area = new RectangleF(x, top, wide, P(140));
+                    g.DrawString(lines[i], face, ink, area, line);
+                    top += g.MeasureString(lines[i], face, area.Size, line).Height + P(label ? 2 : 10);
+                    continue;
+                }
                 string glyph = i < glyphs.Length ? glyphs[i] : "";
                 var mark = new RectangleF(x, top, P(20), P(20));
                 if (glyph.Length == 1 && char.IsDigit(glyph[0])) {
@@ -559,7 +569,7 @@ class FastSetupForm : Form {
                 } else if (icon != null && glyph != "") g.DrawString(glyph, icon, ink, mark, middle);
                 var box = new RectangleF(x + P(30), top + P(1), wide - P(30), P(74));
                 g.DrawString(lines[i], body, ink, box, line);
-                top += Math.Max(P(30), g.MeasureString(lines[i], body, box.Size, line).Height + P(page == Page.Welcome ? 7 : 12));
+                top += Math.Max(P(30), g.MeasureString(lines[i], body, box.Size, line).Height + P(12));
             }
 
             if (percent >= 0) {
