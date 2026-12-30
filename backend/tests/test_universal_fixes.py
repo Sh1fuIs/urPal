@@ -1,4 +1,5 @@
 """Fixes found in the 14-test runs: each one a rule for every app, not for the app where it showed up."""
+import ctypes
 import os
 import shutil
 import tempfile
@@ -18,6 +19,8 @@ import agent  # noqa: E402
 import desktop_apps  # noqa: E402
 import page_events  # noqa: E402
 import live_mode  # noqa: E402
+import ui_focus  # noqa: E402
+import ui_tree  # noqa: E402
 
 
 class FakeUser32:
@@ -1218,6 +1221,50 @@ class UniversalFixes(unittest.TestCase):
         result, did, _ = self._drag({"name": "a", "x": 1, "y": 1, "to_x": 5, "to_y": 5}, blocked="the user's own tab: not clicked")
         self.assertFalse(result["ok"] or did)
 
+    def _drags(self, args, fails_at=0, fronts=()):
+        """A drag with more in "then": (what comes back, every drag that was made, as (from, to, on the way)). fails_at: that one changes nothing on the screen."""
+        task, did, fronts = live_mode.Task("draw the plan", lambda *a, **k: None), [], list(fronts)
+        task.hwnd = task.marks_for = 5
+        looks = lambda ends: len(did) if len(did) != fails_at else -1  # noqa: E731
+        with patch.object(task, "off_limits", return_value=None), patch.object(live_mode, "point_at"), patch.object(live_mode, "DRAG_LATE", 0), \
+             patch.object(task, "drag_look", side_effect=lambda ends: looks(ends) if len(did) != fails_at else b"same"), \
+             patch.object(live_mode, "front_window", side_effect=lambda: fronts.pop(0) if fronts else 5), \
+             patch.object(live_mode.desktop_apps, "screen_point", return_value=(1, 2)), patch.object(live_mode.ui_tree, "things_at", return_value=[]), \
+             patch.object(live_mode.desktop_apps, "drag", side_effect=lambda h, a, b, way=(): did.append((a, b, *way)) or {"ok": True}):
+            return task.drags("Plan", args), did
+
+    def test_several_drags_go_in_one_call(self):
+        line = lambda *at: dict(zip(("x", "y", "to_x", "to_y"), at))  # noqa: E731
+        walls = dict(line(100, 100, 400, 100), name="wall", then=[line(400, 100, 400, 300), line(400, 300, 100, 300)])
+        result, did = self._drags(walls)
+        self.assertTrue(result["ok"])
+        self.assertEqual(did, [((100, 100), (400, 100)), ((400, 100), (400, 300)), ((400, 300), (100, 300))])
+        self.assertIn("All 3", live_mode.tell(result, None)["note"])
+        self.assertEqual(len(self._drags(line(1, 1, 5, 5))[1]), 1)                      # one alone: as ever
+        self.assertEqual(self._drags(dict(walls, then=[line(1, n, 5, 9) for n in range(live_mode.MAX_STEPS)]))[1], [])  # too many: none is made
+
+    def test_several_drags_stop_where_one_doesnt_work(self):
+        line = lambda *at: dict(zip(("x", "y", "to_x", "to_y"), at))  # noqa: E731
+        given = dict(line(10, 10, 40, 40), name="a", then=[dict(line(1, 5, 5, 0), to_x=None), line(7, 7, 9, 9)])
+        result, did = self._drags(given)                                                 # the second has no end
+        self.assertEqual((result["ok"], len(did)), (False, 1))
+        self.assertIn("Number 2 of 3", result["error"])
+        self.assertIn("don't do it again", result["error"])
+        result, did = self._drags(dict(given, then=[line(7, 7, 9, 9)]), fronts=[5, 8])     # a window came in front after the first
+        self.assertEqual((result["ok"], len(did)), (False, 1))
+
+    def test_a_drag_can_go_round_a_corner(self):
+        spots = lambda *at: [{"x": x, "y": y} for x, y in at]  # noqa: E731
+        loop = {"name": "round it", "x": 100, "y": 100, "to_x": 100, "to_y": 100, "through": spots((300, 100), (300, 300), (100, 300))}
+        self.assertEqual(self._drags(loop)[1], [((100, 100), (100, 100), (300, 100), (300, 300), (100, 300))])  # it may end where it began
+        self.assertFalse(self._drags(dict(loop, through=[]))[1])
+        for wrong in ([{"x": 5}], [7], spots(*[(n, n) for n in range(live_mode.MAX_WAY + 1)])):
+            result, did = self._drags(dict(loop, through=wrong))
+            self.assertEqual((result["ok"], did), (False, []), wrong[:2])
+        task = live_mode.Task("draw", lambda *a, **k: None)
+        with patch.object(task, "off_limits", side_effect=lambda x, y: "the user's own tab: not clicked" if x == 300 else None):
+            self.assertIn("not dragged", task.way(spots((100, 1), (300, 1))))             # every spot on the way is checked
+
     def test_dropping_something_in_the_bin_asks_first(self):
         spot = {"x": 1, "y": 1, "to_x": 5, "to_y": 5}
         for args, under in ((dict(spot, name="move a.txt"), ["Recycle Bin"]), (dict(spot, name="drag it to the trash"), []),
@@ -1234,6 +1281,14 @@ class UniversalFixes(unittest.TestCase):
         self.assertIn("nothing was drawn or moved", result["error"])
         self.assertTrue(self._drag(spot)[0]["ok"])
         self.assertTrue(self._drag(spot, looks=(7, 7, 9))[0]["ok"])  # it showed a moment later
+
+    def test_a_drag_that_moved_nothing_in_a_drawn_window_isnt_about_a_tool(self):
+        """Real: a tip had come up over a panel of faders, and three drags in a row were told to pick the right tool first."""
+        with patch.object(live_mode.Task, "lists_nothing", return_value=True):
+            result = live_mode.tell(self._drag({"name": "Fader", "x": 1, "y": 1, "to_x": 5, "to_y": 5}, looks=(7, 7))[0], None)
+        self.assertFalse(result["ok"])
+        self.assertIn("closed first", result["error"])
+        self.assertNotIn("tool", result["error"])
 
     def test_a_drag_that_drew_nothing_names_the_last_pick_and_isnt_repeated_unchanged(self):
         task = live_mode.Task("draw", lambda *a, **k: None)
@@ -1370,6 +1425,26 @@ class UniversalFixes(unittest.TestCase):
              patch.object(task, "title", side_effect=lambda: next(titles)), \
              patch.object(agent, "risky_click", side_effect=lambda n, k="": n in risky):
             return task.click_several("Tickets", clicks), did
+
+    def test_spots_of_a_picture_are_clicked_in_one_call(self):
+        def several(clicks, told=(), canvas=(100, 300, 900, 900)):
+            task, did, told = live_mode.Task("play it", lambda *a, **k: None), [], list(told)
+            task.hwnd = task.marks_for = 5
+            task.marks, task.canvas = [{1: {"kind": "button", "name": "New game", "x": 50, "y": 50}}], canvas
+            with patch.object(task, "click", side_effect=lambda where, args: did.append(args) or {"ok": True}), patch.object(live_mode, "front_window", return_value=5), \
+                 patch.object(task, "title", return_value="Board"), patch.object(task, "area_look", return_value=b"a look"), \
+                 patch.object(task, "whole_picture", side_effect=lambda look, area, result: live_mode.noting(result, told.pop(0)) if told else result):
+                return task.click_several("Board", clicks), did
+        spots = [{"name": "the third square", "x": 200, "y": 400}, {"name": "the ninth square", "x": 700, "y": 800}]
+        result, did = several(spots)
+        self.assertTrue(result["ok"])
+        self.assertEqual([(d["x"], d["y"]) for d in did], [(200, 400), (700, 800)])
+        self.assertEqual(several(spots, canvas=None)[1], [])                              # no picture there: by its number and name, as ever
+        self.assertEqual(several([{"name": "a corner", "x": 20, "y": 20}])[1], [])        # beside the picture
+        self.assertEqual(several([{"name": "Delete all", "x": 200, "y": 400}])[1], [])    # a final button isn't one of many, wherever it's drawn
+        result, did = several(spots, told=[live_mode.WHOLE_PICTURE])                      # the first one changed the whole board: the second may be nowhere now
+        self.assertEqual((result["ok"], len(did)), (False, 1))
+        self.assertIn("an area filled", several(spots, told=["an area filled with red"])[0]["told"])
 
     def test_seats_are_clicked_in_one_call(self):
         seat = lambda n, mark=72: {"name": f"available seat, row G, column {n}", "mark": mark}  # noqa: E731
@@ -1701,7 +1776,7 @@ class UniversalFixes(unittest.TestCase):
             with patch.object(desktop_apps, "user32", Mouse()), patch.object(desktop_apps.time, "sleep"), \
                  patch.object(desktop_apps, "_move_mouse", side_effect=move), \
                  patch.object(desktop_apps, "screen_point", side_effect=lambda h, x, y: (x, y)), \
-                 patch.object(desktop_apps, "_at_mouse", side_effect=lambda h, x, y, act, also: also == [(160, 80)] and act() or {"ok": True}):
+                 patch.object(desktop_apps, "_at_mouse", side_effect=lambda h, x, y, act, also, quick=False: also == [(160, 80)] and act() or {"ok": True}):
                 if fail:
                     self.assertRaises(OSError, desktop_apps.drag, 5, (0, 0), (160, 80))
                 else:
@@ -1937,7 +2012,22 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
             self.assertEqual(bool(task.early_until), early)
             self.assertEqual(task.unchecked is not None, early)                               # a download is still looked for
 
-    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=(), opened=True, says=(), front=0, calls_=None):
+    def test_a_click_that_brings_no_page_is_thought_about_before_the_last_moment(self):
+        """A link, or something clicked by eye, was waited for until 1.9 s, also when the browser wasn't loading anything."""
+        for loading, calm, early in ((False, False, True), (True, False, False), (True, True, False), (None, False, False), (None, True, True)):  # a web app's window can't say: its page can
+            task = live_mode.Task("p", lambda *a, **k: None)
+            task.clicked_kind, task.hwnd, task.rush, task.opens = "", 5, True, types.SimpleNamespace(yes=False)
+            task.changes = types.SimpleNamespace(settled=lambda since: calm, close=lambda: None, news=[])
+            with patch.multiple(live_mode, CLICK_WATCH=0.1, LINK_WATCH=0.4, PAGE_START=0.2), patch.object(agent, "wants_download", return_value=False), \
+                 patch.object(live_mode.page_events, "loading", return_value=loading) as asked, \
+                 patch.object(task, "title", return_value="Page"), patch.object(agent, "unwanted_download", return_value=None):
+                began = time.time()
+                task.after_click(began, "Page")
+                self.assertEqual(time.time() - began < 0.25, early, loading)
+            self.assertEqual(asked.call_count, 1)
+            self.assertEqual(round(task.early_until - began, 1) if early else task.early_until, 0.4 if early else 0.0)  # its step still comes no sooner than that
+
+    def _moved(self, had, now, calls=({"name": "click"},), news=5, title="Page", wait=0.0, words=(), opened=True, says=(), front=0, calls_=None, clicked=""):
         task = live_mode.Task("p", lambda *a, **k: None)
         marks = lambda things: {n: {"kind": "link", "name": name, "x": x, "y": 5} for n, (name, x) in enumerate(things.items(), 1)}  # noqa: E731
         task.marks = [marks(had)]
@@ -1945,7 +2035,7 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         task.changes = types.SimpleNamespace(news=[time.time() + 1] * news, close=lambda: None)
         task.hwnd = 5
         task.early = {"until": time.time() + wait, "title": "Page", "at": time.time(), "things": task.things(), "texts": frozenset(),
-                      "front": 5, "opened": opened, "lines": {"Mouse"}}
+                      "front": 5, "opened": opened, "lines": {"Mouse"}, "clicked": clicked}
 
         def listing():
             task.marks, task.texts_seen = task.marks + [marks(now)], frozenset(words)
@@ -1979,6 +2069,14 @@ class GeminiThinksWhileThePageFinishes(unittest.TestCase):
         self.assertEqual(self._moved(page, more, calls=[{"name": "done"}]), (True, 1))         # an answer read off half a page
         self.assertEqual(self._moved(page, other, news=0, title="Another"), (True, 1))
         self.assertFalse(live_mode.Task("p", lambda *a, **k: None).page_moved_on([]))
+
+    def test_the_same_click_again_isnt_made_once_the_first_has_worked_after_all(self):
+        page = {f"Thing {n}": n * 20 for n in range(20)}
+        grown = dict(page, **{"What it opened": 500})
+        again, another = {"name": "click", "args": {"name": "Thing 3"}}, {"name": "click", "args": {"name": "Thing 4"}}
+        self.assertEqual(self._moved(page, grown, calls=[again], opened=False, clicked="Thing 3"), (True, 1))
+        self.assertEqual(self._moved(page, grown, calls=[another], opened=False, clicked="Thing 3"), (False, 1))
+        self.assertEqual(self._moved(page, page, calls=[again], opened=False, clicked="Thing 3"), (False, 1))  # nothing came of it
 
     def test_a_step_that_needs_nothing_of_what_changed_goes_ahead(self):
         # Real, five times: "pause it", said while a video's page still loaded: 9 of 10 things still there and 42 now, and "k" was held for 2 to 4 s.
@@ -2931,6 +3029,140 @@ class SaveAsTypeMatchesTheName(unittest.TestCase):
         self.assertIn("Save as type", result.get("error", ""))
 
 
+class TheListOfFileTypes(unittest.TestCase):
+    """Real: Paint's Save window stood on its own project files, a .png name was refused, and six steps with the mouse and the keys couldn't change it: 12 s. The windows of a Save
+    window are made up here, in several languages; only what it's told by Windows' own messages counts."""
+    NAMES, NAME_BOX, TYPES, PANE = 11, 12, 13, 9
+    SHOWN = (["Projekt (*.proj)", "PNG (*.png)", "JPEG (*.jpg;*.jpeg)", "Alle Dateien (*.*)"], ["テキスト文書 (*.txt)", "すべてのファイル (*.*)"], ["Mapa de bits (*.bmp;*.dib)", "Mapa de bits de 24 bits (*.bmp)"])
+
+    def window(self, lines, now=0, takes=True):
+        self.now, self.told = now, []
+
+        def send(hwnd, message, wparam=0, lparam=0):
+            d = live_mode.file_dialog
+            rows = lines if hwnd == self.TYPES else ["old name"]
+            if message == d.CB_GETCOUNT:
+                return len(rows)
+            if message == d.CB_GETCURSEL:
+                return self.now
+            if message == d.CB_GETLBTEXTLEN:
+                return len(rows[wparam])
+            if message == d.CB_GETLBTEXT:
+                ctypes.memmove(lparam, ctypes.create_unicode_buffer(rows[wparam]), (len(rows[wparam]) + 1) * ctypes.sizeof(ctypes.c_wchar))
+            if message == d.CB_SETCURSEL and takes:
+                self.now = wparam
+            if message == d.WM_COMMAND:
+                self.told.append((hwnd, wparam >> 16, wparam & 0xFFFF, lparam))
+            return 0
+        user32 = types.SimpleNamespace(GetAncestor=lambda hwnd, _: self.NAMES if hwnd == self.NAME_BOX else self.PANE, GetDlgCtrlID=lambda hwnd: 1136)
+        for name, value in (("send", send), ("user32", user32), ("save_name_box", lambda dialog: self.NAME_BOX), ("windows", lambda parent=None: [self.NAMES, self.NAME_BOX, self.TYPES]),
+                            ("class_name", lambda hwnd: "Edit" if hwnd == self.NAME_BOX else "ComboBox")):
+            on = patch.object(live_mode.file_dialog, name, value)
+            on.start()
+            self.addCleanup(on.stop)
+
+    def test_it_is_set_to_what_the_name_ends_in(self):
+        for lines, now, ending, then in ((self.SHOWN[0], 0, "png", 1), (self.SHOWN[0], 1, "jpeg", 2), (self.SHOWN[0], 0, "md", 3), (self.SHOWN[1], 0, "csv", 1), (self.SHOWN[2], 1, "dib", 0)):
+            with self.subTest(ending):
+                self.window(lines, now)
+                self.assertEqual(live_mode.file_dialog.set_kind(5, ending), (lines[then], True))
+                self.assertEqual(self.now, then)
+                self.assertEqual(self.told, [(self.PANE, 1, 1136, self.TYPES), (self.PANE, 9, 1136, self.TYPES)])  # as after a click in the list
+
+    def test_the_right_one_stays(self):
+        for lines, now, ending in ((self.SHOWN[0], 1, "png"), (self.SHOWN[2], 1, "bmp"), (self.SHOWN[1], 1, "txt")):  # "all files" takes any name
+            self.window(lines, now)
+            self.assertEqual(live_mode.file_dialog.set_kind(5, ending), (lines[now], False))
+            self.assertEqual((self.now, self.told), (now, []))
+
+    def test_no_type_for_it_or_no_list(self):
+        self.window(self.SHOWN[2])
+        self.assertEqual(live_mode.file_dialog.set_kind(5, "2"), ("", False))  # "plan v1.2"
+        self.window(["one", "two"])
+        self.assertIsNone(live_mode.file_dialog.set_kind(5, "png"))
+        self.window(self.SHOWN[0], takes=False)
+        self.assertIsNone(live_mode.file_dialog.set_kind(5, "png"))  # it didn't take it: Gemini has to
+
+    def test_a_name_is_typed_at_once(self):
+        self.window(self.SHOWN[0])
+        task = live_mode.Task("save it as shapes.png", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(agent, "log_line") as log:
+            self.assertEqual(task.save_type_wrong("C:\\work\\shapes.png"), "")
+        self.assertIn("PNG (*.png)", log.call_args[0][0])
+        self.assertEqual(self.now, 1)
+
+
+class ASaveWindowsOwnButton(unittest.TestCase):
+    """Real: a card asked "Click Save?" for the new name that they had given themselves, because Gemini had called it a last step."""
+
+    def test_saving_a_file_is_no_last_step(self):
+        for title, own, clicked, saves, only in (("Save as", "&Save", "Save", True, True), ("Speichern unter", "&Speichern", "Speichern", True, True), ("Save as", "&Save", "Delete", True, False),
+                                                 ("Open", "&Open", "Open", False, False), ("Report - Mail", "", "Send", False, False)):
+            with self.subTest(title), patch.object(agent, "saves_file", return_value=saves), patch.object(agent.file_dialog, "text", return_value=own):
+                self.assertEqual(agent.only_saves(title, 5, clicked), only)
+
+
+class WhereTheOpenFileIs(unittest.TestCase):
+    """Real: "save it next to the original" went to Documents: nothing on screen says where the original is."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top, True)
+
+    def file(self, *parts):
+        path = os.path.join(self.top, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as made:
+            made.write(b"x")
+        return path
+
+    def link(self, name, path, when, wide=True):
+        base, header = path.encode("latin-1", "replace") + b"\0", 0x24 if wide else 0x1C
+        letters = path.encode("utf-16-le") + b"\0\0"
+        place = struct.pack("<7I", header + len(base) + 1 + len(letters) + 2, header, 1, 0, header, 0, header + len(base)) + (
+            struct.pack("<2I", header + len(base) + 1, header + len(base) + 1 + len(letters)) if wide else b"") + base + b"\0" + letters + b"\0\0"
+        raw = struct.pack("<I16sI", 76, b"", 3).ljust(76, b"\0") + struct.pack("<H", 6) + b"abcdef" + place
+        at = self.file("Recent", name + ".lnk")
+        with open(at, "wb") as made:
+            made.write(raw)
+        os.utime(at, (when, when))
+
+    def test_the_words_it_was_started_with(self):
+        path = self.file("Überblick 2", "grund riss.png")
+        with patch.object(live_mode.open_file, "started_with", return_value=f'"C:\\Apps\\paint.exe" "{path}"'), patch.object(live_mode.open_file, "lately", return_value="another"), \
+             patch.object(live_mode.open_file, "paths_in", return_value=[path]):
+            for title in ("grund riss - Paint", "*grund riss.png - Paint", "Grund Riss.png \u2013 Editor"):
+                with patch.object(live_mode.open_file.desktop_keys, "title", return_value=title):
+                    self.assertEqual(live_mode.open_file.behind(5), path)
+            with patch.object(live_mode.open_file.desktop_keys, "title", return_value="other - Paint"):
+                self.assertEqual(live_mode.open_file.behind(5), "another")
+
+    def test_the_paths_in_a_command_line(self):
+        for words, paths in (('"C:\\Apps\\paint.exe" "D:\\my plans\\a.png"', ["D:\\my plans\\a.png"]), ("C:\\Windows\\notepad.exe D:\\notes.txt", ["D:\\notes.txt"]),
+                             ('"C:\\Apps\\app.exe" --type=x', []), ("", [])):
+            self.assertEqual(list(dict.fromkeys(live_mode.open_file.paths_in(words))), paths)
+
+    def test_the_newest_link_with_its_name(self):
+        old, new = self.file("a", "plan.png"), self.file("b", "plan.png")
+        gone = os.path.join(self.top, "c", "plan.png")
+        self.link("plan.png", old, 1000), self.link("plan", new, 2000, wide=False), self.link("plan (2).png", gone, 4000), self.link("plan.txt", gone, 3000)
+        self.assertEqual(live_mode.open_file.lately("plan", os.path.join(self.top, "Recent")), new)
+        os.remove(new)
+        self.assertEqual(live_mode.open_file.lately("plan", os.path.join(self.top, "Recent")), old)
+        self.assertEqual(live_mode.open_file.lately("nothing", os.path.join(self.top, "Recent")), "")
+
+    def test_it_is_told_with_the_save_windows_list(self):
+        task = live_mode.Task("save a copy next to it", lambda *a, **k: None)
+        task.hwnd = 5
+        with patch.object(live_mode.open_file, "behind", return_value="D:\\plans\\a.png") as looked, patch.object(live_mode.file_dialog, "folder", return_value="Pictures"), \
+             patch.object(live_mode.file_dialog, "owner", return_value=4):
+            told = task.saves_beside() and task.saves_beside()
+        self.assertEqual(looked.call_count, 1)
+        self.assertIn("Pictures", told[0])
+        self.assertIn("D:\\plans\\a.png", told[1])
+
+
 class AWrongPictureIsToldAgainWhenSavedAgain(unittest.TestCase):
     def test_told_again_after_a_new_save(self):
         top = tempfile.mkdtemp()
@@ -2969,3 +3201,221 @@ class AnEarlierRequestIsntCarriedOn(unittest.TestCase):
              patch.object(task, "typed_already", return_value=0), patch.object(task, "keyboard", return_value={"ok": True}):
             self.assertIn("earlier request", task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", ""))
             self.assertNotIn("earlier request", str(task.act("keyboard", {"steps": [{"text": "hello world"}]}).get("error", "")))
+
+
+def _part(name, box, kind="button"):
+    return {"kind": kind, "name": name, "value": "", "rect": box, "part": True}
+
+
+def _told(kind, name, box):
+    return {"kind": kind, "name": name, "value": "", "rect": box}
+
+
+class APartWithAClickOfItsOwn(unittest.TestCase):
+    """A word or picture a page put a click on, without calling it a button, wasn't listed: Gemini aimed at it by eye."""
+
+    def names(self, *items):
+        return [(i["kind"], i["name"]) for i in ui_tree._filled(list(items)) if i["kind"] != "text"]
+
+    def test_it_is_a_button_by_the_words_in_it(self):
+        self.assertEqual([("button", "Sluiten")], self.names(_part("", (10, 10, 60, 30)), _told("text", "Sluiten", (12, 12, 58, 28))))
+        self.assertEqual([("button", "Row 4 full")], self.names(_part("", (10, 10, 160, 30)), _told("text", "Row 4", (12, 12, 58, 28)), _told("text", "full", (62, 12, 98, 28))))
+        self.assertEqual([("button", "Zoom in")], self.names(_part("Zoom in", (10, 10, 30, 30))))  # its own name, nothing in it
+
+    def test_the_words_stay_listed_as_text(self):
+        kept = ui_tree._filled([_part("", (10, 10, 60, 30)), _told("text", "Sluiten", (12, 12, 58, 28))])
+        self.assertEqual(["button", "text"], [i["kind"] for i in kept])
+        self.assertNotIn("part", kept[0])
+
+    def test_only_the_innermost(self):
+        # a panel that listens for clicks, and the word in it that closes it
+        self.assertEqual([("button", "閉じる")], self.names(_part("", (0, 0, 300, 400)), _part("", (260, 5, 295, 25)), _told("text", "閉じる", (262, 7, 293, 23)), _told("text", "tips", (5, 50, 200, 70))))
+        # one around a real button
+        self.assertEqual([("button", "Save")], self.names(_part("", (0, 0, 300, 400)), _told("text", "All your changes", (5, 5, 200, 25)), _told("button", "Save", (5, 50, 80, 70))))
+
+    def test_a_piece_of_a_page_isnt_one(self):
+        self.assertEqual([], self.names(_part("", (0, 0, 600, 400)), *(_told("text", f"line {n} of a story that goes on", (5, 20 * n, 500, 20 * n + 15)) for n in range(9))))
+        self.assertEqual([], self.names(_part("", (0, 0, 20, 20)), _told("text", "beside it", (30, 0, 90, 20))))  # nothing to call it by
+
+    def test_not_twice_for_one_row(self):
+        row = _told("listitem", "Miro 12:40", (0, 0, 300, 50))
+        self.assertEqual([("listitem", "Miro 12:40")], self.names(row, _part("", (2, 2, 298, 48)), _told("text", "Miro", (5, 5, 60, 20)), _told("text", "12:40", (240, 5, 290, 20))))
+        # the small cross in a row is something else than the row
+        self.assertEqual([("listitem", "Milk"), ("button", "✕")], self.names(_told("listitem", "Milk", (0, 0, 300, 50)), _part("", (270, 10, 290, 30)), _told("text", "✕", (272, 12, 288, 28))))
+
+    def item(self, kind, name="", *flags, box=(0, 0, 80, 20)):
+        number = next(n for n, k in ui_tree.KINDS.items() if k == kind)
+        with patch.object(ui_tree, "_number", side_effect=lambda e, prop: number if prop == ui_tree.CONTROL_TYPE else None), patch.object(ui_tree, "_bounds", return_value=box), \
+             patch.object(ui_tree, "_text", side_effect=lambda e, prop: name if prop == ui_tree.NAME else ""), patch.object(ui_tree, "_flag", side_effect=lambda e, prop: prop in (ui_tree.ENABLED, *flags)):
+            return ui_tree._item("element")
+
+    def test_what_windows_says_decides(self):
+        for kind in ("group", "pane", "text", "image", "listitem", "dataitem", "custom"):
+            self.assertEqual("button", (self.item(kind, "", ui_tree.CAN_PRESS) or {}).get("kind"), kind)
+            self.assertIsNone(self.item(kind), kind)  # no click of its own and no name: nothing
+        self.assertEqual("listitem", self.item("listitem", "report.docx", ui_tree.CAN_PRESS)["kind"])  # a file stays one: it opens with two clicks
+        self.assertEqual("text", self.item("text", "Close")["kind"])
+        self.assertIsNone(self.item("group", "", ui_tree.CAN_PRESS, ui_tree.OFFSCREEN))
+        self.assertIsNone(self.item("window", "", ui_tree.CAN_PRESS))
+        self.assertEqual("textbox", self.item("group", "Reply", ui_tree.CAN_PRESS, ui_focus.TEXT_EDIT, ui_focus.TAKES_KEYS)["kind"])
+
+    def test_a_long_page_of_them_costs_little(self):
+        items = [_part("", (0, 0, 1000, 99999))]
+        for n in range(1500):
+            items += [_part("", (0, 60 * n, 900, 60 * n + 50)), _told("text", f"person {n}", (5, 60 * n + 5, 200, 60 * n + 45))]
+        began = time.perf_counter()
+        self.assertEqual(1500, sum(i["kind"] == "button" for i in ui_tree._filled(items)))
+        self.assertLess(time.perf_counter() - began, 0.1)
+
+    def test_a_large_picture_without_a_name_is_kept(self):
+        """What a page draws by itself is a picture that nothing describes, for Windows."""
+        self.assertEqual("drawing", self.item("image", box=(0, 0, 900, 500))["kind"])
+        self.assertIsNone(self.item("image", box=(0, 0, 900, 100)))  # a banner
+        self.assertIsNone(self.item("image", box=(0, 0, 32, 32)))  # an icon
+        self.assertEqual("image", self.item("image", "Two hikers", box=(0, 0, 900, 500))["kind"])
+
+
+class APageThatIsOnlyADrawing(unittest.TestCase):
+    """ui_tree.drawn_part: which part of a web page is read off the screen, for Windows lists nothing of it."""
+
+    PAGE = _told("document", "Anything", (0, 100, 1000, 900))
+
+    def part(self, *items, at=None):
+        with patch.object(ui_tree, "picture_at", return_value=at) as asked:
+            found = ui_tree.drawn_part([self.PAGE, *items])
+        self.asked = asked.call_count
+        return found
+
+    def test_a_game_that_fills_the_page(self):
+        self.assertEqual(((0, 100, 1000, 900), 0), self.part(_told("drawing", "", (0, 100, 1000, 900))))
+        self.assertEqual(((0, 100, 1000, 900), 0), self.part(_told("drawing", "", (-50, 60, 1050, 1400))))  # only what's in view
+        self.assertEqual(0, self.asked)
+
+    def test_a_board_among_a_few_buttons(self):
+        buttons = [_told("button", f"Tool {n}", (900, 100 + 40 * n, 1000, 130 + 40 * n)) for n in range(5)]
+        self.assertEqual(((100, 200, 800, 800), 5), self.part(_told("drawing", "", (100, 200, 800, 800)), *buttons))
+
+    def test_one_that_isnt_listed_at_all(self):
+        self.assertEqual(((0, 100, 1000, 900), 0), self.part(at=(0, 100, 1000, 900)))
+        self.assertIsNone(self.part(at=None))  # a page still loading
+        self.assertIsNone(self.part(_told("text", "Loading", (10, 110, 90, 130)), at=(0, 100, 1000, 900)))
+        self.assertEqual(0, self.asked)  # words are there: nothing to ask about
+
+    def test_a_bubble_over_it_isnt_part_of_it(self):
+        """Real: the browser's own question over a page that's only a drawing (whether to translate it) had five buttons, so the page counted as one that lists what's in it, and none of its words were read."""
+        bubble = [_told("tabitem", "One", (600, 120, 700, 140)), _told("button", "Close", (900, 120, 930, 140)), _told("text", "A question?", (610, 150, 800, 170))]
+        for over, spot in ([(580, 90, 960, 260)], (500, 500)), ([(400, 90, 960, 640)], (250, 500)):  # the picture is asked for at a spot that the bubble doesn't cover
+            with patch.object(ui_tree, "opened_over", return_value=over), patch.object(ui_tree, "picture_at", return_value=(0, 100, 1000, 900)) as asked:
+                self.assertEqual(((0, 100, 1000, 900), 0), ui_tree.drawn_part([self.PAGE, *bubble], 7))
+                self.assertEqual([spot], [tuple(c.args) for c in asked.call_args_list])
+                self.assertIsNone(ui_tree.drawn_part([self.PAGE, *bubble, _told("text", "A story", (0, 700, 300, 720))], 7))  # the page has words of its own
+        with patch.object(ui_tree, "opened_over", return_value=[]), patch.object(ui_tree, "picture_at", return_value=(0, 100, 1000, 900)):
+            self.assertIsNone(ui_tree.drawn_part([self.PAGE, *bubble], 7))  # the page's own
+
+    def test_an_ordinary_page_isnt_one(self):
+        links = [_told("link", f"Story {n}", (10, 110 + 20 * n, 300, 125 + 20 * n)) for n in range(ui_tree.DRAWN_FEW + 1)]
+        self.assertIsNone(self.part(_told("drawing", "", (300, 100, 1000, 900)), *links))
+        self.assertIsNone(self.part(_told("drawing", "", (300, 300, 600, 500)), _told("text", "A story", (0, 100, 300, 120))))  # a picture in a text
+        self.assertIsNone(self.part(_told("image", "Two hikers", (300, 300, 800, 700))))  # it has a name
+        self.assertIsNone(self.part(_told("canvas", "Slide 2", (0, 100, 1000, 900))))  # Windows knows of that one
+        self.assertIsNone(ui_tree.drawn_part([_told("drawing", "", (0, 0, 900, 900))]))  # not a page
+        self.assertIsNone(ui_tree.drawn_part([]))
+
+    def test_its_first_look_doesnt_wait_for_more(self):
+        """Real: Chrome's list was asked for six times over 2.4 s, as if it was asleep: a drawing has nothing more to give."""
+        items = [self.PAGE, _told("button", "Reload", (0, 0, 30, 30)), _told("drawing", "", (0, 100, 1000, 900))]
+        with patch.object(ui_tree, "_once", return_value=items) as asked, patch.object(ui_tree, "WOKEN", set()), patch.object(ui_tree.time, "sleep") as slept:
+            ui_tree.controls(4711)
+        self.assertEqual((1, 0), (asked.call_count, slept.call_count))
+
+    def test_a_picture_opened_by_itself_is_read_off_the_screen(self):
+        """Real: two photos open in the browser listed nothing, took 2.4 s each to say so, and nobody read what's written on them."""
+        with patch.object(ui_tree, "SILENT", {}), patch.object(ui_tree, "EMPTY", {}), patch.object(ui_tree, "WOKEN", set()), patch.object(ui_tree, "AWAKE", set()), patch.object(ui_tree, "ASKED_FIRST", {}), \
+                patch.object(ui_tree, "_title", side_effect=lambda hwnd: titles[hwnd]), patch.object(ui_tree, "_process", return_value=9), patch.object(ui_tree, "picture_at", return_value=None), \
+                patch.object(ui_tree.time, "sleep") as slept, patch.object(ui_tree, "_once", side_effect=lambda hwnd, wait: list(pages[hwnd])):
+            titles, page = {1: "Photo.png", 2: "Post", 3: "Photo 2.png"}, _told("document", "", (0, 100, 1000, 900))
+            pages = {1: [page], 2: [page, *(_told("link", f"Story {n}", (10, 300 + 20 * n, 300, 315 + 20 * n)) for n in range(20))], 3: [page]}
+            ui_tree.controls(1)
+            self.assertEqual(ui_tree.WAKE_TRIES, slept.call_count)  # nothing told yet whether its program answers at all
+            self.assertEqual(((0, 100, 1000, 900), 0), ui_tree.drawn_part(ui_tree.controls(1), 1))
+            ui_tree.controls(2)
+            slept.reset_mock()
+            ui_tree.controls(3)
+            self.assertEqual(2, slept.call_count)
+            self.assertEqual(((0, 100, 1000, 900), 0), ui_tree.drawn_part([page], 3))
+            titles[3], pages[2] = "Another page", [page]  # both went on to another page: it may still be loading
+            self.assertIsNone(ui_tree.drawn_part(ui_tree.controls(3), 3))
+            self.assertIsNone(ui_tree.drawn_part(ui_tree.controls(2), 2))
+            ui_tree.EMPTY[2] = "Post", time.time() - 1
+            self.assertEqual(((0, 100, 1000, 900), 0), ui_tree.drawn_part(ui_tree.controls(2), 2))
+            self.assertIsNone(ui_tree.drawn_part(pages[2] + [_told("text", "Loading", (10, 110, 90, 130))], 2))
+
+
+class TheSameNumbersMeanTheSamePicture(unittest.TestCase):
+    """Task.closeup_spot. Real: asked for the spot in a close-up of a page's close button, Gemini gave the very numbers it had guessed on the whole frame, the right ones; read as a spot in the
+    close-up they ended up beside the button, twice."""
+
+    def spot(self, x, y, first=(812, 214), **more):
+        task = live_mode.Task.__new__(live_mode.Task)
+        task.closeup, task.closeup_from = (700, 100, 900, 300), first
+        return task.closeup_spot({"closeup_x": x, "closeup_y": y, **more})
+
+    def test_the_first_guess_once_more(self):
+        self.assertEqual((812, 214), self.spot(812, 214))
+        self.assertEqual((812, 214), self.spot(810, 216))
+
+    def test_any_other_numbers_are_in_the_close_up(self):
+        self.assertEqual((800, 200), self.spot(500, 500))
+        self.assertEqual((862, 242), self.spot(812, 714))
+        self.assertEqual((860, 242), self.spot(800, 714))
+        self.assertEqual((800, 200), self.spot(500, 500, first=(500, 500)))  # the middle of both
+        self.assertEqual((862, 142), self.spot(812, 214, mark=3))  # a number was picked: the numbers are only what goes with it
+        self.assertEqual((862, 142), self.spot(812, 214, first=None))
+
+    def test_nothing_without_a_close_up(self):
+        task = live_mode.Task.__new__(live_mode.Task)
+        task.closeup, task.closeup_from = None, (812, 214)
+        self.assertIsNone(task.closeup_spot({"closeup_x": 812, "closeup_y": 214}))
+
+
+class AClickThatTookBefore(unittest.TestCase):
+    """Task.took_before. Real: "Today" on a board of orders showed "Loading today" for 3 s. Told that the click did nothing, it was clicked again and again, by eye and with a close-up each time."""
+
+    def setUp(self):
+        self.window = "Orders"
+        self.task = live_mode.Task.__new__(live_mode.Task)
+        self.task.hwnd, self.task.done, self.task.missed, self.task.doubted = 7, [], set(), set()
+        for p in (patch.object(live_mode.Task, "title", side_effect=lambda *a: self.window), patch.object(agent, "log_line")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(setattr, agent.TASK, "judged", None)
+
+    def click(self, name, changed=None, **result):
+        agent.TASK.judged = changed
+        return self.task.took_before({"name": name}, {"ok": True, **result})
+
+    def test_the_second_click_on_it(self):
+        self.click("Heute", changed=True)
+        self.task.missed = {("Orders", "heute")}
+        for check in (agent.NO_CHANGE, live_mode.NO_REACTION, live_mode.DID_NOTHING):
+            self.assertEqual(live_mode.TOOK_BEFORE, self.click("Heute", check=check)["check"])
+        self.assertEqual(set(), self.task.missed)  # it isn't a thing that can't be clicked
+
+    def test_one_that_never_worked_is_told_as_before(self):
+        self.assertEqual(agent.NO_CHANGE, self.click("Heute", check=agent.NO_CHANGE)["check"])
+        self.click("Heute")  # nobody can say whether it changed anything
+        self.assertEqual(agent.NO_CHANGE, self.click("Heute", check=agent.NO_CHANGE)["check"])
+
+    def test_another_thing_page_or_task(self):
+        self.click("Heute", changed=True)
+        self.assertEqual(agent.NO_CHANGE, self.click("Morgen", check=agent.NO_CHANGE)["check"])
+        self.window = "Orders 2"
+        self.assertEqual(agent.NO_CHANGE, self.click("Heute", check=agent.NO_CHANGE)["check"])
+        self.window, self.task.done = "Orders", []
+        self.assertEqual(agent.NO_CHANGE, self.click("Heute", check=agent.NO_CHANGE)["check"])
+
+    def test_what_else_a_click_says_stays(self):
+        self.click("Heute", changed=True)
+        self.assertEqual("A menu opened.", self.click("Heute", check="A menu opened.")["check"])
+        self.assertNotIn("check", self.click("Heute", changed=True))
+        self.assertEqual({"ok": False, "error": "Not clicked"}, self.task.took_before({"name": "Heute"}, {"ok": False, "error": "Not clicked"}))

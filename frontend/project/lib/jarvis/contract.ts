@@ -49,6 +49,8 @@ export type Approval = {
   risk?: string
   /** Voice mode listens: a spoken yes or no answers it too (a risky one: only the no). */
   voice?: boolean
+  /** Voice mode: what was heard for this card and couldn't answer it, with what to do. */
+  heard?: string
   /** A command card can offer to trust the one folder the command works in (its full path). */
   trust_folder?: string
   /** For applied file changes: the id the Undo button sends to /undo. */
@@ -57,7 +59,8 @@ export type Approval = {
 }
 
 export type JarvisEvent =
-  | ({ type: 'approval' } & Omit<Approval, 'decision'>)
+  | ({ type: 'approval' } & Omit<Approval, 'decision' | 'heard'>)
+  | { type: 'approval_heard'; id: string; text: string }
   | { type: 'approval_result'; id: string; decision: NonNullable<Approval['decision']> }
   /** File changes were applied and can be undone. `approval` is the card they came from ('' on Autopilot). */
   | { type: 'undo'; id: string; approval: string; title: string; explanation: string; changes?: FileChange[] }

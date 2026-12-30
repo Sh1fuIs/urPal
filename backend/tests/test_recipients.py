@@ -85,6 +85,7 @@ class Recipients(unittest.TestCase):
         self.assertIn("didn't give", shown[0]["explanation"])
 
     def test_autopilot_asks_once_then_sends_at_once_to_a_number_the_user_gave(self):
+        self.enterContext(patch.object(autopilot, "SWITCH", True))  # with a switch to turn it off again
         autopilot.set_trust("whatsapp", True)
         agent.answer_memory.set_setting("autopilot_recipients", "[]")
         shown = self.approve_in_background()

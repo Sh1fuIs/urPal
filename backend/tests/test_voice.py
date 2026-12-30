@@ -932,6 +932,47 @@ class SlowAnswers(Spoken):
             (live,), events, steps = self.run_voice(session)
         self.assertEqual((steps, self.said(events)[0]), ([("click", {"name": "Skip"})], "Skipped."))
 
+    def test_closing_waits_for_words_that_are_still_being_written_down(self):
+        # Real: "close it, close it": only "What's the" was written down so far, closing was turned down, and the rest of the words came a second later.
+        made, order = mic.Pieces.__init__, []
+
+        def begin(pieces, *a, **k):
+            made(pieces, *a, **k)
+            pieces.count = 1
+
+            def unwritten():
+                while not pieces.on_wordless:
+                    time.sleep(0.005)
+                pieces.on_wordless(9, b"sound")
+            threading.Thread(target=unwritten, daemon=True).start()
+        import agents
+        for answer, wanted, words in (({"speech": True, "heard": "close it close it"}, ["written", "closed"], "What's the close it close it"), ({"speech": False}, ["written", "closed"], "What's the"),
+                                      (ConnectionError("busy"), ["written", "closed"], "What's the")):
+            def slow(sound, *_, answer=answer):
+                time.sleep(0.3)
+                order.append("written")
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            order.clear()
+            with self.subTest(words=words), patch.object(mic.Pieces, "__init__", begin), patch.object(agents, "understand", side_effect=slow), patch.object(mic.Pieces, "talking", return_value=False), \
+                 patch.object(mic.Pieces, "unheard", return_value=False), patch.object(live_mode, "POLL", 0.02):
+                session = fast.FakeLive([said("What's the"), None, None, call("close_windows", name="Game", what="app"), call("done", reply="It's closed."), self.CLOSED])
+                session.inbox, scripted, asked = queue.Queue(), session.next, []
+
+                def following(timeout):
+                    time.sleep(0.03)
+                    if not session.inbox.empty():
+                        return session.inbox.get()
+                    if len(asked) > len(session.answers):
+                        return None  # Gemini says nothing more until it has the answer to its step
+                    message = scripted(timeout)
+                    asked.extend([message] if "toolCall" in (message or {}) else [])
+                    return message
+                session.next = following
+                (live,), events, steps = self.run_voice(session, acted=lambda *_: order.append("closed") or {"ok": True})
+                self.assertEqual((order, [k["text"] for kind, k in events if kind == "heard"][-1]), (wanted, words))
+
     def test_an_answer_that_came_before_its_words_is_kept(self):
         second = {**said("what game is this"), "second": True}
         (live,), events, steps = self.run_voice([self.ALOUD("It's Minecraft."), second, self.ALOUD("", generationComplete=True), call("done", reply="It's Minecraft."), self.CLOSED])
@@ -1132,13 +1173,17 @@ class TheAnswerIsTrue(Spoken):
         return live, self.said(events)[0], steps
 
     def test_an_answer_that_leaves_out_what_didnt_work_goes_back_once(self):
-        live, answer, steps = self.after(call("done", reply="I've closed the windows."), call("done", reply="Pressed. The windows are open."))
+        live, answer, steps = self.after(call("done", reply="I've closed the windows."), call("done", reply="Pressed. The windows are open.", undone=True))
         self.assertEqual(answer, "Pressed. The windows are open.")
         self.assertIn("did not work", str(live.answers[-2]))
         self.assertIn("close_windows", str(live.answers[-2]))
 
-    def test_the_second_time_it_goes_through(self):
-        self.assertEqual(self.after(call("done", reply="All closed."), call("done", reply="All closed."))[1], "All closed.")
+    def test_the_second_time_it_goes_through_and_they_are_told_to_look(self):
+        self.assertEqual(self.after(call("done", reply="All closed."), call("done", reply="All closed."))[1], "All closed." + live_mode.DIDNT_WORK)
+
+    def test_an_answer_in_words_gets_no_doubt(self):
+        for more in ({"did": live_mode.IN_WORDS}, {"seen": "Open until 9 PM"}):
+            self.assertEqual(self.after(call("done", reply="It's open until 9.", **more), call("done", reply="It's open until 9.", **more))[1], "It's open until 9.")
 
     def test_an_answer_that_says_so_goes_at_once(self):
         live, answer, steps = self.after(call("done", reply="I pressed it, but the windows couldn't be closed."))

@@ -191,5 +191,10 @@ def approval_app(action, window="", program=""):
     return None
 
 
+# Fast urPal has no Autopilot tab, but it reads the settings an older version left behind: WhatsApp on Autopilot there sent from
+# Fast with no card, and nothing in Fast could switch it off. So an app counts as trusted only once there's a switch.
+SWITCH = False
+
+
 def is_trusted(app):
-    return bool(app) and app[0] in trusted()
+    return SWITCH and bool(app) and app[0] in trusted()

@@ -107,7 +107,7 @@ class MakesWay(unittest.TestCase):
                 patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x, y)), \
                 patch.object(ui_focus, "what_is_at", side_effect=lambda x, y: "text" if not desktop_apps.urpal_at(x, y) else "other"), \
                 patch.object(ui_focus, "focus_in_text_box", return_value=True), \
-                patch.object(desktop_apps, "_mouse_at", side_effect=lambda hwnd, x, y, do: clicked.append((x, y, desktop_apps.urpal_at(x, y))) or {"ok": True}):
+                patch.object(desktop_apps, "_mouse_at", side_effect=lambda hwnd, x, y, do, quick=False: clicked.append((x, y, desktop_apps.urpal_at(x, y))) or {"ok": True}):
             self.assertTrue(desktop_apps.click_text_box(APP, 420, 72)["ok"])
         self.assertEqual(clicked, [(420, 72, None)])
         self.assertEqual(screen.shown, [])  # taking it off the screen and back could take the cursor out of the box

@@ -20,7 +20,9 @@ import chrome_agents  # noqa: E402
 import cursors  # noqa: E402
 import desktop_apps  # noqa: E402
 import live_mode  # noqa: E402
+import small_ask  # noqa: E402
 import ui_focus  # noqa: E402
+import ui_tree  # noqa: E402
 from test_agents import FakeLayer, PARTS  # noqa: E402
 from test_fast_mode import FakeLive, FastSetup, call, control, quiet  # noqa: E402
 
@@ -544,6 +546,91 @@ class NoTimeLost(FastSetup):
         task.hwnd = 7
         self.assertTrue(task.act("type_text", {"text": "the answer"})["ok"])
         self.assertEqual((task.hwnd, pressed.call_count, typed.call_count, held[7]), (8, 1, 1, "my own note"))
+
+    def own_text(self, held, goes, title="shift notes - Any editor"):
+        self.start(patch.object(live_mode, "NEW_PAGE_WAIT", 0.05))
+        self.start(patch.object(live_mode, "program_of", return_value="anyeditor.exe"))
+        self.start(patch.object(desktop_apps, "control_text", return_value=held))
+        self.start(patch.object(desktop_apps, "focus_is_document", return_value=True))
+        self.start(patch.object(desktop_apps, "describe", return_value={"title": title, "app": "anyeditor"}))
+        self.asked = self.start(patch.object(small_ask, "goes_in", return_value=goes))
+        self.pressed = self.start(patch.object(desktop_apps, "press", return_value={"ok": True}))
+        self.typed = self.start(patch.object(agent, "type_in_window", return_value={"ok": True}))
+        task = live_mode.Task("put the new number under my notes", quiet)
+        task.hwnd = 111  # the window FastSetup has in front
+        return task
+
+    def test_what_they_want_in_their_own_text_goes_there(self):
+        """Real: "put the new job number at the end of my log" went on a new, empty page, as the request didn't call the file by its name."""
+        task = self.own_text("Mon 1\nTue 2", "end")
+        self.assertTrue(task.act("type_text", {"text": "Wed 3"})["ok"])
+        self.pressed.assert_called_once_with(111, [("ctrl", "end")])
+        self.assertEqual("\nWed 3", self.typed.call_args.args[1])  # a line of its own
+        self.assertTrue(task.act("type_text", {"text": "Thu 4"})["ok"])
+        self.assertEqual((1, 1), (self.asked.call_count, self.pressed.call_count))  # settled, and the cursor is where it was left
+
+    def test_with_nobody_to_judge_it_their_words_are_gone_by(self):
+        """Real: a line for "my trip book" was refused in "trip book.txt", and a new document asked for, as the small models had no room left."""
+        for asked, title, keep, goes in (("write the tips in my trip book", "trip book.txt - Any editor", True, True), ("write the tips in my trip book", "trip book.txt - Any editor", False, False),
+                                         ("write down the tips", "trip book.txt - Any editor", True, False), ("put it in the booklet", "book.txt - Any editor", True, False),
+                                         ("把数字写进日记里", "日记.txt - Any editor", True, True)):
+            task = self.own_text("Mon 4", None, title)
+            task.prompt = asked
+            for args, happens in (({"over": "keep"} if keep else {}, goes),):
+                self.typed.reset_mock()
+                done = task.act("type_text", {"text": "Tue 5", **args})
+                self.assertEqual(happens, bool(done.get("ok")), (asked, done))
+                self.assertEqual(["\nTue 5"] if happens else [], [call.args[1] for call in self.typed.call_args_list])
+
+    def test_words_in_a_picture_are_found_too(self):
+        """Real: "'Total' isn't written in this window", said of a photo of a receipt that was open in it."""
+        task, read = live_mode.Task("p", quiet), [{"kind": "words", "name": name, "x": 500, "y": y, "read": True} for name, y in (("Milk 1.20", 300), ("Total 63.44", 600), ("Total saved 2.00", 700))]
+        task.hwnd = 7
+        for browser in (True, False):
+            with patch.object(live_mode, "is_browser", return_value=browser), patch.object(ui_tree, "document_text", return_value="receipt.png"), patch.object(ui_tree, "lines", return_value=["receipt.png"]), \
+                    patch.object(live_mode.Task, "drawn_at", return_value=(0, 0, 900, 900)) as drawn, patch.object(live_mode.Task, "read_off", return_value=read), patch.object(live_mode.Task, "title", return_value="receipt.png"):
+                found = task.find_on_page("total")
+                self.assertTrue(found["ok"])
+                self.assertEqual(["Total 63.44 at 500,600", "Total saved 2.00 at 500,700"], found["at"])
+                self.assertFalse(task.find_on_page("butter")["ok"])
+                drawn.return_value = None  # its words are told by the window itself
+                self.assertFalse(task.find_on_page("total")["ok"])
+
+    def test_enter_on_a_page_to_write_on_is_a_new_line(self):
+        """Real: "Send “40932”?" in a text window that wasn't one of the known ones."""
+        task = live_mode.Task("p", quiet)
+        task.hwnd, titles = 7, ["Untitled - Any editor"]
+        with patch.object(live_mode, "is_browser", return_value=False), patch.object(live_mode.Task, "title", side_effect=lambda: titles[0]), patch.object(desktop_apps, "focused_in", return_value=11), \
+                patch.object(desktop_apps, "editor_page", return_value=11) as page:
+            self.assertTrue(task.begins_a_line())
+            page.return_value = 12  # the keys go to a small box beside it
+            self.assertFalse(task.begins_a_line())
+            page.return_value = None  # it draws its text itself
+            self.assertFalse(task.begins_a_line())
+            task.titled = 7, "Untitled - Any editor"
+            self.assertFalse(task.begins_a_line())
+            for marked in ("*Untitled - Any editor", "● Untitled - Any editor", "Untitled - Any editor *"):
+                titles[0] = marked
+                self.assertTrue(task.begins_a_line(), marked)
+            titles[0] = "Sam - Any chat"
+            self.assertFalse(task.begins_a_line())
+            titles[0], task.hwnd = "*Untitled - Any editor", 8
+            self.assertFalse(task.begins_a_line())
+        with patch.object(live_mode, "is_browser", return_value=True):
+            self.assertFalse(task.begins_a_line())
+
+    def test_a_place_in_their_text_is_where_the_cursor_is(self):
+        task = self.own_text("Mon 1\nTue 2\n", "inside")
+        self.assertTrue(task.act("type_text", {"text": "9"})["ok"])
+        self.pressed.assert_not_called()
+        self.assertEqual("9", self.typed.call_args.args[1])
+
+    def test_a_text_of_its_own_still_gets_a_new_page(self):
+        for goes in ("new", "unclear", None):
+            task = self.own_text("Mon 1\nTue 2", goes)
+            self.assertEqual(live_mode.NOT_YOURS_DOC, task.act("type_text", {"text": "a poem"})["error"])  # none came up here
+            self.pressed.assert_called_once_with(111, [("ctrl", "n")])
+            self.typed.assert_not_called()
 
     def test_no_new_page_when_none_comes_or_the_request_names_the_file(self):
         self.start(patch.object(live_mode, "NEW_PAGE_WAIT", 0.05))

@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import webbrowser
 import winreg
@@ -45,6 +46,7 @@ import documents
 import file_changes
 import file_dialog
 import folders
+import tongue
 import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1374,7 +1376,7 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
         TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
-    entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"),
+    entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"), "emit": emit,
              "card": {"action": action, "title": title, "detail": detail, "explanation": explanation, "confirm": confirm, "risk": extra.get("risk"), "shown": time.time()}}
     with LOCK:
         PENDING[ident] = entry
@@ -1407,6 +1409,14 @@ VOICE_ON = threading.Event()  # voice mode listens: a card can be answered out l
 
 def by_voice():
     return {"voice": True} if VOICE_ON.is_set() else {}
+
+
+def tell_card(ident, text):
+    """A line under a card that still waits: what was heard and couldn't be used, say."""
+    with LOCK:
+        entry = PENDING.get(ident)
+    if entry and entry.get("emit") and not entry["event"].is_set():
+        entry["emit"]("approval_heard", id=ident, text=text)
 
 
 def let_go_of_cards():
@@ -1972,7 +1982,7 @@ def back_in_box(hwnd, x, y):
 BACK_WAIT = 0.3  # seconds at most
 
 
-def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False, decide=None):
+def type_in_window(query, text, new_document, emit, prompt, at=None, replace=False, decide=None, exact=False):
     hwnd, error = target_window(query, emit)
     if error:
         return error
@@ -1986,7 +1996,7 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     elif at and not new_document and chrome_agents.focus_at(hwnd, at[0], at[1]):
         log_line("TYPING box chosen inside the page: no mouse")  # an agent's own Chrome window
     elif at and not new_document:
-        clicked = desktop_apps.click_text_box(hwnd, at[0], at[1])
+        clicked = desktop_apps.click_text_box(hwnd, at[0], at[1], *([desktop_apps.SNAP[:1]] if exact else []))
         if not clicked.get("ok"):
             return with_screenshot(hwnd, clicked, 0.2)
         time.sleep(0.05)  # the box already has the cursor (click_text_box checked): just let it settle
@@ -2000,15 +2010,20 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     if result.get("password_field") or result.get("draft"):  # a draft is in the box: nothing typed yet
         return result
     TASK.unchecked_typing = bool(result.get("ok"))
-    if result.get("ok"):
-        TASK.typed = (getattr(TASK, "typed", None) or []) + [" ".join(text.split())[:2000]]
-        went_on(str(result.get("window") or "").casefold())
     if result["ok"]:
-        answer_memory.record_action(prompt, "Typed into " + result["window"][:80],
-                                    {"characters": len(text), "program": desktop_keys.program(hwnd)})
-    elif "_png" not in result:
+        return typed_there(hwnd, text, prompt, result)
+    if "_png" not in result:
         # A miss is usually the wrong box having the cursor: show Gemini the window so it can aim, not give up.
         result = with_screenshot(hwnd, result, 0.2)
+    return result
+
+
+def typed_there(hwnd, text, prompt, result):
+    """Keeps that a text went into a window, for the cards and for the answer; gives the result back."""
+    TASK.unchecked_typing = True
+    TASK.typed = (getattr(TASK, "typed", None) or []) + [" ".join(text.split())[:2000]]
+    went_on(str(result.get("window") or "").casefold())
+    answer_memory.record_action(prompt, "Typed into " + result["window"][:80], {"characters": len(text), "program": desktop_keys.program(hwnd)})
     return result
 
 
@@ -2041,6 +2056,16 @@ def saves_file(window):
         return str(window).strip().casefold().startswith("save")
     hwnd = file_window(window)
     return hwnd is not None and not file_dialog.file_name_box(hwnd)
+
+
+def only_saves(window, hwnd, target):
+    """The button clicked is a Save window's own Save: it makes a file on this computer and sends nothing, and Windows itself asks before it goes over one that's there. Real: "Click
+    Save?" came for a new name that they had given themselves, because Gemini called it a last step."""
+    try:
+        button = file_dialog.text(desktop_apps.user32.GetDlgItem(hwnd, file_dialog.IDOK) or 0).replace("&", "") if saves_file(window) else ""
+    except Exception:  # noqa: BLE001 - it's closing, or it isn't Windows' own: then the card asks, as before
+        return False
+    return bool(button.strip()) and _plain(button) == _plain(target)
 
 
 def missing_file(window, text, limit=12):
@@ -2217,6 +2242,8 @@ def press_keys(query, keys_text, explanation, emit, prompt, just_before=None):
 LOOK_DIFF, LOOK_SHARE = 24, 0.01  # a sample moved by more than 24 grey levels; over 1% of them moved = the screen changed
 SAMPLE_WIDTH = 64  # pixels across, for telling whether a window changed
 PRESS_CHECK, PRESS_LOOK = 0.8, 0.08
+PRESS_LOOKS = 4  # and that many looks at the least: a PC that's busy got one or two of them in, and a tick beside "Fragile" was told as nothing changed (Dec 29)
+PRESS_SOON = 0.4  # seconds a press gets in Fast mode before Gemini is asked what to do next; the rest of PRESS_CHECK goes by while it thinks (Late). Of 369 clicks on a real PC 260 showed something within 0.4 s, 108 nothing at all, and 1 in between
 SCROLL_SETTLE = 0.3  # a wheel scroll's page has moved by then  # how long a press in a browser gets to show it did something, and how often to look
 
 
@@ -2343,27 +2370,53 @@ def spot_changed(before, after):
 SERIES_CHECK = 0.2  # seconds a click with more to come in the same call gets to show something
 
 
-def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None):
+class Late:
+    """The rest of the time that a press gets to show something, once nothing has come of it in PRESS_SOON: watched in a thread while Gemini is thinking already. 0.6 s less for each click that does
+    nothing; the program that is slow to answer still has all of its time."""
+
+    def __init__(self, hwnd, until, shows, look=b""):
+        self.hwnd, self.until, self.shows, self.look, self.came = hwnd, until, shows, look, False
+
+    def waited_out(self):
+        """Whether it did something after all, looked at until its time is over."""
+        while not self.came and time.time() < self.until:
+            time.sleep(max(0, min(PRESS_LOOK, self.until - time.time())))
+            try:
+                self.came = bool(self.shows())
+            except Exception:  # noqa: BLE001 - it can't be looked at: as if nothing had come
+                break
+        return self.came
+
+
+def press_did_nothing(hwnd, before, spot=None, x=0, y=0, since=None, began=None):
     """True when nothing on the window changed in PRESS_CHECK seconds after a press. Returns as soon as it sees a
     change, so a press that works costs one look. In a browser that's being listened to (page_events), its own word that
     the page changed after the press (`since`) is enough: it comes within about 0.01 s, the picture only once it shows. `spot` is the thing's own spot_look() before: a cinema seat turned
     green, too small to count in the whole window, so it was clicked again and unselected."""
     # In a run of clicks the next one follows: a short look. BEEF on a number pad took 4.3 s, a second of waiting a letter.
-    began = time.time()
-    end = began + (SERIES_CHECK if getattr(TASK, "series", False) else PRESS_CHECK)
-    waited = False
-    while True:
-        if page_answered(hwnd, since):
-            return False
+    news, now = getattr(TASK, "page_news", None), time.time()
+    began, series = began or now, getattr(TASK, "series", False)
+    soon = getattr(TASK, "late_looks", False) and not series and PRESS_SOON < PRESS_CHECK
+    end, last = began + PRESS_SOON if soon else now + (SERIES_CHECK if series else PRESS_CHECK), now + PRESS_CHECK
+    looks, waited, turned = 0, False, getattr(TASK, "turned", None)  # whether something small was turned on or off, right beside the words that were clicked (read_screen.Turned)
+    def shows():
+        if page_answered(hwnd, since, news):
+            return True
         after = close_look(hwnd) if hasattr(before, "close") else window_sample(hwnd)
         if not after or screen_moved(before, after) or (spot and spot_changed(spot, spot_look(hwnd, x, y))):
+            return True
+        if time.time() - now < SCROLL_SETTLE and small_change(before, after):  # later it's the thing's own tip that shows
+            return True
+        return bool(turned and turned())
+    while True:
+        looks += 1
+        if shows():
             return False
-        if time.time() - began < SCROLL_SETTLE and small_change(before, after):  # later it's the thing's own tip that shows
-            return False
-        if time.time() >= end:
+        if time.time() >= end and (looks >= PRESS_LOOKS or not soon or time.time() >= last):
             # The app may only be slow: a second click would undo the first. Asked if it's there, a busy app answers
             # late (3 s at most are waited); then it gets one more moment to show what the press did.
             if waited or busy_for(hwnd) < PRESS_LOOK:
+                TASK.late = Late(hwnd, last, shows, window_sample(hwnd)) if soon and time.time() < last else None
                 return True
             end, waited = time.time() + SCROLL_SETTLE, True  # once: an app that stays busy mustn't hold urPal
         time.sleep(PRESS_LOOK)
@@ -2375,7 +2428,8 @@ HOVER_GONE, BIG_CHANGE = 0.2, 0.25  # seconds a button gets to go dark again onc
 def click_did_nothing(hwnd, before, spot, x, y):
     """press_did_nothing() for a click with the mouse at a spot picked by eye. A button lights up under the mouse and goes dark again: that counted as "it worked", so a
     Play button that took no notice was clicked over and over. A new page is seen at once; anything smaller counts once the light has had time to go."""
-    gone = time.time() + HOVER_GONE
+    began = time.time()
+    gone = began + HOVER_GONE
     while time.time() < gone:
         after = close_look(hwnd) if hasattr(before, "close") else window_sample(hwnd)
         if not after or len(after) != len(before):
@@ -2385,12 +2439,12 @@ def click_did_nothing(hwnd, before, spot, x, y):
             TASK.new_page = True
             return False
         time.sleep(PRESS_LOOK)
-    return press_did_nothing(hwnd, before, spot, x, y)
+    return press_did_nothing(hwnd, before, spot, x, y, began=began)
 
 
-def page_answered(hwnd, since):
+def page_answered(hwnd, since, news=None):
     """Whether the browser being listened to said its page changed after the press at `since` (and was quiet before)."""
-    news = getattr(TASK, "page_news", None)
+    news = news or getattr(TASK, "page_news", None)
     try:
         return bool(since and news and int(news.hwnd) == int(hwnd) and news.answered(since))
     except (TypeError, ValueError):
@@ -2464,7 +2518,7 @@ def press_in(hwnd, x, y, double=False, name=""):
         ui_tree.LAST.miss = "another window is on top of the spot"
     else:
         pressed = ui_tree.press_at(sx, sy, double) if double else ui_tree.press_at(sx, sy)
-    if not pressed and name and not double and ui_tree.LAST.miss not in (ui_tree.ON_OFF, ui_tree.ALREADY):
+    if not pressed and name and not double and ui_tree.LAST.miss not in (ui_tree.ON_OFF, ui_tree.ALREADY, ui_tree.PICKED_UP):
         pressed = ui_tree.press_named(hwnd, str(name), sx, sy)  # about 40 ms, only when the spot didn't work
         if pressed:
             log_line(f"PRESSED by name (the spot had {ui_tree.LAST.miss or 'nothing'}) | {str(name)[:60]}")
@@ -2509,7 +2563,7 @@ def on_show(hwnd):
 
 def settled(hwnd, longest):
     """Waits until the window has held still for STILL seconds, `longest` at most: a page that opens at once isn't
-    waited for as long as a slow one. All of `longest` when the window isn't the one in front."""
+    waited for as long as a slow one. All of `longest` when the window isn't the one in front. The look it stood still with; None when it didn't."""
     end, last, since = time.time() + longest, None, time.time()
     while time.time() < end:
         try:
@@ -2521,18 +2575,28 @@ def settled(hwnd, longest):
         if last is None or screen_moved(last, now):
             last, since = now, time.time()
         elif time.time() - since >= STILL:
-            return
+            return now
         time.sleep(0.03)
 
 
 STILL = 0.1
 
 
+def part_took(part, since):
+    """For the timing line of Fast mode: how long a part of a click took, up to now."""
+    note = getattr(TASK, "note_part", None)
+    if note:
+        note(part, time.time() - since)
+    return time.time()
+
+
 def with_screenshot(hwnd, result, wait=0.8):
     """Attach a fresh screenshot so Gemini sees what an action did. When more steps of the same reply follow, the
     picture waits for the last of them: one screenshot per reply instead of one per step."""
     if getattr(TASK, "more_after", False):
-        settled(hwnd, min(wait, 0.3))
+        began = time.time()
+        TASK.stood_still = (hwnd, settled(hwnd, min(wait, 0.3)), time.time())
+        part_took("until still", began)
         return dict(result, note="Done. The next step of your reply runs now; you'll see the window after the last one.")
     TASK.unchecked_typing = False
     time.sleep(wait)
@@ -3078,7 +3142,8 @@ def dialog_asks_loss(hwnd, window=""):
         texts = " ".join(str(item.get("name") or "") for item in (visible_controls(hwnd) or []))
     except Exception:  # noqa: BLE001 - a dialog that can't be read: the title decided
         return False
-    return bool(LOSS_MESSAGE.search(texts))
+    made_it = getattr(TASK, "made_it", None)  # Fast mode's: whether the file it speaks of was made in this very task
+    return bool(LOSS_MESSAGE.search(texts)) and not (made_it and made_it(texts))
 
 
 def risky_click(target, kind=""):
@@ -3089,6 +3154,28 @@ def risky_click(target, kind=""):
         return False
     lead = " ".join(str(target or "").split()[:RISKY_WORDS])
     return bool(RISKY_CLICK.search(lead))
+
+
+SHORT_NAME = 2  # "Delete?", "Pay now": a name that short is what the button does
+
+
+def only_opens(name, spot=None, beside=()):
+    """Whether a button with a word like "reset" or "send" in its name only shows something: a question in a list of them ("How do I reset my password?"), a part of the page that
+    unfolds. Asked only when it would get a card, so no other click waits: first the app itself, at the spot (screen pixels, or how to get them): a few ms, then for a name of more
+    than RISKY_WORDS words the small model, which answers in any language. Nobody can say, or the name is short: it isn't."""
+    name = " ".join(str(name or "").split())
+    if len(name.split()) <= SHORT_NAME:
+        return False
+    try:
+        x, y = (spot() if callable(spot) else spot) or (None, None)
+        if x is not None and " ".join(ui_tree.unfolds(x, y).split()) == name:
+            return True
+    except Exception:  # noqa: BLE001 - Windows can't say
+        pass
+    if len(name.split()) <= RISKY_WORDS:
+        return False
+    import small_ask  # here, not at the top: it imports this
+    return small_ask.button(name, beside) == "plain"
 
 
 SAME_SPOT = 3  # clicks on one spot in one app in a task, however Gemini names the target
@@ -3138,8 +3225,9 @@ def final_at(hwnd, x, y):
         desktop_apps.make_way(sx, sy)
         name, kind = ui_tree.pressable_at(sx, sy)
         if risky_click(name, kind):
-            return name
-        if kind in BUTTONS and foreign(name, lambda: ui_tree.language_at(sx, sy)):
+            return "" if only_opens(name, (sx, sy)) else name
+        words = lambda: ("", ui_tree.document_text(hwnd, tongue.MOST, shown=True, wait=tongue.WAIT))  # noqa: E731
+        if kind in BUTTONS and foreign(name, lambda: tongue.there((hwnd, desktop_keys.title(hwnd)), ui_tree.language_at(sx, sy), words)):
             import small_ask  # here, not at the top: it imports this
             return "" if small_ask.button(name) in ("comment", "plain") else name  # nobody can say: then it asks too
     except Exception:  # noqa: BLE001 - can't tell: judged by the name it was given
@@ -3181,16 +3269,19 @@ def went_on(place):
 PICKS = {"listitem", "dataitem", "treeitem", "tabitem", "link"}  # a click on one of these goes to something else
 
 
-def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to="", unsure=False, bare=False):
+def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=False, by_eye=False, words="", says_final=False, in_drawing=False, to="", unsure=False, bare=False, tool=False):
     """covered: something else is at its spot, so it's pressed by its name only, never with the mouse. by_eye: the spot was picked in a picture, and
     target is only what it looked like. words: what a send button would send, for the card; to: the name of the box they are in ("Message to Priya"). unsure: nobody can say whether it sends them. says_final: Gemini says that it sends, pays or deletes, whatever its name.
-    in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name."""
+    in_drawing: a spot of a drawing, where the tool in use goes: only the mouse does that. "Fill" inside a house pressed the toolbar's Fill button again, by its name.
+    tool: one of a list of tools beside a drawing area. In an older app Windows can select it there, but only a click picks it up (ui_tree.PICKED_UP)."""
     # bare: the window lists nothing for Windows, so there's no button to press through it: asking for one by its spot and its name took 0.25 s in a game.
+    TASK.late = None  # Late, when a press that did nothing so far may still show something
     TASK.judged, TASK.new_page = None, False  # new_page: most of the window was another one at once. judged: True once the window showed that the click did something, False when nothing changed; None: can't tell
     hwnd, error = target_window(query, emit)
     if error:
         return error
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
+    says_final = says_final and not only_saves(window, hwnd, target)
     risky = bool(words) or says_final and str(kind or "").casefold() not in TEXT_BOXES or risky_click(target, kind) or confirms_loss(window, target, hwnd)
     final = final_at(hwnd, x, y) if by_eye and not risky else ""
     if final:
@@ -3207,6 +3298,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     if unused is None:
         unused = TASK.unused_approvals = set()
     if risky:
+        TASK.late_looks = False  # a final button gets all of its time: what's told of it decides whether it's taken for sent
         typed = tuple(getattr(TASK, "typed", None) or [])
         if typed and (place, typed, to) in getattr(TASK, "sent", set()):
             return {"ok": False, "error": f"Not clicked: you already posted or sent this same text in '{window[:60]}' "
@@ -3267,6 +3359,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     dead = getattr(TASK, "dead_press", None)  # the thing whose press changed nothing, just now: the mouse this time
     TASK.dead_press, ui_tree.LAST.press = None, ""
     retry = dead == (hwnd, str(target)) and not double and not risky
+    going = part_took("before the click", clicked_at)
     if retry:
         ui_tree.LAST.miss, pressed = "its press changed nothing before", None
     elif covered:
@@ -3279,9 +3372,13 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     elif in_drawing or bare or not double and exe in mouse_apps():
         ui_tree.LAST.miss, pressed = "a spot of the drawing" if in_drawing else "this window lists nothing" if bare else "this app ignores presses", None
     else:
-        pressed_at = time.time()
-        pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
+        pressed_at, ui_tree.LAST.tool = time.time(), tool
+        try:
+            pressed = press_in(hwnd, x, y, double) if double else press_in(hwnd, x, y, name=str(target or ""))
+        finally:
+            ui_tree.LAST.tool = False
     how = ui_tree.LAST.press if pressed else ""
+    going = part_took("press", going)
     if pressed and moving:
         end = time.time() + SCROLL_SETTLE
         while not spot_changed(small, spot_look(hwnd, x, y)):
@@ -3312,6 +3409,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
             log_line(f"CLICKED with the mouse | {str(target)[:60]} | {'double-click' if double else ui_tree.LAST.miss or 'not this window at the spot'}")
             # By eye there's no button Windows knows of: often a game, which looks at the mouse once a picture and misses a press that's over before the next one.
             result = desktop_apps.click(hwnd, x, y, double, **({"hold": desktop_apps.DRAWING_HOLD} if (in_drawing or by_eye) and not double else {}))
+        going = part_took("press", going)
         if result.get("ok") and before and not moving:
             seen_through = by_eye and not in_drawing and not result.get("in_page")
             TASK.waited = seen_through  # the window has had its time to change: no fixed wait on top
@@ -3326,6 +3424,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
                 learn_mouse_app(exe)
         elif bare:
             TASK.waited = True  # it never stands still: with_screenshot() waits its longest already
+    part_took("did it work", going)
     if doubt and result.get("ok"):
         result["check"] = doubt
     if is_save_dialog(window) and re.search(r"(?i)\b(save|open|ok)\b", str(target)):
@@ -3350,8 +3449,9 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
         return downloaded
     if "whatsapp" in exe and result.get("ok"):
         TASK.unknown_chat = False  # the chat on screen is now one urPal picked itself, by the person's name
-    if bare and TASK.judged is False and getattr(TASK, "more_after", False):
-        return result  # a second went by and nothing moved: nothing to wait for
+    if (bare and TASK.judged is False or TASK.late) and getattr(TASK, "more_after", False) and result.get("ok"):
+        TASK.stood_still = (hwnd, window_sample(hwnd), time.time())
+        return result  # a while went by and nothing moved: nothing to wait for
     return with_screenshot(hwnd, result) if result["ok"] else result
 
 
@@ -3392,7 +3492,15 @@ PICK_ORDER = ("button", "splitbutton", "menuitem", "link", "tabitem", "treeitem"
 
 
 def _plain(text):
-    return " ".join(str(text or "").casefold().split())
+    """A name as it's compared: no capitals, one space at most. Figures of any script count by what they say ("٧" is "7": Gemini writes either), and marks that only steer the direction of writing don't count."""
+    return as_figures(" ".join(str(text or "").casefold().split()))
+
+
+STEERS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")  # marks that nobody sees
+
+
+def as_figures(text):
+    return text if text.isascii() else "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in STEERS.sub("", text))
 
 
 def _bare(name):
@@ -5015,6 +5123,7 @@ def new_task(prompt):
     TASK.fails, TASK.unused_approvals = {}, set()
     TASK.researched = TASK.research_held = False
     TASK.honesty_held, TASK.unchecked_typing = 0, False
+    TASK.made_it = None
     TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
     TASK.unwanted_downloads = []
     TASK.declined = set()

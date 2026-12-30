@@ -421,6 +421,20 @@ def same_as(box, text):
     return bare[0] == bare[1]
 
 
+EM_SETSEL = 0xB1
+
+
+def left_over(seen, text, old):
+    """The old text still stands around the new one: the page put its draft back, or the ctrl+a went by unnoticed and the backspace took a single letter. What an address bar adds by itself
+    is less than that."""
+    whole, mine, was = [re.sub(r"[\s\u200b-\u200d\u2060]", "", s or "") for s in (seen, text, old)]
+    for at in {whole.find(mine), whole.rfind(mine)} - {-1} if mine and was else ():
+        rest = whole[:at] + whole[at + len(mine):]
+        if was in rest or len(was) > 1 and rest == was[:at] + was[at + 1:]:
+            return True
+    return False
+
+
 def by_letters(hwnd, text):
     """The text can go in letter by letter: not a long one, and nothing in it an editor would turn into something else. Of the
     documents only Notepad's: Word and code editors change what is typed into them. A new line elsewhere would send the message."""
@@ -434,9 +448,9 @@ def by_letters(hwnd, text):
 NOT_EMPTIED = "The box still holds other text that couldn't be removed, so nothing more was typed. Look at the window before going on."
 
 
-def letters_into(hwnd, text, name, replace, held):
+def letters_into(hwnd, text, name, replace, held, old=""):
     """type_into's letter by letter way, with the cursor in the box: its result, or None when the box was empty and holds something
-    else than the text afterwards."""
+    else than the text afterwards, or when the old text that had to go is still there."""
     if user32.GetForegroundWindow() != hwnd:
         return {"ok": False, "error": f"'{name}' lost focus before typing, so nothing was typed."}
     document = text_box(hwnd) if focus_is_document(hwnd) else None
@@ -465,7 +479,7 @@ def letters_into(hwnd, text, name, replace, held):
         time.sleep(PASTE_LOOK)
     if silent:
         seen = None
-    if document and seen is not None and not same_as(seen, text):
+    if document and seen is not None and not same_as(seen, text) or replace and left_over(seen, text, old):
         return None  # it was empty: anything more than the text is garbage
     if seen is None:  # a box Windows can't read out: select all and copy, as after a paste
         seen = keys.focused_text()
@@ -483,6 +497,19 @@ def letters_into(hwnd, text, name, replace, held):
             "It hides its content, so it couldn't be checked. Tell the user to check it." if blank else
             "Check the attached screenshot before telling the user it worked."))
     return result
+
+
+def whole_name(hwnd):
+    """In a Save or an Open window's File name box a name takes the place of the one in it: all of that is selected, as it is when the window opens. Under a millisecond. Real: its file type was set
+    just before, which lets go of what's selected, and "plan marked.png" went in front of "plan.png", five times over."""
+    import file_dialog
+    if class_name(hwnd) != file_dialog.DIALOG:
+        return False
+    box = text_box(hwnd)
+    if not box or box != file_dialog.save_name_box(hwnd) or not file_dialog.text(box):
+        return False
+    file_dialog.send(box, EM_SETSEL, 0, -1)
+    return True
 
 
 def type_into(hwnd, text, new_document=False, replace=False, decide=None):
@@ -525,6 +552,8 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         if typed:
             return {"window": name, "ok": True, "verified": typed["verified"], **({} if typed["verified"] else {
                 "note": "Typed inside the page, but the box doesn't show all of it. Look at it before going on."})}
+    if in_box and not new_document and not replace:
+        whole_name(hwnd)
     # A web page's box, read through Windows: no fixed waits, and no select-all and copy to see what it holds (1.4 s).
     held = ui_tree.focused_value() if in_box and not new_document and control_text(hwnd) is None else None
     settle = 0.1 if held is None else 0.02
@@ -534,11 +563,12 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
         if isinstance(choice, dict):
             return choice
         replace = choice == "replace"
+    old = (control_text(hwnd) if held is None else held) if replace and in_box and not new_document else ""
     # In a document only when it's empty: after ctrl+n that means the new page is there, never the user's own. Otherwise pasted.
     fresh = not focus_is_document(hwnd) or replace or not (control_text(hwnd) or "").strip()
     cleaned = False
     if in_box and not new_document and fresh and by_letters(hwnd, text):
-        typed = letters_into(hwnd, text, name, replace, held)
+        typed = letters_into(hwnd, text, name, replace, held, old)
         if typed is not None:
             return typed
         if not empty_box(hwnd):
@@ -584,7 +614,7 @@ def type_into(hwnd, text, new_document=False, replace=False, decide=None):
             "Pasted, but this app doesn't let urPal read its text back. Check the attached screenshot "
             "before telling the user it worked." if not blank else
             "Pasted, but this app hides its content, so it couldn't be checked. Tell the user to check it."))
-    elif cleaned and control_text(hwnd) is not None and not same_as(seen, text):
+    elif cleaned and control_text(hwnd) is not None and not same_as(seen, text) or left_over(seen, text, old):
         result.update(ok=False, verified=False, error="The box holds more than the text: part of it came out wrong. Look at it, then type "
                                                       "the whole text again with over 'replace'.")
     elif holds(seen, text):
@@ -755,12 +785,163 @@ def focus_is_document(hwnd):
 
 KEY_GAP, KEY_SETTLE = 0.03, 0.15  # seconds
 HOLD_MOST, HOLD_LOOK = 10.0, 0.02  # seconds: how long keys are held down at most, all together, and between two looks whether to let go
+PROMPT = 3  # so many times: 22 presses of an arrow took 4.4 s, a third of it for standing still that was there already
 HOLD_LEAST = 0.03  # seconds a tap lasts longer in a game: one that looks at the keys once for each picture it draws missed a tap of 0.02 s
 
 
-def press(hwnd, combos, seconds=0, over=None, least=0):
+COMES_TO_REST, RESTS = 1.5, .4  # seconds a drawing that was just moving gets to stand still, and how long it has to stand: a menu that closes and a title bar that lights up move once, a game that goes on by itself doesn't stop
+MOVES_BY_ITSELF, ANSWERS_IN, STANDS, STANDS_MOST = .08, .35, .035, .7  # seconds: between two looks that tell whether a drawing moves with no key pressed; a drawing gets to show what a key does;
+# with nothing new in it, it has come to rest; it gets at most for that
+
+
+user32.GetWindowRgnBox.argtypes, user32.GetWindowRgnBox.restype = [w.HWND, ctypes.POINTER(RECT)], ctypes.c_int
+user32.GetWindowDisplayAffinity.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+AROUND_IT = 3  # pixels round the island that its shadow and its edge are in
+
+
+def without_urpal(look, left, top, wide, high):
+    """look, which gives the pixels of this part of the screen, but with urPal's own island blacked out where it lies over it and copies of the screen show it. Real: with the island recorded, its moving text made a
+    game that stands still look like one that moves by itself: no way through it was played, and each of 36 keys waited .7 s for it to come to rest."""
+    try:
+        own = [hwnd for hwnd in keys.windows(lambda _, program: is_urpal(program)) if user32.IsWindowVisible(hwnd) and shown_in_copies(hwnd)]
+    except (OSError, TypeError, ctypes.ArgumentError):
+        own = []
+    if not own:
+        return look
+
+    def seen():
+        pixels = look()
+        for hwnd in own:
+            place, shape = RECT(), RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(place)) or not user32.IsWindowVisible(hwnd):
+                continue
+            box = (place.left, place.top, place.right, place.bottom)
+            if user32.GetWindowRgnBox(hwnd, ctypes.byref(shape)) > 1:  # 0: it has no shape of its own, 1: nothing of it is there
+                box = place.left + shape.left, place.top + shape.top, place.left + shape.right, place.top + shape.bottom
+            x1, y1, x2, y2 = max(0, box[0] - left - AROUND_IT), max(0, box[1] - top - AROUND_IT), min(wide, box[2] - left + AROUND_IT), min(high, box[3] - top + AROUND_IT)
+            if x1 < x2 and y1 < y2:
+                pixels, black = bytearray(pixels), bytes(4 * (x2 - x1))
+                for y in range(y1, y2):
+                    pixels[4 * (y * wide + x1):4 * (y * wide + x2)] = black
+        return bytes(pixels) if isinstance(pixels, bytearray) else pixels
+    return seen
+
+
+def shown_in_copies(hwnd):
+    """Whether copies of the screen show this window: one can ask Windows to leave it out."""
+    hidden = w.DWORD()
+    return not (user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(hidden)) and hidden.value)
+
+
+def at_rest(look):
+    """(the drawing's pixels, whether it stands still): one that changes between two looks gets a moment to stop."""
+    shows = look()
+    time.sleep(MOVES_BY_ITSELF)
+    now = look()
+    if now == shows:
+        return now, True
+    end, shows, since = time.time() + COMES_TO_REST, now, time.time()
+    while time.time() < end:
+        time.sleep(STANDS)
+        now = look()
+        if now != shows:
+            shows, since = now, time.time()
+        elif time.time() - since >= RESTS:
+            return now, True
+    return shows, False
+
+
+AFTER_A_KEY, KEY_RESTS = 1.2, .12  # seconds what a key set off in a drawing gets to be over, and how long it has to stand still for that
+
+
+def until_rest(look):
+    """The drawing's pixels once they stand still, or as they are after AFTER_A_KEY."""
+    last, since, end = look(), time.time(), time.time() + AFTER_A_KEY
+    while time.time() < end:
+        time.sleep(STANDS)
+        now = look()
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= KEY_RESTS:
+            break
+    return last
+
+
+def press_watched(hwnd, combos, look, least=0, over=None, seen=None):
+    """Several keys, one after the other, in a window that's only a drawing (a game, a board): the next one goes out once the drawing shows what the one before did and has come to rest, and the first
+    one that changes nothing ends it. look: gives the drawing's pixels. Real: a way through a maze, one step into a wall, and every key after it went somewhere else. {"moves": True} and nothing
+    pressed when it moves by itself: there's nothing to wait for then. seen: told the drawing after every key; True from it ends the row too ("new_view")."""
+    name = keys.title(hwnd)
+    if not bring_to_front(hwnd):
+        return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
+    shows, still = at_rest(look)
+    if not still:
+        return {"moves": True}
+    if seen:
+        seen("", shows)
+    told, prompt = ["+".join(map(str, combo)) for combo in combos], 0  # prompt: how often in a row this key's doing was all there at the first look
+    for index, combo in enumerate(combos):
+        prompt = prompt if index and combo == combos[index - 1] else 0
+        if user32.GetForegroundWindow() != hwnd:
+            return {"ok": index > 0, "window": keys.title(user32.GetForegroundWindow()), "pressed": told[:index], "left": ", ".join(told[index:]), **({} if index else {"error": f"'{name}' lost focus, so no keys were pressed."})}
+        if index and over and over():
+            return {"ok": True, "window": name, "pressed": told[:index], "left": ", ".join(told[index:])}
+        keys.tap(*on_this_keyboard(combo, hwnd), **({"until": lambda: time.sleep(least)} if least else {}))
+        end, now = time.time() + ANSWERS_IN, shows
+        while now == shows and time.time() < end:
+            time.sleep(.012)
+            now = look()
+        if now == shows:
+            return {"ok": True, "window": name, "pressed": told[:index + 1], "stopped_at": told[index], "left": ", ".join(told[index + 1:])}
+        end, last, looks = time.time() + STANDS_MOST, None, 0
+        while now != last and time.time() < end and (prompt < PROMPT or index == len(combos) - 1 or combo != combos[index + 1]):  # the same key again and again, each time done at once: no wait for it to come to rest
+            time.sleep(STANDS)
+            last, now, looks = now, look(), looks + 1
+        prompt, shows = prompt + 1 if looks < 2 else 0, now
+        if seen and seen(told[index], shows) and index < len(combos) - 1:
+            return {"ok": True, "window": name, "pressed": told[:index + 1], "new_view": True, "left": ", ".join(told[index + 1:])}
+    return {"ok": True, "window": keys.title(user32.GetForegroundWindow()), "pressed": told}
+
+
+def play(hwnd, look, begin, then, least=0, over=None, board=None):
+    """Keys that are found out while they're pressed, in a window that's only a drawing (way.py). look: gives the drawing's pixels; begin(pixels) gives the first key by its name, then(key, pixels) the one after it;
+    "" when there's none. The next one goes out once the drawing has come to rest, as in press_watched. {"moves": True} and nothing pressed when it moves by itself. board: what of the pixels says how the board
+    stands; when something moves on and on beside it (a clock, a light, a cloud), only that is watched."""
+    name = keys.title(hwnd)
+    if not bring_to_front(hwnd):
+        return {"ok": False, "error": f"Windows wouldn't bring '{name}' to the front, so no keys were pressed."}
+    shows, still = at_rest(look)
+    said = lambda pixels: pixels  # noqa: E731
+    if not still and board:
+        said, still = board, at_rest(lambda: board(look()))[1]
+        shows = look()
+    if not still:
+        return {"moves": True}
+    key, pressed = begin(shows), []
+    while key and not (over and over()):
+        if user32.GetForegroundWindow() != hwnd:
+            front = keys.title(user32.GetForegroundWindow())
+            return {"ok": bool(pressed), "window": front, "pressed": pressed, **({"cut": True} if pressed else {"error": f"'{name}' lost focus, so no keys were pressed."})}
+        keys.tap(*on_this_keyboard(tuple(parse_keys(key)[0]), hwnd), **({"until": lambda: time.sleep(least)} if least else {}))
+        now, before, last = shows, said(shows), None
+        shown, end = before, time.time() + ANSWERS_IN
+        while shown == before and time.time() < end:
+            time.sleep(.012)
+            now = look()
+            shown = said(now)
+        end = time.time() + STANDS_MOST
+        while shown != before and shown != last and time.time() < end:
+            time.sleep(STANDS)
+            last, now = shown, look()
+            shown = said(now)
+        pressed.append(key)
+        shows, key = now, then(key, now)
+    return {"ok": True, "window": keys.title(user32.GetForegroundWindow()), "pressed": pressed, **({"cut": True} if key else {})}
+
+
+def press(hwnd, combos, seconds=0, over=None, least=0, gap=0, still=None):
     """seconds: how long each of them is held down, as games want it to walk, pull or fly: one time for all, or a list with one for each. over: asked meanwhile; at True they come up, as
-    when another window comes to the front, and the rest isn't pressed ("left" says which). least: how much longer than a plain tap (0.02 s) each one is down at the least."""
+    when another window comes to the front, and the rest isn't pressed ("left" says which). least: how much longer than a plain tap (0.02 s) each one is down at the least. still: waits after the last one instead, for whoever watches the window from then on."""
     times = [*seconds, *[0] * len(combos)] if isinstance(seconds, list) else [min(seconds, HOLD_MOST / len(combos))] * len(combos)
     room = HOLD_MOST
 
@@ -780,7 +961,10 @@ def press(hwnd, combos, seconds=0, over=None, least=0):
         keys.tap(*on_this_keyboard(combo, hwnd), **({"until": lambda held=held: hold(held)} if held else {}))
         # A short gap between keys, a longer one after the last so the app shows the result: 0.25 s after every key
         # made "1991-1956=" take 2.5 s.
-        time.sleep(KEY_GAP if index < len(combos) - 1 else KEY_SETTLE)
+        if still and index == len(combos) - 1:
+            still()
+        else:
+            time.sleep((gap or KEY_GAP) if index < len(combos) - 1 else KEY_SETTLE)
     return {"ok": True, "window": keys.title(user32.GetForegroundWindow()),
             "note": "Keys pressed. Use look_at_window if you need to confirm the result."}
 
@@ -994,7 +1178,7 @@ def _left_click():
     user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
 
 
-def click_text_box(hwnd, x, y):
+def click_text_box(hwnd, x, y, tries=SNAP):
     """Click the text box Gemini aimed at, even when the aim is a little off: try the spot, then just below and just
     above it, until Windows says a text box has the cursor. Spots on buttons, links and menus are skipped, so
     nothing gets set off. When Windows can't tell, the first click stands, as before."""
@@ -1004,13 +1188,13 @@ def click_text_box(hwnd, x, y):
             return {"ok": False, "error": f"Windows wouldn't bring '{keys.title(hwnd)}' to the front."}
         with clear_view(hwnd):
             result = None
-            for dx, dy in SNAP:
+            for dx, dy in tries:
                 tx, ty = min(1000, max(0, x + dx)), min(1000, max(0, y + dy))
                 px, py = screen_point(hwnd, tx, ty)
                 make_way(px, py)
                 if ui_focus.what_is_at(px, py) == "control":
                     continue
-                result = _mouse_at(hwnd, px, py, _left_click)
+                result = _mouse_at(hwnd, px, py, _left_click, quick=True)  # what has the cursor is looked at right after, every 20 ms
                 if not result["ok"]:
                     return result
                 # Checked every 20 ms up to 0.25 s (a fixed 0.25 s made each typing into a named box ~1 s slower).
@@ -1021,6 +1205,7 @@ def click_text_box(hwnd, x, y):
                         break
                     time.sleep(0.02)
                 if inside is None:
+                    time.sleep(0.1)  # nobody can say whether the box has it yet
                     return dict(result, checked=False)
                 if inside:
                     return dict(result, x=tx, y=ty)
@@ -1064,6 +1249,7 @@ def let_it_land(hwnd):
 
 
 DRAG_MOVES, DRAG_GAP, DRAG_HOLD = 10, 0.01, 0.05  # steps on the way, seconds between, and at each end
+DRAG_TURN = 0.02  # at each spot on the way: an app looks where the mouse is once for each picture it draws, and a corner passed between two of them is cut off
 
 
 def _move_mouse(x, y):
@@ -1074,9 +1260,10 @@ def _move_mouse(x, y):
                        ((y - top) * 65536 + 32768) // height & 0xFFFFFFFF, 0, 0)  # move, absolute, all screens
 
 
-def drag(hwnd, start, end):
+def drag(hwnd, start, end, through=()):
     """Presses the left button at start, moves to end in small steps and lets go there: draws a shape, moves a slider
-    or a file, selects an area. start and end are (x, y) on the 0-1000 grid. The button is always let go."""
+    or a file, selects an area. start and end are (x, y) on the 0-1000 grid. The button is always let go.
+    through: more spots it passes on the way there, in order, with the button down: a curve, a way round a corner."""
     why = []
 
     def act():
@@ -1088,13 +1275,21 @@ def drag(hwnd, start, end):
         user32.mouse_event(0x0002, 0, 0, 0, 0)   # left down
         try:
             time.sleep(DRAG_HOLD)
+            for spot in through:
+                (sx, sy) = screen_point(hwnd, *spot)
+                moves = min(DRAG_MOVES, max(abs(sx - ax), abs(sy - ay)) // 12 + 1)  # the short pieces of a curve in a few steps
+                for step in range(1, moves + 1):
+                    _move_mouse(ax + round((sx - ax) * step / moves), ay + round((sy - ay) * step / moves))
+                    time.sleep(DRAG_GAP)
+                time.sleep(DRAG_TURN)
+                ax, ay = sx, sy
             for step in range(1, DRAG_MOVES + 1):
                 _move_mouse(ax + round((bx - ax) * step / DRAG_MOVES), ay + round((by - ay) * step / DRAG_MOVES))
                 time.sleep(DRAG_GAP)
             time.sleep(DRAG_HOLD)  # a list or canvas takes the drop where the mouse has come to rest
         finally:
             user32.mouse_event(0x0004, 0, 0, 0, 0)   # left up
-    result = _at_mouse(hwnd, *start, act, also=[end])
+    result = _at_mouse(hwnd, *start, act, quick=True, also=[*through, end])  # it has rested at the end already, before letting go: 0.05 s and an answer from the app, not 0.15
     return {"ok": False, "error": why[0]} if why else result
 
 

@@ -37,6 +37,24 @@ class NamesGivenTwice(unittest.TestCase):
                 seen |= names
         self.assertEqual(twice - self.KNOWN, set())
 
+    def test_nothing_a_task_remembers_has_the_name_of_something_else(self):
+        """"app_told" was the site it had been told about, and 550 lines further down whose "not found" was looked at: each forgot what the other had put there."""
+        twice = set()
+        for file in BACKEND.glob("*.py"):
+            for made in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+                if isinstance(made, ast.ClassDef):
+                    seen = set()
+                    for node in made.body:
+                        if isinstance(node, ast.Assign):
+                            names = {n.id for t in node.targets for n in (t.elts if isinstance(t, ast.Tuple) else [t]) if isinstance(n, ast.Name)}
+                        elif isinstance(node, ast.FunctionDef) and not any(isinstance(d, ast.Attribute) for d in node.decorator_list):  # not a property's own setter
+                            names = {node.name}
+                        else:
+                            continue
+                        twice |= {(file.name, made.name, name) for name in names & seen}
+                        seen |= names
+        self.assertEqual(twice, set())
+
 
 class EnterInAnAppsSearch(FastSetup):
     def before_enter(self, title, program, name):

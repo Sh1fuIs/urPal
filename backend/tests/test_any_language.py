@@ -47,6 +47,8 @@ class Asked(FastSetup):
 
     def small_model(self, sound, words, fields=None, thinking="low", every=False, patient=False):
         self.assertIsNone(sound)
+        if fields is small_ask.OWN_CHANGE:  # only asked where a card would come (test_what_was_named.AskedForItThemselves)
+            return {"asked": False, "only_theirs": False}
         self.questions.append(words)
         quoted = [json.loads(q) for q in re.findall(r'(?m)^(?:\d+\. )?("(?:[^"\\]|\\.)*")$', words)]
         if fields is small_ask.BUTTONS:
@@ -379,6 +381,14 @@ class Buttons(Asked):
         self.assertIs(by_name("L\u00f6schen")[1]["says_final"], True)
         self.assertNotIn("says_final", by_name("Weiter")[1])
 
+    def test_one_that_is_greyed_out_is_said_to_be_there(self):
+        """Real: "isn't in the window's list: give x and y for where you see it", for a button that only waited for a meter to be read."""
+        self.task.marks, self.controls = [], [dict(button("قراءة جديدة"), enabled=False), self.box]
+        got = self.task.click("Chat", {"name": "قراءة جديدة"})
+        self.assertEqual((got["ok"], self.asked), (False, []))
+        self.assertIn("greyed out", got["error"])
+        self.assertNotIn("x and y", got["error"])
+
     def test_a_spot_picked_by_eye(self):
         with patch.object(desktop_apps, "make_way"):
             for name, kind, final in (("Senden", "button", True), ("Weiter", "button", False), ("Senden", "link", False), ("Send", "button", True)):
@@ -428,6 +438,28 @@ class KeysOnThings(Asked):
         small_ask.DOWN[0] = time.time() + 60
         self.assertIn("send", self.press("enter", self.on("Abschicken", language=GERMAN)).casefold())
         self.assertIn("send", self.press("enter", self.on("")).casefold())  # and one without a name
+
+    def test_enter_on_a_page_where_nothing_was_written_asks_nothing(self):
+        """Real: "Press Enter? It may send what's typed" stopped a request to close a panel, on a page nobody had written a word in."""
+        page = {"kind": 50030, "name": "Gartenplaner", "rect": (0, 0, 900, 900), "text": False, "language": GERMAN}
+        for wants, typed, focus, asks in ((False, False, page, False), (False, True, page, True), (True, False, page, True), (False, False, dict(page, kind=50004, text=True), True)):
+            with patch.object(small_ask, "known", return_value={"send_it": wants}), patch.object(live_mode.Task, "typed_since", return_value=typed):
+                self.assertEqual("send" in self.press("enter", focus).casefold(), asks, (wants, typed, focus["kind"]))
+
+    def test_after_tab_its_what_has_the_keyboard_then_that_counts(self):
+        with patch.object(small_ask, "known", return_value={"send_it": False}), patch.object(live_mode.Task, "typed_since", return_value=False):
+            for keys in ("tab, enter", "shift+tab, tab, enter"):
+                self.assertIn("Send", self.press(keys, self.on("Send")))  # pressed without a word before
+                self.assertEqual(self.press(keys, self.on("Close")), "")
+            self.assertEqual(self.press("tab, enter", self.on("Send"), program="explorer.exe"), self.press("enter", self.on("Send"), program="explorer.exe"))
+
+    def test_the_space_bar_on_a_button_nobody_can_judge_asks_when_words_were_typed(self):
+        small_ask.DOWN[0] = time.time() + 60
+        for typed, asks in ((True, True), (False, False)):
+            with patch.object(live_mode.Task, "typed_since", return_value=typed):
+                self.assertEqual("Abschicken" in self.press("space", self.on("Abschicken", language=GERMAN)), asks)
+        with patch.object(live_mode.Task, "typed_since", return_value=True):
+            self.assertEqual(self.press("space", self.on("Next")), "")
 
     def box(self, name, searches=False):
         return {"kind": "textbox", "name": name, "searches": searches}
@@ -481,7 +513,7 @@ class WhatDoneSays(FastSetup):
         for more, held in (({"undone": True}, 0), ({}, 1)):
             with patch.object(live_mode.Task, "act", return_value={"ok": False, "error": "refused"}):
                 live = self.fast("cierra Spotify ahora mismo", [call("press_keys", keys="f5")] + [call("done", reply="Imposible cerrar Spotify.", missing=False, seen="nothing", **more)] * 2)
-            self.assertEqual(sum(1 for a in live.answers for r in a if r["name"] == "done" and not r["response"]["ok"]), held, more)
+            self.assertEqual(sum("did not work" in str(r["response"].get("error")) for a in live.answers for r in a if r["name"] == "done"), held, more)  # asked for another way, it is
 
 
 class TheQuestionItself(Asked):
@@ -548,5 +580,207 @@ class WhichLanguage(unittest.TestCase):
 import agents  # noqa: E402
 REAL_UNDERSTAND = agents.understand
 
+def row(name, place, kind="listitem", left=100):
+    top = 200 + 40 * place
+    return {"kind": kind, "name": name, "value": "", "enabled": True, "x": 200, "y": top + 20, "rect": (left, top, left + 200, top + 40)}
+
+
+class AListThatSortsItself(Asked):
+    """Between the look and the click a list can put itself in another order. Real: flat 7 was asked for, flat 8 had come up to its spot and was opened and ticked, told as flat 7."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(patch.object(live_mode.Task, "title", return_value="Meters"))
+        self.start(patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 1000, 1000)))
+        self.start(patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (int(x), int(y))))
+        self.start(patch.object(desktop_apps, "make_way"))
+        self.web = self.start(patch.object(live_mode.ui_tree, "web_part", return_value=9))
+        self.now = self.start(patch.object(live_mode.ui_tree, "controls", return_value=[]))
+        self.names = self.start(patch.object(live_mode.ui_tree, "names_at", return_value=[]))
+        self.task = live_mode.Task("read flat 7", quiet)
+        self.task.hwnd = self.task.marks_for = 5
+
+    def moved(self, before, after, wanted):
+        """(what's at the wanted one's old spot, the thing itself now) when the list was `before` and is `after`."""
+        listed = {n: row(name, n) for n, name in enumerate(before)}
+        self.task.marks = [listed]
+        self.now.return_value = [row(name, n) for n, name in enumerate(after)]
+        item = next(i for i in listed.values() if i["name"] == wanted)
+        self.names.return_value = [after[before.index(wanted)]]
+        moved = self.task.moved_away(item)
+        return moved, (self.task.went or {}).get("name")
+
+    def test_the_thing_is_found_where_it_stands_now(self):
+        for before, after in (
+                (["شقة ٧ آخر قراءة ١٠:٣١", "شقة ٨ آخر قراءة ١٠:٣٠"], ["شقة ٨ آخر قراءة ١٠:٣٥", "شقة ٧ آخر قراءة ١٠:٣١"]),
+                (["Flat 7", "Flat 8"], ["Flat 8", "Flat 7"]),
+                (["Квартира 7, вода", "Квартира 8, вода"], ["Квартира 8, вода", "Квартира 7, вода"]),
+                (["七号室 10:31", "八号室 10:30"], ["八号室 10:35", "七号室 10:31"]),
+                (["report 12.pdf", "report 13.pdf"], ["report 13.pdf", "report 12.pdf"])):
+            for page in (9, None):
+                self.web.return_value = page
+                self.assertEqual(self.moved(before, after, before[0]), (after[0], after[1]), (before[0], page))
+
+    def test_also_when_its_own_words_changed_a_little(self):
+        before, after = ["شقة ٧ آخر قراءة ١٠:٣١", "شقة ٨ آخر قراءة ١٠:٣٠"], ["شقة ٨ آخر قراءة ١٠:٣٥", "شقة ٧ آخر قراءة ١٠:٣٤"]
+        self.assertEqual(self.moved(before, after, before[0]), (after[0], after[1]))
+
+    def test_one_that_only_changed_its_words_where_it_stands_is_clicked_as_ever(self):
+        for before, after in ((["Like 12", "Like 12 ", "Reply"], ["Like 13", "Like 12 ", "Reply"]), (["Slide 2 of 5", "Next"], ["Slide 3 of 5", "Next"]),
+                              (["Входящие 5", "Архив"], ["Входящие 6", "Архив"]), (["受信箱 5", "保存"], ["受信箱 6", "保存"])):
+            for page in (9, None):
+                self.web.return_value = page
+                self.assertEqual(self.moved(before, after, before[0]), ("", None), before[0])
+
+    def test_a_window_whose_thing_is_still_there_is_not_listed_again(self):
+        self.web.return_value = None
+        self.names.return_value = ["Flat 7"]
+        self.assertEqual(self.task.moved_away(row("Flat 7", 0)), "")
+        self.now.assert_not_called()
+
+    def test_another_thing_is_known_as_such_in_any_letters(self):
+        for want, have, same in (("сохранить", "Сохранение", True), ("сохранить", "Удалить", False), ("المياه", "مياه", True), ("ماء بارد", "كهرباء", False), ("保存", "另存为", False),
+                                 ("保存", "保存する", True), ("Save", "保存", True), ("water", "ماء", True), ("в архив", "Удалить вход", False), ("Größe", "Größe ändern", True), ("メッセージ入力欄", "メッセージを入力", True)):
+            self.assertIs(live_mode.fits(want, have), same, (want, have))
+
+    def click(self, before, after, **result):
+        listed = {n: row(name, n) for n, name in enumerate(before)}
+        self.task.marks, self.now.return_value = [listed], [row(name, n) for n, name in enumerate(after)]
+        with patch.object(live_mode.Task, "off_limits", return_value=""), patch.object(agent, "confirms_loss", return_value=False), \
+                patch.object(live_mode.Task, "judge", return_value=({}, "", "")), \
+                patch.object(agent, "click_in_window", return_value={"ok": True, **result}) as clicked:
+            return self.task.click("Meters", {"mark": 0, "name": before[0]}), clicked
+
+    def test_the_click_goes_where_the_thing_is_now(self):
+        done, clicked = self.click(["Flat 7", "Flat 8"], ["Flat 8", "Flat 7"], pressed="Flat 7")
+        self.assertEqual(clicked.call_args.args[2:4], ("Flat 7", False) if isinstance(clicked.call_args.args[2], str) else (260, "Flat 7"))
+        self.assertIn("Flat 7", done["clicked"])
+        self.assertNotIn("check", done)
+
+    def test_what_was_pressed_is_told_when_it_slipped_in_the_moment_of_the_press(self):
+        done, _ = self.click(["Flat 7", "Flat 8"], ["Flat 7", "Flat 8"], pressed="Flat 8")
+        self.assertIn("Flat 8", done["clicked"])
+        self.assertIn("not 'Flat 7'", done["check"])
+        done, _ = self.click(["Flat 7", "Flat 8"], ["Flat 7", "Flat 8"], pressed="Open Flat 7")
+        self.assertNotIn("check", done)
+
+
+class ChecksThatOnlyKnewEnglish(Asked):
+    """What a request asks for by its meaning, once that is known: nobody is waited for."""
+    says = {"Schreib die Preise auf und speichere sie als Dokumente\\preise.txt": {"means": "Write down the prices and save them as Documents\\preise.txt"},
+            "Lies mir preise.txt vor": {"means": "Read preise.txt to me"}, "abre otra pesta\u00f1a": {"means": "Open another tab"}, "nimm zwei Agenten": {"means": "Use two agents"}}
+
+    def test_in_another_language_too_once_its_known(self):
+        for words, pattern, meant in ((*list(self.says)[:1], live_mode.SAVES, True), (list(self.says)[1], live_mode.SAVES, False), (list(self.says)[2], live_mode.AGAIN_ASKED, True),
+                                      (list(self.says)[3], live_mode.ASKS_AGENTS, True)):
+            task = live_mode.Task(words, quiet)
+            self.assertFalse(task.says(pattern))
+            self.assertEqual(self.questions, [])      # it isn't asked for this
+            small_ask.about(words)
+            self.assertEqual(task.says(pattern), meant, words)
+            self.questions.clear()
+        self.assertTrue(live_mode.Task("save it as a.txt", quiet).says(live_mode.SAVES))
+        self.assertEqual(self.questions, [])
+
+    def test_a_file_they_asked_for_is_looked_for(self):
+        words = list(self.says)[0]
+        self.assertEqual(live_mode.Task(words, quiet).files_to_make(), [])
+        small_ask.about(words)
+        self.assertEqual(live_mode.Task(words, quiet).files_to_make(), ["preise.txt"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedWithAPicture(unittest.TestCase):
+    """small_ask.shown: the one question that goes with a picture of the window."""
+
+    def setUp(self):
+        for kept in (small_ask.ASKED,):
+            kept.clear()
+            self.addCleanup(kept.clear)
+        small_ask.DOWN[0], self.sent, self.says = 0.0, [], {"there": "The kite  is up in the air", "happened": "yes"}
+        for p in (patch.object(agent, "read_key", return_value="key"), patch.object(agent, "log_line"), patch("agents.usual_hearers", return_value=["small"]), patch("agents.library.count_request"),
+                  patch("agents.urllib.request.urlopen", side_effect=self.answer)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(small_ask.DOWN.__setitem__, 0, 0.0)
+
+    def answer(self, request, timeout=None):
+        import io
+        self.sent.append(json.loads(request.data))
+        if self.says is None:
+            raise OSError("no internet")
+        return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(self.says)}]}}]}).encode())
+
+    def test_it_goes_along(self):
+        self.assertEqual(("yes", "The kite is up in the air"), small_ask.shown("fly the kite", "pressing e", "It's flying.", "picture: a kite", b"PNG"))
+        parts = self.sent[0]["contents"][0]["parts"]
+        self.assertEqual({"mimeType": "image/png", "data": "UE5H"}, parts[0]["inlineData"])
+        for words in ("fly the kite", "pressing e", "It's flying.", "picture: a kite"):
+            self.assertIn(words, parts[1]["text"])
+
+    def test_another_picture_is_another_question(self):
+        for picture in (b"one", b"two", b"two"):
+            small_ask.shown("fly the kite", "", "It's flying.", "", picture)
+        self.assertEqual(2, len(self.sent))
+
+    def test_with_nobody_to_ask(self):
+        self.says = None
+        self.assertEqual((None, ""), small_ask.shown("fly the kite", "", "It's flying.", "", b"PNG"))
+        self.assertEqual((None, ""), small_ask.shown("fly the kite", "", "It's flying.", "", None))
+
+
+class FiguresOfAnyScript(unittest.TestCase):
+    """Real (Dec 28, a page in Arabic): the button "شقة ٧ آخر قراءة ١٠:٣١" was called "شقة ٧", that wasn't found, and nothing told that the list has it."""
+    SHOWN = {1: "شقة ٢٧ آخر قراءة ٩:٠٢", 2: "شقة ٧ آخر قراءة ١٠:٣١", 3: "شقة ١٧ آخر قراءة ٨:١٥", 4: "طباعة"}
+
+    def test_the_longer_name_is_told(self):
+        task = object.__new__(live_mode.Task)
+        task.marks = [{n: {"name": name} for n, name in self.SHOWN.items()}]
+        for asked in ("شقة ٧", "شقة 7", "\u200fشقة ٧"):
+            told = task.alike(asked)
+            self.assertIn("2: '", told, asked)
+            self.assertNotIn("1: '", told, asked)
+            self.assertNotIn("3: '", told, asked)
+        self.assertEqual("", task.alike("حفظ"))
+
+    def test_a_number_read_in_other_figures_was_read(self):
+        """Real: a page showed 392.7 and 1625 in Arabic figures, and the line with both was held: "3927 is nowhere in what you've seen"."""
+        self.assertEqual(live_mode.numbers_in("٣٩٢٫٧ م³ · ١٬٦٢٥ · १,६२५.00 · １２３"), {"3927", "1625", "123"})
+        self.assertEqual(live_mode.plain_words("المياه: ٣٩٢٫٧"), live_mode.plain_words("المياه 392.7"))
+        self.assertEqual(live_mode.numbers_in("3 files, 10:30, 1 625"), {"3", "10", "30", "1", "625"})
+        self.assertEqual(live_mode.numbers_in("1 625 kWh, 12\u202f345\u202f678, 1'204", seen=True) & {"1625", "12345678", "1204"}, {"1625", "12345678", "1204"})
+
+    def test_what_a_page_showed_in_other_figures_is_typed(self):
+        for shown, text in (("الماء ٣٩٢٫٧ الكهرباء ١٦٢٥", "december water 392.7 power 1625"), ("Strom 1 625 kWh", "power 1625"), ("Courant 1625 kWh", "courant 1\u202f625"),
+                            ("बिजली १,६२५", "power 1625"), ("Strom 1'625", "Strom 1,625")):
+            task = live_mode.Task("write the readings down", quiet)
+            with patch.object(live_mode, "program_of", side_effect=lambda hwnd: {5: "pad.exe", 9: "reader.exe"}[hwnd]), patch.object(live_mode, "is_browser", return_value=False), \
+                    patch.object(live_mode.Task, "title", lambda task: str(task.hwnd)), patch.object(live_mode.Task, "source_name", return_value="the page"), patch.object(agent, "log_line"):
+                for hwnd, words in ((5, "Notes"), (9, shown)):
+                    task.hwnd = hwnd
+                    task.note_numbers(words)
+                    task.acted_in.add(hwnd)
+                task.hwnd = 5
+                self.assertEqual(task.unread_numbers(text), "", text)
+                self.assertIn("1652", task.unread_numbers("power 1652"))
+
+    def test_an_answer_read_in_other_figures_is_proven(self):
+        for reply, seen, page in (("We used 392.7 litres.", "الماء ٣٩٢٫٧", "عداد\nالماء ٣٩٢٫٧\nالكهرباء ٥"), ("1 625 kWh i år", "Förbrukning 1625 kWh", "Förbrukning 1625 kWh\nPris"), ("1625 kWh", "Förbrukning 1 625 kWh", "Förbrukning 1 625 kWh\nPris")):
+            task = live_mode.Task("how much was it", quiet)
+            task.hwnd, task.numbers, task.first_window, task.read_words = 2, {}, (1, "Chat"), {}
+            with patch.object(live_mode.Task, "title", lambda task: "Zähler"), patch.object(live_mode.ui_tree, "document_text", return_value=""), patch.object(agent, "log_line"), \
+                    patch.object(live_mode.Task, "only_looking", return_value=True), patch.object(live_mode.Task, "lists_nothing", return_value=False):
+                task.been, task.trail_of = {"a": 1}, task.done
+                task.note_numbers(page)
+                self.assertEqual(task.unproven({"reply": reply, "seen": seen}), "", reply)
+                self.assertTrue(task.unproven({"reply": "938 litres", "seen": seen}), reply)
+
+    def test_a_figure_is_what_it_says(self):
+        rows = [{"kind": "button", "name": name, "x": 500, "y": 100 * n, "enabled": True} for n, name in enumerate(("شقة ٢٧", "شقة ٧", "房间 １２", "कमरा ५", "\u200e12/28/2026"))]
+        for asked, y in (("شقة 7", 100), ("شقة ٧", 100), ("房间 12", 200), ("कमरा 5", 300), ("12/28/2026", 400), ("شقة 27", 0)):
+            self.assertEqual(y, (agent.find_named(rows, asked)[0] or {}).get("y"), asked)
+        self.assertFalse(live_mode.other_number("شقة 7", "شقة ٧"))
+        self.assertTrue(live_mode.other_number("شقة 7", "شقة ٢٧"))

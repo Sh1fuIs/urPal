@@ -111,6 +111,41 @@ class TheMicrophoneAnswers(CardSetup):
             agent.let_go_of_cards()
             self.step.join(2)
 
+    def lines(self):
+        return [k["text"] for kind, k in self.events if kind == "approval_heard"]
+
+    def test_words_that_cant_answer_it_are_shown_on_the_card(self):
+        # Real: "Send" was misheard, and the card stayed up as if nobody had said anything.
+        heard = lambda words, **more: {"heard": words, "answer": "nothing", **more}  # noqa: E731
+        for got, shown in (([heard("sand"), heard("ascend")], "\u201csand\u201d"), ([heard("", talking_to="nobody"), heard("bhej")], "\u201cbhej\u201d"), (ConnectionError("busy"), "couldn't hear"),
+                           ([heard("", talking_to="nobody")] * 2, None), ([heard("yes mom, coming", talking_to="somebody_else")] * 2, None)):  # the room, and talk that isn't for urPal
+            self.events.clear()
+            allowed, (pieces, live, asked) = self.ask(), self.ears(got)
+            self.say(pieces)
+            self.assertTrue(self.until(lambda: asked))
+            self.until(self.lines, 0.3 if shown else 0.05)
+            self.assertEqual((allowed, live.sound, len(self.lines())), ([], [], int(bool(shown))), got)
+            if shown:
+                self.assertIn(shown, self.lines()[0])
+            agent.let_go_of_cards()
+            self.step.join(2)
+
+    def test_a_yes_that_doesnt_count_says_why(self):
+        yes = {"heard": "yes", "answer": "yes"}
+        self.ask(risk="Deletes files or settings")
+        pieces, _, _ = self.ears(yes)
+        self.say(pieces)
+        self.assertTrue(self.until(self.lines))
+        self.assertIn("click", self.lines()[0])
+        self.assertIn("very soft", card_ear.no_answer("yes", "yes", {}, True))
+
+    def test_the_page_shows_it(self):
+        root = Path(__file__).resolve().parents[2] / "frontend/project"
+        self.assertIn("approval.heard ?", (root / "components/jarvis/approval-bubble.tsx").read_text(encoding="utf-8"))
+        self.assertIn("'approval_heard'", (root / "lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8"))
+        # What agent.by_voice() says about a card was dropped on the way to it: with voice on, the card named its keys and never that a yes or no will do.
+        self.assertIn("voice: event.voice", (root / "lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8"))
+
     def test_a_risky_card_needs_a_click_for_yes_but_takes_a_no(self):
         allowed, (pieces, _, asked) = self.ask(risk="Deletes files or settings"), self.ears({"heard": "yes", "answer": "yes"})
         self.say(pieces)

@@ -244,10 +244,10 @@ class APicture(FastSetup):
 
     def test_a_click_in_a_plain_part_needs_no_close_up(self):
         for ground, close_up in ((canvas(), False), (box(canvas(), 80, 40, 120, 80, BLUE), True)):
-            with patch.object(self.task, "drag_look", return_value=sample(ground)), patch.object(self.task, "close_up", return_value={"ok": True, "close": "up"}) as asked:
+            with patch.object(self.task, "look_round", return_value=sample(ground)), patch.object(self.task, "close_up", return_value={"ok": True, "close": "up"}) as asked:
                 self.assertTrue(self.task.act("click", {"name": "inside the house", "x": 500, "y": 500})["ok"])
             self.assertEqual(asked.called, close_up)
-        with patch.object(self.task, "drag_look", return_value=sample(canvas())), patch.object(self.task, "close_up", return_value={"ok": True, "close": "up"}) as asked:
+        with patch.object(self.task, "look_round", return_value=sample(canvas())), patch.object(self.task, "close_up", return_value={"ok": True, "close": "up"}) as asked:
             self.task.act("click", {"name": "the roof tool", "x": 50, "y": 50})  # beside the picture
         self.assertTrue(asked.called)
 

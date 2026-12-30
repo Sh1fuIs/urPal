@@ -565,20 +565,37 @@ async function pageType(text, replace, look, by) {
   const plain = value => String(value || '').replace(/\s+/g, ' ').trim()
   const now = () => field ? el.value : el.innerText
   const there = () => plain(now()).includes(plain(text).slice(0, 200))
-  if (replace && plain(now())) { all(); put('') } // as ctrl+a and backspace would
+  // A turn of the page's own work: unlike a timer, it isn't slowed on a page nobody sees.
+  const soon = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r() }; c.port2.postMessage(0) })
+  const until = async (ready, most) => { const end = performance.now() + most; while (!ready() && performance.now() < end) await soon(); return ready() }
+  const allNoticed = async () => { // everything selected, and the editor's own code has heard of it: 2 to 4 ms
+    let heard = false
+    const hears = () => { heard = true }
+    doc.addEventListener('selectionchange', hears)
+    all()
+    await until(() => heard, 100)
+    doc.removeEventListener('selectionchange', hears)
+    await soon()
+  }
+  const had = replace ? plain(now()) : ''
+  const left = () => { // some of the old text still stands around the new one
+    const [whole, mine, old] = [now(), text, had].map(one => plain(one).replace(/[ \u200b-\u200d\u2060]/g, ''))
+    const rest = whole.replace(mine, () => '')
+    return rest !== whole && (rest.includes(old) || rest.length > 1 && old.includes(rest))
+  }
+  // The first letters take the old text's place. Not deleted first in a rich editor: WhatsApp's ignores a script's delete and lets go of the selection,
+  // and "see you at 5", an old draft, stood behind the new words.
+  if (had && field) { all(); put('') } else if (had) await allNoticed()
   // Letter by letter, for the user to see: 0.35 s at most, several at once when there are many. All at once: a long text, a page
   // nobody sees (Chrome slows its clock), and in a rich editor what it would make a list, a link or a menu of.
   const letters = [...text]
   const flows = letters.length > 1 && letters.length <= 1000 && !document.hidden &&
     (field ? !/^(number|email)$/.test(el.type || '') : !/[@#/\\`*_~[\]{}<>()=:|\t\n]|^\s*([-+]|\d+\.)\s/.test(text))
-  if (!flows) {
-    if (!put(text)) return { ok: false }
-    return { ok: true, verified: there() }
-  }
+  if (!flows && !put(text)) return { ok: false }
   const began = performance.now()
   const time = Math.min(350, letters.length * 30)
   let sent = 0
-  while (sent < letters.length) {
+  while (flows && sent < letters.length) {
     let front = doc.activeElement
     while (front && front.shadowRoot && front.shadowRoot.activeElement) front = front.shadowRoot.activeElement
     if (front !== el) {
@@ -591,9 +608,14 @@ async function pageType(text, replace, look, by) {
     sent = due
     if (sent < letters.length) await new Promise(r => setTimeout(r, 10))
   }
-  if (!sent) return { ok: false }
-  if (!there() && field && el.isConnected && (replace || look) && doc.activeElement === el) { all(); put(text) } // it was empty before
-  return { ok: true, verified: there() } // never "failed" with a part typed: it would be typed a second time
+  if (flows && !sent) return { ok: false }
+  if (flows && !there() && field && el.isConnected && (replace || look) && doc.activeElement === el) { all(); put(text) } // it was empty before
+  const arrived = field ? there() : await until(there, 250) // a rich editor shows it a moment later
+  if (had && !field && left() && !await until(() => !left(), 100)) { // once more, all of it at once; else the real keys do it
+    await allNoticed()
+    if (!put(text) || !await until(() => there() && !left(), 150)) return { ok: false, kept: true }
+  }
+  return { ok: true, verified: arrived } // never "failed" with a part typed: it would be typed a second time
 }
 
 /** Runs in the page: the approval card beside the spot, turned to the other side near the window's edge. Answers only a

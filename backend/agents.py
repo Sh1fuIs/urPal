@@ -107,7 +107,22 @@ def set_count(count):
     agent.log_line(f"AGENT setting: {'always one agent' if count == 1 else 'two agents when it helps'}")
 
 
-def parts_of(args, front=None):
+def same_twice(parts, request=""):
+    """Whether two parts look for the same thing at the same place, only in other words. Real: two agents were sent to one site with one question, and it took 66 s. On one site each
+    part must have something of its own from the request (another city, another person), however the rest is worded. No words are looked for, so it holds in any language."""
+    if "" in (sites := [urllib.parse.urlsplit(address(p.get("open"))).netloc.casefold().removeprefix("www.") for p in parts]) or len(set(sites)) > 1:
+        return False  # two sites with one question: comparing them is what two agents are for
+
+    def telling(text):  # no "the" or "in": they stand in one part and not in the other by chance
+        return {word.casefold() for word in re.findall(r"\w+", str(text)) if len(word) > 3 or not word.isascii() or not word.isalpha() or word[:1].isupper()}
+    tasks = [telling(p["task"]) for p in parts]
+    asked = {word.casefold() for word in re.findall(r"\w+", str(request))}
+    if any(task & asked for task in tasks):  # else it was written down in another language than they asked in: what the parts say has to do
+        tasks = [task & asked for task in tasks]
+    return any(not task - set().union(*tasks[:n], *tasks[n + 1:]) for n, task in enumerate(tasks))
+
+
+def parts_of(args, front=None, request=""):
     """The parts the main agent made, when there are two to do side by side on the web; else []. Not in apps: Paint's menu
     closed each time the other agent typed or clicked, so a line came out for a filled circle. front: the window in front."""
     parts = args.get("parts")
@@ -124,6 +139,9 @@ def parts_of(args, front=None):
         return []  # one window for two agents, or an app
     if not all(h or address(p.get("open")) for h, p in zip(here, parts)):
         agent.log_line("AGENT not split: a part isn't on a website")
+        return []
+    if same_twice(parts, request):
+        agent.log_line("AGENT not split: both parts look for the same at the same place")
         return []
     return parts
 
@@ -390,10 +408,12 @@ def spent(model, key, error):
     SPENT[model] = time.time() + (1800 if daily else 20)
 
 
-def understand(sound, words, fields=None, thinking="low", every=False, patient=False):
+def understand(sound, words, fields=None, thinking="low", every=False, patient=False, picture=None):
     """What was said while the agents work: MEANING's fields, from the model that answers first; `every`: a list, with what each of them says in time. An ordinary request, not a Live session: a key allows two of those
-    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up. sound None: the question is about words only (small_ask.py)."""
+    at once, and the agents have them. Sent into theirs instead, "not Flipkart" also made the Amazon agent give up. sound None: the question is about words only, or about a picture, a PNG (small_ask.py)."""
     parts = [{"text": words}]
+    if picture:
+        parts.insert(0, {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(picture).decode()}})
     if sound is not None:
         wav = io.BytesIO()
         with wave.open(wav, "wb") as file:
@@ -427,7 +447,7 @@ def understand(sound, words, fields=None, thinking="low", every=False, patient=F
     for again in (False, True):  # both busy: once more
         if again and asked[0] in SPARE_HEARERS:
             time.sleep(0.5)  # they're refused now and then when many were asked, and let in again a moment later
-        answers, asked, said = queue.Queue(), hearers(every), []
+        answers, asked, said = queue.Queue(), hearers(every) if not picture else usual_hearers() or list(HEARERS), []  # the spare ones hear and read, but aren't shown pictures
         later, due = list(asked[1:]) if patient else [], 0
         for model in asked[:1] if patient else asked:
             threading.Thread(target=one, args=(model, answers), name="urPal ears ask", daemon=True).start()
@@ -1129,34 +1149,108 @@ def question(system, tool, thinking):
             "tools": live_mode.one_at_a_time(model, [{"functionDeclarations": [tool]}]), "systemInstruction": {"parts": [{"text": system}]}}
 
 
-def ask(system, tool, words, thinking, wait=20, png=None):
-    """One question (with a picture) to a Live session of its own, answered with the one tool within `wait` seconds: its arguments."""
-    setup = question(system, tool, thinking)
+SPENT_WAIT = 1.5  # seconds the count of what a question took is waited for, after its answer is on its way
+
+
+def with_room(model):
+    """The first key that isn't over its limit a minute for this model; "" when none has room now. Real: a session refused for that was asked for again every second, and each question first waited to be refused."""
+    keys = [k for k in dict.fromkeys((agent.read_key("api_key.txt"), agent.read_key("api_key_backup.txt"))) if k]
+    return next((k for k in keys if live_mode.KEY_FULL.get((model, k), 0) < time.time()), "")
+
+
+def full(model, key, why):
+    """Notes that this key is over its limit a minute, when that's why Gemini closed the session."""
+    if live_mode.cooling(why):
+        live_mode.KEY_FULL[(model, key)] = time.time() + live_mode.KEY_FULL_FOR
+        return True
+    return False
+
+
+def written_off(live, model, count):
+    """Closes a session that has answered, and writes down what it took: how much a key can use in a minute is what a long request comes up against first."""
+    try:
+        end = time.time() + SPENT_WAIT
+        while not count and time.time() < end:
+            message = live.next(end - time.time()) or {}
+            count = message.get("usageMetadata")
+            if "_closed" in message:
+                break
+        if count:
+            agent.log_line(f"FAST a question took {count.get('totalTokenCount')} tokens: {count.get('promptTokenCount')} to read, {count.get('thoughtsTokenCount') or 0} to think | {model}"
+                           + "".join(f", {one.get('modality')} {one.get('tokenCount')}" for one in count.get("promptTokensDetails") or [] if isinstance(one, dict)))
+    except Exception:  # noqa: BLE001 - only a count
+        pass
+    finally:
+        live.ws.close()
+
+
+class Silent(ConnectionError):
+    """A session that was asked and never said a word in all the time it had: over its limit a minute, nearly always. Real: of 30 of them the next question got no answer either in 26, and a game waited 25 s
+    for each of its moves, seven times on end."""
+
+
+SILENT_FOR = 45  # seconds the key of a silent session isn't asked again for: the backup key is, or the next model, at once
+ONLY_THE_TOOL = "Answer now by calling {name}, once, with what you know: nobody reads what you say in words."
+
+
+def ask(system, tool, words, thinking, wait=20, png=None, gone=None):
+    """One question (with a picture, or several) to a Live session of its own, answered with the one tool within `wait` seconds: its arguments. A key that's over its limit a minute makes room for the backup key.
+    gone: tells whether nobody needs the answer any more: the session is closed then, and takes no more of the limit."""
+    setup, model = question(system, tool, thinking), live_mode.THINK_MODEL if thinking else live_mode.MODEL
+    key = with_room(model)
+    if not key and any(live_mode.KEY_FULL.get((model, k), 0) > time.time() for k in (agent.read_key("api_key.txt"), agent.read_key("api_key_backup.txt")) if k):
+        raise ConnectionError("over the limit a minute, not asked again yet")
+    while True:
+        try:
+            return _ask(setup, model, key or agent.read_key("api_key.txt"), tool, words, wait, png, gone)
+        except Silent:
+            live_mode.KEY_FULL[(model, key)] = time.time() + SILENT_FOR
+            raise
+        except ConnectionError as error:
+            other = with_room(model) if full(model, key, error) else ""
+            if not other or other == key:
+                raise
+            agent.log_line("FAST a question goes to the backup key: the first is over its limit a minute")
+            key = other
+
+
+def _ask(setup, model, key, tool, words, wait, png, gone=None):
     live, first = live_mode.Ready.take(setup) or (None, None)  # connected ahead
     if live is None:
         live = live_mode.Live.__new__(live_mode.Live)
-        live.start(agent.read_key("api_key.txt"), setup)
+        live.start(key, setup)
+    answered = False
     try:
         first = first or live.next(live_mode.SETUP_WAIT) or {}
         if "setupComplete" not in first:
             raise ConnectionError(first.get("_closed", "no answer"))
-        if png:
+        for one in png if isinstance(png, (list, tuple)) else [png] if png else ():
             live.pictures = 0
-            live.frame(png)
+            live.frame(one)
         live.text(words)
-        end, ended = time.time() + wait, False
+        end, ended, heard = time.time() + wait, 0, False
         while time.time() < end:
             agent.check_stop()
+            if gone and gone():
+                raise ConnectionError("nobody needs it any more")
             message = live.next(0.25) or {}
             if "_closed" in message:
                 raise ConnectionError(message["_closed"])
-            ended = ended or bool((message.get("serverContent") or {}).get("turnComplete"))
+            heard = heard or bool(message.get("serverContent") or message.get("toolCall"))
             for call in (message.get("toolCall") or {}).get("functionCalls") or []:
                 if call.get("name") == tool["name"]:
+                    answered = True
+                    threading.Thread(target=written_off, args=(live, model, message.get("usageMetadata")), daemon=True, name="urPal closes a session").start()
                     return call.get("args") or {}
-        raise ConnectionError("no answer in time" + (", its turn ended without the tool" if ended else ""))
+            if (message.get("serverContent") or {}).get("turnComplete"):  # it answered in words, or not at all: nothing more would come. Real: 8.6 to 14 s were waited out then, three times
+                ended += 1
+                if ended > 1:
+                    raise ConnectionError("its turn ended without the tool, twice")
+                live.text(ONLY_THE_TOOL.format(name=tool["name"]))
+        raise (ConnectionError if heard else Silent)("no answer in time" + (", its turn ended without the tool" if ended else ""))
     finally:
-        live.ws.close()
+        if not answered:
+            live.ws.close()
 
 
 # The search step: when an agent, the main one or one of the two, can't find something, this finds out where that can be seen, in the background,

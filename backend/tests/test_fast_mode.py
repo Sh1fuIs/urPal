@@ -87,7 +87,7 @@ class FastSetup(unittest.TestCase):
         self.start(patch.object(live_mode.ui_tree, "names_at", return_value=[]))  # nor what is at a spot
         self.start(patch.object(live_mode.ui_tree, "focus_info", return_value=None))  # nor where the cursor is
         self.page = ""
-        self.start(patch.object(live_mode.ui_tree, "document_text", side_effect=lambda hwnd, limit: self.page[:limit]))  # nor a page's text
+        self.start(patch.object(live_mode.ui_tree, "document_text", side_effect=lambda hwnd, limit, **k: self.page[:limit]))  # nor a page's text
         self.address = ""
         self.start(patch.object(live_mode.ui_tree, "document_url", side_effect=lambda hwnd: self.address))  # nor its address
         self.start(patch.object(live_mode.ui_tree, "address_shown", return_value=None))  # nor what the address bar holds

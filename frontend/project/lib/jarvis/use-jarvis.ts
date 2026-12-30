@@ -187,7 +187,7 @@ export function useJarvis() {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
               explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk,
-              trust_folder: event.trust_folder }
+              trust_folder: event.trust_folder, voice: event.voice }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
           } else if (event.type === 'undo') {
             const undoEvent = event
@@ -203,6 +203,9 @@ export function useJarvis() {
                 decision: 'run' as const, undo: undoEvent.id }
               return [...current, { id: nextMessageId, role: 'jarvis', text: undoEvent.explanation, approval, at: Date.now() }]
             })
+          } else if (event.type === 'approval_heard') {
+            setMessages(current => current.map(message =>
+              message.approval?.id === event.id ? { ...message, approval: { ...message.approval, heard: event.text } } : message))
           } else if (event.type === 'approval_result') {
             // The card is answered: "Waiting for your approval" no longer says what's happening.
             setActivity(current => /^Waiting for your approval/.test(current) ? (event.decision === 'cancel' || event.decision === 'timeout' ? 'Cancelled' : 'Working') : current)

@@ -59,7 +59,7 @@ def button_read(one, says):
     return "title" if button and heard[:len(button)] == button and plain(says.get("title"))[:len(heard)] == heard else ""
 
 
-def meant(sound, says):
+def meant(sound, says, to_us=None):
     """(the answer, the words) of a spoken answer to a card, when two of urPal's listening models say the same by themselves. Real Gemini, asked once: only
     a fan was heard as "enter", a yes, and "Yes Mom, I'm coming" would have sent the message."""
     import agents
@@ -68,6 +68,8 @@ def meant(sound, says):
     if len(got) < 2 and (got[0].get("answer") == "yes" or button_read(got[0], says)):  # the other one is busy or slow: the same question once more
         got.append(agents.understand(sound, question, ANSWER, "minimal"))
     heard = [" ".join(str(one.get("heard") or "").split())[:200] for one in got]
+    if to_us is not None:  # the words that at least one of them heard as said to urPal
+        to_us += [words[:60] for one, words in zip(got, heard) if words and one.get("talking_to") == "assistant"]
     answers = {one.get("answer") if words and one.get("talking_to") == "assistant" else "nothing" for one, words in zip(got, heard)}
     if not answers <= {"yes", "no", "something_else"}:
         return "nothing", " / ".join(heard)
@@ -77,18 +79,30 @@ def meant(sound, says):
     return answers.pop() if len(answers) == 1 else "something_else", " / ".join(heard)
 
 
+def no_answer(answer, heard, says, faint):
+    """The line a card shows when words meant for it couldn't answer it; "" when nobody spoke to it. Real: "Send" was misheard, the card stayed up as if nothing had been said, and they said it
+    again and again."""
+    if answer == "yes":
+        return "This one needs a click." if says.get("risk") else "That was very soft. Say yes once more, a bit closer, or click." if faint else ""
+    return f"Heard \u201c{heard}\u201d. Say yes or no, or click." if heard else ""
+
+
 def settle(card, sound, faint=False):
     """Answers the card with what was said. "yes", "no", "something_else", "nothing", or "" when it couldn't be understood. A risky card (it deletes,
     pays ...) gets its yes only by a click, as it does with the keys; and a yes much softer than the user's own voice is somebody else's."""
     ident, says = card
-    began = time.time()
+    began, to_us = time.time(), []
     try:
-        answer, heard = meant(sound, says)
+        answer, heard = meant(sound, says, to_us)
     except (OSError, ConnectionError, ValueError) as error:
         agent.log_line(f"CARD by voice: not understood ({type(error).__name__}: {str(error)[:80]})")
+        agent.tell_card(ident, "I couldn't hear that. Say yes or no once more, or click.")
         return ""
     why = "" if answer != "yes" else " (risky: only a click says yes)" if says.get("risk") else " (much softer than the user: not taken)" if faint else ""
     agent.log_line(f"CARD by voice: {answer}{why}, {time.time() - began:.1f}s | {heard[:160]} | {str(says.get('title'))[:80]}")
+    told = no_answer(answer, to_us[0] if to_us else "", says, faint) if why or answer == "nothing" else ""
+    if told:
+        agent.tell_card(ident, told)
     if answer == "yes":
         return "yes" if not why and agent.decide(ident, "run") else "nothing"
     if answer == "no":

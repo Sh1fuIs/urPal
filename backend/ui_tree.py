@@ -22,6 +22,7 @@ READ_ONLY = 30046  # a value that can't be changed: File Explorer's Date modifie
 # Whether a checkbox is ticked and a radio button chosen: Paint's "Maintain aspect ratio" was clicked twice, on and
 # off again, because the list didn't say which it was.
 TOGGLE_STATE, IS_SELECTED = 30086, 30079
+CAN_PRESS = 30031  # it does something when pressed: said by Windows for any part of a page or app with a click of its own, whatever it calls itself
 LEAST, MOST = 30049, 30050  # how far a number box goes
 DESCENDANTS = 4
 
@@ -37,6 +38,11 @@ USEFUL = {"button", "checkbox", "combobox", "textbox", "link", "listitem", "menu
 CLICKABLE = USEFUL - {"text", "image", "document"}
 # A drawing area ("Using Text tool on Canvas" in Paint) is listed as "canvas": where it is can't be told by eye on a small one.
 CANVAS, AREAS = re.compile(r"(?i)\bcanvas$"), {"group", "image", "custom", "pane", "document"}
+# What a page or app can put a click of its own on without calling it a button. Real: the word "Close" in a tips panel was only text to Windows, so it had no number, and four
+# clicks aimed by eye missed it. The second lot already is something to click when it has a name; without one it wasn't listed at all.
+PARTS, NAMELESS = {"group", "pane", "text", "image", "header"}, {"custom", "listitem", "dataitem", "treeitem", "headeritem"}
+DRAWING, DRAWING_LEAST = "drawing", 200  # a picture without a name in a web page, and how many screen pixels it has at least on both sides: what a page draws by itself (a game, a board, a plan) is only that to Windows
+PART_NAME = 120  # letters: a part with more words in it than this is a piece of the page, not a button
 MAX_ELEMENTS = 3000   # read at most this many from Windows (a huge web page has tens of thousands)
 WAIT = 2.5            # seconds; an app that doesn't answer by then is treated as having nothing to list
 
@@ -48,7 +54,7 @@ class RECT(ctypes.Structure):
 def _cache_request(auto):
     request = ctypes.c_void_p()
     _method(auto, 20, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(request))  # CreateCacheRequest
-    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED, LEAST, MOST, ui_focus.TEXT_EDIT, ui_focus.TAKES_KEYS):
+    for prop in (BOUNDS, CONTROL_TYPE, NAME, ENABLED, OFFSCREEN, PASSWORD, VALUE, READ_ONLY, TOGGLE_STATE, IS_SELECTED, LEAST, MOST, ui_focus.TEXT_EDIT, ui_focus.TAKES_KEYS, CAN_PRESS):
         _method(request, 3, ctypes.c_int)(request, prop)  # AddProperty
     return request
 
@@ -238,6 +244,9 @@ def _item(element):
     made = kind in ("group", "custom") and _flag(element, ui_focus.TEXT_EDIT) and _flag(element, ui_focus.TAKES_KEYS)
     if made:  # a box the page made by itself. Real: YouTube's comment box was open, and typing into it was refused for half a minute
         kind = "textbox"
+    part = not made and (kind in PARTS or kind in NAMELESS and not _text(element, NAME)) and _flag(element, CAN_PRESS)
+    if part:
+        kind = "button"  # named by the words in it: _parts
     if kind not in USEFUL and kind != "canvas" or _flag(element, OFFSCREEN):
         return None
     left, top, right, bottom = _bounds(element)
@@ -246,13 +255,17 @@ def _item(element):
     name = _text(element, NAME)
     password = _flag(element, PASSWORD)
     value = "" if password else _text(element, VALUE)
-    if not name and not value and kind not in ("textbox", "document"):
+    if kind == "image" and not name and min(right - left, bottom - top) >= DRAWING_LEAST:
+        kind = DRAWING
+    if not name and not value and kind not in ("textbox", "document", DRAWING) and not part:
         return None
     item = {"kind": kind, "name": name, "value": value, "password": password,
             "enabled": _flag(element, ENABLED), "rect": (left, top, right, bottom),
             "readonly": not made and _flag(element, READ_ONLY)}
     if made:
         item["made"] = True  # what it holds is only in the texts inside it: _filled
+    if part:
+        item["part"] = True
     if kind in ("checkbox", "radio"):
         item["on"] = _state(element, kind)
     elif kind == "button":  # a switch is a button that says on or off; any other says nothing (2)
@@ -264,8 +277,44 @@ def _item(element):
     return item
 
 
+def _within(inner, outer):
+    return outer[0] <= inner[0] and inner[2] <= outer[2] and outer[1] <= inner[1] and inner[3] <= outer[3]
+
+
+def _parts(items):
+    """The parts with a click of their own, each a button by its own name or the words in it. What's around other things to click is left out (a whole panel or list that listens for
+    clicks), and so is what only repeats the row or link it's in. The list is in the page's own order, so what's in a part comes right after it: each is over within a few looks."""
+    kept, around = [], []
+    for n, item in enumerate(items):
+        while around and not _within(item["rect"], around[-1]["rect"]):
+            around.pop()
+        if not item.pop("part", False):
+            kept.append(item)
+            if item["kind"] in CLICKABLE:
+                around.append(item)
+            continue
+        words, pictures, box = [], [], item["rect"]
+        for inner in items[n + 1:n + 1 + PART_NAME]:
+            if not _within(inner["rect"], box):
+                break
+            if inner.get("part") or inner["kind"] in CLICKABLE or inner["kind"] in ("canvas", "document"):
+                words = None  # it holds something to click by itself
+                break
+            (words if inner["kind"] == "text" else pictures).append(inner["name"])
+        name = item["name"] or " ".join(words or pictures or []) if words is not None else ""
+        size = lambda rect: (rect[2] - rect[0]) * (rect[3] - rect[1])  # noqa: E731
+        if name and len(name) <= PART_NAME and not (around and size(box) * 2 >= size(around[-1]["rect"])):
+            item["name"] = name
+            kept.append(item)
+            around.append(item)
+    return kept
+
+
 def _filled(items):
-    """The boxes a page made by itself, each with what it holds: the texts inside it, but not the grey words of an empty one."""
+    """The boxes a page made by itself, each with what it holds: the texts inside it, but not the grey words of an empty one. And its buttons that aren't called one: _parts."""
+    items = _parts(items)
+    if not any(item["kind"] == "document" for item in items):
+        items = [item for item in items if item["kind"] != DRAWING]  # an app's own window, not a web page
     for box in [item for item in items if item.pop("made", False)]:
         left, top, right, bottom = box["rect"]
         held = " ".join(i["name"] for i in items if i["kind"] == "text" and left <= i["rect"][0] and i["rect"][2] <= right and top <= i["rect"][1] and i["rect"][3] <= bottom)
@@ -447,6 +496,8 @@ def _read(hwnd):
 
 WOKEN = set()       # windows whose app was given the time to build its full list (Chromium/Electron apps build it lazily)
 WAKE_TRIES, WAKE_GAP = 6, 0.4
+AWAKE, ASKED_FIRST = set(), {}  # the processes one of whose pages listed what's on it: another page of theirs that lists nothing isn't asleep; when a window was asked first, also by the look ahead (foresight.Around)
+SILENT, EMPTY = {}, {}  # window: the title of the page in it that lists nothing at all, though its app was given the time; the title of one that listed nothing, and since when
 TITLE_BAR = 64  # pixels at the top of an app without a title bar of its own that may hold its close and minimize buttons
 
 
@@ -464,10 +515,97 @@ def _once(hwnd, wait):
     return box.get("items") or []
 
 
+def _process(hwnd):
+    try:
+        return _place(hwnd)[0]
+    except (OSError, AttributeError):
+        return None
+
+
+def _title(hwnd):
+    try:
+        text = ctypes.create_unicode_buffer(300)
+        ctypes.WinDLL("user32").GetWindowTextW(ctypes.c_void_p(hwnd), text, 300)
+        return text.value
+    except (OSError, AttributeError):
+        return ""
+
+
 def _asleep(items):
     """Chromium and Electron apps (Chrome, Discord, WhatsApp, Slack, VS Code) list only their title bar until a
     screen-reader-style request has reached them, then build the rest within a second or two."""
     return any(item["kind"] == "document" for item in items) and len(items) < 15
+
+
+def picture_at(x, y):
+    """The place (left, top, right, bottom) of the picture at screen pixel (x, y), None when something else is there or Windows can't say. A picture without a name isn't always listed."""
+    from ui_focus import POINT
+    element = ctypes.c_void_p()
+    try:
+        _method(_automation(), 7, POINT, ctypes.POINTER(ctypes.c_void_p))(_automation(), POINT(int(x), int(y)), ctypes.byref(element))
+        kind, rect = ctypes.c_int(), RECT()
+        if not element:
+            return None
+        _method(element, 21, ctypes.POINTER(ctypes.c_int))(element, ctypes.byref(kind))  # get_CurrentControlType
+        if KINDS.get(kind.value) != "image":
+            return None
+        _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(rect))  # get_CurrentBoundingRectangle
+        return rect.left, rect.top, rect.right, rect.bottom
+    except (OSError, ValueError):  # no answer in time, or Windows' own list isn't there at all
+        return None
+    finally:
+        _release(element)
+
+
+DRAWN_FEW = 12  # things to click that may lie around or over a drawing before the page counts as an ordinary one with a picture in it
+MOST_ABOVE = 200  # windows looked at on the way up from one: a few microseconds each
+
+
+def opened_over(hwnd):
+    """[(left, top, right, bottom)] of what the window itself has opened over it: a menu, a list, a question in a bubble. Each is a small window of its own that belongs to it, yet Windows lists what's
+    in it together with what's in the window."""
+    try:
+        user32, found = ctypes.WinDLL("user32"), []
+        for ask in (user32.GetWindow, user32.GetAncestor):
+            ask.argtypes, ask.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+        above = user32.GetWindow(hwnd, 3)  # GW_HWNDPREV: the next window up
+        for _ in range(MOST_ABOVE):
+            if not above:
+                break
+            if user32.IsWindowVisible(ctypes.c_void_p(above)) and user32.GetAncestor(above, 3) == hwnd:  # GA_ROOTOWNER
+                found.append(_place(above)[1])
+            above = user32.GetWindow(above, 3)
+        return found
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return []
+
+
+def _under(over, x, y):
+    return any(l <= x < r and t <= y < b for l, t, r, b in over)
+
+
+def drawn_part(items, hwnd=None):
+    """(its place in screen pixels, how many things to click are listed on the page) for the part of a web page that's only a drawing: a game, a board, a plan it draws by itself. None for any
+    other page. Real: a board of orders and a jumping game in Chrome listed nothing, and as Chrome's own buttons were listed they didn't count as windows that do."""
+    size = lambda r: max(0, r[2] - r[0]) * max(0, r[3] - r[1])  # noqa: E731
+    page = max((item["rect"] for item in items if item["kind"] == "document" and item.get("rect")), key=size, default=None)
+    if not page or not size(page):
+        return None
+    inside = [i for i in items if i["kind"] != "document" and i.get("rect") and page[0] <= (i["rect"][0] + i["rect"][2]) / 2 < page[2] and page[1] <= (i["rect"][1] + i["rect"][3]) / 2 < page[3]]
+    # Real: a list in another language that a page draws by itself was never read, as the browser had asked in a bubble over it whether to translate the page: the bubble's five buttons were all there was.
+    over = opened_over(hwnd) if inside and hwnd else []
+    if over:
+        inside = [i for i in inside if not _under(over, (i["rect"][0] + i["rect"][2]) / 2, (i["rect"][1] + i["rect"][3]) / 2)]
+    pressable = sum(i["kind"] in CLICKABLE and i["kind"] != "canvas" for i in inside)
+    if pressable > DRAWN_FEW or any(i["kind"] == "canvas" for i in inside):
+        return None
+    pictures = [(i["rect"], 4 if i["kind"] == DRAWING else 2) for i in inside if i["kind"] in (DRAWING, "image")]  # one with a name is told by it, mostly: it counts when it's half of the page
+    if not inside:
+        spots = [(page[0] + (page[2] - page[0]) * x // 4, page[1] + (page[3] - page[1]) * y // 4) for x, y in ((2, 2), (1, 2), (3, 2), (2, 3), (1, 3), (3, 3), (2, 1), (1, 1), (3, 1))]
+        there = picture_at(*next((spot for spot in spots if not _under(over, *spot)), spots[0]))
+        pictures = [(there, 4)] if there else [(page, 1)] if hwnd in SILENT and SILENT[hwnd] == _title(hwnd) else []  # a picture opened by itself: Chrome says nothing of it, not even at the spot
+    best = max(((max(r[0], page[0]), max(r[1], page[1]), min(r[2], page[2]), min(r[3], page[3])) for r, share in pictures if size(r) * share >= size(page)), key=size, default=None)
+    return (best, pressable) if best and size(best) else None
 
 
 def _page_things(items):
@@ -476,7 +614,7 @@ def _page_things(items):
     if not page:
         return set()
     top = page[1] + max(TITLE_BAR, (page[3] - page[1]) // 10)
-    return {(item["kind"], item["name"], tuple(item["rect"])) for item in items if item["kind"] != "document" and item["name"]
+    return {(item["kind"], item["name"], tuple(item["rect"])) for item in items if item["kind"] != "document" and (item["name"] or item["kind"] == DRAWING)
             and page[0] <= item["rect"][0] and top <= item["rect"][1] < page[3]}
 
 
@@ -485,17 +623,30 @@ def controls(hwnd, wait=WAIT):
     "password", "enabled", "rect": (left, top, right, bottom) in screen pixels}]. [] if Windows can't say in time."""
     items = _once(hwnd, wait)
     if hwnd not in WOKEN:
-        for _ in range(WAKE_TRIES):
-            if not _asleep(items):
+        process, first = _process(hwnd), ASKED_FIRST.setdefault(hwnd, time.time())
+        for turn in range(WAKE_TRIES):
+            if not _asleep(items) or drawn_part(items):
                 break
             before = _page_things(items)
+            if turn > 1 and not before and (process in AWAKE or time.time() - first > WAKE_TRIES * WAKE_GAP):
+                break  # Real: two pictures open in a browser that was in use took 2.4 s each to say that nothing is listed there
             time.sleep(WAKE_GAP)
             items = _once(hwnd, wait)
             if before and before == _page_things(items):
                 break  # a small page, there and done (which profile to open): it was waited for as if asleep, 2.4 s
+        if _asleep(items) and not _page_things(items):
+            SILENT[hwnd] = _title(hwnd)
+        elif process and _page_things(items):
+            AWAKE.add(process)
         # Its app was asked now, whatever came of it. A page with only a few things on it (a sign-in, a video, a picture)
         # looks just like one that's asleep: it was waited for again, 2.4 s, on every look.
         WOKEN.add(hwnd)
+    elif _asleep(items) and not _page_things(items):
+        title, (was, since) = _title(hwnd), EMPTY.get(hwnd) or (None, 0)
+        if was != title:
+            EMPTY[hwnd] = title, time.time()
+        elif time.time() - since > WAKE_GAP:
+            SILENT[hwnd] = title  # it still lists nothing: a page that was only loading would by now
     items.sort(key=lambda item: (item["rect"][1] // 8, item["rect"][0]))
     return items
 
@@ -532,6 +683,7 @@ class Last(threading.local):
     miss = ""   # why it couldn't be done without the mouse, for the log
     press = ""  # what it was: "press" (a button, link), "select" (a list's row) or "focus" (a text box)
     turns = 0   # how often this thread pressed something, or tried to
+    tool = False  # what's pressed now is one of a list of tools beside a drawing area
 
 
 LAST = Last()
@@ -588,6 +740,10 @@ def _run(element, pattern_id, iid, method):
 
 
 ALREADY = "selected already: only a real click acts on it"
+SPARED = "only a button of the window itself has that name"
+# Real: "Rectangle" was selected in the list of shapes of the Paint that Windows 10 has, it lit up, and the three frames came out as three lines of the brush. A newer app
+# (XAML) takes the selecting for the click, with every colour and shape of its own Paint.
+PICKED_UP = "a tool in an older app's list, which only a real click picks up"
 FILE_LISTS = ("DirectUI", "Win32")  # how File Explorer, Open and Save windows and the desktop draw their lists
 
 
@@ -705,6 +861,9 @@ def _press(x, y, double=False):
                 return None
             if not double and kind in SELECTABLE:
                 LAST.press = "select"
+                if LAST.tool and _framework(element) != "XAML":
+                    LAST.miss = PICKED_UP
+                    return None
                 # Selecting what's selected already does nothing, and Windows still says it worked: "Documents" in File
                 # Explorer's left pane stays selected in a folder inside it, so going back there was a dead click. A real
                 # click works. Not in lists of files, where a second click on a name renames it.
@@ -829,6 +988,38 @@ def state_at(x, y):
     finally:
         _release(element)
     return tuple(found)
+
+
+CAN_UNFOLD, UNFOLDED = 30028, 30070  # whether it unfolds something, and how it stands: folded, unfolded, partly; 3 is a leaf with nothing in it
+
+
+def unfolds(x, y):
+    """The name of the button at screen pixel (x, y) when all it does is unfold something (a question in a list of them, a menu, a part of a page), as the app itself says; ""
+    when it says nothing of the kind, or it's one that also does something (a split button). A few ms."""
+    from ui_focus import POINT, _kind, _parent
+    auto, element = _automation(), ctypes.c_void_p()
+    try:
+        _method(auto, 7, POINT, ctypes.POINTER(ctypes.c_void_p))(auto, POINT(int(x), int(y)), ctypes.byref(element))
+        for _ in range(PRESS_DEPTH):
+            if not element:
+                break
+            kind, said = _kind(element), []
+            for prop in (CAN_UNFOLD, UNFOLDED):
+                value = VARIANT()
+                _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(value))
+                said.append(value.val & 0xFFFF if value.vt in (3, 11) else None)
+            if said[0] and said[1] in (0, 1, 2):
+                return _name(element) or "" if kind != 50031 else ""
+            if kind in INVOKABLE:
+                break
+            parent = _parent(element)
+            _release(element)
+            element = parent
+    except OSError:
+        pass
+    finally:
+        _release(element)
+    return ""
 
 
 def things_at(x, y):
@@ -1131,6 +1322,146 @@ def _the_one_meant(there):
     return min(inside, key=lambda one: one[0], default=nearest)
 
 
+# ---- A window's own buttons ----------------------------------------------------------------------------------------
+# Close, minimize and maximize are in the same list as what's in the window, and named like it. Real: a "Close" on a page had moved, the nearest thing with that name was
+# Chrome's own X, and the whole window went, with all its tabs.
+HIT_TEST, ITS_BUTTONS = 0x0084, {8: "minimize", 9: "maximize", 20: "close"}  # WM_NCHITTEST, and what a window answers: the same in every language
+HIT_WAIT = 100  # ms a window gets to answer; one that isn't busy needs less than 0.1
+DOCUMENT, PAGE_DEPTH = 50030, 60  # how far up from a thing on a page the page itself is looked for
+IN_CORNER, FRAME_BUTTON = 14, (80, 64)  # px at 96 dpi: how near the corner, and how big at most, a button is that an app draws there for its own window
+
+
+def own_button(hwnd, x, y):
+    """Which of the window's own buttons screen pixel (x, y) is on: "close", "minimize" or "maximize"; "" for anything else. Windows asks a window the same for every
+    click, so it's right in any language, also where the app draws its title bar itself."""
+    user32, answer = ctypes.WinDLL("user32"), ctypes.c_size_t()  # its own copy: argument types set elsewhere don't apply
+    try:
+        asked = user32.SendMessageTimeoutW(ctypes.c_void_p(hwnd), HIT_TEST, ctypes.c_size_t(0), ctypes.c_ssize_t((int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF),
+                                           2, HIT_WAIT, ctypes.byref(answer))  # 2: not one that hangs
+    except (OSError, ctypes.ArgumentError, TypeError, ValueError):
+        return ""
+    return ITS_BUTTONS.get(answer.value, "") if asked else ""
+
+
+def in_corner(hwnd, rect):
+    """Whether this button (left, top, right, bottom) sits in the top right corner of a window that can be made bigger: an app that is a web page all over draws its Close there, and
+    tells Windows nothing about it. Not in a window that fills the screen without a frame: what's in the corner then belongs to the page or the game."""
+    try:
+        user32 = ctypes.WinDLL("user32")
+        if not user32.GetWindowLongW(ctypes.c_void_p(hwnd), -16) & 0x00040000:  # GWL_STYLE, WS_THICKFRAME
+            return False
+        _, (_, top, right, _) = _place(hwnd)
+        size = (user32.GetDpiForWindow(ctypes.c_void_p(hwnd)) or 96) / 96
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return False
+    return rect[2] >= right - IN_CORNER * size and rect[1] <= top + IN_CORNER * size and 0 < rect[2] - rect[0] <= FRAME_BUTTON[0] * size and 0 < rect[3] - rect[1] <= FRAME_BUTTON[1] * size
+
+
+def _page_around(element):
+    """(whether the thing is on a page, the page's rect): the outermost document around it. A frame in a page is one too."""
+    from ui_focus import _kind, _parent
+    rect, on_page, mine = RECT(), False, None
+    try:
+        for _ in range(PAGE_DEPTH):
+            if not element:
+                break
+            if _kind(element) == DOCUMENT:
+                on_page = True
+                _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(rect))
+            above = _parent(element)
+            _release(mine)
+            element = mine = above
+    finally:
+        _release(mine)
+    return on_page, (rect.left, rect.top, rect.right, rect.bottom)
+
+
+def _page_at(auto, hwnd, x, y):
+    """The rect of the web page that screen pixel (x, y) is on; None beside it, and in a window that isn't a browser's or a web page itself. Its window says so at once; asked
+    thing by thing (Firefox) it's a few ms."""
+    from ui_focus import POINT
+    if not _is_web(hwnd):
+        return None
+    found, name, user32 = [], ctypes.create_unicode_buffer(64), ctypes.windll.user32
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(child, _):
+        user32.GetClassNameW(ctypes.c_void_p(child), name, 64)
+        if name.value == "Chrome_RenderWidgetHostHWND" and user32.IsWindowVisible(ctypes.c_void_p(child)):
+            found.append(_place(child)[1])
+        return True
+    user32.EnumChildWindows(ctypes.c_void_p(hwnd), each, None)
+    if found:
+        return min((r for r in found if r[0] <= x < r[2] and r[1] <= y < r[3]), key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), default=None)
+    spot = ctypes.c_void_p()
+    try:
+        _method(auto, 7, POINT, ctypes.POINTER(ctypes.c_void_p))(auto, POINT(int(x), int(y)), ctypes.byref(spot))  # ElementFromPoint
+        on_page, rect = _page_around(spot)
+    finally:
+        _release(spot)
+    return rect if on_page else None
+
+
+def _meant_there(auto, hwnd, there, x, y):
+    """Of the things in the window with the name that was wanted at screen pixel (x, y): those it can have been. Never the window's own Close, minimize or maximize when the spot
+    isn't on it; and for a spot on a web page only what's on the page or lies over it: not a tab's Close, nor the browser's Back or Downloads. Well under 1 ms."""
+    page = _page_at(auto, hwnd, x, y)
+
+    def fits(one):
+        left, top, right, bottom = one[2].left, one[2].top, one[2].right, one[2].bottom
+        middle = (left + right) // 2, (top + bottom) // 2
+        if left <= x < right and top <= y < bottom:
+            return True
+        if own_button(hwnd, *middle) or in_corner(hwnd, (left, top, right, bottom)):
+            return False
+        return not page or page[0] <= middle[0] < page[2] and page[1] <= middle[1] < page[3] or _page_around(one[3])[0]  # further down the page: outside of its window too
+    return [one for one in there if fits(one)]
+
+
+def _keys_into_page(hwnd, boxes):
+    from ui_focus import _takes_text
+    auto = _automation()
+    has, root, condition, found = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    kind = VARIANT()
+    kind.vt, kind.val = 3, DOCUMENT  # VT_I4
+    try:
+        try:
+            _method(auto, 8, ctypes.POINTER(ctypes.c_void_p))(auto, ctypes.byref(has))  # GetFocusedElement
+        except OSError:
+            has = ctypes.c_void_p()  # nothing has it
+        if has and (_page_around(has)[0] or not boxes and _takes_text(has)):
+            return False
+        _method(auto, 6, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(auto, hwnd, ctypes.byref(root))  # ElementFromHandle
+        if not root:
+            return False
+        _method(auto, 23, ctypes.c_int, VARIANT, ctypes.POINTER(ctypes.c_void_p))(auto, CONTROL_TYPE, kind, ctypes.byref(condition))  # CreatePropertyCondition
+        _method(root, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(root, DESCENDANTS, condition, ctypes.byref(found))  # FindFirst
+        if not found:
+            return False
+        _method(found, 3)(found)  # SetFocus
+        return True
+    finally:
+        for ptr in (has, found, condition, root):
+            _release(ptr)
+
+
+def keys_into_page(hwnd, boxes=False):
+    """The keyboard for the page of a browser's or a web app's window, when nothing in the page has it: a window that came up behind another one and was brought forward since shows its page, and no key gets there
+    until somebody clicks in it. True when it was put there now. boxes: also when it's in a box of the browser's own frame (the address, the search in the page). Real: ten key presses in a game, 60 s, before a
+    click by chance let the first one in. A few ms; given at most TEXT_WAIT seconds."""
+    box = {}
+
+    def go():
+        try:
+            box["done"] = _keys_into_page(hwnd, boxes)
+        except (OSError, ValueError, ctypes.ArgumentError):
+            pass
+    helper = threading.Thread(target=go, daemon=True, name="urPal keys into the page")
+    helper.start()
+    helper.join(TEXT_WAIT)
+    return bool(box.get("done"))
+
+
 def _press_named(hwnd, name, x, y, rows=False):
     """Presses the control named exactly `name` in hwnd, the one nearest screen pixel (x, y), found by its name in
     the window rather than at a spot: a player's buttons that hide while the mouse is away, a menu that moved. Of a row and the link in it, the link: they have one name and one
@@ -1158,12 +1489,15 @@ def _press_named(hwnd, name, x, y, rows=False):
             rect = RECT()
             _method(element, 43, ctypes.POINTER(RECT))(element, ctypes.byref(rect))  # get_CurrentBoundingRectangle
             there.append((abs((rect.left + rect.right) / 2 - x) + abs((rect.top + rect.bottom) / 2 - y), kind, rect, element))
-        if not there:
-            return None
-        best = _the_one_meant(there)
+        meant = _meant_there(auto, hwnd, there, x, y)
+        if there and not meant:
+            LAST.miss = SPARED
+        best = _the_one_meant(meant) if meant else None
         for other in there:
             if other is not best:
                 _release(other[3])
+        if not best:
+            return None
         _, kind, _, element = best
         try:
             if kind in INVOKABLE and _run(element, INVOKE_PATTERN, IID_INVOKE, 3):  # Invoke
@@ -1615,15 +1949,19 @@ def press_named(hwnd, name, x, y, rows=False):
     box = {}
 
     def go():
+        LAST.miss = ""
         try:
             box["name"] = _press_named(web_part(hwnd) or hwnd, name, x, y, rows)
         except (OSError, ctypes.ArgumentError):
             box["name"] = None
+        box["miss"] = LAST.miss  # this thread's own: handed to the one that asked
     helper = threading.Thread(target=go, daemon=True, name="urPal press by name")
     with _turn():
         _until_pressed(helper)
     if helper.is_alive():
         return name
+    if not box.get("name") and box.get("miss"):
+        LAST.miss = box["miss"]
     return box.get("name")
 
 
@@ -1632,9 +1970,10 @@ def press_at(x, y, double=False):
     it was pressed; None if there's no such control there (or Windows can't say), so the caller clicks instead.
     Invoke can wait until a dialog it opens is closed: once that is in front, or after PRESS_WAIT seconds, it counts as pressed, so the caller
     never clicks a second time."""
-    box = {}
+    box, tool = {}, LAST.tool
 
     def go():
+        LAST.tool = tool  # the thread that asked said so, and this is another one
         try:
             box["name"] = _press(x, y, double)
         except OSError:

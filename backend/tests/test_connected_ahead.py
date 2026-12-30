@@ -56,7 +56,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         Line.made, Line.slow, Line.refuses, Line.dead = [], 0.0, "", False
         for each in (patch.object(live_mode, "Socket", Line), patch.object(agent, "read_key", return_value="k"), patch.object(agent, "warm_start_apps"),
-                     patch.object(live_mode, "AHEAD", True), patch.dict(live_mode.COOLING, {"since": 0.0}), patch.object(agent, "log_line", side_effect=lambda line: self.log.append(line))):
+                     patch.object(live_mode, "AHEAD", True), patch.dict(live_mode.COOLING, {"since": 0.0}), patch.dict(live_mode.KEY_FULL, clear=True), patch.object(agent, "log_line", side_effect=lambda line: self.log.append(line))):
             each.start()
             self.addCleanup(each.stop)
         self.log = []
@@ -170,7 +170,10 @@ class ForTheRequestBeingTyped(Case):
             live_mode.get_ready()
             self.until(live_mode.Ready.now.connected.is_set)
             opened = live_mode.Live("k", voice=False, context=live_mode.recent_context(), split="auto").ws
-        ahead, now = Line.made[0], opened
+        def model(line):
+            return line.sent[0]["setup"]["model"] if line.sent else None
+        now = opened
+        ahead = next(line for line in Line.made if line is not now and model(line) == model(now))  # the session that thinks is connected ahead too, and either may be first
         self.assertEqual(ahead.sent, now.sent)
         self.assertTrue(ahead.aside)  # the drawing for the last answer goes on while somebody types
         self.assertFalse(now.aside)
@@ -230,9 +233,47 @@ class ForQuestionsInATask(Case):
         got = agents.ask("rules", {"name": "verdict"}, "is it right?", "low", 2)
         self.assertEqual(got, {"heard": "is it right?"})
         self.assertEqual(len(Line.made), 1)
-        self.assertTrue(Line.made[0].over)
+        self.until(lambda: Line.made[0].over)  # in the background: the answer doesn't wait for that
         self.assertEqual(agents.ask("rules", {"name": "verdict"}, "and now?", "low", 2), {"heard": "and now?"})  # none ready: as always
         self.assertEqual([line.aside for line in Line.made], [True, False])
+
+    def test_one_over_its_limit_a_minute_is_not_asked_again_at_once(self):
+        """Real: "not connected ahead: You exceeded your current quota" fifty times, once a second, and the question it was for found no room either."""
+        about = agents.question("rules", {"name": "verdict"}, "low")
+        Line.refuses = "1011 You exceeded your current quota, please check your plan"
+        live_mode.Ready.prepare(about)
+        self.until(live_mode.Ready.now.connected.is_set)
+        live_mode.Ready.drop()
+        made = len(Line.made)
+        live_mode.Ready.prepare(about)
+        self.assertIsNone(live_mode.Ready.now)
+        with self.assertRaises(ConnectionError):
+            agents.ask("rules", {"name": "verdict"}, "is it right?", "low", 2)
+        self.assertEqual(len(Line.made), made)
+        Line.refuses = ""
+        self.assertEqual(agents.ask("rules", {"name": "verdict"}, "another model?", "", 2), {"heard": "another model?"})  # counted apart
+        live_mode.KEY_FULL.update({k: time.time() - 1 for k in live_mode.KEY_FULL})
+        self.assertEqual(agents.ask("rules", {"name": "verdict"}, "and now?", "low", 2), {"heard": "and now?"})
+
+    def test_the_backup_key_takes_over(self):
+        keys = []
+
+        class Two(Line):
+            def __init__(self, key, aside=False):
+                super().__init__(key, aside)
+                keys.append(key)
+                if key == "first":
+                    self.refuses = "1011 You exceeded your current quota"
+        with patch.object(agent, "read_key", side_effect=lambda name: "second" if "backup" in name else "first"), patch.object(live_mode, "Socket", Two):
+            self.assertEqual(agents.ask("rules", {"name": "verdict"}, "is it right?", "low", 2), {"heard": "is it right?"})
+            self.assertEqual(agents.ask("rules", {"name": "verdict"}, "and now?", "low", 2), {"heard": "and now?"})
+        self.assertEqual(keys, ["first", "second", "second"])  # the second question goes straight to it
+
+    def test_what_a_question_took_is_written_down(self):
+        live = types.SimpleNamespace(next=lambda wait: {"usageMetadata": {"totalTokenCount": 9000, "promptTokenCount": 7000, "thoughtsTokenCount": 900}}, ws=types.SimpleNamespace(close=lambda: self.log.append("closed")))
+        agents.written_off(live, "a-model", None)
+        self.assertIn("9000 tokens: 7000 to read, 900 to think | a-model", self.log[-2])
+        self.assertEqual(self.log[-1], "closed")
 
     def test_the_last_look_is_prepared_when_it_is_near(self):
         task = live_mode.Task("make three files", quiet)

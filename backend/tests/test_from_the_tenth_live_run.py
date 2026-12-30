@@ -514,6 +514,7 @@ class ByItsNameAlone(FastSetup):
     def test_what_isnt_in_the_list_yet_is_still_clicked(self):
         self.controls = [*self.controls, seen("button", "Details", 700, 300)]
         self.assertEqual(self.task.act("click", {"name": "Details"})["clicked"], "by name")
+        self.assertEqual(self.task.clicked_kind, "button")  # and no page is waited for after it, as after a link: 1.7 s
 
 
 class SmallThings(FastSetup):

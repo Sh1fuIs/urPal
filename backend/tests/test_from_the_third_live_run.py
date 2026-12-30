@@ -254,7 +254,8 @@ class TheLastLook(Helped):
     def looks(self, *answers, steps=last_look.FROM):
         self.start(patch.object(live_mode.Task, "act", return_value={"ok": True}))
         asked = self.start(patch.object(live_mode.last_look, "look", side_effect=list(answers)))
-        live = self.fast("sort the invoices by year", [call("press_keys", keys=f"f{n % 9 + 3}") for n in range(steps)] + [call("done", reply="Sorted.") for _ in range(4)])
+        live = self.fast("sort the invoices by year", [call("press_keys", keys=f"f{n % 9 + 3}") for n in range(steps)]
+                         + [one for n in range(4) for one in (call("done", reply="Sorted."), call("press_keys", keys=f"f{(steps + n) % 9 + 3}"))])  # something is done in between: the same screen isn't looked over twice
         held = [r["response"]["error"] for a in live.answers for r in a if r["name"] == "done" and not r["response"]["ok"]]
         return asked.call_count, held
 

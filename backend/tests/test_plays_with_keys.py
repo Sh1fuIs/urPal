@@ -39,6 +39,21 @@ class NamedOnTheScreen(unittest.TestCase):
         self.assertEqual(read_screen.keys_named(keys), {"e": "Fly the kite", "q": "Pull the string", "r": "Reload"})
         self.assertEqual(read_screen.keys_named([at("E", 100, 100, 20), at("Shop", 900, 100)]), {})  # too far away to belong to it
 
+    def test_one_at_the_end_of_a_button_may_be_pressed_but_isnt_told(self):
+        """Real (Dec 28): of a drawn page with the keys on its buttons, "take 2" and "leave w", 2 was turned down as a guess."""
+        for line, key in (("take 2", "2"), ("7 anbauen", "7"), ("leave w", "w")):
+            self.assertEqual(read_screen.keys_named([at(line, 100, 100, kind="button")]), {key: ""}, line)
+            self.assertEqual(read_screen.keys_named([at(line, 100, 100)]), {}, line)  # words are no button
+        for line in ("Level 2 of 3", "page 12", "2", "call it a day", "24 h", "from a to b then"):
+            self.assertEqual(read_screen.keys_named([at(line, 100, 100, kind="button")]), {}, line)
+        # one of a row of buttons whose box wasn't seen is one of them; other words with a figure aren't
+        self.assertEqual(read_screen.keys_named([at("take 1", 100, 100, kind="button"), at("take 2", 200, 100), at("leave w", 300, 100), at("wagon 4", 400, 100)]), {"1": "", "2": ""})
+
+    def test_a_nought_or_a_one_is_no_key(self):
+        """Real: "Wagon moves: 0" and "track 1, room for 5" were told as what o and i do."""
+        self.assertEqual(read_screen.keys_named([at("Wagon moves: O", 100, 100), at("track I room for 5", 100, 200)]), {"o": "", "i": ""})
+        self.assertEqual(read_screen.keys_named([at("[I] Bag", 100, 100), at("Open map O", 300, 100, kind="button")]), {"i": "Bag", "o": "Open map"})
+
 
 class Keys(unittest.TestCase):
     def setUp(self):
@@ -63,6 +78,14 @@ class Keys(unittest.TestCase):
         self.assertEqual(self.task().guessed_key("e", None), "")
         self.assertEqual(self.task().guessed_key("E", "user: fly the kite, screen: Fly the kite E"), "")
         self.assertEqual(self.reads, 0)
+
+    def test_one_that_a_button_names_by_a_figure_goes_through(self):
+        self.shown = ["Undo Z", "take 2"]
+        task = self.task("move them, undo it if it's wrong")
+        self.assertIn("z: Undo", task.guessed_key("2", None))
+        task = self.task("move them, undo it if it's wrong")
+        task.reading.items[1]["kind"] = "button"
+        self.assertEqual(task.guessed_key("2", None), "")
 
     def test_and_for_the_rest_of_the_task(self):
         self.shown = ["Players Tab"]
@@ -283,7 +306,7 @@ class PlayedByGemini(FastSetup):
         for p in (patch.object(read_screen, "read", side_effect=self.read), patch.object(read_screen, "still", side_effect=lambda item: not self.moves), patch.object(live_mode, "is_browser", return_value=False),
                   patch.object(desktop_apps, "visible_rect", return_value=(0, 0, 2000, 1000)), patch.object(user32, "WindowFromPoint", return_value=WINDOW), patch.object(user32, "GetAncestor", return_value=WINDOW),
                   patch.object(user32, "GetForegroundWindow", return_value=WINDOW), patch.object(live_mode, "REPEAT_GAP", 0),
-                  patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos, *held, least=0: self.least.append(least) or self.pressed.append(("+".join(combos[0]), *held[:1])) or {"ok": True}),
+                  patch.object(desktop_apps, "press", side_effect=lambda hwnd, combos, *held, least=0, still=None: self.least.append(least) or self.pressed.append(("+".join(combos[0]), *held[:1])) or {"ok": True}),
                   patch.object(live_mode.small_ask, "about", return_value={"to_know": False}), patch.object(desktop_apps, "_capture", side_effect=self.picture),
                   patch.object(live_mode.ui_tree, "focus_info", side_effect=self.focus)):
             self.start(p)
@@ -297,7 +320,7 @@ class PlayedByGemini(FastSetup):
         self.waited_for += threading.current_thread() is threading.main_thread()
         if meanwhile:
             meanwhile()
-        return SimpleNamespace(hwnd=hwnd, box=box, why="", items=[dict(at(name, 100, 100 + 60 * n), kind="button" if name.startswith("no") else "words", enabled=True, x=60, y=112 + 60 * n, size=(60, 24),
+        return SimpleNamespace(hwnd=hwnd, box=box, why="", says_chosen=list, items=[dict(at(name, 100, 100 + 60 * n), kind="button" if name.startswith("no") else "words", enabled=True, x=60, y=112 + 60 * n, size=(60, 24),
                                                                        read=(4, b"")) for n, name in enumerate(self.shown)])
 
     def picture(self, *_, **__):

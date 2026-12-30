@@ -63,7 +63,8 @@ class Typed(FastSetup):
         self.assertNotIn("I really can't", told)
 
     def test_what_was_tried_and_a_question_back_are_shown_at_once(self):
-        self.assertEqual(self.answer(call("open_app", name="WhatsApp"), cant("Omar isn't in WhatsApp.")), ("Omar isn't in WhatsApp.", ["open_app"], 0))
+        tries = [call("open_app", name="WhatsApp"), call("click", name="Search"), call("press", keys="ctrl+f")]  # after fewer it's asked about another way (test_what_was_named)
+        self.assertEqual(self.answer(*tries, cant("Omar isn't in WhatsApp.")), ("Omar isn't in WhatsApp.", ["open_app", "click", "press"], 0))
         self.assertTrue(agent.TASK.tried)
         self.assertEqual(self.answer(cant("Which Omar?")), ("Which Omar?", [], 0))
         self.assertEqual(self.answer(cant("It's Friday.", undone=False, did="answered"), asked="what day is it"), ("It's Friday.", [], 0))

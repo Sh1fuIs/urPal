@@ -488,7 +488,7 @@ class TheWindowInFrontAlready(FastSetup):
         self.assertIn("error", live_mode.tell(result, None))
 
     def test_a_window_behind_is_brought_up_as_ever(self):
-        with patch.object(live_mode, "front_window", return_value=WINDOW + 1):
+        with patch.object(live_mode, "front_window", return_value=WINDOW + 1), patch.object(live_mode, "closable", return_value=[WINDOW]):
             result, brought = self.switched("Garden", "Garden - Files")
         self.assertEqual((result["ok"], result.get("check")), (True, None))
         brought.assert_called_once()

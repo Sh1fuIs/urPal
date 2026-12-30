@@ -89,10 +89,25 @@ def numbered(png, places):
     return encode(width, height, pixels)
 
 
+def centred(width, height, pixels, x, y):
+    """The picture with the spot x, y (its own pixels) in its middle: what lies beyond its edges is left grey."""
+    wide, high = 2 * max(x, width - x), 2 * max(y, height - y)
+    if (wide, high) == (width, height):
+        return width, height, pixels
+    left, out = (wide // 2 - x) * 3, bytearray(b"\x80" * (wide * high * 3))
+    for row in range(height):
+        start = (high // 2 - y + row) * wide * 3 + left
+        out[start:start + width * 3] = pixels[row * width * 3:(row + 1) * width * 3]
+    return wide, high, out
+
+
 def crossed(png, x, y):
-    """The close-up with a thin red cross through x, y (0-1000 across it): where Gemini guessed."""
+    """The close-up with a thin red cross through x, y (0-1000 across it): where Gemini guessed. The cross is always in its middle: asked for the exact spot, Gemini answers
+    500, 500 for "just there" in 16 of 20 close-ups, and beside a window's edge the middle of the crop was another spot (a panel's "Close" was missed that way in four rounds)."""
     width, height, pixels = decode(png)
     cx, cy = x * width // 1000, y * height // 1000
+    width, height, pixels = centred(width, height, pixels, cx, cy)
+    cx, cy = width // 2, height // 2
     arm = max(6, min(width, height) // 12)
     _box(pixels, width, height, cx - arm, cy - 1, cx + arm + 1, cy + 1, CROSS)
     _box(pixels, width, height, cx - 1, cy - arm, cx + 1, cy + arm + 1, CROSS)

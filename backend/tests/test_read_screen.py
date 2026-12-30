@@ -7,6 +7,7 @@ import math
 import random
 import struct
 import threading
+import time
 import unittest
 from ctypes import byref, c_int, c_uint32, c_void_p
 from unittest.mock import patch
@@ -15,6 +16,7 @@ import agent
 import desktop_apps
 import live_mode
 import read_screen
+import ui_tree
 from test_fast_mode import WINDOW, FastSetup, call
 from test_in_a_game import in_game
 
@@ -78,6 +80,23 @@ def can_read():
     return any(found)
 
 
+class AnOpenMenuIsNoButton(unittest.TestCase):
+    """read_screen.things: rows of a menu that's drawn on one white field."""
+
+    def named(self, *rows, shape):
+        lines = [[(word, (left + 60 * n, top, 50, 12)) for n, word in enumerate(text.split())] for text, left, top in rows]
+        return [(kind, name) for kind, name, _ in read_screen.things(lines, [(*shape, (255, 255, 255))], [])]
+
+    def test_its_rows_are_told_one_by_one(self):
+        self.assertEqual([("words", "Pause"), ("words", "Reset level")], self.named(("Pause", 116, 60), ("Reset level", 116, 94), shape=(100, 50, 290, 118)))
+        self.assertEqual([("words", "Datei"), ("words", "Neu"), ("words", "Ende")], self.named(("Datei", 20, 10), ("Neu", 20, 40), ("Ende", 22, 70), shape=(10, 0, 200, 100)))
+
+    def test_a_button_with_two_lines_stays_one(self):
+        self.assertEqual([("button", "Save and close")], self.named(("Save and", 30, 10), ("close", 60, 27), shape=(10, 0, 200, 50)))
+        self.assertEqual([("button", "7 Days")], self.named(("7", 95, 10), ("Days", 75, 40), shape=(10, 0, 200, 60)))  # not from the same place on
+        self.assertEqual([("button", "Play")], self.named(("Play", 30, 10), shape=(10, 0, 200, 50)))
+
+
 class Screen:
     """What the screen shows, for read_screen. Its size is the window's; at: where the window is."""
 
@@ -125,6 +144,20 @@ class Reading(unittest.TestCase):
         with patch.object(read_screen.READER, "start", return_value=read_screen.Job()), patch.object(read_screen, "READ_MOST", 0.05):
             reading = self.screen.read()
         self.assertEqual((reading.why, {i["kind"] for i in reading.items}), ("it takes too long", {"button", "icon"}))
+
+    def test_words_that_come_late_are_taken_when_its_read_once_more(self):
+        """Real: the first read of all took 2 s. The list was made without words, and as the window stood still, it was kept: each click and each value by its name was turned down."""
+        job = read_screen.Job()
+        with patch.object(read_screen.READER, "start", return_value=job) as start, patch.object(read_screen, "READ_MOST", 0.01):
+            first = self.screen.read()
+            self.assertEqual(first.why, "it takes too long")
+            self.assertIsNot(self.screen.read(first), first)
+            job.lines = [[("Home", (60, 184, 78, 26))]]
+            job.over.set()
+            then = self.screen.read(first)
+            self.assertIs(self.screen.read(then), then)
+        self.assertEqual((then.why, start.call_count), ("", 1))
+        self.assertIn(("words", "Home"), self.named(then))
 
     def test_a_picture_that_didnt_change_isnt_read_again(self):
         first = self.screen.read()
@@ -178,9 +211,20 @@ class Reading(unittest.TestCase):
 class Names(unittest.TestCase):
     def test_names_a_little_misread_are_the_same_and_others_arent(self):
         for one, other, same in (("Notify", "O Notify", True), ("SECRET", "SECRCT", True), ("Switch accounts", "Switch accounts >", True), ("Play", "Piay", True), ("active", "207K active", True), ("設定", "設 定", True),
-                                 ("Play", "Pay", False), ("Play", "SECRET", False), ("Home", "Moments", False), ("Sign out", "Switch accounts", False), ("Play", "Grow a Secret Egg", False), ("", "Play", False)):
+                                 ("Play", "Pay", False), ("Play", "SECRET", False), ("Home", "Moments", False), ("Sign out", "Switch accounts", False), ("Play", "Grow a Secret Egg", False), ("", "Play", False),
+                                 ("Greenhouse", "Greenhousc", True), ("Notifications", "Notificatlons", True), ("Turn sound off", "Turn sourd off", True), ("South bench", "North bench", False), ("Export", "Import", False),
+                                 ("Increase", "Decrease", False), ("Include", "Exclude", False), ("Enable", "Disable", False), ("Turn on", "Turn off", False), ("Card", "Cart", False), ("保存", "保管", False),
+                                 ("Открыть", "Закрыть", False), ("Annehmen", "Abnehmen", True), ("Open in new tab", "Open in new window", False)):
             self.assertEqual(bool(read_screen.alike(one, other)), same, (one, other))
             self.assertEqual(bool(read_screen.alike(other, one)), same, (other, one))
+
+    def test_a_name_with_another_number_in_it_is_the_same_thing_only_at_its_place(self):
+        """A price that went up is still that button; "Level 11" further down isn't level 10, which is out of sight."""
+        def named(name, x, y):
+            return {"kind": "button", "name": name, "x": x, "y": y}
+        self.assertEqual(read_screen.again(named("Buy for 100", 500, 400), [named("Buy for 110", 500, 400)])["name"], "Buy for 110")
+        self.assertIsNone(read_screen.again(named("Level 100", 500, 400), [named("Level 110", 500, 700)]))
+        self.assertIsNone(read_screen.again(named("South bench", 200, 700), [named("North bench", 200, 200)]))
 
     def test_whether_words_are_on_the_screen(self):
         names = ["Account switcher", "207K active", "R11", "\u8a2d\u5b9a\u3092\u958b\u304f", "Friends (12)"]
@@ -188,6 +232,14 @@ class Names(unittest.TestCase):
                              ("Switch accounts", False), ("R12", False), ("13 friends", False), ("207", False), ("Welcome back", False), ("", False), ("...", False)):
             self.assertEqual(read_screen.shows(names, words), there, words)
         self.assertFalse(read_screen.shows([], "R11"))
+
+    def test_a_message_with_one_new_word_is_new(self):
+        """Real: "Episode 12 is saved, 1:44" had come up in small letters. All but "saved" was somewhere on the page before, so it counted as there already, and the user was told that nobody can see whether it's saved."""
+        before = ["Episode 12", "Total 1:44", "This is a cutting room", "Save", "Files (3)", "\u4fdd\u5b58"]
+        for now, new in (("Episode 12 is saved, 1:44.", True), ("Not saved, it is still moving", True), ("\u5df2\u4fdd\u5b58\u5b8c\u6210", True), ("Gespeichert", True),
+                         ("Episode 12", False), ("Episade 12", False), ("Tota1 1:45", False), ("Files (4)", False), ("cutting roorn", True), ("12 is a", False), ("1:52", False)):
+            self.assertEqual(bool(read_screen.news(before, [now])), new, now)
+        self.assertEqual(read_screen.news([], ["Saved", "ok"]), ["Saved"])
 
     def test_a_line_is_cut_at_a_wide_gap_and_at_a_buttons_edge(self):
         line = [("Notify", (10, 10, 60, 20)), ("Favorite", (90, 10, 70, 20)), ("Share", (300, 10, 50, 20)), ("it", (355, 10, 15, 20)), ("-", (600, 10, 9, 20))]
@@ -240,21 +292,59 @@ class WhatsNew(unittest.TestCase):
 
 
 class Slow(unittest.TestCase):
-    def test_on_a_slow_pc_the_next_picture_is_smaller_and_places_stay_right(self):
-        sizes = []
+    def test_a_smaller_picture_keeps_thin_lines(self):
+        black, white = b"\0\0\0\xff", b"\xff" * 4
+        thin = (black + white * 3) * 4  # every fourth pixel across is black
+        self.assertEqual(read_screen.softer(thin * 4, 16, 4, 2), ((b"\x7f\x7f\x7f\xff" + white) * 4 * 2, 8, 2))
+        self.assertEqual(read_screen.softer(thin * 5, 16, 5, 1), (thin * 5, 16, 5))
+        self.assertEqual(read_screen.softer(b"\5" * 4 * 17 * 5, 17, 5, 3)[1:], (5, 1))
+
+    def reads(self, took, picture=(1000, 600), scale=3):
+        """The sizes that were read, and where a word was said to be, with a reader that takes so many seconds for each picture, one after the other."""
+        sizes, clock = [], [0.0]
 
         class Late:
             most = 10000
 
             def read(self, pixels, width, height):
+                clock[0] += took[len(sizes)]
                 sizes.append((width, height))
                 return [[("Home", (10.0, 20.0, 30.0, 8.0))]]
-        reader, clock = read_screen.Reader(), iter(range(100))
-        with patch.object(read_screen, "Engine", Late), patch.object(read_screen.time, "time", side_effect=lambda: next(clock)):
-            found = [reader.start(b"\1\2\3\4" * 120 * 60, 120, 60) for _ in range(3)]
-            lines = [job.over.wait(5) and job.lines for job in found]
-        self.assertEqual(sizes, [(120, 60), (60, 30), (40, 20)])
-        self.assertEqual([line[0][0][1] for line in lines], [(10, 20, 30, 8), (20, 40, 60, 16), (30, 60, 90, 24)])
+        reader, places = read_screen.Reader(), []
+        with patch.object(read_screen, "Engine", Late), patch.object(read_screen, "scale", return_value=scale), patch.object(read_screen.time, "time", side_effect=lambda: clock[0]):
+            for n in range(len(took)):
+                wide, high = picture[n] if isinstance(picture, list) else picture
+                job = reader.start(b"\1\2\3\4" * wide * high, wide, high)
+                places.append(job.over.wait(5) and job.lines[0][0][1])
+        return sizes, places
+
+    def test_on_a_slow_pc_the_next_picture_is_smaller_and_places_stay_right(self):
+        sizes, places = self.reads([1.6, 1.4, 1.4, .5, .5])
+        self.assertEqual(sizes, [(1000, 600)] * 3 + [(500, 300)] * 2)
+        self.assertEqual(places[2:4], [(10, 20, 30, 8), (20, 40, 60, 16)])
+
+    def test_letters_of_the_usual_size_are_never_made_smaller(self):
+        """Measured on a screen at 100%: of 46 words 17 are left when every second pixel is read, none at every third. On a slow PC the words come with the next reading then."""
+        self.assertEqual({size for size in self.reads([5, 5, 5, 5, 5], scale=1)[0]}, {(1000, 600)})
+        self.assertEqual(self.reads([5, 5, 5, 5, 5], scale=2)[0][-1], (500, 300))
+        for dots, times in ((96, 1), (144, 1), (191, 1), (192, 2), (240, 2), (288, 3), (0, 1)):
+            with patch.object(read_screen.user32, "GetDpiForSystem", return_value=dots):
+                self.assertEqual(read_screen.scale(), times)
+
+    def test_the_first_read_loads_the_reader_and_says_nothing_about_the_pc(self):
+        self.assertEqual({size for size in self.reads([3, .2, .2])[0]}, {(1000, 600)})
+        sizes, _ = self.reads([.02, 3, 1.4, .2], [(120, 60)] + [(1000, 600)] * 3)  # a small picture first, then the first window
+        self.assertEqual({size for size in sizes[1:]}, {(1000, 600)})
+
+    def test_one_slow_moment_doesnt_make_everything_after_it_hard_to_read(self):
+        """Real: a browser was starting. From then on every second pixel was read, after the next such moment every third, and most words were missing until urPal was started again."""
+        self.assertEqual({size for size in self.reads([.2, .2, 2, .2, .2, 2, 2, .2, .2])[0]}, {(1000, 600)})
+
+    def test_a_pc_that_gets_quick_again_reads_every_pixel_again(self):
+        self.assertEqual(self.reads([.2, 2, 2, 2, .05, .2, .2])[0][-1], (1000, 600))
+
+    def test_a_small_part_is_read_whole_on_any_pc(self):
+        self.assertEqual(self.reads([2, 2, 2, .01], [(1000, 600)] * 3 + [(120, 60)])[0][-1], (120, 60))
 
 
 class InTheApp(unittest.TestCase):
@@ -395,6 +485,29 @@ class InTheApp(unittest.TestCase):
         self.assertTrue(self.click(mark=22, name="Moments")["ok"])  # a number from no list: the first step of a spoken task
         self.assertEqual(self.clicks[0][:3], (78, 277, "Moments"))
 
+    def test_a_cell_is_called_by_its_row_and_its_column(self):
+        """Real (Dec 28): a free hour in a table was called by its day and its hour, and the click was refused: "there is 'free', not that"."""
+        def cell(words, x, y, wide=90):
+            return [(words, (x, y, wide, 26))]
+        self.lines += [cell("Saturday", 400, 560), cell("Sunday", 600, 560), cell("19-20", 200, 640), cell("taken", 400, 640), cell("free", 600, 640), cell("20-21", 200, 720), cell("free", 400, 720), cell("taken", 600, 720)]
+        spot = {"x": 278, "y": 733}
+        for name in ("Saturday 20-21", "20-21, Saturday", "free 20-21"):
+            self.assertTrue(self.click(name=name, **spot)["ok"], name)
+            self.near(self.clicks[-1][:2], (278, 733))
+            self.assertEqual(self.clicks[-1][2], "free")  # what's written on it decides whether it needs a card
+        for name, heads in (("Sunday 20-21", ""), ("Saturday 19-20", ""), ("Lauantai 20-21", "' in line with '20-21"), ("oranges 20-21", "' in line with '20-21")):  # another column, another row, words nobody can place
+            self.assertIn(f"there is 'free{heads}', not '{name}'", self.click(name=name, **spot)["error"])
+            self.assertEqual(self.clicks, [])
+
+    def test_a_head_alone_isnt_the_cell_beside_it(self):
+        def item(name, x, y, wide=80):
+            return {"kind": "button", "name": name, "x": x + wide // 2, "y": y + 13, "rect": (x, y, x + wide, y + 26)}
+        save, cancel, head = item("Save", 100, 720), item("Cancel", 800, 720), item("Files", 790, 640, 120)
+        self.assertEqual((["Save"], False), live_mode.by_its_heads("Save", cancel, [save, cancel, head]))
+        self.assertEqual((["Save", "Files"], True), live_mode.by_its_heads("Files, Save", cancel, [save, cancel, head]))
+        self.assertEqual(([], False), live_mode.by_its_heads("Files, Save", cancel, [save, cancel, item("Files", 100, 640)]))  # above another one
+        self.assertEqual((["20-21"], True), live_mode.by_its_heads("free 20-21", item("free", 800, 720), [item("20", 100, 640), item("20-21", 100, 720)]))
+
     def test_play_isnt_clicked_on_the_games_title(self):
         told = self.click(name="Play", x=480, y=170)["error"]
         self.assertEqual(self.clicks, [])
@@ -448,11 +561,94 @@ class InTheApp(unittest.TestCase):
             self.assertEqual(self.click(mark=number, name="Play")["check"], live_mode.NO_REACTION)
             self.assertEqual(self.click(mark=number, name="Play")["check"], live_mode.DID_NOTHING)
 
+    def misread(self, *said):
+        """"rain" is on the screen and gets read as "ram"; said: what it's read as by itself, bigger."""
+        self.lines, said = [[("ram", (300, 500, 60, 24))], [("lake", (420, 500, 60, 24))], [("Home", (60, 184, 78, 26))]], list(said)
+
+        def start(pixels, width, height):
+            job, small = read_screen.Job(), width < WIDE // 2
+            self.sizes += [(width, height)] if small else []
+            job.lines = [[(said[min(len(self.sizes), len(said)) - 1], (10, 10, 60, 24))]] if small else self.lines
+            job.over.set()
+            return job
+        self.sizes = []
+        p = patch.object(read_screen.READER, "start", side_effect=start)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_misread_word_is_read_closer_before_a_click_is_turned_down(self):
+        """Real: "rain" on a strip of clips was read as "ram". The click on it was turned down two times, and the keys after it went to another clip."""
+        self.misread("rain")
+        for how in ({"mark": self.number(self.task.listing(), '"ram"')}, {"x": 206, "y": 512}, {}):
+            with self.subTest(how=how):
+                self.sizes.clear()
+                self.assertTrue(self.click(name="rain", **how)["ok"], how)
+                self.assertEqual((self.clicks[0][2], len(self.clicks)), ("rain", 1))
+                self.near(self.clicks[0][:2], (206, 512))
+                self.assertEqual(len(self.sizes), 1)
+
+    def test_one_that_is_read_right_only_at_three_times_its_size(self):
+        self.misread("ram", "rain")
+        self.assertTrue(self.click(name="rain", x=206, y=512)["ok"])
+        self.assertEqual(self.sizes[1][0], self.sizes[0][0] // 2 * 3)
+
+    def test_what_says_something_else_closer_too_isnt_clicked(self):
+        for closer in ("ram", "main", ""):
+            with self.subTest(closer=closer):
+                self.misread(closer)
+                self.assertFalse(self.click(name="rain", x=206, y=512)["ok"])
+                self.assertFalse(self.click(name="rain", mark=self.number(self.task.listing(), '"ram"'))["ok"])
+                self.assertEqual(self.clicks, [])
+
+    def test_a_name_read_right_is_never_read_closer(self):
+        self.misread("rain")
+        self.assertTrue(self.click(name="lake", x=281, y=512)["ok"])
+        self.assertTrue(self.click(name="ram", x=206, y=512)["ok"])
+        self.assertEqual(self.sizes, [])
+
+    def answered(self, *lines):
+        """A click that changes next to nothing: only these small words come up."""
+        self.changes, was = False, agent.click_in_window.side_effect
+
+        def click(*a, **more):
+            result = was(*a, **more)
+            self.lines = [*self.lines, *([(line, (60, 600 + 30 * n, 300, 20))] for n, line in enumerate(lines))]
+            self.screen.show(*GAME, ("text", 60, 600 + len(self.clicks), 20, "words"))
+            return result
+        agent.click_in_window.side_effect = click
+
+    def test_a_small_message_after_a_click_is_no_nothing(self):
+        """Real: "Not saved, the level is still moving" had come up below the button, and Gemini was told that nothing on the screen changed and not to click it again."""
+        self.task.listing()
+        self.answered("Not saved, the level is still moving")
+        with patch.object(agent, "screen_moved", return_value=False):
+            said = self.click(name="Home")
+        self.assertNotIn("check", said)
+        self.assertIn("'Not saved, the level is still moving'", said["told"])
+        self.assertEqual((len(self.clicks), agent.TASK.judged), (1, True))  # nothing beside it is tried
+
+    def test_a_number_that_ran_on_is_no_answer(self):
+        self.task.listing()
+        self.answered("1:52", "Hame")
+        with patch.object(agent, "screen_moved", return_value=False):
+            self.assertIn("check", self.click(name="Home"))
+
     def test_two_of_one_name_need_a_number(self):
         self.lines.append([("Home", (60, 700, 78, 26))])
         self.assertEqual(self.click(name="Home")["error"], live_mode.READ_SEVERAL.format(label="Home"))
         self.assertTrue(self.click(name="Home", x=60, y=690)["ok"])
         self.assertEqual(self.clicks[0][:2], (62, 713))
+
+    def test_two_of_one_name_with_another_number_before_them(self):
+        """Real (Dec 28): a list of saved games, "3" and "empty" read apart, was refused as two things with that name."""
+        for top, number, word in ((500, "3", "empty"), (560, "4", "Cave, turn 9"), (620, "5", "empty")):
+            self.lines += [[(number, (560, top, 14, 26))], [(word, (620, top, 80, 26))]]
+        self.assertTrue(self.click(name="5 empty")["ok"])
+        first = self.clicks[-1]
+        self.assertTrue(self.click(name="3 empty")["ok"])
+        self.assertLess(self.clicks[-1][1], first[1])
+        self.assertEqual(self.click(name="empty")["error"], live_mode.READ_SEVERAL.format(label="empty"))
+        self.assertEqual(self.click(name="4 empty")["ok"], False)
 
     def test_a_box_is_found_by_the_words_in_it(self):
         self.near(self.task.read_box("Notify", []), (412, 465))
@@ -473,6 +669,149 @@ class InTheApp(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.near(self.clicks[0][:2], (62, 197))
         self.near(self.clicks[1][:2], (475, 340))
+
+
+
+class APageThatIsADrawing(InTheApp):
+    """The same in a browser, when the page draws everything by itself. Real: a board of orders and a jumping game there listed nothing, and were gone at by eye, a close-up for each click."""
+
+    def setUp(self):
+        super().setUp()
+        for p in (patch.object(live_mode, "is_browser", return_value=True), patch.object(ui_tree, "names_at", return_value=[])):  # a real window at that spot of the screen isn't this page
+            p.start()
+            self.addCleanup(p.stop)
+        self.listed = self.page()
+
+    def page(self, *more, drawing=(0, 30, WIDE, HIGH), name=""):
+        thing = lambda kind, name, rect: {"kind": kind, "name": name, "rect": rect, "x": (rect[0] + rect[2]) * 500 // WIDE, "y": (rect[1] + rect[3]) * 500 // HIGH, "enabled": True}  # noqa: E731
+        return [thing("button", "Reload", (60, 4, 90, 26)), thing("textbox", "Address and search bar", (100, 4, 900, 26)), thing("document", "Orders", (0, 30, WIDE, HIGH)),
+                *([thing("image" if name else ui_tree.DRAWING, name, drawing)] if drawing else []), *(thing(*one) for one in more)]
+
+    def test_any_other_window_isnt_read(self):
+        links = [("link", f"Story {n}", (10, 100 + 20 * n, 300, 115 + 20 * n)) for n in range(20)]
+        with patch.object(read_screen, "read") as read, patch.object(ui_tree, "picture_at", return_value=None):
+            for self.listed in (self.page(*links), self.page(*links, drawing=None), self.page(("text", "Loading", (10, 100, 90, 120)), drawing=None), self.page(drawing=(0, 30, 300, 300)),
+                                self.page(name="A hill", drawing=(0, 80, WIDE, 30 + (HIGH - 30) // 3)), self.page(drawing=None)):
+                self.assertNotIn(live_mode.READ_OFF, self.task.listing())
+                self.assertFalse(self.task.lists_nothing())
+        read.assert_not_called()
+
+    def test_the_browsers_own_buttons_arent_in_the_list(self):
+        self.lines.append([("Bookmarks", (300, 6, 90, 20))])
+        screen = self.task.listing()
+        self.assertIn('words "Home"', screen)
+        for name in ("Bookmarks", "Reload", "Address"):
+            self.assertNotIn(name, screen)
+
+    def test_a_drawing_that_isnt_listed_is_found_where_it_is(self):
+        self.listed = self.page(drawing=None)
+        with patch.object(ui_tree, "picture_at", return_value=(0, 30, WIDE, HIGH)):
+            self.assertIn('words "Home"', self.task.listing())
+            self.assertTrue(self.task.lists_nothing())
+
+    def test_a_box_is_found_by_the_words_in_it(self):
+        self.task.listing()
+        self.near(self.task.read_box("Notify", self.listed), (412, 465))
+        self.assertIsNone(self.task.read_box("Search", self.listed))
+
+    def test_a_box_that_the_page_draws_itself_is_typed_into(self):
+        """Real: a game drawn on a page asked for a name at its end. "No text box near that spot took the cursor", 3 s, and the score was saved under the name of whoever had played before."""
+        page, typed = {"name": "otter", "takes": True}, []
+
+        def show():
+            self.screen.show(("text", 60, 312, 28, "Name"), ("box", 200, 300, 600, 360, DARK, 8), ("text", 220, 312, 28, page["name"]), ("box", 640, 300, 900, 360, BLUE, 8), ("text", 700, 312, 28, "Save score"))
+            self.lines[:] = [[("Name", (60, 316, 74, 24)), *([(page["name"], (220, 316, 14 * len(page["name"]), 24))] if page["name"] else []), ("Save", (700, 316, 60, 24)), ("score", (768, 316, 66, 24))]]
+
+        def letters(hwnd, text, seconds):
+            typed.append(text)
+            if page["takes"]:
+                page["name"] = (page["name"] if len(typed) > 1 else "") + text  # the click picked what was in it
+                show()
+            return True
+
+        def reads(rect, text):
+            self.assertTrue(200 <= rect[0] < rect[2] <= 600 and 300 <= rect[1] < rect[3] <= 360, rect)
+            return page["name"]
+        show()
+        screen = self.task.listing()
+        self.assertIn('button "otter" at 2', screen)
+        clicked = []
+        with patch.object(desktop_apps, "click", side_effect=lambda hwnd, x, y: clicked.append((x, y)) or {"ok": True}), patch.object(desktop_apps, "bring_to_front", return_value=True), \
+                patch.object(desktop_apps, "type_letters", side_effect=letters), patch.object(live_mode.ui_focus, "focus_in_text_box", return_value=False), patch.object(live_mode.drawn_box, "reads", side_effect=reads), \
+                patch.object(agent.answer_memory, "record_action"), patch.object(live_mode.drawn_box, "SHOWS", .05), \
+                patch.object(desktop_apps, "screen_point", side_effect=lambda hwnd, x, y: (x * WIDE // 1000, y * HIGH // 1000)):
+            def name(into, text="tern"):
+                typed.clear()
+                at = self.task.read_box(into, self.listed)
+                return self.task.type_in_drawn(into, at, self.task.drawn_field(at), text, False, lambda held, one_line: "replace")
+            result, _ = name("Name")
+            self.assertEqual((result["ok"], result["verified"], result["check"]), (True, True, "The box reads 'tern' now."))
+            self.assertEqual((typed, len(clicked)), (["t", "ern"], 1))
+            self.assertTrue(125 < clicked[0][0] < 375 and 300 < clicked[0][1] < 360, clicked)  # in the box, behind its word
+            self.task.listing()
+            result, _ = name("Save score")  # that's a button: nobody types into it
+            self.assertEqual((result["ok"], typed, len(clicked)), (False, [], 1))
+            self.assertIn("may be a button", result["error"])
+            page["takes"] = False
+            result, _ = name("Name")
+            self.assertEqual((result["ok"], typed), (False, ["t"]))
+            self.assertIn("'t' was typed first, and it didn't show up", result["error"])
+
+    def test_with_a_few_buttons_of_the_page_both_are_there(self):
+        self.task.unsure_told = set()
+        self.listed = self.page(("button", "Full screen", (900, 700, 990, 730)))
+        screen = self.task.listing()
+        self.assertIn('button "Full screen"', screen)
+        self.assertIn('words "Moments"', screen)
+        self.assertFalse(self.task.lists_nothing())  # what holds only in a game doesn't here
+        self.assertTrue(self.click(name="Moments", x=80, y=280)["ok"])
+        self.assertEqual(self.clicks[0][2], "Moments")
+        said = self.click(name="Full screen", x=590, y=715, final=False)
+        self.assertTrue(said["ok"], said)
+        self.assertEqual(self.clicks[0][2], "Full screen")
+
+    def test_a_click_in_it_waits_for_no_other_page(self):
+        """Real: a board that's drawn answered each click at once, and 1.2 s more were waited for a page a link might open. A drawing has none."""
+        self.task.unsure_told = set()
+        self.listed = self.page(("button", "Full screen", (900, 700, 990, 730)), drawing=(0, 30, WIDE, 690))
+        self.task.listing()
+
+        def waited(judged, title=None, **click):
+            self.assertTrue(self.click(**click)["ok"])
+            agent.TASK.judged, self.task.unchecked, began = judged, None, time.time()
+            with patch.multiple(live_mode, CLICK_WATCH=0.3, LINK_WATCH=0.4, PAGE_DRAW=0.05), patch.object(agent, "wants_download", return_value=False), \
+                 patch.object(agent, "unwanted_download", return_value=None):
+                self.assertIsNone(self.task.after_click(began, title or self.title))
+            return time.time() - began
+        spot = {"name": "Moments", "x": 80, "y": 280}
+        for judged in (True, None):  # its picture changed, or never stands still (a game)
+            self.assertLess(waited(judged, **spot), 0.15)
+            self.assertTrue(self.task.unchecked)  # what it may have started to download is still looked for
+        self.assertGreater(waited(False, **spot), 0.25)  # nothing showed yet: as long as ever
+        self.assertGreater(waited(True, name="Full screen", x=590, y=715, final=False), 0.25)  # beside the drawing the page is one like any other
+
+    def test_drawing_with_a_tool_and_a_drawn_page_dont_mix_up(self):
+        """Real: both kept what they know under the same name, and after the first stroke in Paint every step broke."""
+        self.task.listing()
+        self.task.drawn = None
+        self.assertTrue(self.task.drawn_at())
+        self.task.drawn = 7, self.task.done, [(1, 1), (9, 9)], ""
+        self.task.listing()
+        self.assertEqual(self.task.drawn[0], 7)
+
+    def test_it_isnt_loaded_again_for_having_no_words(self):
+        self.task.listing()
+        self.task.waits = 1
+        with patch.object(live_mode.Task, "open_again", return_value=""), patch.object(live_mode.Task, "only_looking", return_value=True), patch.object(live_mode.Task, "act") as act, \
+             patch.object(ui_tree, "document_url", return_value="file:///C:/board.html"), patch.object(ui_tree, "document_text", return_value=""):
+            self.assertNotIn("check", self.task.after_wait({"ok": True, "screen": "stopped changing"}))
+        act.assert_not_called()
+
+    def test_it_is_asked_for_each_step(self):
+        with patch.object(agent, "visible_controls", return_value=self.listed) as asked:
+            for _ in range(6):
+                self.task.listed(just_now=True)
+        self.assertEqual(asked.call_count, 6)  # it may get buttons of its own at any time
 
 
 class TheWholeTask(FastSetup):
@@ -516,6 +855,19 @@ class TheWholeTask(FastSetup):
         done = call("done", reply=claim, missing=False, seen="nothing")
         self.fast("switch account", [call("click", mark=2, name="Switch accounts"), done, done])
         self.assertIn(live_mode.NOT_SEEN.strip(), self.finished[-1])
+
+    def test_what_the_app_says_itself_is_told_to_the_user_then(self):
+        """Real: the app said "Not saved, the level is still moving", and the user heard only that nobody can see whether it was saved."""
+        was = agent.click_in_window.side_effect
+
+        def click(*a, **more):
+            result = was(*a, **more)
+            self.lines = [[("Not", (60, 184, 40, 26)), ("saved,", (105, 184, 60, 26)), ("the", (170, 184, 40, 26)), ("level", (215, 184, 60, 26)), ("still", (280, 184, 60, 26)), ("moves", (345, 184, 60, 26))], [("R11", (60, 264, 60, 26))]]
+            return result
+        agent.click_in_window.side_effect = click
+        done = call("done", reply="It's saved for you.", missing=False, seen="nothing")
+        self.fast("save it", [call("click", mark=2, name="Switch accounts"), done, done])
+        self.assertEqual(self.finished[-1], "It's saved for you." + live_mode.SCREEN_SAYS.format(words="Not saved, the level still moves"))
 
     def test_a_stopped_key_and_then_done_goes_on(self):
         live = self.fast("switch account", [call("press_keys", keys="escape"), call("done", reply="I couldn't find it.", missing=True), call("click", mark=2, name="Switch accounts"),

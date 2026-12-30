@@ -20,6 +20,7 @@ import ui_tree  # noqa: E402
 ui_tree.focus_info = lambda: None
 ui_tree.selected_now = lambda *a, **k: None  # nor what's selected there
 ui_tree.focused_box = ui_tree.focused_value = lambda: None  # nor the box there and its words: a test failed while somebody wrote a message in another app
+ui_tree.picture_at = lambda x, y: None  # nor what's at a spot there
 ui_tree.language_at = lambda x, y: 0  # nor the language of what's at a spot there: eleven tests failed while an app was open that says it has none
 
 # Nor whether the real microphone is muted.

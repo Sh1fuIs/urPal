@@ -284,7 +284,7 @@ class SnapToTextBox(unittest.TestCase):
         import desktop_apps
         import ui_focus
         clicks, last = [], {}
-        def click(hwnd, px, py, action):
+        def click(hwnd, px, py, action, quick=False):
             clicks.append((px, py)); last["p"] = (px, py)
             return {"ok": True}
         with patch.object(desktop_apps, "bring_to_front", return_value=True), \

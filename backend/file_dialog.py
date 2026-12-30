@@ -3,6 +3,7 @@ button is clicked. urPal puts the file's full path in its File name box and pres
 straight to it, so it works in every app that uses the standard Windows file window, without urPal taking the
 keyboard focus or typing anything."""
 import ctypes
+import re
 import time
 from ctypes import wintypes
 
@@ -93,6 +94,51 @@ def folder(dialog):
     Windows doesn't say. Read from its address bar ("Address: C:\\..."), found by its id, so in any language."""
     bar = next((c for c in windows(dialog) if user32.GetDlgCtrlID(c) == SAVE_NAME_BOX and class_name(c) == "ToolbarWindow32"), None)
     return text(bar).partition(": ")[2].strip() if bar else ""
+
+
+CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL = 0x0146, 0x0147, 0x0148, 0x0149, 0x014E
+CBN_SELCHANGE, CBN_SELENDOK = 1, 9
+MOST_KINDS = 200  # lines in a list of file types: an image editor has about 40
+ENDINGS = re.compile(r"\*\.(\w+|\*)")  # what every line of that list says in any language: "PNG (*.png)", "Alle Dateien (*.*)"
+
+
+def kinds(dialog):
+    """A Save window's list of file types: (the list, its lines, the number of the one that's set), None when it has none that Windows can read. About 1 ms."""
+    box = save_name_box(dialog)
+    names = user32.GetAncestor(box, 1) if box else None  # the File name box is in a list of its own
+    for child in windows(dialog):
+        if child == names or class_name(child) != "ComboBox":
+            continue
+        count, lines = send(child, CB_GETCOUNT), []
+        for n in range(count if count <= MOST_KINDS else 0):
+            size = send(child, CB_GETLBTEXTLEN, n)
+            buffer = ctypes.create_unicode_buffer((size if size < 1000 else 0) + 1)
+            if size < 1000:
+                send(child, CB_GETLBTEXT, n, ctypes.addressof(buffer))
+            lines.append(buffer.value)
+        if any(ENDINGS.search(line) for line in lines):
+            return child, lines, send(child, CB_GETCURSEL)
+    return None
+
+
+def set_kind(dialog, ending):
+    """Sets a Save window's file type to the first one with this ending ("png"), or to "all files", the way a pick with the mouse would. (what is set now, whether it was changed);
+    ("", False) when no type has it; None when there's no such list. Real: Paint's stood on its own project files, and six steps with the mouse and the keys couldn't change it: 12 s."""
+    found = kinds(dialog)
+    if not found:
+        return None
+    box, lines, now = found
+    has = lambda n, one: one in ENDINGS.findall(lines[n].casefold())  # noqa: E731
+    if now < len(lines) and (has(now, ending) or has(now, "*")):
+        return lines[now], False
+    fits = next((n for one in (ending, "*") for n in range(len(lines)) if has(n, one)), None)
+    if fits is None:
+        return "", False
+    send(box, CB_SETCURSEL, fits)
+    parent, number = user32.GetAncestor(box, 1), user32.GetDlgCtrlID(box) & 0xFFFF
+    for told in (CBN_SELCHANGE, CBN_SELENDOK):  # the window takes the new type only when it's told, as the list itself does after a click
+        send(parent, WM_COMMAND, told << 16 | number, box)
+    return (lines[fits], True) if send(box, CB_GETCURSEL) == fits else None
 
 
 def file_name_box(dialog):

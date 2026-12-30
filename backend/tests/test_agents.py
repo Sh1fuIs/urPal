@@ -278,6 +278,21 @@ class Split(FastSetup):
                            ([PARTS[0], {"open": "b"}], False), (here, False), ([here[0], PARTS[1]], True), (PARTS + PARTS[:1], False)):
             self.assertEqual(bool(agents.parts_of({"parts": parts}, 7)), two, parts)
 
+    def test_one_question_for_one_place_is_no_split(self):
+        # Real: both agents were sent to the same site with the same question, in other words, and it took 66 s.
+        def two(request, *parts):
+            return bool(agents.parts_of({"parts": [{"open": site, "task": task} for site, task in parts]}, 7, request))
+        ask = "has the museum said when the night tour is and what it costs"
+        self.assertFalse(two(ask, ("museum.example/tours", "Find when the night tour is and what it costs."), ("https://www.museum.example", "Look up the night tour: when it is, and report what it costs too.")))
+        self.assertTrue(two(ask, ("museum.example", "Find when the night tour is."), ("tickets.example", "Find when the night tour is.")))         # two places
+        self.assertTrue(two("cheapest hotel in rome and in goa", ("rooms.example", "Find the cheapest hotel in Rome."), ("rooms.example", "Find the cheapest hotel in Goa.")))
+        self.assertTrue(two("precio del tren a Lugo y a Vigo", ("tren.example", "Busca el precio del tren a Lugo."), ("tren.example", "Busca el precio del tren a Vigo.")))
+        self.assertFalse(two("precio del tren a Lugo", ("tren.example", "Busca el precio del tren a Lugo."), ("tren.example", "Mira cu\u00e1nto cuesta ir a Lugo, precio del tren.")))
+        # Asked in one language, written down in another: two cities are still two parts, and one is one.
+        self.assertTrue(two("\u6771\u4eac\u3068\u5927\u962a\u306e\u5929\u6c17", ("weather.example", "Report the weather in Tokyo."), ("weather.example", "Report the weather in Osaka.")))
+        self.assertFalse(two("\u6771\u4eac\u306e\u5929\u6c17", ("weather.example", "Report the weather in Tokyo."), ("weather.example", "Report the weather in Tokyo now, for today.")))
+        self.assertTrue(two("compare model 14 and 15", ("shop.example", "Find the price of model 14."), ("shop.example", "Find the price of model 15.")))
+
     def test_with_agents_off_a_request_that_asks_for_side_by_side_work_still_gets_them(self):
         """Agents turned off: the split is still offered, with rules that allow it only when the request asks for side-by-side work
         (in any words, judged by Gemini, not by a list of words), and a narrow screen offers nothing."""

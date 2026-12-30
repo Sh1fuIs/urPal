@@ -108,10 +108,35 @@ class Which(unittest.TestCase):
     def test_only_what_is_to_be_done_and_only_in_an_app(self):
         self.assertTrue(self.about(False))
         self.assertFalse(self.about(True))  # "how many downloads": looked up on the web as ever
-        self.assertFalse(self.about(False, browser=True))
+        self.assertFalse(self.about(False, browser=True, bare={}))
         self.assertFalse(self.about(False, {"reply": "Done.", "missing": False}))
         self.assertFalse(self.about(False, {"reply": "Which one?", "missing": True}))
         self.assertFalse(self.about(False, part="one agent's part"))
+
+    def test_a_page_thats_only_a_drawing_is_an_app_too(self):
+        self.assertTrue(self.about(None, browser=True))  # a game: it lists nothing, a key was pressed in it, and nobody can say what they want
+        self.assertTrue(self.about(False, browser=True, bare={}, drawn_parts={7: (0, 0, 9, 9)}))  # a drawing with a few buttons beside it
+        self.assertFalse(self.about(True, browser=True))  # something to know is looked up as ever
+        self.assertFalse(self.about(None, browser=True, went=True))
+        self.assertFalse(self.about(False, browser=True, new_windows=[5]))  # the task opened it itself
+
+    def test_a_drawing_it_opened_itself_is_no_such_app(self):
+        task = in_game("where is the station")
+        task.done = ['open_url {"url": "https://maps.example"}', "click Zoom in"]
+        with patch.object(live_mode, "is_browser", return_value=True):
+            self.assertFalse(task.drawn_page())
+            task.done = ["click Zoom in"]
+            self.assertTrue(task.drawn_page())
+
+    def test_what_it_hears_there_names_the_page_and_what_to_try(self):
+        task = in_game("get the little one to the house")
+        task.done, task.app_looked = ['press_keys {"keys": "space"}'], 0
+        with patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "title", return_value="Small Steps"), patch.object(small_ask, "told", return_value=None), \
+                patch.object(agent, "log_line"), patch.object(desktop_apps, "describe", return_value={"title": "Small Steps", "app": "chrome.exe"}):
+            said = task.in_the_app({"reply": "It didn't react.", "missing": True})
+        self.assertIn("Small Steps in front of them is only a drawing", said)
+        self.assertIn("Click into it once", said)
+        self.assertNotIn("hrome", said)
 
     def test_when_nobody_can_say_what_was_done_decides(self):
         self.assertTrue(self.about(None))
@@ -155,7 +180,7 @@ class GoTo(unittest.TestCase):
         task, brought = live_mode.Task(name, quiet), []
         with patch.object(agent.TASK, "windows", {self.SHOWN[h]["title"].casefold(): h for h in used}, create=True), patch.object(desktop_apps, "describe", side_effect=self.SHOWN.get), \
                 patch.object(live_mode, "usable", side_effect=lambda h: h in there and h not in minimised), patch.object(desktop_apps, "all_windows", return_value=there), patch.object(agent, "log_line"), \
-                patch.object(agent, "bring_up", side_effect=lambda h: brought.append(h) or True), patch.object(live_mode, "point_at"), patch.object(live_mode, "front_window", return_value=at), \
+                patch.object(live_mode, "closable", return_value=list(there)), patch.object(agent, "bring_up", side_effect=lambda h: brought.append(h) or True), patch.object(live_mode, "point_at"), patch.object(live_mode, "front_window", return_value=at), \
                 patch.object(live_mode.Task, "tab_called", return_value=None), patch.object(live_mode.Task, "show_tab", return_value=True):
             task.hwnd = at
             result = task.switch(name)

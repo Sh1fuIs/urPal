@@ -21,6 +21,7 @@ class Reading:
 def in_game(prompt="", **more):
     task = live_mode.Task.__new__(live_mode.Task)
     task.hwnd, task.prompt, task.part, task.done, task.closeup, task.canvas = 7, prompt, "", [], None, None
+    task.new_windows = []
     task.missed, task.doubted, task.bare = set(), set(), {7: {"title": "Game", "since": 0, "asked": 0, "times": 9, "items": []}}
     for name, value in more.items():
         setattr(task, name, value)
@@ -93,6 +94,86 @@ class Waiting(unittest.TestCase):
         result, took = self.wait(True)
         self.assertEqual(result["check"], live_mode.MOVES_BY_ITSELF)
         self.assertLess(took, 0.5)
+
+    def again(self, bare, still=False):
+        """Two waits of a second in a row while something moves in every second look, as a slow tram does: how long the second took, and what it said."""
+        task = in_game()
+        task.emit, task.calm, task.waits, task.coming = (lambda *a, **k: None), None, 0, None
+        task.bare, looks = task.bare if bare else {}, iter(range(10 ** 6))
+        with patch.object(live_mode.Task, "look", side_effect=lambda *a: next(looks) // 2), patch.object(live_mode, "screen_moved", side_effect=lambda a, b: a != b and not still), \
+                patch.object(live_mode, "is_browser", return_value=False), patch.object(agent, "stopping", return_value=None), patch.object(live_mode.window_set, "shot", return_value=None):
+            task.wait(1, "the platform to come nearer")
+            task.waits, began = 1, time.time()
+            return task.wait(1, "the platform to come nearer")["screen"], time.time() - began
+
+    def test_a_second_wait_in_a_game_is_no_longer_than_it_was_asked_to_be(self):
+        """Real: 1 s, then 1 s again "until the platform is nearer": the second took 4, and the tram drove past the stop."""
+        screen, took = self.again(True)
+        self.assertLess(took, 1.6)
+        self.assertIn("still changing", screen)
+        self.assertGreater(self.again(False)[1], 3.5)  # an upload in an ordinary window: a second wait gets more time, as before
+
+    def test_a_short_wait_in_which_nothing_moved_doesnt_say_that_it_still_changes(self):
+        screen, took = self.again(True, still=True)
+        self.assertEqual(screen, "stopped changing")
+        self.assertLess(took, 2.6)
+
+    def small(self, picture, task=None):
+        """A wait "for the level to be steady" while nothing large moves. picture(seconds since it began): the window's own picture, 40 by 10."""
+        task = task or in_game()
+        task.emit, task.calm, task.waits, task.coming, began = (lambda *a, **k: None), None, 0, None, time.time()
+        with patch.object(live_mode, "WAIT_STEP", 0.02), patch.object(live_mode.Task, "look", return_value=b"same"), patch.object(live_mode, "screen_moved", return_value=False), \
+                patch.object(live_mode, "is_browser", return_value=False), patch.object(agent, "stopping", return_value=None), patch.object(live_mode, "WAIT_STILL", 0.1), patch.object(live_mode, "SMALL_MOST", 0.6), \
+                patch.object(live_mode.window_set, "shot", side_effect=lambda hwnd: (picture(time.time() - began), 40, 10)):
+            return task.wait(5, "the level to be steady"), time.time() - began, task
+
+    @staticmethod
+    def marked(first, last):
+        """That picture with one line of pixels changed, from the first to the last."""
+        return bytes(40 * 4) + bytes(4 * first) + bytes([200]) * (4 * (last - first)) + bytes(4 * (40 - last)) + bytes(40 * 8 * 4)
+
+    def test_a_small_number_that_still_runs_is_waited_for(self):
+        """Real: the wait was over after 1.2 s, and the page said "the level is still moving"."""
+        result, took, _ = self.small(lambda at: self.marked(4, 14 if int(at * 50) % 2 else 20) if at < .35 else self.marked(4, 14))
+        self.assertGreater(took, .4)
+        self.assertEqual(result["screen"], "stopped changing")
+
+    def test_a_cursor_that_blinks_isnt_and_what_never_stops_only_once(self):
+        result, took, _ = self.small(lambda at: self.marked(4, 6) if int(at * 40) % 2 else self.marked(4, 4))
+        self.assertLess(took, .3)
+        self.assertEqual(result["screen"], "stopped changing")
+        blinks = lambda at: self.marked(4, 20) if int(at * 40) % 2 else self.marked(4, 4)  # noqa: E731
+        result, took, task = self.small(blinks)
+        self.assertEqual(result["screen"], live_mode.SMALL_THING)
+        self.assertLess(took, 1)
+        self.assertLess(self.small(blinks, task)[1], .3)
+
+    def on_a_page(self, words, task=None):
+        """A wait "for the reading to stand still" on an ordinary page, where nothing large moves. words(seconds since it began): what the page says."""
+        task = task or in_game()
+        task.emit, task.calm, task.waits, task.coming, began = (lambda *a, **k: None), None, 0, None, time.time()
+        task.page_now = lambda: words(time.time() - began)
+        with patch.object(live_mode, "WAIT_STEP", 0.02), patch.object(live_mode.Task, "look", return_value=b"same"), patch.object(live_mode, "screen_moved", return_value=False), \
+                patch.object(live_mode.Task, "lists_nothing", return_value=False), patch.object(live_mode.Task, "drawn_at", return_value=None), patch.object(live_mode, "is_browser", return_value=True), \
+                patch.object(agent, "stopping", return_value=None), patch.object(live_mode, "WAIT_STILL", 0.1), patch.object(live_mode, "SMALL_MOST", 0.6):
+            return task.wait(5, "the reading to stand still"), time.time() - began, task
+
+    def test_a_number_on_a_page_that_still_runs_is_waited_for(self):
+        """Real: over after 1.1 s, with an Arabic meter that went on for five more. Its list sorts itself again meanwhile."""
+        shows = lambda at: "\n".join((["one", "two"] if int(at * 9) % 2 else ["two", "one"]) + ["١٦" + "٠١٢٣٤٥٦٧٨٩"[int(at * 20)] if at < .4 else "١٧٢"])  # noqa: E731
+        result, took, _ = self.on_a_page(shows)
+        self.assertGreater(took, .4)
+        self.assertLess(took, .8)
+        self.assertEqual(result["screen"], "stopped changing")
+
+    def test_a_page_that_stands_still_costs_nothing_and_a_clock_only_once(self):
+        for words in (lambda at: "42 things", lambda at: "", lambda at: "loading 7" if at < .05 else "ready 8", lambda at: "one\ntwo" if int(at * 40) % 2 else "two\none"):
+            self.assertLess(self.on_a_page(words)[1], .3)
+        clock = lambda at: f"it is {int(at * 1000)}"  # noqa: E731
+        result, took, task = self.on_a_page(clock)
+        self.assertEqual(result["screen"], live_mode.SMALL_THING)
+        self.assertLess(took, 1)
+        self.assertLess(self.on_a_page(clock, task)[1], .3)
 
     def test_any_other_window_and_one_that_stands_still_as_before(self):
         self.assertIn("still changing", self.wait(False)[0]["screen"])
@@ -266,6 +347,61 @@ class Done(unittest.TestCase):
             self.assertEqual((task.unseen.step, task.unseen.changed, task.unseen.before), ("the click on 'Play'", bool(judged and page), ["Play"]))
         self.addCleanup(setattr, agent.TASK, "judged", None)
 
+
+
+class HeldAgainstAPicture(Done):
+    """What no words on the screen show is looked at by a small model that didn't do the work. Real: "guided the character to the house", with the character still in front of the gap; and
+    "I jumped over it", when it had fallen in."""
+
+    def setUp(self):
+        self.asked, self.says = [], ("unclear", "")
+        for p in (patch.object(desktop_apps, "_capture", return_value=(b"PNG", False)), patch.object(live_mode.Task, "title", return_value="Game"),
+                  patch.object(live_mode.small_ask, "shown", side_effect=lambda *about: self.asked.append(about) or self.says)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_it_is_so(self):
+        self.says = "yes", "The character stands at the door of the house."
+        for seen in ("picture: the character is at the house", "nothing"):
+            task = self.game("walk to the house", "pressing d", ["Lives 3"], ["Lives 3"])
+            self.assertEqual((self.held(task, seen=seen), task.unseen), ("", None))  # with no second round
+        self.assertEqual(("walk to the house", "I have done it.", b"PNG"), (self.asked[0][0], self.asked[0][2], self.asked[0][4]))
+
+    def test_it_isnt_so(self):
+        self.says = "no", "the character is still left of the gap"
+        for more in ({}, {"changed": True}, {"told": True}):  # also when most of the window was another one at once, and when it was asked before
+            task = self.game("jump over the gap", "pressing space", ["Lives 3"], ["Lives 3"], **more)
+            told = self.held(task, seen="picture: the character is over the gap")
+            self.assertIn("The character is still left of the gap.", told)
+            self.assertTrue(task.unseen)
+
+    def test_after_a_few_times_the_user_is_told(self):
+        self.says = "no", "The character is in the gap."
+        task = self.game("jump over the gap", "pressing space", ["Lives 3"], ["Lives 3"])
+        for _ in range(live_mode.LOOKED_MOST):
+            self.assertTrue(self.held(task, seen="picture: it's over"))
+        self.assertEqual("", self.held(task, seen="picture: it's over"))
+        self.assertTrue(task.unseen and task.unseen_told is task.done)  # NOT_SEEN goes with the answer
+        self.assertEqual(live_mode.LOOKED_MOST, len(self.asked))
+        task.done = []  # another task
+        self.assertTrue(self.held(task, seen="picture: it's over"))
+
+    def test_words_that_show_it_need_no_picture(self):
+        self.says = "no", "Nothing."
+        self.assertEqual("", self.held(self.game("switch account", "the click", ["Account switcher"], ["Settings"]), seen="Account switcher"))
+        self.assertEqual("", self.held(self.game("write hello", "typing", ["hello"], [], words="hello")))
+        self.assertEqual([], self.asked)
+
+    def test_a_long_task_and_a_drawing_get_the_last_look(self):
+        task = self.game("jump over the gap", "pressing space", ["Lives 3"], ["Lives 3"])
+        task.done = ["step"] * live_mode.last_look.FROM
+        task.to_prove("pressing space", Reading(["Lives 3"]))
+        self.held(task)
+        with patch.object(live_mode.Task, "pictured", return_value=True):
+            self.held(self.game("draw a cat", "the drag", ["Pen"], ["Pen"]))
+        with patch.object(live_mode.Task, "title", return_value="My api key"):
+            self.held(self.game("open it", "the click", ["Pen"], ["Pen"]))
+        self.assertEqual([], self.asked)
 
 class NoQuestions(unittest.TestCase):
     def test_windows_isnt_asked_for_a_button_it_doesnt_know(self):
