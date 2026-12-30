@@ -2051,6 +2051,9 @@ def words_in(message):
 
 
 LAST_ANSWER = 3000  # characters of the last answer it gets
+LAST_ASKED = 1000  # and of the last request
+JUST_DID = 400  # and of what was done, right next to the new request
+ALL_DONE = (" What you did is done already: it only tells you what and where it, that or there is when the new request points back to it. The screen shows how it is now.")
 RECENT_LONG = 10  # and a session that takes over in the middle of a conversation
 RECENT = 4  # earlier tasks Fast urPal is told about, so a follow-up continues them
 
@@ -2092,18 +2095,22 @@ def recent_context(many=RECENT):
         untried = list(agent.UNTRIED)
     if not past:
         return kept + left_undone()
+    done = agent.done_for(past)
     # Its own words aren't repeated here: real Gemini, told that nothing had been tried then, still said the same sentence again. A question back stays.
     given_up = [one for one in past if one in untried and not ONLY_ASKS.fullmatch(str(one[1]).strip())]
     past = [(p, NEVER_TRIED if (p, r) in given_up else r) for p, r in past]
-    # The last answer whole: "write that down" got the first 200 letters of it, and the ideas after that were gone.
-    lines = "\n".join(f"- The user asked: {p[:200]} / You answered: "
-                      + (str(r).strip()[:LAST_ANSWER] if n == len(past) else " ".join(str(r).split())[:200]) for n, (p, r) in enumerate(past, 1))
+    # The last answer whole: "write that down" got the first 200 letters of it, and the ideas after that were gone. So is the request of the last thing done, and what was done for it:
+    # "make it bold" right after a list was written and saved came with "Saved." alone, and nothing said what or where.
+    newest = max((n for n, did in enumerate(done, 1) if did), default=0)
+    lines = "\n".join(f"- The user asked: {p[:LAST_ASKED if n in (newest, len(past)) else 200]} / You answered: "
+                      + (str(r).strip()[:LAST_ANSWER] if n == len(past) else " ".join(str(r).split())[:200]) + (f" / What you did: {did}" if did else "")
+                      for n, ((p, r), did) in enumerate(zip(past, done), 1))
     return (kept + "\n\nRecent conversation, oldest first, for reference only. Do only what the NEW request asks: never redo or "
             "carry on an earlier request unless the new one points back to it (again, that file, it) or answers, corrects or helps with it: "
             "then carry on with that one. A request to "
             "do something is done now, on screen, even when the same was asked and done before."
             + (" Where nothing was tried, that says nothing about what you can do: asked again, do it." if given_up else "")
-            + "\n" + lines + left_undone())
+            + (ALL_DONE if newest else "") + "\n" + lines + left_undone())
 
 
 FOLLOWS = 600  # seconds after an answer in which the next message may be about it
@@ -2123,7 +2130,18 @@ def with_last(prompt):
         return f"{prompt}\n\n{FACT_OR_TASK}"
     asked, told = (" ".join(str(x).split())[:300] for x in last)
     told = NEVER_TRIED if untried and not ONLY_ASKS.fullmatch(told) else told
-    return f'Just before this, the user asked: "{asked}" and you answered: "{told}"\nNow the user says: "{prompt}"\n\n{FOLLOW_UP}'
+    return f'Just before this, the user asked: "{asked}" and you answered: "{told}"{just_done(last)}\nNow the user says: "{prompt}"\n\n{FOLLOW_UP}'
+
+
+def just_done(last):
+    """What was done last, next to the new request: for the last one, or for the one before a "thanks" or a question in between."""
+    with agent.LOCK:
+        asked, did = agent.DID[-1] if agent.DID else (None, "")
+        recent = [one for one in list(agent.HISTORY)[-RECENT:]]
+    if not did or asked not in recent:
+        return ""
+    did = did if len(did) <= JUST_DID else did[:JUST_DID // 2] + " [...] " + did[-JUST_DID // 2:]
+    return f". What you did for that: {did}" if asked == last else f'. The last thing you did on the screen was for "{" ".join(str(asked[0]).split())[:300]}": {did}'
 
 
 def from_history(text, prompt):
@@ -2135,6 +2153,15 @@ def from_history(text, prompt):
     with agent.LOCK:
         past = [" ".join(str(p).split()).casefold() for p, _ in list(agent.HISTORY)[-RECENT:]]
     return any(said in p for p in past)
+
+
+def from_a_task(text, prompt):
+    """Text that urPal typed for an earlier request, word for word, and that this one doesn't hold: about to go to somebody, it's asked about once whether that's meant."""
+    said = " ".join(str(text or "").split()).casefold()
+    if len(said) < 4 or said in " ".join(str(prompt).split()).casefold():
+        return False
+    with agent.LOCK:
+        return any(f"'{said}'" in did.casefold() for _, did in agent.DID[-RECENT:])
 
 
 def asked_before(prompt):
@@ -2774,7 +2801,14 @@ def clipboard_changed(before):
 GOES_ELSEWHERE = {"open_app", "open_url", "go_to", "switch_window"}  # steps that are told with the window they lead to
 
 
+WRITES = {"type_text", "keyboard"}
+KEPT_OUT, MESSAGE_KEPT_OUT = "(words left out here)", "(a message, its words left out here)"
 TOLD_WHOLE = 240  # characters of a text in the list of what was done
+
+
+def shown_title(title):
+    """A window's title for that list, the same one whether it's saved or not and however many messages are unread: "*list.txt - Notepad" and "(3) Inbox" are "list.txt - Notepad" and "Inbox"."""
+    return re.sub(r"^[*\u25cf\u2022\s]*(?:\(\d+\+?\)\s*)?", "", " ".join(str(title or "").split()))[:80]
 
 
 def told_text(words):
@@ -2784,18 +2818,18 @@ def told_text(words):
     return words if len(words) <= TOLD_WHOLE else f"{words[:TOLD_WHOLE // 2]} [... shortened only in this list, it has {len(words)} characters ...] {words[-TOLD_WHOLE // 2:]}"
 
 
-def in_short(name, args):
-    """One action in a few words: "keyboard: f2, 'b-kept', enter"."""
+def in_short(name, args, words=told_text):
+    """One action in a few words: "keyboard: f2, 'b-kept', enter". words: how a typed text is told."""
     if name == "keyboard":
         steps = [s for s in args.get("steps") or [] if isinstance(s, dict)]
         return "keyboard: " + ", ".join(
-            str(s["keys"])[:30] if s.get("keys") else f"'{told_text(s.get('text') or '')}'"
+            str(s["keys"])[:30] if s.get("keys") else f"'{words(s.get('text') or '')}'"
             + (f" into '{str(s['into'])[:40]}'" if s.get("into") else "") + (" enter" if s.get("enter") else "") for s in steps)
     if name == "click_several":
         return "click " + ", ".join(f"'{str(c.get('name'))[:40]}'" for c in args.get("clicks") or [] if isinstance(c, dict))
     what = args.get("text") or args.get("keys") or args.get("name") or args.get("url") or args.get("direction") or ""
     extra = " (double)" if args.get("double") else " (also selected)" if args.get("also") else ""
-    return f"{name.replace('_', ' ')} '{told_text(what)}'{extra}"
+    return f"{name.replace('_', ' ')} '{(words if args.get('text') else told_text)(what)}'{extra}"
 
 
 def shown_document(title):
@@ -3561,6 +3595,7 @@ class Task:
     opens = None  # whether what was clicked last opens and closes: a menu, a list
     halfway = None  # (window, the words typed) by keyboard steps that stopped partway, until the next typing
     places_of, places, place_told = None, (), None  # where this task's files were saved, and the task told about one
+    steps, files_before = (), frozenset()  # this task's actions as they were sent, with their window, for the next request (what_it_did); the files that were there when it began
     story_of, story, reviewed = None, (), None  # this task's actions in short, and the task already looked over
 
     def tell_story(self, name, args, worked, error="", title_before=""):
@@ -3569,10 +3604,13 @@ class Task:
         the last tab of its own window was told as done in the window behind it, the user's, and the check wanted that one back."""
         if self.story_of is not self.done:
             self.story_of, self.story, self.story_place = self.done, [], None
+            self.steps, self.files_before = [], self.was_there
             self.story_began = time.time()  # this task's first action: files older than it aren't this task's
         if worked:
             # Which window, when it changes: 'agent-test-05' typed as a folder's name read as the picture's text done.
-            place = str(title_before if title_before and name not in GOES_ELSEWHERE and not args.get("app") else self.title() or "").rsplit(" - ", 1)[-1].strip()[:30]
+            window = str(title_before if title_before and name not in GOES_ELSEWHERE and not args.get("app") else self.title() or "")
+            place = window.rsplit(" - ", 1)[-1].strip()[:30]
+            self.steps.append((window, name, args, name in WRITES and is_composer(self.box)))
             if place and (number := self.window_numbers.get(self.hwnd)) and (name in GOES_ELSEWHERE or not title_before or title_before == self.title()):
                 place += f", which {number}"  # of several with that title: "[in Order sheet] click 'Urgent'" twice told nobody that it was done in two of them
             said = in_short(name, args)
@@ -3581,6 +3619,40 @@ class Task:
             self.story.append(said)
         elif name == "keyboard" and "already done" in str(error):
             self.story.append(f"{in_short(name, args)} (stopped partway)")
+
+    def what_it_did(self):
+        """What this task did, for the next request: the files that came of it and its last steps, with the window each was in. A few µs, and nothing is asked or looked up: the steps are kept
+        anyway. Left out: the words of a message (the next one must not get those of the last), keys and passwords, and all that was typed in a window that may hold some."""
+        if self.story_of is not self.done:
+            return ""  # nothing was done for this one: the steps are those of the task before
+        to_somebody = bool(getattr(agent.TASK, "sent", None) or self.prompt != UNWRITTEN and small_ask.known(self.job()).get("writes_to"))
+        told, length, window, more = [], 0, None, False
+        for title, name, args, message in reversed(self.steps):
+            if name in NOT_CIRCLES:
+                continue
+            private = bool(agent.PRIVATE_TITLE.search(title))
+            step = in_short(name, args, words=lambda text: MESSAGE_KEPT_OUT if message or to_somebody else KEPT_OUT if private or secret_in(text, "") else told_text(text))
+            if name == "open_url" and (to_somebody or secret_in(step, "")):
+                step = step.partition("?")[0]  # a link can hold the words of a message, or a key
+            if length + len(step) > agent.DONE_FOR - 300 and told:
+                more = True
+                break
+            place = "a private window" if private else shown_title(title)
+            if told and place != window:
+                told[-1] = f"[in {window}] {told[-1]}" if window else told[-1]
+            window, length = place, length + len(step) + 2 + (len(place) + 6 if place != window else 0)
+            told.append(step)
+        if not told:
+            return ""
+        told[-1] = f"[in {window}] {told[-1]}" if window else told[-1]
+        files = sorted(p for p in self.was_there - self.files_before if not agent.PRIVATE_TITLE.search(p))[-3:]
+        return (f"saved {', '.join(files)}; " if files else "") + ("(earlier steps left out) " if more else "") + "; ".join(reversed(told))
+
+    def cut_off(self):
+        """Voice mode is over in the middle of a spoken task (turned off, or the connection is gone): the next request knows of it too. Real: only a task that came to its end was kept, so "go on
+        with it", typed right after, knew of nothing."""
+        if not self.idle and self.prompt and self.prompt not in (UNWRITTEN, VOICE_PROMPT):
+            agent.remember(self.prompt, agent.BROKE_OFF, tried=not self.nothing_tried())
 
     clicked_in = None  # (this task's actions, {window with a number: what was clicked in it first})
 
@@ -7823,7 +7895,9 @@ class Task:
                 return {"ok": False, "error": OLD_DOC.format(doc=shown_document(self.title())[:60])}
         if name in ("keyboard", "type_text") and not mine() and not getattr(self, "history_told", False):
             texts = [args.get("text")] if name == "type_text" else [s.get("text") for s in args.get("steps") or []]
-            old = next((t for t in texts if t and from_history(first_line(str(t)), self.prompt)), None)
+            into = next((str(s["into"]) for s in (args.get("steps") or [args]) if isinstance(s, dict) and s.get("into")), "")
+            message = is_composer({"name": into} if into else self.box)
+            old = next((t for t in texts if t and (from_history(first_line(str(t)), self.prompt) or message and from_a_task(t, self.prompt))), None)
             if old:
                 self.history_told = True
                 agent.log_line(f"FAST typing held: from an earlier request | {first_line(str(old))[:60]}")
@@ -12156,6 +12230,7 @@ def run(prompt, emit, voice=False, part=""):
     if not api_key:
         raise ValueError(agent.NO_KEY)
     task, agent.TASK.tried = Task(prompt, emit, part), True
+    agent.TASK.did = task.what_it_did  # what the next request is told about this one, however it ends
     if part and mine():
         task.coming = mine().coming  # the site of its first page hasn't answered yet
     agent.warm_start_apps()  # the installed-apps list is read while the session connects, not when an app is opened
@@ -13763,6 +13838,7 @@ def run(prompt, emit, voice=False, part=""):
         for entry in question[1:2]:
             entry["event"].set()  # voice mode is off: its card goes away
         if voice:
+            task.cut_off()
             agent.VOICE_ON.clear()
         if task.chrome_windows:  # the page stays for the user to see; the orange group, edge and name chip go
             chrome_agents.finish(close=False, only=task.chrome_windows)

@@ -64,6 +64,7 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 PENDING = {}
 HISTORY = []
 UNTRIED = []  # those of them that were answered with nothing tried
+DID = []  # [(the request, its answer), what was done for it on the screen], newest last. Real: right after "Saved.", "make it bold" came with that one word and nothing of what or where
 TOLD_AT = 0.0  # when the last answer was given: what's said soon after may be about it
 LOCK = threading.Lock()
 # Per task (each request runs on its own thread): which kinds of approval the user has turned down.
@@ -73,6 +74,7 @@ TASK = threading.local()
 GROUNDING_OFF_UNTIL = [0.0]
 RUNNING = set()  # the stop switch (a threading.Event) of every task running now
 STOPPED_REPLY = "Stopped. Nothing more was done after you pressed Stop."
+BROKE_OFF = "It broke off before it was done."
 
 
 class Stopped(Exception):
@@ -4830,10 +4832,14 @@ def unsaved_contact(tool_name, args, result):
 def remember(prompt, reply, tried=True):
     """tried: False for "I can't do that" and a question back, said before anything was done for the request."""
     global TOLD_AT
+    did = what_was_done()
     with LOCK:
         TOLD_AT = time.time()
         HISTORY.append((prompt, reply))
         del HISTORY[:-8]
+        if did:
+            DID.append(((prompt, reply), did))
+            del DID[:-8]
         if not tried:
             UNTRIED.append((prompt, reply))
             del UNTRIED[:-8]
@@ -4843,6 +4849,33 @@ def clear():
     with LOCK:
         HISTORY.clear()
         UNTRIED.clear()
+        DID.clear()
+
+
+def what_was_done():
+    """The task's steps in short, with their windows and files, as Fast urPal keeps them anyway (live_mode.Task.what_it_did); "" when nothing was done on the screen."""
+    try:
+        return TASK.did() if getattr(TASK, "did", None) else ""
+    except Exception as error:  # noqa: BLE001 - it only helps the next request
+        log_line(f"what was done can't be told: {type(error).__name__}: {str(error)[:100]}")
+        return ""
+
+
+DONE_FOR = 1200  # characters of what was done that the next request is told; for the tasks before it OLDER of them
+OLDER = 200
+
+
+def done_for(past):
+    """What was done for each of these (request, answer), "" for one that was only answered: the newest that did something is told whole, those before it in short."""
+    with LOCK:
+        did = list(DID)
+    told, whole = [], True
+    for one in reversed(past):
+        found = next((n for n in range(len(did) - 1, -1, -1) if did[n][0] == one), None)
+        words = did.pop(found)[1] if found is not None else ""
+        told.append(words if whole else words if len(words) <= OLDER else words[:OLDER] + "...")
+        whole = whole and not words
+    return told[::-1]
 
 
 def cancelled_reply(kinds):
@@ -5090,6 +5123,7 @@ def run(prompt, emit, fast=False, voice=False):
     log_line(("FAST TASK " if fast else "TASK ") + prompt)
     emit = logged(emit)
     switch = TASK.stop = threading.Event()
+    TASK.did = None  # what this one does; nothing yet
     with LOCK:
         RUNNING.add(switch)
     try:
@@ -5105,6 +5139,8 @@ def run(prompt, emit, fast=False, voice=False):
         return finish(prompt, STOPPED_REPLY, emit, label="Stopped", completed=False)
     except Exception as error:
         log_line(f"CRASH {type(error).__name__}: {error}")
+        if not voice:  # a spoken one is kept where it's known which one it was (live_mode.Task.cut_off)
+            remember(prompt, BROKE_OFF)  # "try that again" right after it knew of nothing
         raise
     finally:
         with LOCK:
@@ -5155,6 +5191,8 @@ def _run(prompt, emit, note=None):
     contents = []
     with LOCK:
         past = list(HISTORY)
+    done = "\n".join(f"- {request[:OLDER]}: {did}" for (request, _), did in zip(past, done_for(past)) if did)
+    system += f"\n\nWhat you did on the screen for the earlier requests (it's done; only for questions about it and for what points back to it):\n{done}" if done else ""
     for request, reply in past:
         contents.append({"role": "user", "parts": [{"text": request}]})
         contents.append({"role": "model", "parts": [{"text": reply}]})
