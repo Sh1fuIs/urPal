@@ -52,13 +52,13 @@ class TheClock(FastSetup):
             self.fast("archive the newsletter", [call("click", x=500, y=500, name="Archive"), call("done", reply="Archived.")])
         self.assertEqual(self.finished, ["Archived."])
 
-    def test_the_tasks_own_time_still_ends_it(self):
+    def test_a_step_that_took_very_long_doesnt_end_it_either(self):
         real, clock = [], time.time
         self.controls = [control("button", "Archive", 500, 500)]
         with patch.object(agent, "click_in_window", side_effect=lambda *a, **k: real.append(1) or {"ok": True}), \
                 patch.object(live_mode.time, "time", side_effect=lambda: clock() + 1000 * len(real)):
             self.fast("archive the newsletter", [call("click", x=500, y=500, name="Archive"), call("done", reply="Archived.")])
-        self.assertNotEqual(self.finished, ["Archived."])
+        self.assertEqual(self.finished, ["Archived."])
 
 
 class NamesNearlyTheSame(unittest.TestCase):

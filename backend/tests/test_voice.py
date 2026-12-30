@@ -776,15 +776,15 @@ class StepsAndSounds(Spoken):
             self.assertEqual(steps, [])
             self.assertIn("call it again", str(live.answers))
 
-    def test_a_task_that_takes_too_long_ends_alone(self):
+    def test_a_task_that_goes_round_in_circles_ends_alone(self):
         # Voice mode turned off with it after 5 minutes, and the user talked to nobody.
-        with patch.object(live_mode, "MAX_SECONDS", 0.6), patch.object(live_mode, "POLL", 0.2):
-            (live,), events, steps = self.run_voice([said("press them all"), call("press", keys="1"), None, None, None, None, said("open notepad"), call("open_app", name="Notepad"),
+        with patch.object(live_mode.getting_on, "SECONDS", 0.6), patch.object(live_mode, "POLL", 0.2):
+            (live,), events, steps = self.run_voice([said("press them all"), call("press", keys="1"), *[None] * 12, said("open notepad"), call("open_app", name="Notepad"),
                                                      call("done", reply="Notepad is open."), self.CLOSED])
         self.assertEqual([step[0] for step in steps], ["press", "open_app"])
-        self.assertIn("it was taking too long", self.said(events)[0])
+        self.assertIn("the last steps brought nothing new", self.said(events)[0])
         self.assertEqual(self.said(events)[1], "Notepad is open.")
-        self.assertIn(live_mode.TOO_LONG, live.texts)
+        self.assertIn(live_mode.IT_IS_OVER, live.texts)
 
     def test_what_was_said_as_the_connection_broke_goes_to_the_next_session(self):
         sent, marks = [], []

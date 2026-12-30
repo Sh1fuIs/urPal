@@ -50,7 +50,7 @@ import tongue
 import youtube_video
 
 ROOT = Path(__file__).resolve().parents[1]
-MAX_STEPS = 50  # a job in an app (posting, filling a form, changing settings) takes many steps
+MAX_STEPS = 200  # SEARCH_STOP, SCREEN_STOP and COMMAND_STOP end one that wanders long before
 STEP_NUDGE = 8  # after this many steps (and twice as many), Gemini is reminded not to go beyond the request
 COMMAND_STOP = 8  # this many PowerShell or Python commands in a row: stop and answer with what was found
 APPROVAL_TIMEOUT = 600
@@ -5381,5 +5381,5 @@ def _run(prompt, emit, note=None):
         if images:
             prune_screenshots(contents, len(images))
         contents.append({"role": "user", "parts": responses + images})
-    finish(prompt, f"I stopped after {MAX_STEPS} steps without finishing. Try a smaller or clearer request.",
+    finish(prompt, f"I stopped halfway, after {MAX_STEPS} steps. Tell me to go on and I'll do the rest.",
            emit, label="Stopped", completed=False)

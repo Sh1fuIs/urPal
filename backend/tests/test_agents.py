@@ -235,10 +235,10 @@ class Split(FastSetup):
 
     def test_what_the_agents_found_is_kept_when_the_limit_stops_the_rest(self):
         # It crashed here, with nothing said at all.
-        refused = [FakeLive([]) for _ in range(live_mode.RESTART_TRIES)]
+        refused = [FakeLive([]) for _ in range(1 + 3)]  # and once more for each wait
         for live in refused:
             live.script = [{"_closed": "1011 You exceeded your current quota, please check your plan and billing details."}]
-        with patch.object(live_mode, "RESTART_GAP", 0):
+        with patch.object(live_mode, "ROOM_WAITS", (0, 0, 0)):
             self.task(FakeLive([call("split", parts=PARTS, after_in="Notepad", after="write it in Notepad", notes=False)]), *refused,
                       answer=("A is cheaper.", "Orange: A 900. Pink: B 950"))
         self.assertEqual(self.finished, ["A is cheaper. I haven't done the rest yet. " + live_mode.COOL_DOWN])

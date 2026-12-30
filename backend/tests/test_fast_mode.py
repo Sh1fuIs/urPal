@@ -708,10 +708,11 @@ class FastTask(FastSetup):
         warned = [a[0]["response"].get("next", "") for a in live.answers]
         self.assertIn("Don't repeat it", warned[2])
 
-    def test_failed_attempts_count_toward_the_action_limit(self):
-        with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "FAIL_STOP", 99):
-            self.fast("open it", [call("click", mark=83, name="x")] * 6)
-        self.assertIn("too long", self.finished[0])
+    def test_attempts_that_fail_for_ever_end_it_as_going_round_in_circles(self):
+        with patch.object(live_mode.getting_on, "STEPS", 3), patch.object(live_mode, "FAIL_STOP", 99):
+            live = self.fast("open it", [call("click", mark=83, name="x")] * 12)
+        self.assertIn("the last steps brought nothing new", self.finished[0])
+        self.assertLess(len(live.answers), 12)
 
     def test_a_session_that_goes_quiet_is_replaced_by_a_fresh_one_that_carries_on(self):
         self.controls = [control("button", "Downloads", 80, 300)]
@@ -1437,12 +1438,12 @@ class FastTask(FastSetup):
         self.assertIn(333, self.captured)
         self.assertEqual(live.answers[0][0]["response"]["window_now"], "Documents - File Explorer")
 
-    def test_too_many_actions_hand_over(self):
+    def test_the_same_click_for_ever_ends_it_after_it_was_told(self):
         self.controls = [control("button", "Next", 500, 500)]
-        with patch.object(live_mode, "MAX_ACTIONS", 3), patch.object(live_mode, "SAME_CLICKS", 99):
-            self.fast("click next forever", [call("click", name="Next", x=500, y=500)] * 5)
-        self.assertEqual(len(self.clicks), 3)
-        self.assertIn("too long", self.finished[0])
+        with patch.object(live_mode.getting_on, "STEPS", 3), patch.object(live_mode, "SAME_CLICKS", 99), patch.object(live_mode, "CIRCLE_FRESH", 99):
+            self.fast("click next forever", [call("click", name="Next", x=500, y=500)] * 20)
+        self.assertEqual(len(self.clicks), 9)  # the first three brought something new, the next three didn't, and the three after Gemini was told so didn't either
+        self.assertIn("the last steps brought nothing new", self.finished[0])
         self.assertEqual(self.normal, [])
 
 
