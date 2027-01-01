@@ -19,8 +19,6 @@ export type Info = {
     remote: Remote
   }
 }
-/** A finished task (past_tasks.py). undo: "now", urPal puts it back itself; "ask", it does so in the app, with its cards; "": it can't be undone. */
-export type Done = { id: number; request: string; answer: string; did: string; when: number; undo: 'now' | 'ask' | ''; undone: boolean; again: boolean }
 
 /** What more than one page of the main window needs, kept while you go from one to the next. */
 export function useShared() {

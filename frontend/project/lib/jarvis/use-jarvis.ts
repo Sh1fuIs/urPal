@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
 import { postToLauncher } from './launcher'
 import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
-import { inWords } from './did'
 import { library } from './library'
 import type { Picture } from './picture-layouts'
+import { receipt } from './receipt'
 import { stepLabel } from './steps'
 
 const DONE_VISIBLE_MS = 2400
@@ -54,7 +54,11 @@ export function useJarvis() {
     wipe()
     const answer = pictureFor.current, high = answersHigh.current
     library<{ picture: Picture | null }>('picture', { ask: asked.current.slice(0, 1500), reply: reply.slice(0, 3000) })
-      .then(got => { if (got.picture && answer === pictureFor.current) setPicture({ picture: got.picture, high }) })
+      .then(got => {
+        if (!got.picture || answer !== pictureFor.current) return
+        postToLauncher('buddy receipt away')  // one thing in the middle at a time
+        setPicture({ picture: got.picture, high })
+      })
       .catch(() => {})
   }, [wipe])
   // How many agents work side by side right now: the pill under the island (fast-mode.tsx).
@@ -110,6 +114,7 @@ export function useJarvis() {
       setAgents(0)
       setSteps([])
       postToLauncher('buddy work')  // the buddy leaves your cursor and shows where urPal acts
+      receipt.began(fast === 'voice' ? '' : prompt, fast === 'voice')
 
       let completed = false
       let hasSettled = false
@@ -122,6 +127,7 @@ export function useJarvis() {
             const turn = event.turn ?? 1
             setVoice({ heard: event.caption ?? words, said: '' })
             asked.current = words
+            receipt.heard(words, turn)
             if (answerUp.current && !event.faint) {
               answerUp.current = false
               postToLauncher('buddy hush')  // they're talking: the last answer is out of the way
@@ -157,6 +163,7 @@ export function useJarvis() {
             setAgents(0)
             appendMessage('jarvis', words)
             say(words)
+            receipt.said(words)
             answerUp.current = true
             draw(words)
             setVoice(current => ({ heard: current?.heard ?? '', said: words, done: event.done }))
@@ -169,7 +176,11 @@ export function useJarvis() {
           }
           if (event.type === 'pointer') {
             if (event.act) postToLauncher(`buddy act ${event.act}`)
-            if (event.act === 'done' || event.act === 'over') { setStep(''); continue }
+            if (event.act === 'done' || event.act === 'over') {
+              setStep('')
+              receipt.ended(event.act === 'done')
+              continue
+            }
             if (event.label) setStep(event.label)
             const at = typeof event.x === 'number' && typeof event.y === 'number' ? `${Math.round(event.x)} ${Math.round(event.y)}` : '- -'
             postToLauncher(`buddy point ${at} ${event.label.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
@@ -178,7 +189,7 @@ export function useJarvis() {
           }
           if (event.type === 'did') {
             window.dispatchEvent(new CustomEvent('urpal-did', { detail: event.who ?? 0 }))  // the koi darts off (fish-view.tsx)
-            postToLauncher(`buddy did ${event.who ?? '-'} ${inWords(event.step).replace(/\s+/g, ' ').slice(0, 90)}`)
+            receipt.did(event.step, event.who)
             continue
           }
           if (event.type === 'answer_saved' || event.type === 'answered') {
@@ -264,6 +275,7 @@ export function useJarvis() {
             appendMessage('jarvis', event.text)
             say(event.text)
             if (fast) draw(event.text)
+            receipt.said(event.text)
           } else if (event.type === 'done') {
             setActivity(event.label ?? 'Done')
             hasSettled = true
@@ -302,6 +314,17 @@ export function useJarvis() {
     },
     [],
   )
+
+  // The Undo on the receipt (Receipt.cs). Its answer is one more message, so the main window's list is read again.
+  useEffect(() => {
+    const pressed = () => void receipt.undo((prompt, id) => void send(prompt, undefined, true, id)).then(came => {
+      if (!came) return
+      appendMessage('jarvis', came)
+      say(came)
+    })
+    window.addEventListener('urpal-undo', pressed)
+    return () => window.removeEventListener('urpal-undo', pressed)
+  }, [send, appendMessage])
 
   /** Sends Run, Cancel or Trust this folder for an approval card; true once urPal has the choice. */
   const decide = useCallback(async (id: string, decision: 'run' | 'cancel' | 'trust') => {

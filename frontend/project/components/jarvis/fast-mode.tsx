@@ -3,7 +3,7 @@
 import { ArrowUp, Ellipsis, Flag, Mic, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { getReady } from '@/lib/jarvis/backend'
-import { postToLauncher, useCursor, useCursorWords } from '@/lib/jarvis/launcher'
+import { postToLauncher, useCursor, useCursorWords, useReceipt } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { setPrefValue } from '@/lib/jarvis/prefs'
 import { FAST_LOOK, FAST_LOOKS, type FastLook } from '@/lib/jarvis/looks'
@@ -222,9 +222,10 @@ export function FastIsland({ look, loading, status, activity, step = '', stoppin
   }, [status])
 
   // urPal's cursor by the spot it works on, in the look's own colours: the one that turns into what's being done, or the older one.
-  const [cursor] = useCursor(), [told] = useCursorWords()
+  const [cursor] = useCursor(), [told] = useCursorWords(), [printed] = useReceipt()
   useEffect(() => postToLauncher(`buddy style fast ${look} ${cursor}`), [look, cursor])
   useEffect(() => postToLauncher(`buddy words ${told ? 'on' : 'off'}`), [told])
+  useEffect(() => postToLauncher(`buddy receipt ${printed ? 'on' : 'off'}`), [printed])
 
   // When a task ends its reply comes up in the bubble (use-jarvis.ts), and here above the prompt box once pointed at.
   useEffect(() => {

@@ -55,3 +55,5 @@ export const CURSORS = ['shifter', 'pal'] as const
 export const useCursor = () => useChoice('urpal-cursor', CURSORS)
 /** What it's doing, in a few words beside that cursor (Tag.cs). */
 export const useCursorWords = () => usePref('urpal-cursor-words')
+/** What it has done, on a slip of paper that is torn off at the end (Receipt.cs). */
+export const useReceipt = () => usePref('urpal-receipt')

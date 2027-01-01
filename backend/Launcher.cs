@@ -400,6 +400,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     string now = (full ? "true" : "false") + "," + (edge ? "true" : "false");
                     if (now == screenSent) return;
                     screenSent = now;
+                    Receipt.Full(full);
                     view.CoreWebView2.ExecuteScriptAsync("window.__urpalScreen && window.__urpalScreen(" + now + ")");
                 };
                 window.Shown += delegate { screens.Start(); };

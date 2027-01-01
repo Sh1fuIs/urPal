@@ -68,12 +68,13 @@ static class Buddy {
             base.OnHandleCreated(e);
             SetWindowDisplayAffinity(Handle, 0x11);  // WDA_EXCLUDEFROMCAPTURE: Gemini's screenshots never show it
         }
-        public void Draw(Bitmap image, int x, int y, byte alpha = 255) {
+        // tall: only as much of it, from its top.
+        public void Draw(Bitmap image, int x, int y, byte alpha = 255, int tall = 0) {
             IntPtr screen = GetDC(IntPtr.Zero), memory = CreateCompatibleDC(screen);
             IntPtr bits = image.GetHbitmap(Color.FromArgb(0)), old = SelectObject(memory, bits);
             try {
                 Pt at = new Pt { X = x, Y = y }, from = new Pt();
-                Sz size = new Sz { W = image.Width, H = image.Height };
+                Sz size = new Sz { W = image.Width, H = tall > 0 ? Math.Min(tall, image.Height) : image.Height };
                 Blend blend = new Blend { Op = 0, Flags = 0, Alpha = alpha, Format = 1 };  // AC_SRC_ALPHA
                 UpdateLayeredWindow(Handle, screen, ref at, ref size, memory, ref from, 0, ref blend, 2);  // ULW_ALPHA
             } finally {
@@ -99,7 +100,7 @@ static class Buddy {
     const float GlideTime = 0.06f;              // seconds: about 0.2 s to settle on a far spot, a smooth ease both ends
 
     // One step of a critically damped spring from `at` toward `to` (smooth start and stop, no overshoot).
-    static float Glide(float at, float to, ref float speed, float dt, float time = GlideTime) {
+    internal static float Glide(float at, float to, ref float speed, float dt, float time = GlideTime) {
         float omega = 2f / time, x = omega * dt;
         float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
         float change = at - to, temp = (speed + omega * change) * dt;
@@ -124,13 +125,19 @@ static class Buddy {
         ghost = new Layer();
         bubble = new Layer();
         tag = new Layer();
+        Receipt.Start();
         island = owner;
+        site = page;
         clock = new Timer();
         clock.Interval = 15;
         clock.Tick += delegate { Tick(); };
         clock.Start();
-        owner.FormClosed += delegate { clock.Stop(); ghost.Close(); bubble.Close(); tag.Close(); };
+        owner.FormClosed += delegate { clock.Stop(); ghost.Close(); bubble.Close(); tag.Close(); Receipt.Close(); };
     }
+
+    static WebView2 site;
+    // To urPal's page: that something of these windows was pressed.
+    internal static void Tell(string what) { if (site != null && site.CoreWebView2 != null) site.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('" + what + "'))"); }
 
     // ---- Fast urPal's bubble: what urPal says, typed in a little below the middle of the screen, for as long as it takes to read ----
     static Layer bubble;
@@ -226,6 +233,16 @@ static class Buddy {
         // While it comes up, an approval card that's just closing can still be part of the shape.
         bool known = shape.Height > 0 && shape.Bottom < (bubbleSeen < 1 ? 180 * scale : area.Height / 2);
         return (int)((known ? island.Top + shape.Bottom : area.Top + 64 * scale) + (10 - Around * 0.6f) * scale);
+    }
+
+    internal static DateTime AnswersUntil { get { return answer ? sayUntil : DateTime.MinValue; } }
+
+    // Where the receipt (Receipt.cs) has room in the middle: from the island down to what urPal says, or under that when it's said up by the island. most: for the longest answer there is.
+    internal static RectangleF Free(bool most) {
+        Rectangle area = Screen.PrimaryScreen.WorkingArea;
+        bool above = DateTime.Now < AnswersUntil ? high : highNext;
+        float says = (PadY * 2 + Letter * LineStep * (most ? AnswerLines : answer ? lines.Length : 2) + (most || answer && cut ? 12 * HintStep : 0)) * scale, gap = 24 * scale, top = UnderIsland(area) + 14 * scale;
+        return above ? RectangleF.FromLTRB(area.Left, top + says + gap, area.Right, area.Bottom - gap) : RectangleF.FromLTRB(area.Left, top, area.Right, area.Top + area.Height * Low - says - gap);
     }
 
     static void BubbleTick() {
@@ -510,7 +527,7 @@ static class Buddy {
         return image;
     }
 
-    static GraphicsPath Rounded(RectangleF box, float r) {
+    internal static GraphicsPath Rounded(RectangleF box, float r) {
         GraphicsPath path = new GraphicsPath();
         float d = r * 2;
         path.AddArc(box.Left, box.Top, d, d, 180, 90);
@@ -525,12 +542,13 @@ static class Buddy {
     // when only the label changes), before it "buddy act tap|type|typed" (what it does there), at a task's end "buddy act done|over",
     // "buddy doing WORDS" (what it does without a spot: a wait), "buddy words on|off" (whether the cursor tells it),
     // "buddy style fast LOOK CURSOR", and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS", "buddy say note WORDS",
-    // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up, or the user is talking).
+    // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up, or the user is talking). For the receipt (Receipt.cs): "buddy asked MS WORDS" (the request, and
+    // how long ago that was), "buddy did AGENT WORDS" (one more step is finished; AGENT: its colour, or "-"), "buddy undo" (it can be taken back), "buddy undone yes|no", "buddy receipt on|off|away".
     public static void Message(string text) {
         string[] part = text.Split(new[] { ' ' }, 5);
         if (part.Length < 2 || ghost == null) return;
         heard = DateTime.Now;
-        if (part[1] == "work") { working = true; highNext = false; Hush(); act = null; }
+        if (part[1] == "work") { working = true; highNext = false; Hush(); act = null; Receipt.Asked("", 0); }
         else if (part[1] == "place" && part.Length >= 3) {
             highNext = part[2] == "top";
             // The agents have cursors of their own (cursors.py): urPal's own goes away, so there are never two in its colour.
@@ -541,7 +559,15 @@ static class Buddy {
             string words = part[3] + (part.Length > 4 ? " " + part[4] : "");
             if (fast && part[2] == "note") Note(words); else if (fast) Say(words, part[2] == "answer");
         }
-        else if (part[1] == "hush") Hush();
+        else if (part[1] == "hush") { Hush(); Receipt.Away(true); }
+        else if (part[1] == "receipt" && part.Length >= 3) { if (part[2] == "away") Receipt.Away(true); else Receipt.Wanted(part[2] != "off"); }
+        else if ((part[1] == "asked" || part[1] == "did") && part.Length >= 4) {
+            string words = part[3] + (part.Length > 4 ? " " + part[4] : "");
+            double ago;
+            if (part[1] == "did") Receipt.Did(part[2], words, shown && fast, ghostAt); else if (double.TryParse(part[2], out ago)) Receipt.Asked(words, ago / 1000);
+        }
+        else if (part[1] == "undo") Receipt.Undo();
+        else if (part[1] == "undone" && part.Length >= 3) Receipt.Undone(part[2] == "yes");
         else if (part[1] == "words" && part.Length >= 3) tells = part[2] != "off";
         else if (part[1] == "doing" && part.Length >= 3) Tag.Told(text.Substring("buddy doing ".Length), scale);
         else if (part[1] == "style" && part.Length >= 3) {
@@ -552,10 +578,10 @@ static class Buddy {
         }
         else if (part[1] == "act" && part.Length >= 3) {
             if (part[2] == "done" && shown && fast && shifts) { Shifter.Told("done"); tickUntil = DateTime.Now.AddSeconds(Shifter.DoneStays); }
-            if (part[2] == "done" || part[2] == "over") { shown = false; Tag.Over(); }  // it comes back where urPal next acts
+            if (part[2] == "done" || part[2] == "over") { shown = false; Tag.Over(); Receipt.Over(part[2] == "done"); }  // it comes back where urPal next acts
             else act = part[2];
         }
-        else if (part[1] == "idle") { working = false; shown = false; if (!answer) Hush(); }
+        else if (part[1] == "idle") { working = false; shown = false; if (!answer) Hush(); Receipt.Over(false); }
         else if (part[1] == "point" && part.Length == 5) {
             working = true;
             tickUntil = DateTime.MinValue;
@@ -578,13 +604,14 @@ static class Buddy {
         ticks++;
         BubbleTick();
         // A page that went away mid-task never says "idle"; and between actions the cursor doesn't hang around.
-        if (working && (DateTime.Now - heard).TotalSeconds > 120) { working = false; shown = false; }
+        if (working && (DateTime.Now - heard).TotalSeconds > 120) { working = false; shown = false; Receipt.Over(false); }
         // The cursor stays on screen for the whole task, where it last acted, so it never blinks out between steps (typing, keys, a
         // slow page). Before the page has said how it looks it hides a while after a click.
         if (shown && !fast && (DateTime.Now - pointed).TotalSeconds > Linger) shown = false;
         DateTime now = DateTime.Now;
         float dt = (float)Math.Min(0.05, Math.Max(0.001, (now - lastTick).TotalSeconds));
         lastTick = now;
+        Receipt.Tick(now, dt, scale, Peel, shown && fast, ghostAt);
         bool on = working && shown || now < tickUntil;
         seen = Math.Max(0, Math.Min(1, seen + (on ? dt / 0.1f : -dt / 0.2f)));
         if (!on && seen <= 0) {

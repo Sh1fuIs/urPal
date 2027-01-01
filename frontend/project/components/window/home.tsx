@@ -4,9 +4,10 @@ import { ArrowUp, Mic, Search, Square } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { stepsOf } from '@/lib/jarvis/did'
 import { postToLauncher } from '@/lib/jarvis/launcher'
-import { library } from '@/lib/jarvis/library'
+import { library, type Done } from '@/lib/jarvis/library'
+import { undoing } from '@/lib/jarvis/receipt'
 import { glide, Orb, useAlive, why } from './parts'
-import { notNow, stateOf, type Done, type Shared } from './shared'
+import { notNow, stateOf, type Shared } from './shared'
 
 const AWAY_MS = 260  // the button shows that it was pressed before the window goes
 
@@ -104,7 +105,7 @@ function Task({ task, shared: { island }, onUndone }: { task: Done; shared: Shar
     setSaid(came || '')
   }
   const undo = () => press(async () => {
-    if (task.undo === 'ask') return await island.ask(`Undo: ${(task.request || task.answer).slice(0, 300)}`, task.id) ? undefined : notNow(island.now)
+    if (task.undo === 'ask') return await island.ask(undoing(task), task.id) ? undefined : notNow(island.now)
     const came = await library<{ ok: boolean; said: string }>('undo_task', { id: task.id })
     if (came.ok) onUndone()
     return came.said

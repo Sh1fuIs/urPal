@@ -700,7 +700,7 @@ def handle(payload):
             agent.forget_log()
             return 200, {"memories": [], "tasks": []}
         if action == "tasks":  # what urPal did, for the main window (past_tasks.py)
-            return 200, {"tasks": past_tasks.listed(text("query", 200))}
+            return 200, {"tasks": past_tasks.listed(text("query", 200), *([1] if payload.get("most") == 1 else []))}  # most: 1, the last one, for the receipt's Undo
         if action == "undo_task":
             return 200, past_tasks.take_back(payload.get("id") if type(payload.get("id")) is int else 0)
         if action == "microphones":
