@@ -125,12 +125,12 @@ class FastSetupForm : Form {
     [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
     [StructLayout(LayoutKind.Sequential)] struct BitmapHeader { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, X, Y, Used, Important; }
 
-    const int W = 470, H = 462, Pad = 26, Edge = 22;   // logical px; Edge: see-through room round the card, for its shadow
+    const int W = 470, H = 366, Pad = 26, Edge = 22;   // logical px; Edge: see-through room round the card, for its shadow
     const int StripTop = 22, StripLow = 54, Words = 78;   // the koi swim by between the first two; the words begin at the third
     const int RestAfter = 30000;                          // ms with nothing pressed or moved: the water stands still, until there is
-    readonly bool haveKey;
+    readonly bool haveKey = File.Exists(Setup.KeyFile) && File.ReadAllText(Setup.KeyFile).Trim().Length > 0;
     readonly TextBox keyBox = new TextBox();
-    readonly Font title, subtitle, body, small, icon, privacy;
+    readonly Font title, subtitle, body, small, icon;
     readonly StringFormat line = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoClip };
     readonly StringFormat middle = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
@@ -156,10 +156,7 @@ class FastSetupForm : Form {
     double last, watered = -1, touched, round = .6, filled;
     bool caret, stale = true;
 
-    public FastSetupForm() : this(false) { }
-
-    public FastSetupForm(bool update) {
-        haveKey = !update && File.Exists(Setup.KeyFile) && File.ReadAllText(Setup.KeyFile).Trim().Length > 0;
+    public FastSetupForm() {
         using (var g = CreateGraphics()) Ui.K = g.DpiX / 96f;
         Text = Setup.Name + " Setup";
         Icon = Setup.Logo();
@@ -167,7 +164,7 @@ class FastSetupForm : Form {
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(Ui.S(W + 2 * Edge), Ui.S(H + 2 * Edge));
         title = Ui.Title(16f);
-        subtitle = Ui.Body(10f); privacy = new Font(subtitle.FontFamily, 10.5f, FontStyle.Bold);
+        subtitle = Ui.Body(10f);
         body = Ui.Body(10f);
         small = Ui.Body(9f);
         icon = Sunset.IconFace != "" ? new Font(Sunset.IconFace, 11f) : null;
@@ -190,7 +187,7 @@ class FastSetupForm : Form {
         FormClosed += delegate { clock.Stop(); };
         // Alt+F4 while it installs: closing the window ends the program, in the middle of it.
         FormClosing += (sender, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
-        ShowWelcome(update);
+        ShowWelcome();
     }
 
     protected override CreateParams CreateParams {
@@ -245,31 +242,18 @@ class FastSetupForm : Form {
         Invalidate();
     }
 
-    void ShowWelcome(bool update) {
-        Reset(Page.Welcome, update ? "Update to Fast urPal " + Setup.Version + "?" : "Install Fast urPal",
-              "Working across windows means sharing more with Gemini.");
-        lines = new[] {
-            "Fewer instructions, even across apps",
-            "urPal can find the right windows and remember recent steps. Try “Put the receipt total in the sheet on the left,” then “Make it bold.”",
-            "What Gemini sees during tasks",
-            "Gemini gets recent steps and file paths. Typed requests share titles, apps and positions of up to 14 open windows. Longer tasks can include screenshots of up to 5 windows and text from others.",
-            "Prefer to share less?",
-            "Keep 0.6.0 to avoid this extra sharing. A privacy switch is coming later. With it on, you may need to point out the window or repeat details yourself."
-        };
-        var cancel = new SunsetPill(update ? "Keep my version" : "Cancel", false);
+    void ShowWelcome() {
+        Reset(Page.Welcome, "Install Fast urPal", "Works on your screen while you watch, live");
+        lines = new[] { "Shares open windows with Gemini only during a task",
+                        "Asks before anything that can't be undone",
+                        "Uses your own free Gemini key, kept on this PC" };
+        glyphs = new[] { "", "", "" };              // view, shield, key
+        var cancel = new SunsetPill("Cancel", false);
         cancel.Click += delegate { Close(); };
-        var install = new SunsetPill(update ? "Update now" : "Install", true);
-        install.Click += delegate {
-            if (update) DialogResult = DialogResult.OK;
-            else ShowKey();
-        };
+        var install = new SunsetPill("Install", true);
+        install.Click += delegate { ShowKey(); };
         Buttons(new SunsetPill[0], new[] { cancel, install });
-        if (update) {
-            TopMost = true;
-            cancel.TabIndex = 0;
-            install.TabIndex = 1;
-            ActiveControl = cancel;
-        } else install.Select();
+        install.Select();
     }
 
     void ShowKey() {
@@ -539,9 +523,9 @@ class FastSetupForm : Form {
             using (var rim = Ui.Round(new RectangleF(P(Edge) + 1, P(Edge) + 1, Ui.S(W) - 2, Ui.S(H) - 2), P(27)))
             using (var cream = new Pen(Color.FromArgb(190, 255, 238, 220), P(1.5f))) g.DrawPath(cream, rim);
             g.DrawString(heading, title, ink, x, top, line);
-            g.DrawString(sub, page == Page.Welcome ? privacy : subtitle, ink, x, top + P(31), line);
+            g.DrawString(sub, subtitle, ink, x, top + P(31), line);
 
-            top += P(page == Page.Welcome ? 60 : 66);
+            top += P(66);
             if (page == Page.Key) {
                 // The key box: a soft rounded field; what's typed shows as dots, and a hint is under it.
                 using (var path = Ui.Round(new RectangleF(x, top, wide, P(42)), P(14))) g.FillPath(veil, path);
@@ -553,14 +537,6 @@ class FastSetupForm : Form {
 
             // The short lines, each with its icon (or a step number in a small circle).
             for (int i = 0; i < lines.Length; i++) {
-                if (page == Page.Welcome) {
-                    bool label = i % 2 == 0;
-                    Font face = label ? privacy : body;
-                    var area = new RectangleF(x, top, wide, P(140));
-                    g.DrawString(lines[i], face, ink, area, line);
-                    top += g.MeasureString(lines[i], face, area.Size, line).Height + P(label ? 2 : 10);
-                    continue;
-                }
                 string glyph = i < glyphs.Length ? glyphs[i] : "";
                 var mark = new RectangleF(x, top, P(20), P(20));
                 if (glyph.Length == 1 && char.IsDigit(glyph[0])) {

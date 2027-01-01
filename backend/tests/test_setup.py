@@ -129,6 +129,12 @@ class Setup(unittest.TestCase):
         self.assertIsNotNone(urpal.wait(5))
         self.assertGreater([n for n, line in enumerate(got["said"]) if "Closing" in line][0], 0)
 
+    def test_an_update_from_urpal_asks_nothing(self):
+        """urPal starts the new setup with /S: no window comes, wherever it was saved."""
+        code = (Path(__file__).resolve().parents[2] / "installer" / "Installer.cs").read_text(encoding="utf-8")
+        main = code[code.index("static int Main("):]
+        self.assertIn("if (silent) return InstallQuietly();", main[:main.index("new FastSetupForm(")])
+
     def test_starting_with_windows_stays_as_it_was(self):
         # The setup window switched it off with each update.
         ask = "$out.new = Setup-Call Setup AtStartup @($false)\n"
