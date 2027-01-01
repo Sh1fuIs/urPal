@@ -267,24 +267,24 @@ class TheHouse(InADrawingApp):
             started.append(name)
             task.hwnd = WINDOW + opens
             return {"ok": True}
-        with patch.object(live_mode.small_ask, "ask", return_value={"where": where}), patch.object(agent, "start_apps", return_value=[]), patch.object(live_mode, "front_window", return_value=WINDOW), \
+        with patch.object(live_mode.small_ask, "ask", return_value=where), patch.object(agent, "start_apps", return_value=[]), patch.object(live_mode, "front_window", return_value=WINDOW), \
                 patch.object(agent, "app_of_program", return_value={"Name": "Easel"}), patch.object(live_mode.Task, "open_app", start):
             return self.do("click", "Red"), started
 
     def test_a_new_picture_gets_a_window_of_its_own(self):
         """Real: the house was drawn on top of the one from the task before."""
-        told, started = self.another("new", 1)
+        told, started = self.another({"draws": True, "one_there": ""}, 1)
         self.assertEqual((told["ok"], started, self.task.hwnd), (False, ["Easel"], WINDOW + 1))
         self.assertIn("a new, empty window", told["error"])
 
     def test_one_they_mean_is_drawn_on(self):
-        for where in ("there", "unclear"):
+        for where in ({"draws": True, "one_there": "a house"}, {"draws": False, "one_there": ""}, {}):  # the request here is "draw a house"
             told, started = self.another(where, 1)
             self.assertEqual((told["ok"], started), (True, []), where)
             self.task.pictures_seen = None
 
     def test_an_app_with_one_window_keeps_what_is_there(self):
-        told, _ = self.another("new", 0)
+        told, _ = self.another({"draws": True, "one_there": "the open picture"}, 0)  # words that aren't theirs
         self.assertIn("Never clear, close or cover", told["error"])
         self.assertTrue(self.do("click", "Red")["ok"])  # told once
 

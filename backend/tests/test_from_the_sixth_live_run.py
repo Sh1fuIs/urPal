@@ -171,6 +171,28 @@ class AnotherPageOfAnApp(FastSetup):
         self.assertEqual(live_mode.text_rows(rows, set()), ["32 GB", "8 GB", "2-Step Verification: Switched off", "1.5 TB", "SSD drive"])
 
 
+class AListOfThingsAndPrices(unittest.TestCase):
+    PAGE = [live_mode.plain_words("AI overview. The Alpha Dome Tent MH100 (\u20b92,499) is the best overall. Shops: Iris Three Season Tent - For 2 Persons \u20b91,878.00 delivery free. " + "more words " * 60 + "DUO 2P Camping Tent \u20b94,357")]
+
+    def test_each_with_its_own_price(self):
+        for words, there in (("Alpha Dome Tent MH100 (\u20b92,499), Iris Three Season Tent - For 2 Persons (\u20b91,878), and DUO 2P Camping Tent (\u20b94,357)", True),
+                             ("Alpha Dome Tent MH100 (\u20b94,357), Iris Three Season Tent (\u20b91,878)", False), ("Alpha Dome Tent MH100 (\u20b92,499), Nova Tent Two (\u20b91,878)", False),
+                             ("Alpha Dome Tent MH100 (\u20b92,499)", False), ("Alpha Dome Tent MH100, Iris Three Season Tent", False), ("", False)):
+            self.assertEqual(live_mode.Task.listed_there(words, self.PAGE), there, words)
+
+
+class TheAnswerBefore(FastSetup):
+    def test_what_was_found_isnt_lost(self):
+        task = live_mode.Task("draw a house and find three tents for 2 people", quiet)
+        self.assertEqual(task.fuller_answer("Found them for 2 people.", {}), "Found them for 2 people.")
+        task.answers_given = task.done, ["Drawn. Alpha 2499, Iris 1878.", "Found them."]
+        self.assertEqual(task.fuller_answer("Found them.", {}), "Drawn. Alpha 2499, Iris 1878.")
+        self.assertEqual(task.fuller_answer("Alpha 2499.", {}), "Alpha 2499.")
+        self.assertEqual(task.fuller_answer("None there.", {"missing": True}), "None there.")
+        task.put_right = task.done, "the price is wrong"
+        self.assertEqual(task.fuller_answer("Found them.", {}), "Found them.")
+
+
 class WhatTheLastLookLetsThrough(unittest.TestCase):
     PART = {"part": "a green tree", "shows": "all brown", "right": False}
 

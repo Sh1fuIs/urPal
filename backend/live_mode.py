@@ -4527,7 +4527,7 @@ class Task:
         if front in self.pictures_seen[1] or front in own or front in self.new_windows or self.drew and self.drew[0] == front and self.drew[1] is self.done:
             return ""
         self.pictures_seen[1].add(front)
-        if not self.something_drawn(area) or not small_ask.new_picture(self.prompt, self.title()):
+        if not self.something_drawn(area) or not small_ask.new_picture(self.prompt):
             return ""
         app = agent.app_of_program(program_of(front), agent.start_apps())
         result = self.open_app(app["Name"]) if app else {}
@@ -5201,7 +5201,21 @@ class Task:
         read = [text for place in places for text in self.read_words.get(place, ())]
         if parts and not all(any(p in text for text in read) for p in parts):
             read.append(plain_words(ui_tree.document_text(self.hwnd, FIND_PAGE_LENGTH)))  # further down a long page
-        return bool(parts) and all(any(p in text for text in read) for p in parts)
+        return bool(parts) and (all(any(p in text for text in read) for p in parts) or self.listed_there(words, read))
+
+    @staticmethod
+    def listed_there(words, read):
+        """Whether these words are a list whose things each stand on a page with what's said of them close by: "the blue tent (2,499), the red one (1,878)". Real: three names with their prices, each as it was on the page,
+        were sent back twice, as the page doesn't have them in one sentence."""
+        things = [[p for p in map(plain_words, re.split(r"[()\[\]:|]|\s[-\u2013\u2014]\s", one)) if p.strip()] for one in re.split(r"[,;]\s+|\n", words)]
+        things = [one for one in things if one]
+        if len(things) < 2 or not all(len(one) > 1 for one in things):
+            return False  # with a name alone nothing says that it belongs to anything
+
+        def there(first, *rest):
+            at = [(text, m.start()) for text in read for m in re.finditer(re.escape(first), text)] if len(first.split()) > 1 else []
+            return any(all(p in text[max(0, n - LISTED_NEAR):n + len(first) + LISTED_NEAR] for p in rest) for text, n in at)
+        return all(there(*one) or len(one[0].split()) > 2 and there(" " + one[0].split(" ", 2)[2], *one[1:]) for one in things)  # the "and" before the last one isn't on the page
 
     def beside(self, number):
         """What stands around a number on the page in front, for at most three places: that says what it counts. The lines around one with a line
@@ -5254,6 +5268,18 @@ class Task:
         first = self.first_window[1][:80] if "first" not in places and bad & self.numbers.get("first", set()) else ""
         beside = self.beside(seen) if why is ONLY_NUMBER else ""
         return UNPROVEN.format(why=why.format(numbers=numbers, seen=seen[:120], beside=beside), front=SEEN_IN_FRONT.format(title=first) if first else "", how=self.how_to_look())
+
+    answers_given = None  # (this task's actions, the answers it was called done with so far)
+
+    def fuller_answer(self, reply, args):
+        """The answer that goes out: the one from before it was sent back, when what was found is only in that. Real: three tents with their prices, sent back for the drawing, and then "found the requested tents"."""
+        known = numbers_in(self.prompt)
+        if numbers_in(reply) - known or args.get("missing") is True or says_undone(dict(args, reply=reply)) or self.put_right[0] is self.done and self.put_right[1]:
+            return reply
+        before = next((one for one in reversed(self.answers_given[1] if self.answers_given and self.answers_given[0] is self.done else ()) if numbers_in(one) - known), "")
+        if before:
+            agent.log_line("FAST what was found is missing in the last answer: the one before goes out")
+        return before or reply
 
     wordless_told = None  # the task that was told its answer is empty
 
@@ -11237,6 +11263,7 @@ NOT_IN_WORDS = "your answer says {numbers}, and the words you gave in seen ('{se
 NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened for this."
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
 NOT_LOOKED = " (I couldn't check the drawing, so please have a look at it.)"
+LISTED_NEAR = 200  # letters of a page between a name and what's said of it
 DRAWN_SHARE = .0005  # of a drawing area's pixels: with so many of another colour something is drawn there
 NEW_PICTURE = ("Not done yet: a picture was in that window already, so a new, empty window of the same app was opened for this one, and it's in front now. Work only in this one, and leave the other as it is. "
                "What you picked there (a tool, a colour) has to be picked here again, with the numbers of the newest list.")
@@ -13625,6 +13652,9 @@ def run(prompt, emit, voice=False, part=""):
                 if wrong:
                     responses.append({"id": call.get("id"), "name": name, "response": {"ok": False, "error": wrong}})
                     continue
+                if name == "done":
+                    task.answers_given = [*(task.answers_given[1] if task.answers_given and task.answers_given[0] is task.done else ()), str(args.get("reply") or "").strip()]
+                    task.answers_given = task.done, task.answers_given
                 if name == "done" and old_answer and not task.attempts and " ".join(str(args.get("reply") or "").casefold().split()) == old_answer:
                     old_answer, task.anew_told = "", True  # once: the same again is what it means
                     agent.log_line(f"FAST voice: the last answer again, asked for a new one: {task.prompt[:80]}")
@@ -13765,18 +13795,18 @@ def run(prompt, emit, voice=False, part=""):
                     task.only_told = task.done if args.get("did") == IN_WORDS else None
                     if not part and task.nothing_tried():
                         agent.log_line(f"FAST answered with nothing done for it | {args.get('did')}{', told to try before' if task.idle_told else ''}")
-                    reply = str(args.get("reply") or "").strip() or said.strip() or "Done."
+                    reply = task.fuller_answer(str(args.get("reply") or "").strip() or said.strip() or "Done.", args)
                     task.did_it = any(not step.startswith("wait ") for step in task.done) and task.unsure is not task.done \
                         and args.get("missing") is not True and not getattr(task, "failed_last", None) and not says_undone(dict(args, reply=reply))
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
-                    elif task.not_looked is task.done and not says_undone(dict(args, reply=reply)):
-                        agent.log_line("FAST nobody could look at the drawing: the user is told")
-                        reply += NOT_LOOKED
                     elif not part and task.unseen and task.unseen_told is task.done and not says_undone(args) and args.get("missing") is not True:
                         agent.log_line(f"FAST nothing shows that it worked: the user is told | {task.unseen.step}")
                         says_now = [one for one in task.came if len(one.split()) >= 3 or len(one) > 7 and one[0] > "\u2e7f"][:2]  # a sentence, not a name or a number: what the app itself says about it
                         reply += SCREEN_SAYS.format(words="', '".join(one[:120] for one in says_now)) if says_now else NOT_SEEN
+                    if task.not_looked is task.done and not says_undone(dict(args, reply=reply)):
+                        agent.log_line("FAST nobody could look at the drawing: the user is told")
+                        reply += NOT_LOOKED
                     if told_unsent and getattr(agent.TASK, "allowed", 0) == allowed_first and says_sent(dict(args, reply=reply), itself=True):
                         # Real: "I sent it" was held, said again, and shown. The user believed it.
                         agent.log_line("FAST it says again that it sent something: the user is told to look")

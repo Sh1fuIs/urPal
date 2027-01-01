@@ -139,6 +139,11 @@ class ThoughtOver(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.now = self.says[BOARD]
 
+    def tearDown(self):
+        for one in threading.enumerate():
+            if one.name == "urPal thinks it through":
+                one.join(3)  # else it takes the next test's answers
+
     def think(self, rules, parts, fields, **more):
         self.asked.append("\n".join(p for p in parts if isinstance(p, str)))
         time.sleep(self.took)
@@ -179,6 +184,15 @@ class ThoughtOver(unittest.TestCase):
         ahead.turning[BOARD] = self.pages(["pots 4", "sheet 12 done"])
         self.assertTrue(ahead.job["done"].wait(3))
         self.assertIn("sheet 12 done", foresight.lines(ahead.job["got"]))
+
+    def test_a_new_picture_isnt_thought_through_before_there_is_a_canvas(self):
+        """Real: the notes sent a house to an old picture and its sun to the app's buttons."""
+        for new, open_first, thought in ((True, False, False), (True, True, True), (False, False, True)):
+            small_ask.ask.return_value = {"kind": "thought", "draws_new": new, "from_open": open_first}
+            self.asked.clear()
+            ahead = foresight.Ahead(LONG, SHEET)
+            self.assertTrue(ahead.job["done"].wait(3))
+            self.assertEqual((bool(self.asked), ahead.closed), (thought, not thought))
 
     def test_a_film_in_front_isnt_watched(self):
         """Real: a paused film was in front as they asked for a drawing and for tents, and the first step came after 38 s."""
