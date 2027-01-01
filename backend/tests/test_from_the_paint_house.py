@@ -523,6 +523,13 @@ class WhatTheLastLookGets(InADrawingApp):
             if asked:
                 self.assertFalse(models.call_args.kwargs["small"])  # the small ones read a drawing wrong
 
+    def test_a_second_opinion_isnt_waited_for_at_the_limit(self):
+        wrong = {"checked": [{"part": "a red roof", "shows": "a blue roof", "right": False}], "fix": "Fill the roof with red"}
+        with patch.object(agents, "ask", side_effect=[wrong, ConnectionError("over the limit a minute")]) as asked, patch.object(last_look.foresight, "last_look") as models:
+            said = REAL_LOOK("draw a house", "1. drew", "", "a window", b"png", last_look.DRAWING)
+        self.assertEqual((asked.call_count, models.call_count), (2, 0))
+        self.assertIn("Fill the roof with red", said)
+
     def test_the_other_windows_it_was_done_in_are_named(self):
         titles = {WINDOW: "Report - Writer", 8: "Shop - Browser", 9: "Untitled - Easel", 10: ""}
         agent.TASK.windows = {"writer": WINDOW, "browser": 8, "easel": 9, "gone": 10}

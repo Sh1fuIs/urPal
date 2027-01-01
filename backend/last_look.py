@@ -107,7 +107,7 @@ def size(png):
     return "%d x %d pixels" % struct.unpack(">II", png[16:24]) if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 24 else ""
 
 
-def asked(system, tool, words, png, more, wait):
+def asked(system, tool, words, png, more, wait, others=True):
     """What came of one question about finished work. more: for a request that was thought through ahead, the large pictures of all the windows it was done in; one of the models that did that answers, and a Live
     session gets the same pictures when none does. Real: the check saw one window, small, of three, and called a 0.40 in a photo wrong that was right."""
     import agents
@@ -117,6 +117,8 @@ def asked(system, tool, words, png, more, wait):
         except agents.Silent:
             raise  # the whole wait is over already
         except ConnectionError as error:
+            if not others:  # a second opinion: what was found counts without one too. Real: 8.4 s for no answer
+                raise
             # Each kind of model has a limit of its own. Real: three requests in two minutes, no room for the check of the last one, and its roof and sun were filled all over again.
             agent.log_line(f"FAST no Live session for the check ({str(error)[:60]}): another model is asked")
             got = foresight.last_look(system, tool["parameters"], words, [("the picture", png)] if png else [], wait, small=not png, soon=SOON)
@@ -164,7 +166,7 @@ def sure(words, wrong, fix, png, more=None):
     began = time.time()
     said = "\n".join(f"{n}. {str(p.get('part'))[:300]}: {str(p.get('shows'))[:300]}" for n, p in enumerate(wrong, 1))
     try:
-        got = asked(SURE_RULES, SURE, f"{words}\n\nWhat they say isn't right:\n{said}\nTheir correction: {fix[:800]}", png, more, WAIT)
+        got = asked(SURE_RULES, SURE, f"{words}\n\nWhat they say isn't right:\n{said}\nTheir correction: {fix[:800]}", png, more, WAIT, others=False)
     except (OSError, ConnectionError, ValueError) as error:
         agent.log_line(f"FAST second opinion: none ({type(error).__name__}: {str(error)[:80]}) after {time.time() - began:.1f}s")
         return wrong, fix
