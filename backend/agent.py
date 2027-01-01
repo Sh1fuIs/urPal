@@ -1031,7 +1031,7 @@ def open_app(name, emit, prompt, wait=None, again=True):
         return {"ok": False, "error": f"No installed app called {name}.", "similar_apps": similar}
     emit("status", label=f"Opening {pick['Name']}")
     before = windows_now()
-    straight = chrome_straight(before) if pick["AppID"].split(".")[0] == "Chrome" else None
+    straight = chrome_straight() if pick["AppID"].split(".")[0] == "Chrome" else None
     if straight:
         subprocess.Popen(straight, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -1049,13 +1049,11 @@ def open_app(name, emit, prompt, wait=None, again=True):
         "updating or starting in the tray. Don't open it again: wait a moment and check list_windows.")}
 
 
-def chrome_straight(windows):
+def chrome_straight():
     """What starts Chrome in its user's profile, when it has several and would ask "Who's using Chrome?" first; else None: it's started as always. The profile that urPal
     for Chrome is in, if it's only in one, else the one used last. A few ms. Real: "open Chrome" ended on that page, a profile was picked by guessing, and it was
-    somebody else's (17 s)."""
+    somebody else's (17 s). Also when Chrome is open already: it asked then too, and a profile was picked."""
     try:
-        if any(desktop_keys.program(hwnd) == "chrome.exe" for hwnd in windows or ()):
-            return None  # it's open: a new window comes up in the profile in use, without the question
         data = Path(os.environ["LOCALAPPDATA"], "Google", "Chrome", "User Data")
         about = json.loads((data / "Local State").read_text(encoding="utf-8"))["profile"]
         folders = list(about["info_cache"])

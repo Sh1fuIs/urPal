@@ -65,10 +65,9 @@ class NobodyIsAskedWhoUsesChrome(unittest.TestCase):
         about = {"info_cache": {name: {"name": "Somebody"} for name in names}, "last_used": last, **settings}
         (self.data / "Local State").write_text(json.dumps({"profile": about}), encoding="utf-8")
 
-    def starts(self, open_windows=(), program="C:/Chrome/chrome.exe"):
-        with patch.dict(os.environ, {"LOCALAPPDATA": self.local}), patch.object(agent, "chrome_program", return_value=program), \
-             patch.object(agent.desktop_keys, "program", side_effect=lambda hwnd: hwnd):
-            return agent.chrome_straight(open_windows)
+    def starts(self, program="C:/Chrome/chrome.exe"):
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.local}), patch.object(agent, "chrome_program", return_value=program):
+            return agent.chrome_straight()
 
     def test_it_starts_in_the_profile_urpal_is_in_else_in_the_one_used_last(self):
         for ours, last, folder in (((), "Profile 2", "Profile 2"), (("Default",), "Profile 2", "Default"), (("Profile 2",), "Default", "Profile 2"),
@@ -80,7 +79,6 @@ class NobodyIsAskedWhoUsesChrome(unittest.TestCase):
         self.profiles("Default")
         self.assertIsNone(self.starts())  # only one: Chrome asks nothing
         self.profiles("Default", "Profile 2")
-        self.assertIsNone(self.starts(open_windows=["explorer.exe", "chrome.exe"]))  # a new window comes up in the profile in use
         self.assertIsNone(self.starts(program=""))
         self.profiles("Default", "Profile 2", show_picker_on_startup=False)
         self.assertIsNone(self.starts())
@@ -91,6 +89,15 @@ class NobodyIsAskedWhoUsesChrome(unittest.TestCase):
             self.assertIsNone(self.starts(), broken)
         shutil.rmtree(self.data)
         self.assertIsNone(self.starts())
+
+    def test_also_when_chrome_is_open_already(self):
+        """Real: its window from the task before was open, Chrome asked all the same, and a profile was picked."""
+        self.profiles("Default", "Profile 2", ours=("Profile 2",))
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.local}), patch.object(agent, "chrome_program", return_value="C:/Chrome/chrome.exe"), patch.object(agent, "windows_now", return_value={5}), \
+             patch.object(agent.desktop_keys, "program", return_value="chrome.exe"), patch.object(agent, "start_apps", return_value=[{"Name": "Google Chrome", "AppID": "Chrome"}]), \
+             patch.object(agent.subprocess, "Popen") as popen, patch.object(agent, "wait_for_window", return_value=None), patch.object(agent.answer_memory, "record_action"), patch.object(agent, "opened"):
+            agent.open_app("Chrome", quiet, "open Chrome")
+        self.assertEqual(popen.call_args.args[0], ["C:/Chrome/chrome.exe", "--profile-directory=Profile 2"])
 
     def test_open_app_starts_it_that_way(self):
         for name, app, straight, started in (("Google Chrome", "Chrome", ["chrome.exe", "--profile-directory=Default"], ["chrome.exe", "--profile-directory=Default"]),
