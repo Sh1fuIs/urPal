@@ -2388,6 +2388,11 @@ def cursor_goes(emit, did):
     emit("pointer", label="", act="done" if did else "over")
 
 
+def typing_where(into, title):
+    """What the cursor says while it types: where, not the words themselves, which the user sees come up right there."""
+    return f"Typing into {' '.join(into.split())[:40]}" if into else f"Typing in {app_name(title)[:40]}" if str(title or "").strip() else "Typing"
+
+
 def follow_keys(emit, hwnd, spots, label):
     """Moves urPal's cursor over the buttons the keys press, one after another, on its own thread: the keys go out at
     full speed and never wait for it. The cursor glides between stops (Buddy.cs eases it), so it reads as one move."""
@@ -8218,13 +8223,14 @@ class Task:
             typed_before, self.typed_all = getattr(self, "typed_all", []), getattr(self, "typed_all", []) + [text]
             if box:
                 self.own_boxes.add(box)  # the user's own text was ruled out above
+            where_to = typing_where(into, self.title())
             if at:
-                point_at(self.emit, self.hwnd, "Typing " + text[:40], *at, act="type")
+                point_at(self.emit, self.hwnd, where_to, *at, act="type")
             ends = self.typing_ends(text)
             if ends:
-                self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1], act="type")
+                self.emit("pointer", label=where_to, x=ends[0][0], y=ends[0][1], act="type")
             elif not at:
-                self.emit("pointer", label="Typing " + text[:40], act="type")
+                self.emit("pointer", label=where_to, act="type")
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             if self.titled[0] != self.hwnd:
                 self.titled = self.hwnd, str(self.title() or "").strip()
@@ -8235,12 +8241,12 @@ class Task:
                 spot = at
                 result, at = (None, at) if into and item or anew else self.type_in_drawn(into, at, drawn, text, args.get("over") == "keep", decide)
                 if result is None:
-                    result = agent.type_in_window(where, text, False, self.emit, self.prompt, at=at, **({"replace": True} if anew else {}), **({"exact": True} if only_shown else {}), decide=decide)
+                    result = agent.type_in_window(where, text, False, self.but_where, self.prompt, at=at, **({"replace": True} if anew else {}), **({"exact": True} if only_shown else {}), decide=decide)
                 elif not result.get("ok") and not result.get("draft"):
                     self.typed_last, self.typed_all = None, typed_before
                     return (self.set_drawn(into, text, spot, items) if into and drawn and drawn[0] else None if into else self.set_pressed(text)) or result
             glides = {"x": ends[1][0], "y": ends[1][1]} if ends and result.get("ok") else {}  # along with the words
-            self.emit("pointer", label="Typing " + text[:40], **glides, act="typed")
+            self.emit("pointer", label=where_to, **glides, act="typed")
             if result.get("draft"):  # nothing typed: the next try isn't a repeat
                 self.typed_last, self.typed_all = None, typed_before
                 return result
@@ -8394,7 +8400,7 @@ class Task:
         one_line = drawn_box.one_line(self.reading, thing) if thing else True
         if one_line and "\n" in text.strip():
             return {"ok": False, "error": f"Not typed: that box holds one line, and this is {len(text.strip().splitlines())}."}, None
-        self.emit("status", label="Typing into " + (into or "the box")[:60])
+        self.emit("status", label=typing_where(into, self.title()))
         became, said = drawn_box.type_in(rect, text.strip("\n") if one_line else text, old, lambda: decide(old, one_line),
                                          lambda part: desktop_apps.type_letters(hwnd, part, min(desktop_apps.TYPE_TIME, desktop_apps.TYPE_GAP * len(part))), desktop_keys.tap, lambda line: agent.log_line("FAST the drawn box: " + line))
         agent.log_line(f"FAST typed into a box the page draws itself: {became} after {time.time() - began:.1f}s" + (f" | it reads '{str(said)[:60]}'" if said and became != "held" else ""))
@@ -8575,6 +8581,11 @@ class Task:
         typed = {n for t in self.typed_names for n in (t, t.rsplit("/", 1)[-1])}
         return sorted(n for n in named if n not in typed and FILE_EXTENSION.sub("", n) not in typed
                       and not any(FILE_EXTENSION.sub("", n) in str(what).casefold() for what in getattr(self, "story", None) or []))
+
+    def but_where(self, kind, **data):
+        """emit, for agent.type_in_window: where it types was told already, in fewer words than the window's whole title."""
+        if kind != "pointer" and not str(data.get("label") or "").startswith("Typing into "):
+            self.emit(kind, **data)
 
     def typing_ends(self, text):
         """text_ends for the box that has the keyboard; None when there's none, or Windows can't say."""

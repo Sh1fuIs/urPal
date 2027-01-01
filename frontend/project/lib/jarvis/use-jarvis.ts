@@ -237,6 +237,7 @@ export function useJarvis() {
             }
             if (event.agents !== undefined || event.joined) setAgents(event.joined ? 0 : event.agents ?? 0)  // gone before the answer comes up there
             if (NEEDS_THE_USER.test(event.label)) say(event.label)
+            else postToLauncher(`buddy doing ${event.label.replace(/\s+/g, ' ').slice(0, 80)}`)
             setActivity(event.label)
             setStep(event.label)
             if (event.help) {

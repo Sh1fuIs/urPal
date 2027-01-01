@@ -1053,7 +1053,7 @@ def in_words(name, args):
     """What an action is, for the user."""
     what = " ".join(str(args.get("name") or args.get("into") or "").split())
     text = " ".join(str(args.get("text") or "").split())
-    return {"click": f"Clicking {what}", "click_several": "Clicking several things", "type_text": f"Typing {text[:50]}" + (f" in {what}" if what else ""),
+    return {"click": f"Clicking {what}", "click_several": "Clicking several things", "type_text": f"Typing into {what}" if what else "Typing",
             "press_keys": f"Pressing {args.get('keys')}", "keyboard": "Working with the keyboard", "scroll": f"Scrolling {args.get('direction') or ''}".strip(),
             "find_on_page": f"Finding {text[:50]} on the page",
             "share": f"Telling the others: {args.get('note')}", "wait_for_note": f"Waiting for a note: {args.get('what')}", "wait": "Waiting for the page",
@@ -1469,7 +1469,8 @@ class Crew:
         take_turns()
         began = time.time()
         self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
-        self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures, library.prefs().get("urpal-cursor") == "pal")
+        picked = library.prefs()
+        self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures, picked.get("urpal-cursor") == "pal", picked.get("urpal-cursor-words") == "off")
         opened = False
         chrome_agents.close_left(spare=self.front)  # the last request's windows make room, unless the user has used them since
         chrome_agents.begin()

@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 // The buddy: while urPal works, a purple cursor with a label ("Clicking Send") shows where it's about to click, type
 // or scroll, on any app. With Fast urPal on, it's the cursor that turns into what's being done (Shifter.cs), or the older orange one
-// with Pal's eyes and spinning sparks, whichever the user picked. It only moves when urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small
+// with Pal's eyes and spinning sparks, whichever the user picked, and what it's doing stands beside it on a small dark tag (Tag.cs). It only moves when urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small
 // bubble in the island's colours, with Pal's face, a little below the middle of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
 // window that lets every click through, never takes focus and is left out of screenshots, so they never get in the way.
 static class Buddy {
@@ -48,7 +48,7 @@ static class Buddy {
     const double SparkTurn = 1400;  // ms for the sparks to go once round
 
     // A see-through, click-through window drawn with per-pixel alpha: never activated, always on top, not in screenshots.
-    class Layer : Form {
+    internal class Layer : Form {
         public Layer() {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -123,12 +123,13 @@ static class Buddy {
         using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
         ghost = new Layer();
         bubble = new Layer();
+        tag = new Layer();
         island = owner;
         clock = new Timer();
         clock.Interval = 15;
         clock.Tick += delegate { Tick(); };
         clock.Start();
-        owner.FormClosed += delegate { clock.Stop(); ghost.Close(); bubble.Close(); };
+        owner.FormClosed += delegate { clock.Stop(); ghost.Close(); bubble.Close(); tag.Close(); };
     }
 
     // ---- Fast urPal's bubble: what urPal says, typed in a little below the middle of the screen, for as long as it takes to read ----
@@ -283,9 +284,9 @@ static class Buddy {
         }
     }
 
-    static float Wide(Graphics g, Font font, string text) { return g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width; }
+    internal static float Wide(Graphics g, Font font, string text) { return g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width; }
 
-    static List<string> Lines(Graphics g, Font font, string text, float room) {
+    internal static List<string> Lines(Graphics g, Font font, string text, float room) {
         List<string> made = new List<string>();
         string line = "";
         foreach (string one in text.Split(' ')) {
@@ -522,6 +523,7 @@ static class Buddy {
 
     // Messages from the page: "buddy work", "buddy idle", "buddy point X Y label" (X Y are screen pixels, or "- -"
     // when only the label changes), before it "buddy act tap|type|typed" (what it does there), at a task's end "buddy act done|over",
+    // "buddy doing WORDS" (what it does without a spot: a wait), "buddy words on|off" (whether the cursor tells it),
     // "buddy style fast LOOK CURSOR", and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS", "buddy say note WORDS",
     // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up, or the user is talking).
     public static void Message(string text) {
@@ -540,6 +542,8 @@ static class Buddy {
             if (fast && part[2] == "note") Note(words); else if (fast) Say(words, part[2] == "answer");
         }
         else if (part[1] == "hush") Hush();
+        else if (part[1] == "words" && part.Length >= 3) tells = part[2] != "off";
+        else if (part[1] == "doing" && part.Length >= 3) Tag.Told(text.Substring("buddy doing ".Length), scale);
         else if (part[1] == "style" && part.Length >= 3) {
             fast = part[2] == "fast";
             if (part.Length > 3) Theme(part[3]);
@@ -548,7 +552,7 @@ static class Buddy {
         }
         else if (part[1] == "act" && part.Length >= 3) {
             if (part[2] == "done" && shown && fast && shifts) { Shifter.Told("done"); tickUntil = DateTime.Now.AddSeconds(Shifter.DoneStays); }
-            if (part[2] == "done" || part[2] == "over") shown = false;  // it comes back where urPal next acts
+            if (part[2] == "done" || part[2] == "over") { shown = false; Tag.Over(); }  // it comes back where urPal next acts
             else act = part[2];
         }
         else if (part[1] == "idle") { working = false; shown = false; if (!answer) Hush(); }
@@ -556,8 +560,10 @@ static class Buddy {
             working = true;
             tickUntil = DateTime.MinValue;
             Shifter.Told(act ?? "go");
-            act = null;
             label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
+            Tag.Told(label, scale);
+            if (act != "type") Tag.Acted();
+            act = null;
             int x, y;
             if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
                 if (!shown) { ghostAt = new PointF(x, y); speedX = speedY = 0; }  // appears right where urPal acts
@@ -583,6 +589,8 @@ static class Buddy {
         seen = Math.Max(0, Math.Min(1, seen + (on ? dt / 0.1f : -dt / 0.2f)));
         if (!on && seen <= 0) {
             if (ghost.Visible) { ghost.Hide(); Shifter.Anew(); }
+            if (tag.Visible) tag.Hide();
+            Tag.Anew();
             drawnLabel = null;
             return;
         }
@@ -594,7 +602,7 @@ static class Buddy {
             ghostAt = ghostTo;
             speedX = speedY = 0;
         }
-        string wanted = fast ? "" : label;  // Fast urPal's cursor has no words: they're in the bubble
+        string wanted = fast ? "" : label;  // Fast urPal's cursor has its words beside it (TagTick)
         bool shifter = fast && shifts, relabel = wanted != drawnLabel || !shifter && ghostImage == null;
         if (shifter) {
             bool there = Math.Abs(ghostTo.X - ghostAt.X) < 3 * scale && Math.Abs(ghostTo.Y - ghostAt.Y) < 3 * scale;
@@ -617,6 +625,32 @@ static class Buddy {
             drawnSeen = seen;
         }
         if (ticks % 30 == 0) ghost.KeepOnTop();
+        if (fast) TagTick(now, dt, at, shifter);
+    }
+
+    // ---- what Fast urPal is doing, beside its cursor (Tag.cs) ----
+    static Layer tag;
+    static bool tells = true;                   // "buddy words off": the user wants none there
+    static Point tagAt;
+    static byte tagSeen;
+    const float PillEnds = 60, PillTop = 20;    // beside the older cursor's pill, from its tip
+
+    // It goes along with the cursor, below it on the right: on its left where the screen ends there, and above it where it ends below.
+    static void TagTick(DateTime now, float dt, PointF at, bool shifter) {
+        bool fresh = tells && Tag.Next(now, dt, scale);
+        byte much = (byte)(255 * Tag.Seen * seen);
+        if (!tells || much == 0) { if (tag.Visible) tag.Hide(); return; }
+        Rectangle area = Screen.FromPoint(new Point((int)at.X, (int)at.Y)).Bounds;
+        float x = at.X + (shifter ? Tag.Right : PillEnds) * scale, y = at.Y + (shifter ? Tag.Below : PillTop) * scale, high = Tag.High * scale, edge = Tag.Edge * scale;
+        if (x + Tag.Wide > area.Right - edge) x = at.X - Tag.Left * scale - Tag.Wide;
+        if (y + high > area.Bottom - edge) y = at.Y - Tag.Above * scale - high;
+        Point where = new Point((int)Math.Round(Math.Max(area.Left + edge, x)) - 1, (int)Math.Round(Math.Max(area.Top + edge, y)) - 1);
+        bool appearing = !tag.Visible;
+        if (appearing) tag.Show();
+        if (appearing || fresh || where != tagAt || much != tagSeen) tag.Draw(Tag.Picture, where.X, where.Y, much);
+        tagAt = where;
+        tagSeen = much;
+        if (ticks % 30 == 0) tag.KeepOnTop();
     }
 
     // While nothing has moved it for a moment (urPal is thinking, a page loads) it floats softly round its spot, so it always looks
@@ -660,7 +694,7 @@ static class Buddy {
         return p;
     }
 
-    static GraphicsPath Stadium(RectangleF box) {
+    internal static GraphicsPath Stadium(RectangleF box) {
         GraphicsPath path = new GraphicsPath();
         float d = box.Height;
         path.AddArc(box.Left, box.Top, d, d, 90, 180);

@@ -4,7 +4,7 @@ import { Check, Lock, Minus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { VOICE_KEY } from '@/lib/jarvis/approval-keys'
 import { FULLSCREEN, SUMMON } from '@/lib/jarvis/away'
-import { CURSORS, postToLauncher, useCursor, usePref } from '@/lib/jarvis/launcher'
+import { CURSORS, postToLauncher, useCursor, useCursorWords, usePref } from '@/lib/jarvis/launcher'
 import { library } from '@/lib/jarvis/library'
 import { FAST_LOOKS, useFastLook } from '@/lib/jarvis/looks'
 import { useFromLauncher, useLevel } from '@/lib/jarvis/pages'
@@ -180,7 +180,7 @@ const CURSOR: Record<(typeof CURSORS)[number], { name: string; what: string; pic
 }
 
 export function Look({ shared: { film } }: { shared: Shared }) {
-  const [look, setLook] = useFastLook(), [cursor, setCursor] = useCursor()
+  const [look, setLook] = useFastLook(), [cursor, setCursor] = useCursor(), [told, setTold] = useCursorWords()
   const [summon, setSummon] = usePref(SUMMON, false), [full, setFull] = usePref(FULLSCREEN, true)
   return (<>
     <Row title="Colour" note="For the bar at the top, the cursor and this window.">
@@ -193,6 +193,7 @@ export function Look({ shared: { film } }: { shared: Shared }) {
         {CURSORS.map(one => <button key={one} type="button" role="radio" aria-checked={one === cursor} onClick={() => setCursor(one)}>{CURSOR[one].picture}<span><b>{CURSOR[one].name}</b>{CURSOR[one].what}</span></button>)}
       </div>
     </Row>
+    <Row title="Words at the cursor" note="What it’s doing, in a few words beside it."><Switch name="Words at the cursor" on={told} onChange={setTold} /></Row>
     <Row title="Hide until I need it" note="Push the pointer against the top of the screen to get the bar back."><Switch name="Hide until I need it" on={summon} onChange={setSummon} /></Row>
     <Row title="Hide over full-screen apps" note="Games, videos and presentations stay free."><Switch name="Hide over full-screen apps" on={full} onChange={setFull} /></Row>
     <Row title="Show in screen recordings" note="So you can film it while it works. Off again the next time it starts."><Switch name="Show in screen recordings" on={film} onChange={on => postToLauncher(`recordings ${on ? 'on' : 'off'}`)} /></Row>

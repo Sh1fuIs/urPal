@@ -56,7 +56,8 @@ class FakeLayer:
 
 
 class Bubble(unittest.TestCase):
-    """What an agent is doing: typed into a small white bubble a little below the middle of its half, which comes and goes."""
+    """What an agent says: typed into a small bubble a little below the middle of its half, which comes and goes. What it found always comes up there, each step
+    only when the words at the cursors are off (test_cursor.py has those)."""
     def setUp(self):
         cursors.drawing()
         fake = patch.object(cursors, "Layer", FakeLayer)
@@ -66,7 +67,7 @@ class Bubble(unittest.TestCase):
         clock = patch.object(cursors.time, "time", lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
-        self.pal = cursors.Pal("#FF5478", (800, 0, 800, 900), 1.0, False)
+        self.pal = cursors.Pal("#FF5478", (800, 0, 800, 900), 1.0, False, untold=True)
         self.words = self.pal.words
         self.run_for(5)  # "Starting" has come and gone
 

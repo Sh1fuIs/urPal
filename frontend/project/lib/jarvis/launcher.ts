@@ -53,3 +53,5 @@ export function useChoice<T extends string>(key: string, of: readonly T[]): [T, 
 /** urPal's cursor on the screen (Buddy.cs, cursors.py): the one that turns into what's being done, or the older one with Pal's eyes. */
 export const CURSORS = ['shifter', 'pal'] as const
 export const useCursor = () => useChoice('urpal-cursor', CURSORS)
+/** What it's doing, in a few words beside that cursor (Tag.cs). */
+export const useCursorWords = () => usePref('urpal-cursor-words')

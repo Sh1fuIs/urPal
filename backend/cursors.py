@@ -1,6 +1,6 @@
 """What the user sees of every agent: urPal's own cursor (Shifter.cs: an arrow that turns into what's being done; or the older one
-with Pal's eyes, Buddy.cs) in one of the colours of the island's look, and what it's doing in the same small bubble as urPal's own updates, filled with its colour and with Pal's face, at a fixed place at
-a little below the middle of its part of the screen. A bubble goes away by itself once it can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
+with Pal's eyes, Buddy.cs) in one of the colours of the island's look, what it's doing beside it on a small dark tag (Tag.cs), and what it found in the same bubble as urPal's own
+answers, filled with its colour and with Pal's face, at a fixed place a little below the middle of its part of the screen. Both go away by themselves once they can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
 
 It's drawn by a process of its own (this file, run), so it can't hold an agent up: an agent looks at the open windows many times
 a step, and each window drawn by the agents' own process had to answer every look."""
@@ -27,11 +27,12 @@ def team(look=None):
 
 
 class Cursors:
-    """agents: [(name, "#RRGGBB", (left, top, width, height) of its part of the screen)], or none yet (add). pal: the older cursor, with Pal's eyes."""
+    """agents: [(name, "#RRGGBB", (left, top, width, height) of its part of the screen)], or none yet (add). pal: the older cursor, with Pal's eyes.
+    untold: no words at the cursors: every step comes up in the bubble."""
 
-    def __init__(self, agents=(), in_pictures=False, pal=False):
+    def __init__(self, agents=(), in_pictures=False, pal=False, untold=False):
         self.lock = threading.Lock()
-        self.shown = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + ["film"] * bool(in_pictures) + ["pal"] * bool(pal),
+        self.shown = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + ["film"] * bool(in_pictures) + ["pal"] * bool(pal) + ["untold"] * bool(untold),
                                       stdin=subprocess.PIPE, creationflags=0x08000000)
         for name, colour, area in agents:
             self.add(name, colour, area)
@@ -142,10 +143,11 @@ class Layer:
 
 
 def font(size, name="Segoe UI", _made={}):
+    """Bold, but for a name that says how heavy it is ("Segoe UI Semibold")."""
     if (size, name) not in _made:
         family, made = V(), V()
         plus.GdipCreateFontFamilyFromName(ctypes.c_wchar_p(name), None, ctypes.byref(family))
-        plus.GdipCreateFont(family, F(size), I(1), I(2), ctypes.byref(made))
+        plus.GdipCreateFont(family, F(size), I(int(name == "Segoe UI")), I(2), ctypes.byref(made))
         _made[(size, name)] = made
     return _made[(size, name)]
 
@@ -589,17 +591,109 @@ class Shifter:
         plus.GdipDeletePath(path)
 
 
+# ---- what it's doing, beside the cursor, as in Tag.cs: the same times and sizes ----
+DELAY, SLIDE, UP, WIDEN, TAG_IN, TAG_OUT, STAYS, GOES_ON = 0.08, 0.34, 0.22, 0.35, 0.14, 0.28, 2.6, 30  # seconds
+TAG_LETTER, PAD, MOST, WAY = 12, 10, 260, 15  # MOST: as wide as it gets; WAY: how far the words slide
+HIGH, RIGHT, BELOW, LEFT, ABOVE, EDGE = 24, 20, 24, 12, 6, 10  # its height; where it is from the cursor's tip; the room it leaves to the edge
+PILL_ENDS, PILL_TOP = 60, 20  # beside the older cursor's pill (Buddy.cs)
+DARK, RIM = 0xFF070708, 0x17FFFFFF
+
+
+def slowing(part):
+    return 1 - (1 - min(1.0, max(0.0, part))) ** 3
+
+
+class Tag:
+    """The words at an agent's cursor: new ones come up from below while the last ones go up. A step at a spot is told for a moment, then the tag
+    goes (the agent is thinking); what goes on, a wait, stays until the next thing. Nothing ever waits for it."""
+
+    def __init__(self, layer, area, scale):
+        self.layer, self.area, self.scale = layer, area, scale
+        self.said = self.words = self.was = ""
+        self.start = self.goal = self.there = 0.0  # the width it came from and goes to; how much of the last words was there when new ones came
+        self.since = self.until = self.seen = self.wide = 0.0
+        self.sheet = self.drawn = self.at = None
+
+    def face(self):
+        return font(TAG_LETTER * self.scale, "Segoe UI Semibold")
+
+    def told(self, text):
+        """What it's doing now; until the next thing, unless it's over with one act (acted)."""
+        text, now, s = " ".join(text.split()), time.time(), self.scale
+        if not text:
+            return
+        self.until = now + GOES_ON
+        if text == self.said and self.seen:
+            return
+        self.said = text
+        (line, *_), wide = in_lines(text, self.face(), (MOST - PAD * 2) * s, 1, s)
+        goal = math.ceil(wide + PAD * 2 * s)
+        if not self.seen:
+            self.was, self.start, self.since = "", goal, 0.0
+        elif now - self.since > DELAY:  # else the last words hadn't come up yet, the same step told twice: these take their place
+            self.was, self.there, self.start, self.since = self.words, slowing((now - self.since - DELAY) / SLIDE), self.wide, now
+        self.words, self.goal = line, goal
+
+    def acted(self):
+        """That was one act at a spot: its words stay long enough to read them."""
+        self.until = time.time() + STAYS
+
+    def over(self):
+        self.until = 0.0
+
+    def tick(self, now, dt, at, pal):
+        """One moment further, beside the cursor at this spot: on its left where its part of the screen ends, and above it where that ends below."""
+        self.seen = max(0.0, min(1.0, self.seen + (dt / TAG_IN if now < self.until else -dt / TAG_OUT)))
+        if not self.seen:
+            self.at = None
+            return self.layer.hide()
+        s, t, (left, top, width, height) = self.scale, min(1.0, now - self.since), self.area
+        self.wide = self.start + (self.goal - self.start) * slowing(t / WIDEN)
+        look = (self.words, self.was, min(t, DELAY + SLIDE), self.wide)
+        x, y = at[0] + (PILL_ENDS if pal else RIGHT) * s, at[1] + (PILL_TOP if pal else BELOW) * s
+        if x + self.wide > left + width - EDGE * s:
+            x = at[0] - LEFT * s - self.wide
+        if y + HIGH * s > top + height - EDGE * s:
+            y = at[1] - (ABOVE + HIGH) * s
+        where = round(max(left + EDGE * s, x)) - 1, round(max(top + EDGE * s, y)) - 1, self.seen
+        if look != self.drawn:
+            self.draw(t)
+        if look != self.drawn or where != self.at:
+            self.layer.show(self.sheet, *where)
+        self.drawn, self.at = look, where
+
+    def draw(self, t):
+        s = self.scale
+        if not self.sheet:
+            self.sheet = Picture(MOST * s + 2, HIGH * s + 2)
+        canvas, face = self.sheet.canvas, self.face()
+        plus.GdipFlush(canvas, I(1))
+        ctypes.memset(self.sheet.bits, 0, self.sheet.size[0] * self.sheet.size[1] * 4)
+        body = stadium(1, 1, self.wide - 1, HIGH * s - 1)
+        fill(canvas, body, DARK)
+        outline(canvas, body, RIM, s)
+        plus.GdipDeletePath(body)
+        plus.GdipSetClipRect(canvas, F(1 + 5 * s), F(2), F(self.wide - 1 - 10 * s), F(HIGH * s - 3), I(0))
+        middle = 1 + (HIGH * s - 1 - measure(canvas, self.words, face)[1]) / 2 - TAG_LETTER * s * 0.06  # its letters stand a little low in their line
+        come = slowing((t - DELAY) / SLIDE)
+        for words, y, much in ((self.was, middle - WAY * s * slowing(t / UP), self.there * (1 - t / UP)), (self.words, middle + WAY * s * (1 - come), come)):
+            if words and much > 0:  # at whole pixels, so no letter changes its shape on the way
+                write(canvas, words, round(PAD * s) + 1, round(y), face, int(255 * much) << 24 | 0xFFFFFF)
+        plus.GdipResetClip(canvas)
+
+
 class Pal:
     """One agent on the screen: its cursor, the Shifter or the older one (Buddy.cs' Orange, Edge, Sparks, BlobArrow), which glides
-    (Glide) to where it acts, and its bubble, in this agent's colour."""
+    (Glide) to where it acts, with its words beside it, and its bubble, in this agent's colour."""
 
-    def __init__(self, colour, area, scale, film, pal=False):
+    def __init__(self, colour, area, scale, film, pal=False, untold=False):
         self.area, self.scale = area, scale
         self.ink, self.peel, self.zest, self.rim, words = shades(colour)
         self.at = self.to = (area[0] + area[2] / 2, area[1] + area[3] / 2)
         self.speed, self.drawn_at, self.last, self.ticks = [0.0, 0.0], None, time.time(), 0
         self.card, self.pointer = Layer(film), Layer(film)
         self.words = Bubble(self.card, area, scale, words, self.peel)
+        self.tag = None if untold else Tag(Layer(film), area, scale)
         self.shifter = None if pal else Shifter(scale, self.peel)
         if pal:
             self.draw_arrow()
@@ -628,8 +722,14 @@ class Pal:
             self.pens.append(pen)
 
     def say(self, text):
+        """A step beside its cursor, what it found in the bubble."""
+        done = text.startswith("Done")
+        if self.tag and not done:
+            return self.tag.told(text)
         self.words.say(text)
-        if self.shifter and text.startswith("Done"):
+        if done and self.tag:
+            self.tag.over()
+        if done and self.shifter:
             self.shifter.told("done")
 
     def move(self, x, y, act):
@@ -640,6 +740,8 @@ class Pal:
             self.to = (x, y)
         if self.shifter:
             self.shifter.told(act)
+        if self.tag and act != "type":
+            self.tag.acted()
 
     def draw_pill(self):
         s, k = self.scale, self.scale * 1.35
@@ -705,9 +807,12 @@ class Pal:
             self.pointer.show(self.frame, round(self.at[0]) - tip, round(self.at[1]) - tip)
             self.drawn_at = self.at
         self.words.tick()
+        if self.tag:
+            self.tag.tick(now, dt, self.at, not self.shifter)
         if self.ticks % 3 == 0:  # an agent's own window, opened or typed in, comes up over them
-            if self.card.visible:
-                self.card.keep_on_top()
+            for layer in (self.card, self.tag and self.tag.layer):
+                if layer and layer.visible:
+                    layer.keep_on_top()
             self.pointer.keep_on_top()
 
     def shift(self, now, dt):
@@ -721,7 +826,7 @@ class Pal:
             self.drawn_at = self.at
 
 
-def show(film, pal=False):
+def show(film, pal=False, untold=False):
     drawing()
     user.SetProcessDPIAware()
     user.GetDC.restype, gdi.GetDeviceCaps.argtypes = w.HDC, [w.HDC, I]
@@ -747,7 +852,7 @@ def show(film, pal=False):
             if job == "close":
                 return
             if job == "add" and len(rest) == 6:
-                pals[rest[0]] = Pal(rest[1], [int(v) for v in rest[2:]], scale, film, pal)
+                pals[rest[0]] = Pal(rest[1], [int(v) for v in rest[2:]], scale, film, pal, untold)
             elif len(rest) >= 2 and rest[0] in pals:
                 one = pals[rest[0]]
                 if job == "move" and len(rest) == 4:
@@ -760,4 +865,4 @@ def show(film, pal=False):
 
 
 if __name__ == "__main__":
-    show("film" in sys.argv[1:], "pal" in sys.argv[1:])
+    show(*(word in sys.argv[1:] for word in ("film", "pal", "untold")))

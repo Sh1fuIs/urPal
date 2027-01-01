@@ -12,7 +12,7 @@ Source lives in `backend/` (the Python part: Gemini Live, clicks, typing, the lo
   csc /target:winexe /platform:x64 /optimize+ /win32icon:backend\urpal.ico /resource:backend\urpal.ico,urpal.ico ^
       /r:Microsoft.Web.WebView2.Core.dll /r:Microsoft.Web.WebView2.WinForms.dll ^
       /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:"Fast urPal.exe" ^
-      backend\Launcher.cs backend\MainWindow.cs backend\Buddy.cs backend\Shifter.cs backend\ApprovalKeys.cs
+      backend\Launcher.cs backend\MainWindow.cs backend\Buddy.cs backend\Shifter.cs backend\Tag.cs backend\ApprovalKeys.cs
   ```
 
 - **Installer:** `.\installer\build.ps1 -App <built app folder> -Out <folder>` builds `FastUrPal-Setup.exe` with the same compiler. The app folder's key files must be empty, and `backend\version.txt` must say the same version as `installer\Installer.cs`.
