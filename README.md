@@ -218,6 +218,15 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **Forget everything** deletes your task history, the conversation, urPal's notes and the log. Your key, contacts, trusted folders and settings stay, and so do the backups of files until their 30 days are over. Earlier tasks can't be undone after that.
 - **Yes by voice can be turned off.** Then every card needs your click.
 
+**Your words, while you say them**
+
+<img src="docs/media/fast-listening.png" width="100%" alt="urPal's window recommends Cohere Transcribe for better listening, with a button that says Download, 353 MB">
+
+- **A second listener for your PC, if you want it.** urPal now recommends Cohere Transcribe. It writes down what you say right on your PC, and your words show on the island while you're still talking: in our test the first ones came about 0.4 s after we began.
+- **It works together with Gemini.** Gemini still hears you too, and its words count. Cohere's are only used when Gemini heard something quite different.
+- **You choose.** The window shows it once after the update. Press **Download** (353 MB, free) or **Not now**. You can change it any time under **Voice**. It knows 14 languages and isn't offered for others.
+- **Downloads show a bar,** for this one and for updates.
+
 **A new look while it works**
 - **A cursor that turns into what it's doing:** an arrow that goes and clicks, a thin line that types, a tile that tumbles while it thinks, a tick at the end. A few words beside it say what it's on. The cursor with Pal's eyes is still there to choose.
 - **A small dark island with one koi** takes the place of the big pond. The koi darts off with every finished step. Point at it for the step, the time and **Stop**.
@@ -236,6 +245,9 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **Fixed: Stop could hang when an app was frozen.** Now a task lets go within about 4 seconds.
 - **Fixed: a film or a page that moves could hold back the first step,** by 38 seconds in one of our runs.
 - **The check at the end also works when Gemini's limit for a minute is reached.** Another Gemini model does it then, in 8 seconds at most.
+
+**Taken out**
+- **urPal doesn't draw a picture under its answers any more.** That also saves a Gemini session after each answer. It still draws in Paint when you ask.
 
 **Good to know**
 - Opening an app that only ever has one window can take up to 3 seconds more, once in a task.
@@ -710,6 +722,10 @@ Each fix is made for every app, not just the one where the problem showed up.
 **Still not perfect:** Gemini can choose badly, so check before you book or buy. A short, soft word over a loud video can still be missed. Closing an app by voice works best in English for now. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
 
 Found a button it can't press? [Tell us](https://github.com/Sh1fuIs/urPal/issues), and we'll try to fix it for every app.
+
+## Credits
+
+The optional listener is [Cohere Transcribe 2.0 nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (Apache 2.0), in the [smaller version](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) made for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT), which runs it. urPal downloads both only when you press **Download**.
 
 ## License
 

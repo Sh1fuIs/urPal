@@ -1,6 +1,6 @@
 # urPal privacy policy
 
-_Last updated: 1 January 2027_
+_Last updated: 2 January 2027_
 
 urPal is a free, open-source assistant for Windows. It runs on your PC with your own Google Gemini API key. **urPal has no servers and no accounts, and it collects no analytics or telemetry.** The maker of urPal never receives your data.
 
@@ -12,6 +12,7 @@ These are kept in `%LOCALAPPDATA%\Jarvis` on your PC and are never uploaded by u
 - Your task history: what you asked, the answer, what urPal did (without the words of messages, passwords and keys) and what its **Undo** would put back. Also your saved contacts, memories and settings
 - The task log, a record of what you asked in words, every step, every choice you made on an approval card and the titles of the windows that were open. Your voice itself is never saved to a file. Text meant for password fields is never written to it.
 - What your PC plays, like a video or music, while Fast urPal's voice mode is on. urPal gets it straight from Windows, only to take it out of what the microphone hears, so a video's words aren't taken for yours. It stays in memory for 16 seconds at most and is never saved or sent. A faint rest of it can be left in the pieces of sound with your voice.
+- What you say, for the optional listener Cohere Transcribe: it writes your words down on your PC, and your voice isn't sent to Cohere. Gemini still hears you too, as the table below says.
 - Backups of files urPal changed, kept for 30 days so you can undo the changes
 
 Uninstalling urPal and deleting that folder removes everything.
@@ -26,6 +27,7 @@ urPal only contacts outside services to do what you asked, or for the optional f
 | **Websites you research or open** | Normal web requests, like any browser | When a task looks something up |
 | **DuckDuckGo** | Search words only. Fast urPal tries to leave out names that are yours, like your app or channel | When Fast urPal can't find an answer on the pages it opened, or when your Gemini key can't search the web itself |
 | **GitHub** | A check for the newest urPal version | When urPal starts, and at most every 6 hours |
+| **Hugging Face and GitHub** | A normal download request for the optional listener, Cohere Transcribe. Nothing you say or do | Only when you press **Download** |
 | **Discord** | The message and the person you chose | Only if you set up the optional Discord bot and approve each message |
 
 Google handles what is sent to Gemini under [Google's terms for the Gemini API](https://ai.google.dev/gemini-api/terms) and [Google's privacy policy](https://policies.google.com/privacy). On the free tier, Google may use what is sent to improve its products.
