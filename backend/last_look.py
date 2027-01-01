@@ -112,7 +112,17 @@ def asked(system, tool, words, png, more, wait):
     session gets the same pictures when none does. Real: the check saw one window, small, of three, and called a 0.40 in a photo wrong that was right."""
     import agents
     if not more:
-        return agents.ask(system, tool, words, THINKING, wait, png)
+        try:
+            return agents.ask(system, tool, words, THINKING, wait, png)
+        except agents.Silent:
+            raise  # the whole wait is over already
+        except ConnectionError as error:
+            # Each kind of model has a limit of its own. Real: three requests in two minutes, no room for the check of the last one, and its roof and sun were filled all over again.
+            agent.log_line(f"FAST no Live session for the check ({str(error)[:60]}): another model is asked")
+            got = foresight.last_look(system, tool["parameters"], words, [("the picture", png)] if png else [], wait, small=not png, soon=SOON)
+            if not got:
+                raise
+            return got
     named = [("the file or drawing named above", png)] if png else []
     told = f"{words}\n\nThe pictures you got, in order: " + "; ".join(what for what, _ in [*named, *more["shots"]][:foresight.PICTURES]) + "."
 
@@ -177,11 +187,12 @@ IN_ANSWER = "say in the answer"  # how a fix begins that is about the answer alo
 DRAWING = "the drawing"  # name for look(): png isn't a file, it's what was drawn in the window, not saved
 
 
-def look(task, did, files, screen, png=None, name="", kept=None, answer=None, more=None, behind=""):
+def look(task, did, files, screen, png=None, name="", kept=None, answer=None, more=None, behind="", others=()):
     """What to tell the quick session when something isn't right, "" when all of it is, None when nobody could say. name: of the picture file png is, or DRAWING; "" for
     a look at the window. kept: what this look and the ones before it at the same task found, for the next one. answer: what the user is about to be told. Real: without it
     "tell me the top three with prices" was missing on the screen three times over, 27 s, and then typed into a file nobody had asked for. more: {"shots": [(which window, PNG), ...], "known": what
-    was read and worked out at the start} of a request that was thought through ahead. behind: the title of the window the drawing is in, when another one is in front of it."""
+    was read and worked out at the start} of a request that was thought through ahead. behind: the title of the window the drawing is in, when another one is in front of it.
+    others: titles of the other windows it was done in. Real: a browser was in front at the end, and the house in the window behind it was said to be missing, and drawn twice more."""
     began = time.time()
     words = f"The task: \"{task[:3000]}\"\n\nWhat was done: {did}\n\n{files.strip() or 'No files were saved.'}\n\nThe window in front now:\n{screen[:6000]}"
     if more:
@@ -190,6 +201,9 @@ def look(task, did, files, screen, png=None, name="", kept=None, answer=None, mo
     if png and (name or not more):
         words += "\n\nThe picture you got is " + ("that window." if not name else (f"the drawing in {f'the window {behind[:100]!r}, which is open behind that one,' if behind else 'that window'} as it is now, as much of it as shows, not saved as a file" if name is DRAWING
                                                else f"the file {name} as it was saved") + f", {size(png) or 'its size unknown'}.")
+    if others and not more:
+        words += ("\n\nIt was done in these windows too. They're still open behind that one, and what's in them isn't shown to you: " + "; ".join(repr(one[:80]) for one in others[:5])
+                  + ". A part that was done there, by the actions above, is not missing for that: call it right unless something you got shows that it's wrong.")
     if answer is not None:
         words += f"\n\nThe answer, which the user gets as soon as you're done: \"{answer.strip()[:2000] or 'none'}\""
     kept = {} if kept is None else kept

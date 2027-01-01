@@ -142,6 +142,11 @@ class ThoughtThrough(Clean):
         patch.object(agent, "log_line", side_effect=self.logged.append).start()
         self.addCleanup(patch.stopall)
 
+    def tearDown(self):
+        for one in threading.enumerate():
+            if one.name == "urPal thinks it through":
+                one.join(3)  # else what it asks counts for the next test
+
     def think(self, system, parts, fields, wait=45, level="", code=False, live=None, small=False, gone=None, soon=0):
         self.asked.append(parts)
         time.sleep(self.took)

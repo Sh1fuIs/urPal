@@ -372,7 +372,7 @@ def think(system, parts, fields, wait=WHOLE_WAIT, level=LEVEL, code=False, live=
     models = [m for m in agent.models() if "lite" not in m]
     now = time.time()
     left = [(m, k) for m in sorted(models, key=lambda m: agent.BUSY_UNTIL.get(m, 0) > now) for k in keys if agent.BUSY_UNTIL.get((m, k), 0) < now]
-    content = [{"text": p} if isinstance(p, str) else {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(p).decode()}} for p in parts]
+    content = [{"text": p} if isinstance(p, str) else {"inlineData": {"mimeType": "image/jpeg" if p[:2] == b"\xff\xd8" else "image/png", "data": base64.b64encode(p).decode()}} for p in parts]  # a window's own frame is a JPEG
     spare = [(m, k) for m in agent.models() if "lite" in m for k in keys] if small else []
     answers, asked, end = queue.Queue(), 0, now + wait
     later, small_later = soon or NEXT_AFTER, soon or SMALL_AFTER

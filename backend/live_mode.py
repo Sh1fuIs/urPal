@@ -4150,6 +4150,12 @@ class Task:
             agent.log_line(f"FAST the windows it was done in can't be pictured: {type(error).__name__}: {str(error)[:100]}")
             return None
 
+    def done_in(self, saved=None):
+        """The titles of the windows behind that this task worked in and that the last look gets no picture of."""
+        shown = {self.hwnd, self.drew[0] if saved and saved[0] is last_look.DRAWING and self.drew else None}
+        found = [h for h in dict.fromkeys((getattr(agent.TASK, "windows", None) or {}).values()) if h and h not in shown and usable(h)]
+        return [title for title in (desktop_keys.title(h) for h in found) if title]
+
     def last_look(self, answer=None):
         """review(), done by a session that thinks when the task was long enough to miss a part of, or drew: what isn't right yet, "" when all of it is. answer: what done says."""
         times, found = self.looked[1:] if self.looked and self.looked[0] is self.done else (0, True)
@@ -4165,7 +4171,8 @@ class Task:
         wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}",
                                saved[1] if saved else self.picture(), saved[0] if saved else "", self.look_kept[1], answer,
                                **({"more": more} if (more := self.for_check()) else {}),
-                               **({"behind": desktop_keys.title(self.drew[0])} if saved and saved[0] is last_look.DRAWING and self.drew[0] != self.hwnd else {}))
+                               **({"behind": desktop_keys.title(self.drew[0])} if saved and saved[0] is last_look.DRAWING and self.drew[0] != self.hwnd else {}),
+                               **({"others": others} if (others := self.done_in(saved)) else {}))
         if wrong is None:
             # Nobody had room to look. What was drawn shows in no list, so it's looked at once more when something is done to it. Real: two loose lines went out as a finished roof.
             drew, first = self.pictured(), self.not_looked is not self.done

@@ -507,6 +507,30 @@ class WhatTheLastLookGets(InADrawingApp):
         with patch.object(live_mode.window_set, "shot", return_value=None):  # it's closed
             self.assertIsNone(self.task.drawing())
 
+    def test_with_no_room_for_a_live_session_another_model_looks(self):
+        self.pick("Brown", "Rectangle")
+        self.do("drag", "Rectangle", (350, 500), (500, 600))
+        right = {"checked": [{"part": "a house", "right": True}], "fix": ""}
+        for error, other, asked, said in ((ConnectionError("over the limit a minute"), right, 1, ""), (agents.Silent("no answer in time"), right, 0, None), (ConnectionError("1011"), None, 1, None)):
+            with patch.object(agents, "ask", side_effect=error), patch.object(last_look.foresight, "last_look", return_value=other) as models:
+                self.assertEqual(REAL_LOOK("draw a house", "1. drew", "", "a window", self.task.drawing()[1], last_look.DRAWING), said)
+            self.assertEqual(models.call_count, asked)
+            if asked:
+                self.assertFalse(models.call_args.kwargs["small"])  # the small ones read a drawing wrong
+
+    def test_the_other_windows_it_was_done_in_are_named(self):
+        titles = {WINDOW: "Report - Writer", 8: "Shop - Browser", 9: "Untitled - Easel", 10: ""}
+        agent.TASK.windows = {"writer": WINDOW, "browser": 8, "easel": 9, "gone": 10}
+        self.task.hwnd = 8
+        with patch.object(live_mode, "usable", return_value=True), patch.object(live_mode.desktop_keys, "title", side_effect=titles.get):
+            self.assertEqual(self.task.done_in(), ["Report - Writer", "Untitled - Easel"])
+            self.task.drew = 9, self.task.done
+            self.assertEqual(self.task.done_in((last_look.DRAWING, b"")), ["Report - Writer"])  # that one is pictured
+        asked = []
+        with patch.object(agents, "ask", side_effect=lambda *a: asked.append(a) or {}):
+            REAL_LOOK("write it down", "1. typed", "", "a shop", b"", others=["Report - Writer"])
+        self.assertIn("'Report - Writer'. A part that was done there", asked[0][2])
+
     def test_a_spoken_task_gets_it_too(self):
         self.pick("Red", "Triangle")
         self.do("drag", "Triangle", (350, 500), (500, 420))

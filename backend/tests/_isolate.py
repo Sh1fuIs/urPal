@@ -23,6 +23,22 @@ ui_tree.focused_box = ui_tree.focused_value = lambda: None  # nor the box there 
 ui_tree.picture_at = lambda x, y: None  # nor what's at a spot there
 ui_tree.language_at = lambda x, y: 0  # nor the language of what's at a spot there: eleven tests failed while an app was open that says it has none
 
+# Nor ask anything on the internet: a test with a made-up key waited 9 s for an answer about it. This computer itself is fine.
+import urllib.parse  # noqa: E402
+import urllib.request  # noqa: E402
+
+real_urlopen = urllib.request.urlopen
+
+
+def only_here(url, *args, **more):
+    host = urllib.parse.urlsplit(getattr(url, "full_url", url)).hostname
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise OSError(f"tests don't go on the internet: {host}")
+    return real_urlopen(url, *args, **more)
+
+
+urllib.request.urlopen = only_here
+
 # Nor whether the real microphone is muted.
 import mic  # noqa: E402
 
