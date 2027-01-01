@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.7.0 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.8.0 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -213,6 +213,41 @@ Fast urPal keeps a live view of the one window it's working in, and takes a look
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share. That goes for the other windows that are open, too.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.8.0
+
+**See what it did, and take it back**
+- **urPal has a window of its own now.** It lists your last tasks and what was done in each. What can be taken back has an **Undo**: files, notes and people are put back, and a change in an app is undone there. What needed your yes on a card, like a sent message, has none.
+- **A receipt.** While it works, each finished step is printed on a paper slip at the edge of your screen. At the end you get the whole slip, with how long it took. Clicks go through it, and the words of messages, keys and passwords are never on it.
+- **Every setting in one place:** the microphone and the shortcut, one agent or two, people, trusted folders, colours, the cursor, Chrome, your phone and updates. Click Pal's eyes in the taskbar, by the clock.
+
+**Share less with Gemini**
+- **The privacy switch that 0.7.0 promised is here,** in the window under **Privacy**. Turned on, Gemini gets only the windows your request is about. You may have to name the others yourself.
+- **Forget everything** deletes your task history, the conversation, urPal's notes and the log. Your key, contacts, trusted folders and settings stay, and so do the backups of files until their 30 days are over. Earlier tasks can't be undone after that.
+- **Yes by voice can be turned off.** Then every card needs your click.
+
+**A new look while it works**
+- **A cursor that turns into what it's doing:** an arrow that goes and clicks, a thin line that types, a tile that tumbles while it thinks, a tick at the end. A few words beside it say what it's on. The cursor with Pal's eyes is still there to choose.
+- **A small dark island with one koi** takes the place of the big pond. The koi darts off with every finished step. Point at it for the step, the time and **Stop**.
+
+**Drawing in Paint**
+- **Fixed: a new picture could go on top of an old one.** Now it gets a window of its own, and the picture that's open is left as it is.
+- **Things are drawn as whole shapes and filled,** and a new line no longer pulls the last one along.
+- **Each thing in a picture is checked by itself:** its colour, and whether somebody would see what it is. That also works when the drawing is behind another window.
+
+**Searches and prices**
+- **Fixed: a wrong price could be let through.** Names with prices are held against the page one by one.
+- **Old search results aren't used for a new request.** urPal searches again. That takes 2 to 3 seconds more.
+- **Searches stay out of your own browser window,** and Chrome opens in the profile that has urPal for Chrome, without asking who's using it.
+
+**Stop and waiting**
+- **Fixed: Stop could hang when an app was frozen.** Now a task lets go within about 4 seconds.
+- **Fixed: a film or a page that moves could hold back the first step,** by 38 seconds in one of our runs.
+- **The check at the end also works when Gemini's limit for a minute is reached.** Another Gemini model does it then, in 8 seconds at most.
+
+**Good to know**
+- Opening an app that only ever has one window can take up to 3 seconds more, once in a task.
+- A simple house in Paint and three prices from Google together took 33 to 54 seconds in our last runs, with the real Gemini on one PC.
 
 ## What's new in 0.7.0
 
