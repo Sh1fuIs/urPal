@@ -405,6 +405,17 @@ class AnAppThatsOpenAlready(FastSetup):
         self.assertTrue(self.task.act("open_app", {"name": "Sketcher"})["ok"])
         self.assertEqual(self.task.hwnd, 9)
 
+    def test_an_old_window_in_front_first_isnt_taken_for_the_new_one(self):
+        """Real: one of three Paint windows came to the front before the new one was there, and its picture was drawn on."""
+        def opens():
+            self.front = 1
+            if self.looks > 4:
+                self.titles.setdefault(9, ("Untitled - Sketcher", "sketcher"))
+        self.opens = opens
+        self.assertTrue(self.task.act("open_app", {"name": "Sketcher"})["ok"])
+        self.assertEqual(self.task.hwnd, 9)
+        self.assertIn(9, self.task.new_windows)
+
     def test_back_to_the_one_this_task_opened_and_another_when_asked_once_more(self):
         self.new(9)
         self.task.act("open_app", {"name": "Sketcher"})
@@ -432,9 +443,10 @@ class AnAppThatsOpenAlready(FastSetup):
             self.front = 1
         self.opens = comes_up
         began = time.time()
-        self.task.act("open_app", {"name": "Sketcher"})  # it came to the front itself: no need to wait on
-        self.assertLess(time.time() - began, 0.12)
-        self.assertEqual((self.task.hwnd, live_mode.ONE_WINDOW), (1, {}))
+        self.task.act("open_app", {"name": "Sketcher"})  # it came to the front itself: a new one may still follow
+        self.assertGreaterEqual(time.time() - began, 0.15)
+        self.assertEqual((self.task.hwnd, live_mode.ONE_WINDOW), (1, {"Sketcher": {1}}))
+        live_mode.ONE_WINDOW.clear()
         self.opens, self.front, self.task.done, self.task.hwnd = (lambda: None), 1, [], 2
         waited = []
         for _ in range(2):

@@ -4496,12 +4496,12 @@ class Task:
     gone_back = None  # (that window, when it was one from before; how many steps were done by then)
 
     def app_window(self, name, before=None):
-        """agent.wait_for_window(), but not a window that was open before when the app opens a new one. An app with only one window comes to the front itself, which
-        ends the wait; one that doesn't costs NEW_WINDOW, once. A folder "Paint files" that's open doesn't make Paint open: its own window is waited for."""
+        """agent.wait_for_window(), but not a window that was open before when the app opens a new one. An app with only one window costs NEW_WINDOW, once. One of the old
+        windows coming to the front doesn't end the wait. Real: one of Paint's did just before the new one was there, and a house was drawn on the picture in it. A folder "Paint files" that's open doesn't make Paint open: its own window is waited for."""
         was = {h: sure for h in before or () if (sure := app_has(h, name))}
         its = {h for h, sure in was.items() if sure > 1}
         if was and (not its or its - ONE_WINDOW.get(name, set())):
-            began, front = time.time(), int(desktop_apps.user32.GetForegroundWindow() or 0)
+            began = time.time()
             while time.time() - began < (NEW_WINDOW if its else FIRST_WINDOW):
                 new = next((h for h in desktop_apps.all_windows() if h not in before and app_has(h, name)), None)
                 if new:
@@ -4509,9 +4509,6 @@ class Task:
                     self.new_windows.add(new)
                     agent.log_line(f"FAST its new window, not one of the {len(was)} open before ({time.time() - began:.2f} s)")
                     return dict(desktop_apps.describe(new), hwnd=new)
-                shown = int(desktop_apps.user32.GetForegroundWindow() or 0)
-                if shown != front and shown in its:
-                    break
                 switch = agent.stopping()
                 if switch is not None and switch.is_set():
                     raise agent.Stopped()
@@ -4560,8 +4557,8 @@ class Task:
             return ""
         if self.pictures_seen is None or self.pictures_seen[0] is not self.done:
             self.pictures_seen = self.done, set()
-        own = self.apps_opened[1] if self.apps_opened and self.apps_opened[0] is self.done else {}
-        if front in self.pictures_seen[1] or front in own or front in self.new_windows or self.drew and self.drew[0] == front and self.drew[1] is self.done:
+        # Not apps_opened: open_app can also end up in a window that was there before, with their picture in it.
+        if front in self.pictures_seen[1] or front in self.new_windows or self.drew and self.drew[0] == front and self.drew[1] is self.done:
             return ""
         self.pictures_seen[1].add(front)
         if not self.something_drawn(area) or not small_ask.new_picture(self.prompt):

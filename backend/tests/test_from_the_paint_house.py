@@ -277,6 +277,11 @@ class TheHouse(InADrawingApp):
         self.assertEqual((told["ok"], started, self.task.hwnd), (False, ["Easel"], WINDOW + 1))
         self.assertIn("a new, empty window", told["error"])
 
+    def test_also_when_open_app_ended_up_in_the_old_one(self):
+        self.task.apps_opened = self.task.done, {WINDOW: "easel"}
+        told, started = self.another({"draws": True, "one_there": ""}, 1)
+        self.assertEqual((told["ok"], started, self.task.hwnd), (False, ["Easel"], WINDOW + 1))
+
     def test_one_they_mean_is_drawn_on(self):
         for where in ({"draws": True, "one_there": "a house"}, {"draws": False, "one_there": ""}, {}):  # the request here is "draw a house"
             told, started = self.another(where, 1)
