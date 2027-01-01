@@ -160,6 +160,13 @@ class ItsOwnWindow(unittest.TestCase):
         opens = window[window.index("public void Open()"):window.index("public void Away()")]
         self.assertLess(opens.index("BringToFront();"), opens.index("Activate();"))
 
+    def test_opened_from_the_taskbar_it_isnt_empty(self):
+        # Real: started minimized and opened with its button in the taskbar, the window stayed black. Only Open had shown the page.
+        window = text("backend/MainWindow.cs")
+        resized = window[window.index("protected override void OnResize("):window.index("protected override void OnFormClosing(")]
+        self.assertIn("if (Opened()) BeginInvoke(new Action(delegate { if (Opened()) Open(); }));", resized)
+        self.assertIn("!Visible && WindowState != FormWindowState.Minimized && IsWindowVisible(Handle)", resized)
+
     def test_only_urpals_own_page_is_shown_and_listened_to(self):
         window = text("backend/MainWindow.cs")
         for guard in ("if (!Ours(goes.Uri)) goes.Cancel = true;", "asks.Handled = true;", "if (Ours(message.Source) && Said != null)"):

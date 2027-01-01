@@ -12,6 +12,8 @@ class MainWindow : Form {
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
     static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")]
     static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
@@ -139,7 +141,14 @@ class MainWindow : Form {
 
     protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); WantsKeys = false; }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); Look(); }
-    protected override void OnResize(EventArgs e) { base.OnResize(e); Look(); }
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        Look();
+        if (Opened()) BeginInvoke(new Action(delegate { if (Opened()) Open(); }));
+    }
+
+    // Opened with its button in the taskbar for the first time. Begin showed it past the form, which still takes itself for hidden then, and so its page too: the window was empty.
+    bool Opened() { return began && !Visible && WindowState != FormWindowState.Minimized && IsWindowVisible(Handle); }
 
     protected override void OnFormClosing(FormClosingEventArgs e) {
         if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
