@@ -65,8 +65,11 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
 - ✏️ **It draws the answer.** When a picture says it better than words, a paper plane draws it under the island: steps, a comparison, a timeline, how something works. It decides by itself, and the answer never waits for it.
 - 🔒 **Private by design.** urPal shares the window it works in, and when a request needs them the other windows you have open, only with Gemini and only during a task. Windows with "password" or "API key" in the title are left out. Your key, your PC.
-- 🐟 **A tiny koi pond.** A small orb with Pal's eyes at the top of your screen. Talk to it and it opens into moving water, with your words and its steps on it. Four looks, behind the three dots.
-- 🌊 **Never in the way.** When urPal has to click something under the pond, it dives away and comes up somewhere else.
+- 🔶 **A cursor that shows what it's doing.** An arrow goes and clicks, a thin line types, a tile tumbles while it thinks, a tick says it's done. A few words beside it say what it's on.
+- 🧾 **A receipt.** Each finished step is printed on a paper slip at the edge of your screen. At the end you get the whole slip: what it did and how long it took.
+- ↩️ **Undo.** urPal's own window lists what it did. What can be taken back has an **Undo**, there and on the receipt. Every setting is in that window too: click Pal's eyes in the taskbar, by the clock.
+- 🐟 **One small koi.** A small orb with Pal's eyes waits at the top of your screen. While urPal listens or works it's a little dark pill with a koi in it. Point at it for the step, the time and **Stop**. Four looks, behind the three dots.
+- 🌊 **Never in the way.** When urPal has to click something under the island, it dives away and comes up somewhere else.
 
 ## See it work
 
