@@ -5040,6 +5040,7 @@ class Task:
         return dict(result, check=LOADED + (PAGES_WORDS + text[:PAGE_WORDS] if waits == 2 else ""))
 
     searched = ""  # the address of the search results read last
+    results_read = None  # (this task's actions, the addresses of all the results it read)
 
     def search_results(self, name, title_before, asked=""):
         """After a search: waits until the results are there and gives their words, all of them. Real: it left Google twice with only the menu's
@@ -5049,6 +5050,13 @@ class Task:
         url, sent = ui_tree.document_url(self.hwnd), bool(asked) and bool(SEARCH_PAGES.match(site_page(asked)))
         if not SEARCH_PAGES.match(site_page(url)) if url else not sent:
             return ""
+        if self.results_read is None or self.results_read[0] is not self.done:
+            self.results_read = self.done, set()
+        if name in ("switch_window", "open_app") and url and url not in self.results_read[1]:
+            self.results_read[1].add(url)  # told once
+            if (self.hwnd, self.title()) != self.first_window:  # what was in front when they asked may be what they mean
+                agent.log_line("FAST these results are of a search from before this task: to be searched anew")
+                return OLD_RESULTS
         began, text, since = time.time(), "", time.time()
         while time.time() - began < (RESULTS_WAIT if url else RESULTS_WAIT / 3):  # no address at all: a page that gives nothing
             agent.check_stop()
@@ -5064,6 +5072,7 @@ class Task:
         if len(text) < RESULTS_FEW or not url:
             return ""
         self.searched = url
+        self.results_read[1].add(url)
         self.note_numbers(text)
         agent.log_line(f"FAST the search results go along: {len(text)} characters after {time.time() - began:.1f}s")
         return RESULTS + text[:RESULTS_WORDS]
@@ -11424,6 +11433,8 @@ SOUGHT_STEPS = 10  # steps to look somewhere else after it wasn't found; half as
 STOP_LOOKING = "That's enough looking: call done now. " + HONEST
 NOT_FOUND_THERE = ("Not finished yet: something your part asks for wasn't found. Search for it once more on this site, in other words. Still not there? Call done "
                    "again. " + HONEST)
+OLD_RESULTS = ("These results are of an earlier search, from before this request, so they may be old. Something to find or look up? Search for it anew now: open_url with "
+               "https://www.google.com/search?q=... Use this page only when they speak of this very page.")
 THEIR_BROWSER = ("Not pressed: this browser window is the user's, and a new tab would open in the middle of what they have there. Call open_url with the address of the page, or of the search "
                  "(https://www.google.com/search?q=...): it opens in urPal's own window. They asked for a tab in this very window? Then press it again.")
 NOTHING_SINCE = "Nothing was done since you were told this, so it still holds. Is it right after all, or can't it be done? Then call done again and say so in its reply.\n"
@@ -11471,7 +11482,7 @@ NOTHING_TO_WRITE_IN = ("Nothing done: File Explorer is in front, and ctrl+n ther
                        "in first (open_app), then give these steps again.")
 NOTICES_MOST = 20  # messages in the way of a new document that are closed one after another, each in a moment
 DIALOG_SHOWS = 5.0  # seconds a dialog gets to be shown once it has switched its window off (1.2 on a slow PC, for a Save window)
-NEW_WINDOW = 1.8  # seconds an app that's open already gets to open its new window: Notepad's was there after 0.3, Calculator's after 0.6, Paint's after 0.5 to 0.9
+NEW_WINDOW = 3.0  # seconds an app that's open already gets to open its new window: Notepad's was there after 0.3, Calculator's after 0.6, Paint's after 0.5 to 1.6
 FIRST_WINDOW = 5.0  # and one that isn't open, when only some other window has its name in the title
 ONE_WINDOW = {}  # app: the windows it had when no new one came in that time (it isn't waited for again)
 SAVE_SHOWS = 0.4  # seconds a saved file gets to be on the disk; only waited for when it isn't

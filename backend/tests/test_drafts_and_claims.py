@@ -1242,6 +1242,18 @@ class PalTalks(FastSetup):
         with patch.object(live_mode.time, "sleep") as sleep:
             self.assertEqual((self.results("", ""), sleep.called), ("", False))  # a page whose address can't be read isn't waited for
 
+    def test_results_from_before_the_task_are_searched_anew(self):
+        """Real: the results page of the request before was still open, and its tents and prices were the answer."""
+        google, full = "https://www.google.com/search?q=tents", "Dome tent 2,499. " * 60
+        self.assertEqual(self.results(google, full, name="switch_window"), live_mode.OLD_RESULTS)
+        self.assertIn("Dome tent", self.results(google, full, name="switch_window"))  # they mean this very page: told once
+        self.task.searched, self.task.results_read = "", None
+        self.assertIn("Dome tent", self.results(google + "+new", full))  # its own search
+        self.task.searched = "another"
+        self.assertIn("Dome tent", self.results(google + "+new", full, name="switch_window"))  # back to it
+        self.task.searched, self.task.results_read, self.task.first_window = "", None, (self.task.hwnd, "urpal - Google Search")
+        self.assertIn("Dome tent", self.results(google, full, name="open_app"))  # in front when they asked
+
     def test_a_first_page_that_gives_nothing_is_opened_in_another_tab(self):
         page = "Everything that's on the page. " * 9
         told, tab = self.first_page(["", "", page])
