@@ -83,6 +83,8 @@ export type JarvisEvent =
   /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. act: what it does
    *  there ('type' goes on until the next one), for the cursor's shape; done, over: the task ends, done or not. */
   | { type: 'pointer'; label: string; x?: number; y?: number; act?: 'tap' | 'type' | 'typed' | 'done' | 'over' }
+  /** A step is done, as the record of a task has it (did.ts makes plain words of it). who: which of two agents did it. */
+  | { type: 'did'; step: string; who?: number }
   | { type: 'answered'; id: string }
   | { type: 'answer_saved'; id: string }
   | { type: 'reply'; text: string }

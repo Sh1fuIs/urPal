@@ -1016,7 +1016,9 @@ class Member:
                 agent.TASK.approval_at = None
             elif kind == "approval_result":
                 chrome_agents.card_gone(fields.get("id"))
-            if kind not in ("status", "reply", "done"):  # cards, undo: the island shows those; the rest is in its bubble
+            elif kind == "did":  # which of them it was
+                fields["who"] = self.number
+            if kind not in ("status", "reply", "done"):  # cards, undo, what was done: the island shows those; the rest is in its bubble
                 self.crew.emit(kind, **fields)
         try:
             self.arrive()

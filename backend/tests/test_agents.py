@@ -448,7 +448,8 @@ class Together(FastSetup):
         self.assertIn("A: 900", self.asked[0])
         self.assertIn("B: 950", self.asked[0])
         self.assertEqual(self.finished, [])  # one answer, given by the main agent: no agent ends the task by itself
-        self.assertEqual({k for k, _ in self.sent}, {"status"})  # their steps are on their own cards
+        self.assertEqual({k for k, _ in self.sent}, {"status", "did"})  # what they're doing is on their own cards; the page only hears what's finished, and by whom
+        self.assertTrue({f.get("who") for k, f in self.sent if k == "did"} <= {0, 1})
         self.assertEqual([f["agents"] for _, f in self.sent if "agents" in f], [2])  # urPal's own bubble goes up by the island
         self.assertTrue(self.made.cursors.closed)
 

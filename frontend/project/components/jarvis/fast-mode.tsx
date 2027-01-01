@@ -7,7 +7,8 @@ import { postToLauncher, useCursor } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { setPrefValue } from '@/lib/jarvis/prefs'
 import { FAST_LOOK, FAST_LOOKS, type FastLook } from '@/lib/jarvis/looks'
-import { KoiPond, POND_SIZE } from '@/lib/jarvis/koi-pond'
+import { FISH_SIZE } from '@/lib/jarvis/fish'
+import { KoiPond } from '@/lib/jarvis/koi-pond'
 import { library, type Quota } from '@/lib/jarvis/library'
 import { quotaLeft, quotaTitle } from '@/lib/jarvis/quota'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
@@ -15,9 +16,9 @@ import { cn } from '@/lib/utils'
 import { ApprovalBubble } from './approval-bubble'
 import { useVoiceKey } from '@/lib/jarvis/approval-keys'
 import { FastReport, openReport } from './report-problem'
+import { FishView } from './fish-view'
 import { PalEyes, type Mood } from './pal-eyes'
 import { PondCard } from './pond-card'
-import { PondView } from './pond-view'
 import { VoiceIntro } from './voice-intro'
 
 /** The user said OK on the sharing card (FastConsent) once: it isn't shown again. */
@@ -67,6 +68,8 @@ type FastIslandProps = {
   loading: boolean
   status: 'idle' | 'working' | 'done' | 'error'
   activity: string
+  /** What urPal does right now, as it says at its cursor. */
+  step?: string
   stopping: boolean
   messages: JarvisMessage[]
   onSend: (prompt: string) => void
@@ -114,17 +117,14 @@ const BOX_LINE = 21  // px: one line of the ask box
 const BOX_LINES = 5  // lines the ask box grows to before it scrolls
 const BOX_PAD = 27  // px: the box's padding above and below
 const ORB = 48
-const ASKED_MOST = 160  // letters of a typed request shown while it's worked on
-const WARM_MS = 1500  // after the island is up, its pond is made ready for the first click
-const STAY_MS = 1900  // the box stays open after voice is turned off, so the koi can be seen coming home
-const SENT_MS = 3500  // and after a request is sent, also with the pointer somewhere else
+const WARM_MS = 1500  // after the island is up, its water is made ready for the first time it opens
 const VOICE_STATUS = /^\s*(Listening|Starting voice mode|Voice mode|Mic is muted)/i
 const OPEN = 'width .5s cubic-bezier(.3,1.35,.5,1), height .45s cubic-bezier(.3,1.25,.5,1), border-radius .5s'
 const CLOSE = 'width .9s cubic-bezier(.4,0,.2,1), height .6s cubic-bezier(.4,0,.2,1), border-radius .5s'
-const DRAIN = 'width .5s .24s cubic-bezier(.3,1.35,.5,1), height .45s .24s cubic-bezier(.3,1.25,.5,1), border-radius .5s .24s'  // the water goes first
+const SMALL = 'width .5s cubic-bezier(.3,1.16,.4,1), height .5s cubic-bezier(.3,1.16,.4,1), border-radius .45s'  // the dark one with the koi
 
-/** Right under the island while two agents work: the one place that shows the choice. The same can be said or typed. */
-function AgentsPill() {
+/** Right under the island while two agents work and the pointer is on it: the choice. The same can be said or typed. */
+function AgentsPill({ onEnter, onLeave }: { onEnter: () => void; onLeave: () => void }) {
   const [one, setOne] = useState(false)
   const [busy, setBusy] = useState(false)
   async function choose(count: 1 | 2) {
@@ -137,7 +137,7 @@ function AgentsPill() {
   }
   return (
     // A dialog, so the window's shape takes it in (Launcher.cs); never modal and never focused.
-    <dialog open aria-label="Agents" className="fast-ask fast-agents" onPointerDown={event => event.stopPropagation()}>
+    <dialog open aria-label="Agents" className="fast-ask fast-agents" onPointerDown={event => event.stopPropagation()} onPointerEnter={onEnter} onPointerLeave={onLeave}>
       <div className="flex items-center gap-3">
         <p className="text-[13.5px] font-semibold whitespace-nowrap" aria-live="polite">{one ? 'One agent from next time' : 'Two agents'}</p>
         <button type="button" disabled={busy} onClick={() => void choose(one ? 2 : 1)}
@@ -148,10 +148,10 @@ function AgentsPill() {
   )
 }
 
-/** Where something is on the island, from its middle and its top: where the koi starts, or a new look spreads from. */
-function spot(thing: HTMLElement, island: HTMLElement) {
+/** Where something is on the island, from its middle and its top: a new look spreads from there. */
+function spot(thing: HTMLElement, island: HTMLElement): [number, number] {
   const own = thing.getBoundingClientRect(), all = island.getBoundingClientRect()
-  return { x: own.left + own.width / 2 - all.left - all.width / 2, y: own.top + own.height / 2 - all.top, ball: own.width / 2 }
+  return [own.left + own.width / 2 - all.left - all.width / 2, own.top + own.height / 2 - all.top]
 }
 
 /** The same once the island has stopped moving. row: what lies across it. */
@@ -162,11 +162,11 @@ function restingSpot(thing: HTMLElement, row: HTMLElement, island: HTMLElement):
 }
 
 /** The small orange orb of Fast urPal: Pal's eyes inside a ring of two spinning sparks. Hovering opens it into the
- *  prompt box, one line with the mic; it shrinks back slowly. The mic (or a request) turns it into the koi pond
- *  (koi-pond.ts, pond-view.tsx). What urPal says is typed into a small white bubble at the bottom (Buddy.cs) and
- *  goes away by itself: each update, and the answer, which can be read again by pointing at the orb. A question has the
- *  same look, with buttons, and stays until it's answered. While a task runs the orb's ring spins fast. */
-export function FastIsland({ look, loading, status, activity, stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, quota, reportTask, onReportClose, onSkipVoice }: FastIslandProps) {
+ *  prompt box, one line with the mic; it shrinks back slowly. With the mic or a request it's a small dark one with a koi
+ *  in it (fish-view.tsx) for as long as urPal listens or works. What urPal says is typed into a small white bubble at the
+ *  bottom (Buddy.cs) and goes away by itself; the answer can be read again by pointing at the orb. A question has the
+ *  same look, with buttons, and stays until it's answered. */
+export function FastIsland({ look, loading, status, activity, step = '', stopping, messages, onSend, onVoice, voice, agents = 0, onStop, onDecide, quota, reportTask, onReportClose, onSkipVoice }: FastIslandProps) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<JarvisMessage | null>(null)
   // More: the whole reply (or error) opens right here in the orb, scrolling if it's long; it stays until Less.
@@ -185,8 +185,6 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   const fish = useRef<HTMLCanvasElement>(null)
   const pond = useRef<KoiPond | null>(null)
   const pen = useRef<CanvasRenderingContext2D | null>(null)  // only to measure words with
-  const stayUntil = useRef(0)  // the box stays open until then, wherever the pointer is
-  const wasVoice = useRef(false)
   // The three dots: one more row with the quota, the looks and Report.
   const [more, setMore] = useState(false)
   // A long request wraps onto more lines and the orb grows with it (up to BOX_LINES, then the box scrolls): one line
@@ -261,20 +259,18 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   }, [])
   useEffect(() => () => window.clearTimeout(leaving.current), [])
 
-  // Where the koi starts, and where a new look spreads from: the button pressed, noted before the page changes.
-  const startsAt = useRef<ReturnType<typeof spot> | null>(null)
+  // Where a new look spreads from: the dot pressed, noted before the page changes.
   const pickedAt = useRef<[number, number] | null>(null)
 
   /** One of the look dots: kept on this PC. */
   function pickLook(next: FastLook, dot: HTMLElement) {
-    const { x, y } = spot(dot, glass.current!)
-    pickedAt.current = [x, y]
+    pickedAt.current = spot(dot, glass.current!)
     setPrefValue(FAST_LOOK, next)
   }
 
   function startVoice() {
-    startsAt.current = spot(button.current!, glass.current!)
     setReply(null)
+    setHover(false)  // the pointer is still on it: small at once, and its words come once it's pointed at anew
     onVoice()
   }
 
@@ -282,18 +278,16 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     event.preventDefault()
     const text = draft.trim()
     if (!text || status === 'working') return
-    startsAt.current = spot(button.current!, glass.current!)
-    stayUntil.current = Date.now() + SENT_MS
     setReply(null)
     setDraft('')
-    onSend(text)  // the pointer may still be on the orb: it stays open (step and Stop) until the pointer leaves
+    setHover(false)
+    onSend(text)
   }
 
   const working = status === 'working'
-  const lastAsked = [...messages].reverse().find(message => message.role === 'user')?.text.slice(0, ASKED_MOST) ?? ''
-  // Voice mode: listening between tasks, or acting on one (the step shows instead of "Say something").
-  const listening = !activity || /^(Listening|Starting voice mode)/.test(activity)
-  const mood: Mood = pending ? 'wide' : voice?.done && voice.said ? 'happy' : voice && listening ? 'rest' : working ? 'look-l' : reply && fresh ? (reply.role === 'error' ? 'sad' : 'happy') : 'rest'
+  // Voice mode: listening between tasks, or acting on one.
+  const listening = !activity || /^(Listening|Starting voice mode|Mic is muted)/.test(activity)
+  const mood: Mood = reply && fresh ? (reply.role === 'error' ? 'sad' : 'happy') : 'rest'
   // Pointed at, or in use. Closed, it must be the prompt box with Pal's eyes on top: with the answer still in it, the small
   // orb showed the answer's empty corner and no eyes.
   const asked = hover || draft.length > 0 || expanded
@@ -303,23 +297,13 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   // narrow column; it eases back when the box is empty again.
   const roomy = !wide && longDraft
   const boxWidth = wide ? 380 : roomy ? ROOMY_WIDTH : 330
-  if (wasVoice.current && !voice) stayUntil.current = Date.now() + STAY_MS
-  wasVoice.current = !!voice
-  const staying = Date.now() < stayUntil.current
-  useEffect(() => {
-    if (!staying) return
-    const timer = window.setTimeout(() => tick(n => n + 1), stayUntil.current - Date.now() + 20)
-    return () => window.clearTimeout(timer)
-  })
-  const open = view === 'loading' || wide || view === 'voice' || asked || staying || !!onSkipVoice
+  const isFish = view === 'voice' || view === 'working'
+  const [size, setSize] = useState(FISH_SIZE)
+  const open = !isFish && (view === 'loading' || wide || asked || !!onSkipVoice)
   useEffect(() => { if (!open) box.current?.blur() }, [open])
   useEffect(() => { if (!open || working || draft) setMore(false) }, [open, working, draft])
 
-  // The koi pond. Nothing of it runs, and nothing is drawn, while there's none.
-  const isPond = open && (view === 'voice' || view === 'working')
-  const [swims, setSwims] = useState(false)  // the koi is out: there's no button
-  const was = useRef({ pond: false, open: false, seen: false })
-  const drains = was.current.pond && !isPond && open
+  // The open box is shallow water: two small koi swim round the line you type in. Nothing of it runs, and nothing is drawn, while it's closed.
   useLayoutEffect(() => {
     const made = pond.current = new KoiPond(water.current!, fish.current!, glass.current!, look)
     const timer = window.setTimeout(() => made.warm(), WARM_MS)
@@ -327,25 +311,11 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     // eslint-disable-next-line react-hooks/exhaustive-deps -- made once; a new look is painted below
   }, [])
   useLayoutEffect(() => {
-    const before = was.current
-    if (isPond && !before.pond) {
-      // Seen again after the small orb: the pond was there all along.
-      pond.current?.open(startsAt.current ?? (before.open ? spot(button.current!, glass.current!) : null), !before.seen)
-      setSwims(true)
-    } else if (!isPond && before.pond) {
-      if (open) pond.current?.close(() => restingSpot(button.current!, content.current!, glass.current!), () => setSwims(false))
-      else { pond.current?.hide(); setSwims(false) }
-    }
-    startsAt.current = null
-    was.current = { pond: isPond, open, seen: working && (before.seen || isPond) }
-  }, [isPond, open, working])
-  // The open box is the same water, shallow: two small koi swim round the line you type in.
-  useLayoutEffect(() => {
-    if (!open || isPond) return
+    if (!open) return
     if (view === 'loading') return pond.current?.hide()
     const line = row.current
     pond.current?.box(line ? { top: restingSpot(line, content.current!, glass.current!)[1] - line.offsetHeight / 2, height: line.offsetHeight } : null)
-  }, [open, isPond, view, height, boxWidth])
+  }, [open, view, height, boxWidth])
   useEffect(() => { if (!open) pond.current?.hide() }, [open])
   /** Every letter makes a ring where it lands. */
   function ripple(field: HTMLTextAreaElement) {
@@ -359,30 +329,28 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
   useLayoutEffect(() => {
     const at = pickedAt.current, island = glass.current!
     pickedAt.current = null
-    // On an island bigger than the pond's picture the colours change at once.
+    // On an island bigger than the water's picture the colours change at once.
     pond.current?.paint(look, at && island.clientHeight < 195 && island.clientWidth < 480 ? at : null)
   }, [look])
-  // While urPal works, its own pond isn't in the pictures it takes of the screen: moving water looked like a page that
+  // While urPal works, its own island isn't in the pictures it takes of the screen: moving water looked like a page that
   // still changes, and it hid what's under it (Launcher.cs).
   useEffect(() => {
     postToLauncher(`pictures ${working ? 'without' : 'with'} island`)
     return () => postToLauncher('pictures with island')
   }, [working])
-  const ring = pending ? 'still' : view === 'voice' ? (listening ? 'voice' : 'fast') : working ? 'fast' : 'slow'
+  const enters = () => { window.clearTimeout(leaving.current); setHover(true) }
+  const leaves = () => { leaving.current = window.setTimeout(() => setHover(false), LEAVE_MS) }
   // The orb never scrolls: a box getting the cursor while the orb is still growing (the report's text box) would
   // otherwise scroll its content up, out of sight.
   const unscroll = (event: UIEvent<HTMLDivElement>) => { event.currentTarget.scrollTop = 0; event.currentTarget.scrollLeft = 0 }
 
   return (<>
-    <div className="fast-orb" data-open={open} data-ring={ring} data-pond={isPond}
-      style={{ width: !open ? ORB : isPond ? POND_SIZE.width : boxWidth, height: !open ? ORB : isPond ? POND_SIZE.height : height,
-        transition: !open ? CLOSE : drains ? DRAIN : OPEN }}
-      onPointerEnter={() => { window.clearTimeout(leaving.current); setHover(true) }}
-      onPointerLeave={() => { leaving.current = window.setTimeout(() => setHover(false), LEAVE_MS) }}
-      onClick={() => { if (!open) setHover(true) }} onScroll={unscroll}>
+    <div className="fast-orb" data-open={open} data-fish={isFish}
+      style={{ width: isFish ? size.width : open ? boxWidth : ORB, height: isFish ? size.height : open ? height : ORB, transition: isFish ? SMALL : open ? OPEN : CLOSE }}
+      onPointerEnter={enters} onPointerLeave={leaves} onClick={() => { if (!open) setHover(true) }} onScroll={unscroll}>
       <div ref={glass} className={cn('fast-glass relative h-full overflow-hidden', `fast-look-${look}`)} onScroll={unscroll} onPointerMove={() => pond.current?.wake()}>
         <canvas ref={water} className="pond-canvas" aria-hidden="true" />
-        <div ref={content} className="relative z-[2]" inert={isPond} style={{ width: boxWidth - 5, transition: 'width .5s cubic-bezier(.3,1.35,.5,1)' }}>
+        <div ref={content} className="relative z-[2]" inert={isFish} style={{ width: boxWidth - 5, transition: 'width .5s cubic-bezier(.3,1.35,.5,1)' }}>
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.div key={view === 'loading' || view === 'report' ? view : 'idle'} initial={{ opacity: 0, filter: 'blur(6px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(6px)' }} transition={{ duration: 0.2 }}>
@@ -420,7 +388,7 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
                       <Ellipsis aria-hidden="true" className="size-[21px]" strokeWidth={3} />
                     </button>
                     {/* Nothing typed: the mic turns voice mode on (so does the voice shortcut, useVoiceKey). */}
-                    <button ref={button} type={draft.trim() ? 'submit' : 'button'} onClick={draft.trim() ? undefined : startVoice} tabIndex={open ? 0 : -1} data-swims={swims}
+                    <button ref={button} type={draft.trim() ? 'submit' : 'button'} onClick={draft.trim() ? undefined : startVoice} tabIndex={open ? 0 : -1}
                       aria-label={draft.trim() ? 'Send' : 'Voice mode'}
                       title={draft.trim() ? 'Send' : `Voice mode${voiceKey ? `, ${voiceKey}` : ''} (your voice goes to Gemini with your own key, only while it's on)`}
                       className="fast-reveal fast-button fast-mic mt-[4.5px] grid size-[39px] shrink-0 place-items-center rounded-full">
@@ -452,22 +420,22 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
           </AnimatePresence>
         </div>
         <canvas ref={fish} className="pond-canvas pond-fish" aria-hidden="true" />
+        {/* A click on Pal's eyes: the cursor is in the prompt box, ready to type. */}
+        {view !== 'loading' && <button type="button" title="Fast urPal" aria-label="Open Fast urPal" onClick={() => box.current?.focus()} className="fast-eyes" inert={isFish}><PalEyes mood={mood} color="currentColor" /></button>}
         <AnimatePresence initial={false}>
-          {isPond && (
-            <motion.div key="pond" className="absolute inset-0 z-[4]" exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
-              <PondView pond={pond} voice={!!voice} heard={voice ? voice.heard : lastAsked} said={voice?.said ?? ''} speaking={!!voice?.speaking} done={!!voice?.done}
-                listening={!!voice && listening && !pending} activity={pending ? 'Waiting for your answer' : voice || stopping ? activity : 'Working on it'}
-                stopping={stopping} seconds={voice || !began ? 0 : Math.max(0, Math.round((Date.now() - began) / 1000))} voiceKey={voiceKey} onStop={onStop} />
+          {isFish && (
+            <motion.div key="fish" className="fish" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }}>
+              <FishView look={look} agents={working && !stopping ? Math.max(1, agents) : 1} voice={!!voice} heard={voice?.heard ?? ''} said={voice?.said ?? ''} speaking={!!voice?.speaking} done={!!voice?.done}
+                listening={!!voice && listening} activity={activity} step={step} asking={!!pending} stopping={stopping} seconds={began ? Math.max(0, Math.round((Date.now() - began) / 1000)) : 0}
+                pointed={hover} voiceKey={voiceKey} onStop={onStop} onSize={next => setSize(now => now.width === next.width && now.height === next.height ? now : next)} />
             </motion.div>
           )}
         </AnimatePresence>
-        {/* A click on Pal's eyes: the cursor is in the prompt box, ready to type. */}
-        {view !== 'loading' && <button type="button" title="Fast urPal" aria-label="Open Fast urPal" onClick={() => box.current?.focus()} className="fast-eyes"><PalEyes mood={mood} color="currentColor" /></button>}
       </div>
     </div>
     {pending && !loading && <ApprovalBubble key={pending.approval!.id} message={pending} onDecide={onDecide} />}
     {onSkipVoice && !pending && view !== 'report' && <VoiceIntro mic={button} onSkip={onSkipVoice} />}
-    {agents > 1 && !pending && working && !stopping && <AgentsPill />}
+    {agents > 1 && hover && !pending && working && !stopping && <AgentsPill onEnter={enters} onLeave={leaves} />}
   </>)
 }
 

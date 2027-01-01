@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { sendPrompt } from './backend'
 import { postToLauncher } from './launcher'
 import type { JarvisMessage, JarvisStatus, TaskStep } from './contract'
+import { inWords } from './did'
 import { library } from './library'
 import type { Picture } from './picture-layouts'
 import { stepLabel } from './steps'
@@ -32,6 +33,8 @@ function say(text: string, kind: 'answer' | 'note' = 'answer') {
 export function useJarvis() {
   const [status, setStatus] = useState<JarvisStatus>('idle')
   const [activity, setActivity] = useState('')
+  // What it does right now, as its cursor says ("Clicking Save").
+  const [step, setStep] = useState('')
   const [messages, setMessages] = useState<JarvisMessage[]>([])
   // Voice mode (Fast urPal, live_mode.py): what was heard and said last, for the subtitles; null when it's off.
   const [voice, setVoice] = useState<{ heard: string; said: string; done?: boolean; speaking?: boolean } | null>(null)
@@ -101,6 +104,7 @@ export function useJarvis() {
         appendMessage('user', prompt)
       }
       setActivity('Listening')
+      setStep('')
       setStatus('working')
       setStopping(false)
       setAgents(0)
@@ -165,10 +169,16 @@ export function useJarvis() {
           }
           if (event.type === 'pointer') {
             if (event.act) postToLauncher(`buddy act ${event.act}`)
-            if (event.act === 'done' || event.act === 'over') continue
+            if (event.act === 'done' || event.act === 'over') { setStep(''); continue }
+            if (event.label) setStep(event.label)
             const at = typeof event.x === 'number' && typeof event.y === 'number' ? `${Math.round(event.x)} ${Math.round(event.y)}` : '- -'
             postToLauncher(`buddy point ${at} ${event.label.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
             if (at !== '- -') window.dispatchEvent(new CustomEvent('urpal-pointed', { detail: { x: event.x, y: event.y } }))
+            continue
+          }
+          if (event.type === 'did') {
+            window.dispatchEvent(new CustomEvent('urpal-did', { detail: event.who ?? 0 }))  // the koi darts off (fish-view.tsx)
+            postToLauncher(`buddy did ${event.who ?? '-'} ${inWords(event.step).replace(/\s+/g, ' ').slice(0, 90)}`)
             continue
           }
           if (event.type === 'answer_saved' || event.type === 'answered') {
@@ -227,8 +237,8 @@ export function useJarvis() {
             }
             if (event.agents !== undefined || event.joined) setAgents(event.joined ? 0 : event.agents ?? 0)  // gone before the answer comes up there
             if (NEEDS_THE_USER.test(event.label)) say(event.label)
-            // Jarvis's self-check text is for Jarvis, not the user.
-            setActivity(/^Checking its work/.test(event.label) ? 'Double-checking the answer' : event.label)
+            setActivity(event.label)
+            setStep(event.label)
             if (event.help) {
               appendMessage('jarvis', event.label, event.help)
             } else if (/^Waiting for your approval/.test(event.label)) {
@@ -321,5 +331,5 @@ export function useJarvis() {
 
   const pendingApproval = messages.some(message => message.approval && !message.approval.decision)
 
-  return { status, activity, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture: wipe }
+  return { status, activity, step, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture: wipe }
 }

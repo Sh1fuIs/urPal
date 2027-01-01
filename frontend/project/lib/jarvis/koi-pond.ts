@@ -1,4 +1,4 @@
-// The koi pond of Fast urPal's island (pond-view.tsx, fast-mode.tsx). The mic button turns into a koi and swims off, and the
+// The koi water of Fast urPal's island and cards (fast-mode.tsx, pond-card.tsx). The mic button turns into a koi and swims off, and the
 // water follows it across the island; when voice is turned off it swims back and is the button again. Two canvases: the water
 // (WebGL, a few lines of shader) and what swims on it (2D). The typing box is the same water, shallow and calm: two small koi swim
 // past above and below the words, and every letter makes a ring. Nothing is drawn, and nothing runs, while the island is the small orb.
@@ -142,12 +142,14 @@ const chance = (i: number) => { const v = Math.sin(i * 127.1) * 43758.5453; retu
 // ---------- one koi ----------
 const JOINTS = 12
 const THICK = [.42, .78, .97, 1, .98, .9, .78, .64, .5, .37, .26, .18]  // from nose to tail
-type Koi = {
+export type Koi = {
   first: boolean; long: number; size: number; x: number; y: number; turn: number; speed: number; beat: number
   /** How much its spots show, and the button it still is (a ball of this radius). */
   painted: number; ball: number
   joints: Spot[]; spots: [along: number, side: number, big: number][]
   body: string; red: string
+  /** The small one on the dark island (fish.ts): a little rounder, with an edge and fins in these colours, and nothing under it. */
+  edge?: string; fins?: string
 }
 
 export function newKoi(): Koi[] {
@@ -187,11 +189,11 @@ function swimTo(koi: Koi, x: number, y: number, speed: number, dt: number, agile
 }
 
 export function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boolean) {
-  const long = koi.long * koi.size, dark = koi.body === DARK
+  const long = koi.long * koi.size, dark = koi.body === DARK, { edge } = koi, round = edge ? 1.15 : 1
   /** A point on the body: joint j, side -1 (left) to 1 (right). */
   const at = (j: number, side: number): Spot => {
     const a = koi.joints[Math.max(0, j - 1)], b = koi.joints[Math.min(JOINTS - 1, j + 1)], away = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1
-    const out = THICK[j] * long * .098 * side + Math.sin(koi.beat - j * .55) * j * j * .022 * (long / 80)
+    const out = THICK[j] * long * .098 * round * side + Math.sin(koi.beat - j * .55) * j * j * .022 * (long / 80)
     return [koi.joints[j][0] - (a[1] - b[1]) / away * out, koi.joints[j][1] + (a[0] - b[0]) / away * out]
   }
   const body = () => {
@@ -204,7 +206,7 @@ export function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boo
     pen.closePath()
   }
   const tail = () => {
-    const end = at(11, 0), before = at(9, 0), reach = long * .27
+    const end = at(11, 0), before = at(9, 0), reach = long * .27 * round
     const a = Math.atan2(end[1] - before[1], end[0] - before[0]) + Math.sin(koi.beat - 6.4) * .35
     const from = (turn: number, far: number): Spot => [end[0] + Math.cos(turn) * reach * far, end[1] + Math.sin(turn) * reach * far]
     pen.beginPath()
@@ -215,30 +217,41 @@ export function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boo
     }
     pen.closePath()
     pen.fill()
+    if (edge) pen.stroke()
   }
   const fins = () => {
     for (const [j, big] of [[3, .17], [7, .09]]) for (const side of [-1, 1]) {
-      const root = at(j, side * .85), a = koi.turn + Math.PI - side * (.9 + .25 * Math.sin(koi.beat * .7 + j)), reach = long * big
+      const root = at(j, side * .85), a = koi.turn + Math.PI - side * (.9 + .25 * Math.sin(koi.beat * .7 + j)), reach = long * big * round
       const from = (turn: number, far: number): Spot => [root[0] + Math.cos(turn) * reach * far, root[1] + Math.sin(turn) * reach * far]
       pen.beginPath()
       pen.moveTo(...root)
       pen.quadraticCurveTo(...from(a - side * .55, .9), ...from(a, 1))
       pen.quadraticCurveTo(...from(a + side * .6, .7), ...at(j + 1, side * .8))
       pen.fill()
+      if (edge) pen.stroke()
     }
   }
-  pen.save()  // its shadow on the ground
-  pen.translate(5 * koi.size, 9 * koi.size)
-  if (softShadow) pen.filter = `blur(${3 * koi.size}px)`
-  pen.fillStyle = softShadow ? 'rgba(140,35,10,.28)' : 'rgba(140,35,10,.16)'
-  body()
-  pen.fill()
-  tail()
-  pen.restore()
-  pen.fillStyle = dark ? 'rgba(70,28,6,.60)' : 'rgba(255,246,232,.62)'
+  if (edge) {
+    pen.strokeStyle = edge
+    pen.lineWidth = 1.1 * koi.size
+  } else {
+    pen.save()  // its shadow on the ground
+    pen.translate(5 * koi.size, 9 * koi.size)
+    if (softShadow) pen.filter = `blur(${3 * koi.size}px)`
+    pen.fillStyle = softShadow ? 'rgba(140,35,10,.28)' : 'rgba(140,35,10,.16)'
+    body()
+    pen.fill()
+    tail()
+    pen.restore()
+  }
+  pen.fillStyle = koi.fins ?? (dark ? 'rgba(70,28,6,.60)' : 'rgba(255,246,232,.62)')
   fins()
   tail()
   body()
+  if (edge) {
+    pen.lineWidth = 2.5 * koi.size
+    pen.stroke()
+  }
   pen.fillStyle = koi.body
   pen.fill()
   pen.save()  // its spots, and the light and shade along it
@@ -251,16 +264,18 @@ export function drawKoi(pen: CanvasRenderingContext2D, koi: Koi, softShadow: boo
     pen.ellipse(x, y, long * .144 * big, long * .102 * big, koi.turn + side, 0, TURN)
     pen.fill()
   }
-  pen.strokeStyle = dark ? 'rgba(255,170,80,.22)' : 'rgba(170,50,25,.28)'
-  pen.lineWidth = 2.6 * koi.size
-  body()
-  pen.stroke()
-  pen.strokeStyle = dark ? 'rgba(255,220,170,.30)' : 'rgba(255,255,255,.55)'
-  pen.lineWidth = 1.3 * koi.size
-  pen.beginPath()
-  pen.moveTo(...at(2, -.25))
-  for (let j = 3; j < 9; j++) pen.lineTo(...at(j, -.25))
-  pen.stroke()
+  if (!edge) {
+    pen.strokeStyle = dark ? 'rgba(255,170,80,.22)' : 'rgba(170,50,25,.28)'
+    pen.lineWidth = 2.6 * koi.size
+    body()
+    pen.stroke()
+    pen.strokeStyle = dark ? 'rgba(255,220,170,.30)' : 'rgba(255,255,255,.55)'
+    pen.lineWidth = 1.3 * koi.size
+    pen.beginPath()
+    pen.moveTo(...at(2, -.25))
+    for (let j = 3; j < 9; j++) pen.lineTo(...at(j, -.25))
+    pen.stroke()
+  }
   pen.restore()
   if (koi.size > .2) for (const side of [-1, 1]) {
     pen.fillStyle = dark ? '#ffe2b8' : '#3d120e'

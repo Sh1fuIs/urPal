@@ -35,7 +35,7 @@ const notAsked = async () => {}
 
 /** urPal's small orange island (fast-mode.tsx) at the top of the screen, and the cards that come up in its place or under it. */
 export function JarvisIsland() {
-  const { status, activity, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture } = useJarvis()
+  const { status, activity, step, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture } = useJarvis()
   // What is shared was agreed to (FastConsent); the card is up.
   const [agreed, setAgreed] = usePref(FAST_OK, false)
   const [asking, setAsking] = useState(false)
@@ -133,7 +133,7 @@ export function JarvisIsland() {
   }, [])
 
   // The main window (app/window) asks for its requests, its Undo and voice mode here.
-  useMainWindow({ agreed, status, activity, voice: voice !== null, waiting: pendingApproval, stopping, answers: messages.filter(message => message.role !== 'user' && !message.progress && !message.approval).length }, settled,
+  useMainWindow({ agreed, status, activity: step || activity, voice: voice !== null, waiting: pendingApproval, stopping, answers: messages.filter(message => message.role !== 'user' && !message.progress && !message.approval).length }, settled,
     { ask: (prompt, undo) => void send(prompt, undefined, true, undo), voice: () => voiceKey.current(), stop: () => void stop() })
 
   // Connect Chrome: once the sharing card was agreed to (just now, or before) and the bolts are gone. Shown again after an
@@ -239,7 +239,7 @@ export function JarvisIsland() {
           ) : chromeAsk && status === 'idle' ? (
             <ChromeConnect look={look} onSkip={skipChrome} onDone={chromeIsOk} frame={mover} />
           ) : (
-            <FastIsland look={look} loading={loading} status={status} activity={activity} stopping={stopping} messages={messages}
+            <FastIsland look={look} loading={loading} status={status} activity={activity} step={step} stopping={stopping} messages={messages}
               quota={quota} reportTask={reportTask} onReportClose={() => setReportTask(undefined)} onSkipVoice={voiceIntro ? skipVoice : undefined}
               onSend={prompt => void send(prompt, undefined, true)} onVoice={() => void send(VOICE_PROMPT, undefined, 'voice')} voice={voice} agents={agents} onStop={() => void stop()} onDecide={decideAndClose} />
           )}

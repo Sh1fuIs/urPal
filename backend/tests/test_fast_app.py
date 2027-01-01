@@ -69,13 +69,18 @@ class FastApp(unittest.TestCase):
         self.assertIn("{expanded ? 'Less' : 'More'}", fast)
 
     def test_done_goes_as_soon_as_the_user_speaks(self):
-        page, pond = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("frontend/project/components/jarvis/pond-view.tsx")
+        page, island = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("frontend/project/components/jarvis/fish-view.tsx")
         speaking = page[page.index("event.type === 'speaking'"):page.index("event.type === 'said'")]
         self.assertIn("said: '', speaking: true", speaking)
         self.assertIn("at === saidAt.current", speaking)  # never the answer that came after it
         self.assertNotIn("buddy hush", speaking)  # a cough doesn't take the whole answer away: urPal's own bubble waits for words
-        self.assertIn("data-now={speaking}", pond)
-        self.assertIn("speaking ? 'Listening'", pond)  # not "Say something" to somebody who's talking
+        self.assertIn("speaking ? 'Listening'", island)  # not "Say something" to somebody who's talking
+
+    def test_the_koi_darts_off_with_every_finished_step(self):
+        page, island, fish = (text(f"frontend/project/{name}") for name in ("lib/jarvis/use-jarvis.ts", "components/jarvis/fish-view.tsx", "lib/jarvis/fish.ts"))
+        self.assertIn("new CustomEvent('urpal-did', { detail: event.who ?? 0 })", page)
+        self.assertIn("window.addEventListener('urpal-did', stepped)", island)
+        self.assertIn("window.cancelAnimationFrame(this.frame)", fish[fish.index("  destroy() {"):])  # nothing runs once it's the orb again
 
     def test_everything_urpal_says_comes_up_in_the_bubble_not_on_the_island(self):
         page, buddy = text("frontend/project/lib/jarvis/use-jarvis.ts"), text("backend/Buddy.cs")
@@ -180,7 +185,7 @@ class FastApp(unittest.TestCase):
         page, fast, intro = (text(f"frontend/project/components/jarvis/{name}.tsx") for name in ("jarvis-island", "fast-mode", "voice-intro"))
         self.assertIn(".finally(() => setChromeKnown(true))", page)
         self.assertIn("if (!chromeKnown || chromeAsk || loading || status !== 'idle' || voiceShown.current || !voiceIntroDue(prefValue)) return", page)
-        self.assertIn("|| staying || !!onSkipVoice", fast)
+        self.assertIn("|| asked || !!onSkipVoice", fast)
         self.assertIn("Skip for later", intro)
         self.assertIn("setPrefValue(VOICE_INTRO, 'done')", page)
         self.assertRegex("urpal-voice-intro", library.PREF_NAME)

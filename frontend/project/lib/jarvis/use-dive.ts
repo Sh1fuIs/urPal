@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, type RefObject } from 'react'
 import { dive, warmDive } from './dive'
+import { FISH_OPEN } from './fish'
 import { freePlace, type Place } from './free-place'
-import { POND_SIZE, type PondLook } from './koi-pond'
+import type { PondLook } from './koi-pond'
 
 const TOUCH_MS = 1200  // you moved the pointer on it: it doesn't run away from under it
 const WARM_MS = 5000   // after the start, when nothing else is going on
@@ -46,7 +47,7 @@ export function useDive(mover: RefObject<HTMLDivElement | null>, state: { on: bo
   /** Out of the way of the newest spot; again when the next one came where it was going. */
   async function clear() {
     for (let i = 0; i < 3 && !held(); i++) {
-      const box = mover.current!.getBoundingClientRect(), least = now.current.working ? POND_SIZE : { width: 0, height: 0 }
+      const box = mover.current!.getBoundingClientRect(), least = now.current.working ? FISH_OPEN : { width: 0, height: 0 }
       const to = freePlace({ width: Math.max(box.width, least.width), height: Math.max(box.height, least.height) },
         { width: window.innerWidth, height: window.innerHeight }, spots.current, at.current)
       if (!to) return

@@ -20,7 +20,8 @@ function typed(text: string) {
   return `“${text.replace(/ \[\.\.\. shortened only in this list[^\]]*\] /, ' … ')}”`
 }
 
-function inWords(step: string) {
+/** One step: "click 'Bold'" is "Clicked Bold". */
+export function inWords(step: string) {
   if (step.startsWith('keyboard: ')) {
     const all = [...step.slice(10).matchAll(KEY_STEP)].filter(part => part[0].trim())
     return first(all.map(([whole, text, into, enter]) => text === undefined ? `pressed ${keys(whole)}` : `typed ${typed(text)}${into ? ` into ${into}` : ''}${enter ? ', then Enter' : ''}`).join(', '))
