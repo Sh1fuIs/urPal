@@ -58,6 +58,70 @@ def pc_volume():
     return _endpoint(0, read, None)
 
 
+class WAVEINCAPS(ctypes.Structure):
+    _fields_ = [("wMid", w.WORD), ("wPid", w.WORD), ("vDriverVersion", w.UINT), ("szPname", w.WCHAR * 32), ("dwFormats", w.DWORD), ("wChannels", w.WORD), ("wReserved1", w.WORD)]
+
+
+CHOSEN = "microphone"  # the setting that holds the name of the one chosen in the main window; "" for the one Windows uses
+SOUND_DEVICES = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+
+
+def _devices(lib):
+    """[(its number for waveIn, its name, its id in Windows), ...] of every microphone that's there now, the one Windows uses by itself first. Nothing is opened."""
+    lib.waveInMessage.argtypes = [ctypes.c_size_t, ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
+    usual, flags, found = w.DWORD(WAVE_MAPPER), w.DWORD(), []
+    lib.waveInMessage(WAVE_MAPPER, 0x2015, ctypes.addressof(usual), ctypes.addressof(flags))  # DRVM_MAPPER_PREFERRED_GET
+    for number in range(lib.waveInGetNumDevs()):
+        about, size, ident = WAVEINCAPS(), w.ULONG(), ""
+        if lib.waveInGetDevCapsW(ctypes.c_size_t(number), ctypes.byref(about), ctypes.sizeof(about)):
+            continue
+        if not lib.waveInMessage(number, 0x0812, ctypes.addressof(size), 0) and 2 < size.value < 1000:  # DRV_QUERYFUNCTIONINSTANCEIDSIZE, then the id itself
+            text = ctypes.create_unicode_buffer(size.value // 2 + 1)
+            if not lib.waveInMessage(number, 0x0811, ctypes.addressof(text), size.value):
+                ident = text.value
+        name = _whole_name(ident) or about.szPname.strip()
+        same = sum(one == name or one.startswith(name + " (") and one[len(name) + 2:-1].isdigit() for _, one, _ in found)
+        found.append((number, f"{name} ({same + 1})" if same else name, ident))
+    return sorted(found, key=lambda one: one[0] != usual.value)
+
+
+def _whole_name(ident):
+    """A microphone's name as Windows' settings show it: waveIn cuts it off after 31 letters. "" when it isn't written down."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, SOUND_DEVICES + "\\" + ident.rpartition(".")[2] + r"\Properties", 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as about:
+            kind, of = (str(winreg.QueryValueEx(about, value)[0]).strip() for value in ("{a45c254e-df1c-4efd-8020-67d146a850e0},2", "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"))
+        return f"{kind} ({of})" if kind and of else ""
+    except OSError:
+        return ""
+
+
+def _chosen(lib):
+    """(number, name, id) of the microphone chosen in the main window, or None: none was, it's not there now, or it's the one Windows uses anyway."""
+    import answer_memory  # here, not at the top: only the choice is kept there
+    try:
+        name = answer_memory.setting(CHOSEN)
+        return next((one for one in _devices(lib)[1:] if one[1] == name), None) if name else None
+    except Exception:  # noqa: BLE001 - Windows' own one then: it's never deaf because of this
+        return None
+
+
+def choices():
+    """For the main window: the names of the microphones, the chosen one ("" for whatever Windows uses), and which one Windows uses now."""
+    import answer_memory
+    names = [name for _, name, _ in _devices(_winmm())]
+    return {"list": names, "chosen": answer_memory.setting(CHOSEN), "usual": names[0] if names else ""}
+
+
+def choose(name):
+    """Listens to this one from the next time voice mode is turned on."""
+    import answer_memory
+    if name and name not in choices()["list"]:
+        raise ValueError("That microphone isn't there any more.")
+    answer_memory.set_setting(CHOSEN, name)
+    return choices()
+
+
 def muted():
     """True when Windows has the microphone muted (its mute key, or Settings): it opens and sends only silence, so
     voice mode seemed to listen and heard nothing. Only looks, never changes it. False when Windows can't say."""
@@ -65,11 +129,12 @@ def muted():
         # IAudioEndpointVolume: 14 is SetMute (never call it: one place off muted a real microphone), 15 is GetMute.
         answer = w.BOOL()
         return call(volume, 15, (ctypes.c_void_p, ctypes.addressof(answer))) >= 0 and bool(answer.value)
-    return _endpoint(1, read, False)
+    chosen = _chosen(_winmm())
+    return _endpoint(1, read, False, chosen[2] if chosen else "")
 
 
-def _endpoint(flow, read, unknown):
-    """What read(its volume, call) says of Windows' own speaker (flow 0) or microphone (flow 1); unknown when there's none."""
+def _endpoint(flow, read, unknown, ident=""):
+    """What read(its volume, call) says of Windows' own speaker (flow 0) or microphone (flow 1), or of the one with this id; unknown when there's none."""
     def call(thing, slot, *args):
         table = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
         kinds = [kind for kind, _ in args]
@@ -86,7 +151,8 @@ def _endpoint(flow, read, unknown):
                                 name("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(finder)) < 0:
             return unknown
         held.append(finder)
-        if call(finder, 4, (ctypes.c_int, flow), (ctypes.c_int, 0), (P, ctypes.addressof(device))) < 0:
+        if (call(finder, 5, (ctypes.c_wchar_p, ident), (P, ctypes.addressof(device))) if ident  # GetDevice
+                else call(finder, 4, (ctypes.c_int, flow), (ctypes.c_int, 0), (P, ctypes.addressof(device)))) < 0:
             return unknown  # GetDefaultAudioEndpoint: no such device
         held.append(device)
         which = name("5CDF2C82-841E-4546-9722-0CF74078229A")
@@ -803,9 +869,10 @@ class WithoutThePC:
     own, found, starts = None, False, 0  # urPal's own filter; whether it takes the PC's sound out now; how many times it was started
     failed, taken, took = None, 0, 0.0  # why a filter didn't start; pieces the PC's sound was taken out of, and the seconds that took
 
-    def __init__(self, on_sound):
+    def __init__(self, on_sound, windows=True):
+        """windows: whether Windows' filter is used too. It listens to the microphone that Windows uses, so not when another one was chosen."""
         self.on_sound, self.over, self.playing, self.heard = on_sound, threading.Event(), False, 0
-        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread = threading.Thread(target=self._read if windows else lambda: None, daemon=True)
         self.thread.start()
         threading.Thread(target=self.fresh, daemon=True).start()
 
@@ -901,7 +968,7 @@ class WithoutThePC:
 
 
 class Mic:
-    """Calls on_sound(bytes) with each 100 ms of sound from the default microphone until stop()."""
+    """Calls on_sound(bytes) with each 100 ms of sound from the microphone until stop(): the one chosen in the main window while it's there, else the one Windows uses."""
     GONE = 2.5  # seconds without a piece: the microphone was unplugged, or Windows moved to another one
 
     def __init__(self, on_sound):
@@ -915,14 +982,17 @@ class Mic:
         """Opens the microphone. OSError if there's none, or Windows' privacy settings keep apps from it."""
         self.lib = _winmm()
         self._open()
-        self.without_pc = WithoutThePC(self.on_sound)
+        self.without_pc = WithoutThePC(self.on_sound, windows=not self.chosen)
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
 
     def _open(self):
         fmt = WAVEFORMATEX(WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0)
-        self.handle = ctypes.c_void_p()
-        failed = self.lib.waveInOpen(ctypes.byref(self.handle), WAVE_MAPPER, ctypes.byref(fmt), 0, 0, 0)
+        self.handle, self.chosen = ctypes.c_void_p(), _chosen(self.lib)
+        failed = self.lib.waveInOpen(ctypes.byref(self.handle), self.chosen[0] if self.chosen else WAVE_MAPPER, ctypes.byref(fmt), 0, 0, 0)
+        if failed and self.chosen:  # another program has it to itself, or it was pulled out just now
+            self.chosen = None
+            failed = self.lib.waveInOpen(ctypes.byref(self.handle), WAVE_MAPPER, ctypes.byref(fmt), 0, 0, 0)
         if failed:
             raise OSError(f"the microphone didn't open (waveIn error {failed})")
         self.memory = [ctypes.create_string_buffer(PIECE) for _ in range(BUFFERS)]

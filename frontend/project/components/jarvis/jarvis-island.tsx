@@ -5,12 +5,14 @@ import { useAway } from '@/lib/jarvis/away'
 import { VOICE_PROMPT } from '@/lib/jarvis/backend'
 import type { JarvisMessage } from '@/lib/jarvis/contract'
 import { usePref } from '@/lib/jarvis/launcher'
+import { useFastLook } from '@/lib/jarvis/looks'
+import { useMainWindow } from '@/lib/jarvis/pages'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 import { useQuota } from '@/lib/jarvis/quota'
 import { useDive } from '@/lib/jarvis/use-dive'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { CHROME_ASKED, CHROME_OK, ChromeConnect, chromeAskDue, lookForChrome } from './chrome-connect'
-import { FAST_OK, FastConsent, FastIsland, useFastLook } from './fast-mode'
+import { FAST_OK, FastConsent, FastIsland } from './fast-mode'
 import { PictureCard } from './picture-card'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
@@ -129,6 +131,10 @@ export function JarvisIsland() {
     window.addEventListener('urpal-approval-key', pressed)
     return () => window.removeEventListener('urpal-approval-key', pressed)
   }, [])
+
+  // The main window (app/window) asks for its requests, its Undo and voice mode here.
+  useMainWindow({ agreed, status, activity, voice: voice !== null, waiting: pendingApproval, stopping, answers: messages.filter(message => message.role !== 'user' && !message.progress && !message.approval).length }, settled,
+    { ask: (prompt, undo) => void send(prompt, undefined, true, undo), voice: () => voiceKey.current(), stop: () => void stop() })
 
   // Connect Chrome: once the sharing card was agreed to (just now, or before) and the bolts are gone. Shown again after an
   // update only if it was skipped and Chrome still isn't connected, or when Chrome runs an old copy of the extension.

@@ -41,6 +41,7 @@ import desktop_apps
 import ui_focus
 import ui_tree
 import library
+import past_tasks
 import desktop_keys
 import documents
 import file_changes
@@ -1345,6 +1346,7 @@ def ask_approval(action, title, detail, explanation, emit, confirm="Run", app=No
         TASK.card_wait = getattr(TASK, "card_wait", 0) + time.time() - shown
     if allowed:
         TASK.allowed = getattr(TASK, "allowed", 0) + 1  # Fast urPal: nothing was sent in a task where this didn't grow
+        TASK.needed_yes = True  # the main window offers no Undo for it on the screen
         if member and getattr(member, "crew", None):
             member.crew.allowed = getattr(member.crew, "allowed", 0) + 1  # one of the two agents: the main one says what they did
     return allowed
@@ -1410,7 +1412,7 @@ VOICE_ON = threading.Event()  # voice mode listens: a card can be answered out l
 
 
 def by_voice():
-    return {"voice": True} if VOICE_ON.is_set() else {}
+    return {"voice": True, **({} if library.takes_a_spoken_yes() else {"click": True})} if VOICE_ON.is_set() else {}
 
 
 def tell_card(ident, text):
@@ -1894,6 +1896,9 @@ NO_FAKE_INPUT = ("Simulated typing, keys and clicks from a script go to urPal's 
                  "Use type_in_window or press_keys instead.")
 
 
+NOT_TOLD = "The user chose not to share which windows are open. Go by the name of the one they mean, or ask them."
+
+
 def target_window(query, emit):
     """The window to work in, or an error result for Gemini."""
     if desktop_apps.screen_locked():
@@ -1907,8 +1912,7 @@ def target_window(query, emit):
     exact = exact[1] if exact and exact[0] == query and desktop_apps.user32.IsWindow(exact[1]) and desktop_apps.user32.IsWindowVisible(exact[1]) else None
     hwnd = exact or desktop_apps.wait_for(query, 0.5) or renamed_window(query) or desktop_apps.wait_for(query, 8)
     if not hwnd:
-        return None, {"ok": False, "error": f"No open window matches '{query}'.",
-                      "open_windows": desktop_apps.list_open_windows()}
+        return None, {"ok": False, "error": f"No open window matches '{query}'.", **({} if library.shares_less() else {"open_windows": desktop_apps.list_open_windows()})}
     found = desktop_apps.describe(hwnd)
     if PRIVATE_TITLE.search(found["title"]):
         return None, {"ok": False, "error": "That window looks like it holds a key or password, so urPal won't touch it."}
@@ -3848,6 +3852,11 @@ def remember_undo(results):
     return ident
 
 
+def can_take_back(**entry):
+    """Something of this task that urPal can put back itself, for the Undo in its main window (past_tasks.take_back)."""
+    TASK.back = [*(getattr(TASK, "back", None) or []), entry]
+
+
 def undo_changes(ident):
     """Called by the /undo endpoint when the user clicks Undo. None if there's nothing (left) to undo."""
     with LOCK:
@@ -3892,6 +3901,7 @@ def change_files(changes, explanation, emit, prompt):
                 pass
     if any(r["ok"] for r in results):
         undo_id = remember_undo(results)
+        can_take_back(files=results)
         emit("undo", id=undo_id, approval=card, title=title, explanation=explanation,
              changes=file_changes.for_sheet(planned))
     answer_memory.record_action(prompt, f"Changed {count} file{'s' if count != 1 else ''}",
@@ -4027,7 +4037,7 @@ def dispatch(name, args, emit, prompt):
                 return send_whatsapp(phone, text("text"), emit, prompt)
             return open_whatsapp(phone, text("text"), emit, prompt)
         if name == "list_windows":
-            return {"ok": True, "windows": desktop_apps.list_open_windows()}
+            return dict(ok=False, error=NOT_TOLD) if library.shares_less() else {"ok": True, "windows": desktop_apps.list_open_windows()}
         if name == "type_in_window":
             return type_in_window(text("window", 200), text("text", 20000), bool(args.get("new_document")), emit, prompt,
                                   point(args), bool(args.get("replace")))
@@ -4809,6 +4819,7 @@ def save_contact(app, name, address, emit, prompt):
     if not ask_approval("contact", f"Save {name} in {label}", shown, explanation, emit, confirm="Save"):
         return {"ok": True, "saved": False, "note": "The user chose not to save this contact. Don't offer again."}
     answer_memory.remember_contact(ident, name, stored)
+    can_take_back(contact=[ident, name, before])
     answer_memory.record_action(prompt, f"Saved {name} as a {label} contact", {"contact": True})
     return {"ok": True, "saved": True}
 
@@ -4843,6 +4854,22 @@ def remember(prompt, reply, tried=True):
         if not tried:
             UNTRIED.append((prompt, reply))
             del UNTRIED[:-8]
+    write_down(prompt, reply, did)
+
+
+def write_down(prompt, reply, did):
+    """The task goes into the main window's list, with what can be taken back of it. An Undo that worked marks the task it was for, and isn't one of its own."""
+    try:
+        left, undoes = (TASK.left() if getattr(TASK, "left", None) else {}), getattr(TASK, "undoes", None)
+        if undoes and left.get("worked"):
+            return past_tasks.undone(undoes)
+        if REACTION.match(prompt):
+            return  # "ok", "thanks"
+        past_tasks.keep(prompt, reply, did, back=[*(getattr(TASK, "back", None) or []), *left.get("back", ())], made=left.get("made", ()), changed=left.get("changed", False),
+                        needed_yes=getattr(TASK, "needed_yes", False), apart=left.get("apart", False), window=left.get("window"), acted=bool(getattr(TASK, "acted", None)),
+                        an_undo=bool(undoes))
+    except Exception as error:  # noqa: BLE001 - only the list misses it
+        log_line(f"the task isn't in the list: {type(error).__name__}: {str(error)[:120]}")
 
 
 def clear():
@@ -4850,6 +4877,7 @@ def clear():
         HISTORY.clear()
         UNTRIED.clear()
         DID.clear()
+    past_tasks.forget()
 
 
 def what_was_done():
@@ -5078,6 +5106,16 @@ def log_line(text):
         pass
 
 
+def forget_log():
+    """The user wants everything forgotten: what they asked is in the log too."""
+    with LOG_LOCK:
+        for path in (LOG, LOG.with_name("tasks.old.log")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # something has it open: it's emptied the next time
+
+
 def logged(emit):
     """emit, writing replies, cards, errors and the end of the task to the log as they go to the island."""
     def send(kind, **fields):
@@ -5117,13 +5155,14 @@ def reply_to_reaction(prompt, emit):
     return finish(prompt, said or "👋 What would you like me to do next?", emit)
 
 
-def run(prompt, emit, fast=False, voice=False):
+def run(prompt, emit, fast=False, voice=False, undoes=None):
     """One task. fast: sent from Fast urPal, done over Gemini Live (live_mode.py), which hands anything it can't do
-    back to normal urPal."""
+    back to normal urPal. undoes: the number of the earlier task it takes back (past_tasks.py)."""
     log_line(("FAST TASK " if fast else "TASK ") + prompt)
     emit = logged(emit)
     switch = TASK.stop = threading.Event()
-    TASK.did = None  # what this one does; nothing yet
+    TASK.did = TASK.left = None  # what this one does; nothing yet
+    TASK.undoes = undoes
     with LOCK:
         RUNNING.add(switch)
     try:
@@ -5163,6 +5202,7 @@ def new_task(prompt):
     TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
     TASK.unwanted_downloads = []
     TASK.declined = set()
+    TASK.back, TASK.needed_yes = [], False
     TASK.batch = None
     TASK.final_held = set()
     TASK.unknown_chat = False
@@ -5179,6 +5219,7 @@ def next_request():
     "say ok to Mom" was refused as sent twice, and an OK that wasn't used counted for the next message. What was typed stays: "write hello", then "now send it"."""
     TASK.sent, TASK.final_clicked, TASK.unused_approvals, TASK.final_held, TASK.declined = set(), set(), set(), set(), set()
     TASK.spots, TASK.fails, TASK.dead_press = [], {}, None
+    TASK.back, TASK.needed_yes = [], False
 
 
 def _run(prompt, emit, note=None):

@@ -34,6 +34,10 @@ def database():
         db.execute("""CREATE TABLE IF NOT EXISTS youtube_channels (
             name TEXT PRIMARY KEY, channel_id TEXT NOT NULL, checked_at INTEGER NOT NULL)""")
         db.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # Every finished task, for the main window's list (past_tasks.py). back: what urPal can put back itself, as JSON.
+        db.execute("""CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL, request TEXT NOT NULL, answer TEXT NOT NULL,
+            did TEXT NOT NULL, kind TEXT NOT NULL, back TEXT NOT NULL DEFAULT '', undone INTEGER NOT NULL DEFAULT 0)""")
         yield db
 
 
@@ -181,6 +185,7 @@ def older_actions(query, before_id):
 def clear_task_history():
     with database() as db:
         db.execute("DELETE FROM action_history")
+        db.execute("DELETE FROM tasks")
         db.execute("DELETE FROM youtube_channels")
         db.execute("DELETE FROM draft_state")
         db.execute("DELETE FROM questions")
@@ -268,6 +273,34 @@ def task_history(query="", limit=400, app_of=None):
     if want:
         tasks = [t for t in tasks if want in (t["request"] + " " + " ".join(t["steps"])).casefold()]
     return tasks
+
+
+def keep_task(created, request, answer, did, kind, back, most):
+    """One finished task, for the main window's list; the oldest go once there are more than `most`. Returns its number."""
+    with database() as db:
+        ident = db.execute("INSERT INTO tasks(created, request, answer, did, kind, back) VALUES (?,?,?,?,?,?)",
+                           (created, request, answer, did, kind, back)).lastrowid
+        db.execute("DELETE FROM tasks WHERE id <= ?", (ident - most,))
+        return ident
+
+
+def past_tasks(query="", most=60):
+    """The newest finished tasks, those with the words of query in them."""
+    words = query.casefold().split()[:8]
+    fits = " AND ".join(["instr(lower(request || ' ' || answer || ' ' || did), ?) > 0"] * len(words)) or "1"
+    with database() as db:
+        return [dict(row) for row in db.execute(f"SELECT * FROM tasks WHERE {fits} ORDER BY id DESC LIMIT ?", (*words, most))]
+
+
+def past_task(ident):
+    with database() as db:
+        row = db.execute("SELECT * FROM tasks WHERE id=?", (ident,)).fetchone()
+        return dict(row) if row else None
+
+
+def task_undone(ident):
+    with database() as db:
+        db.execute("UPDATE tasks SET undone=1 WHERE id=?", (ident,))
 
 
 def count_request(day, slot, limited=""):

@@ -48,6 +48,8 @@ import card_ear
 import drawing
 import drawn_box
 import last_look
+import library
+import past_tasks
 import picture_facts
 import read_screen
 import shown_value
@@ -1219,6 +1221,8 @@ def open_names(browsers=True):
     """The names of the apps whose windows are open, for hearing them right: "Claude" was heard as "Cloud" and Google Cloud
     was opened. No page, file or chat names: only what's after the last dash of a title. browsers=False leaves those out: with Google Chrome named, "use Croma" was heard as "use Chrome"."""
     names = []
+    if library.shares_less():
+        return names
     try:
         for window in desktop_apps.list_open_windows():
             name = window_app(window)
@@ -2405,6 +2409,11 @@ WINDOWS_KEY = ("Not pressed: urPal never presses the Windows key. Only win+d wor
                "Windows settings use open_app, for another window switch_window. If none of these is it, tell the user you can't do that.")
 CLOSING = 2.0  # seconds a window gets to close; most take a tenth of that, and the wait ends as soon as all are gone
 ASKS_FOR = 0.3  # or as soon as every one that's left has had a question of its own in front ("Save changes?") for this long: only the user can answer it
+
+
+def apps_open():
+    """The apps that are open, for an answer that says one isn't; nothing when the user shares less: then Gemini only hears that it isn't."""
+    return {} if library.shares_less() else {"open_apps": sorted({window_app(desktop_apps.describe(h)) for h in closable()})[:15]}
 
 
 def closable():
@@ -3686,6 +3695,23 @@ class Task:
         told[-1] = f"[in {window}] {told[-1]}" if window else told[-1]
         files = sorted(p for p in self.was_there - self.files_before if not agent.PRIVATE_TITLE.search(p))[-3:]
         return (f"saved {', '.join(files)}; " if files else "") + ("(earlier steps left out) " if more else "") + "; ".join(reversed(told))
+
+    apart = ()  # what two agents left of this request, when they did it: each one's what_it_left
+    only_told = None  # this task's actions, when all that was wanted was an answer: what was clicked and filled in for it is nothing to take back
+
+    def what_it_left(self):
+        """What can be taken back of this task, for the Undo in the main window (past_tasks.keep)."""
+        ours, parts = self.story_of is self.done, self.apart if self.apart and self.apart[0] is self.done else (None, [])
+        new = []
+        for path in sorted(self.was_there - self.files_before) if ours else ():
+            path = path if os.path.isfile(path) else path + ".txt"
+            try:
+                if os.path.getctime(path) >= self.story_began - NEW_FILE:  # an old one it was saved over keeps the time it was made
+                    new.append(path)
+            except OSError:
+                pass  # moved or renamed since
+        return {"changed": not self.only_went() and self.only_told is not self.done or any(part["changed"] for part in parts[1]), "apart": bool(parts[1]), "made": [*new, *(path for part in parts[1] for path in part["made"])],
+                "back": [entry for part in parts[1] for entry in part["back"]], "window": self.hwnd, "worked": self.did_it}
 
     def cut_off(self):
         """Voice mode is over in the middle of a spoken task (turned off, or the connection is gone): the next request knows of it too. Real: only a task that came to its end was kept, so "go on
@@ -5298,8 +5324,7 @@ class Task:
                 return self.show_all(name, others)
             if not others:
                 used = sorted({t for t, h in windows.items() if usable(h)})[:8]
-                return {"ok": False, "error": f"No open window is called '{name[:80]}'.", "windows_used": used,
-                        "open_apps": sorted({window_app(desktop_apps.describe(h)) for h in closable()})[:15]}
+                return {"ok": False, "error": f"No open window is called '{name[:80]}'.", "windows_used": used, **apps_open()}
             found = by_title = [(self.title_of(others[0]), others[0])]
         title, hwnd = found[-1]
         shows, other = tab_name(self.title_of(hwnd)), tab_name(title)
@@ -5502,7 +5527,7 @@ class Task:
     def meant_to_stay(self, windows):
         """Before windows that were picked by their number are closed: which of them don't go by what the request and the things read for it say, or "". Asked of a small model for each at once, 0.8 s, only when
         something was read that tells them apart, and once for each. Real: of six sheets with one title those on hold were to stay, and one of them was closed, picked from yesterday's list."""
-        read = getattr(self.foresaw, "read", None) if self.foresaw else None
+        read = getattr(self.foresaw, "read", None) if self.foresaw else None  # never with "share less": nothing is thought through ahead then
         windows = [h for h in windows if h not in self.stay_told]
         if not read or not windows or not small_ask.has_spare():
             return ""
@@ -5590,7 +5615,8 @@ class Task:
         began, before = time.time(), self.hwnd
         self.numbered(windows[:window_set.MOST])
         windows = sorted(windows[:window_set.MOST], key=self.window_numbers.get)
-        private = [h for h in windows if agent.PRIVATE_TITLE.search(desktop_apps.describe(h)["title"])]  # one that looks like it holds a key or a password is told by its name and number alone
+        less = library.shares_less()
+        private = [h for h in windows if less or agent.PRIVATE_TITLE.search(desktop_apps.describe(h)["title"])]  # one that looks like it holds a key or a password is told by its name and number alone
         shown = window_set.look_at([h for h in windows if h not in private], agent.bring_up) + [(h, "", None) for h in private]
         if before and front_window() != before and usable(before):
             agent.bring_up(before)
@@ -5601,7 +5627,7 @@ class Task:
             png = None  # what they say is there
         self.to_show = ("the windows", png) if png else None
         agent.log_line(f"FAST {len(shown)} windows are called '{name[:40]}': {len(taken)} pictured, {sum(1 for _, words, _ in shown if words)} read in {int((time.time() - began) * 1000)} ms")
-        return {"ok": True, "check": (why or f"Not switched yet: {len(windows)} open windows are called that.") + SAME_NAMES + ("" if png else " There's no picture of them this time."),
+        return {"ok": True, "check": (why or f"Not switched yet: {len(windows)} open windows are called that.") + (ONLY_NUMBERS if less else SAME_NAMES + ("" if png else " There's no picture of them this time.")),
                 "windows": [f"{self.window_numbers[h]}: '{desktop_apps.describe(h)['title'][:60]}'{' (minimized)' if not usable(h) else ''}{' (the one in front)' if h == before else ''}"
                             + (f" says: {without_secrets(words)}" if words else "") for h, words, _ in shown]}
 
@@ -5610,7 +5636,7 @@ class Task:
         hwnd = next((h for h, n in self.window_numbers.items() if n == number and desktop_apps.user32.IsWindow(h)), None)
         others = self.open_called(name) if not hwnd else []
         if not hwnd and not others:
-            return {"ok": False, "error": f"No open window is called '{name[:80]}'.", "open_apps": sorted({window_app(desktop_apps.describe(h)) for h in closable()})[:15]}
+            return {"ok": False, "error": f"No open window is called '{name[:80]}'.", **apps_open()}
         if not hwnd and (number == 0 or len(others) > 1):
             return self.show_all(name, others, "" if number == 0 else f"No window has the number {number}.")
         hwnd = hwnd or others[0]
@@ -5639,7 +5665,7 @@ class Task:
                     return self.show_all(name, others, "Nothing moved yet: several windows are called that. Say the number of the one you mean in which.")
                 hwnd = others[0] if others else None
             if not hwnd:
-                return {"ok": False, "error": f"Nothing moved yet: no open window is called '{name[:80]}'.", "open_apps": sorted({window_app(desktop_apps.describe(h)) for h in closable()})[:15]}
+                return {"ok": False, "error": f"Nothing moved yet: no open window is called '{name[:80]}'.", **apps_open()}
             moving.append((hwnd, where))
         began, not_there = time.time(), []
         for hwnd, where in reversed(moving):
@@ -11051,6 +11077,7 @@ IN_BROWSER = ("Nothing done: the window in front is a browser, and there this te
               "first (open_app: Notepad for plain text), then send these steps again.")
 # Words on a drawing, in heights of its box's one line: a letter across at most (Calibri's are 0.36 on average), and a line down. Pixels from a box to its frame; seconds a new one gets to show.
 LETTER_WIDE, LINE_DOWN, BOX_FRAME, BOX_COMES = 0.6, 1.1, 4, 0.8
+NEW_FILE = 20  # seconds before a task's first step is known to have worked that a file it saved can be made in
 REVIEW_FROM, REVIEW_LENGTH = 15, 4000  # actions before a task is looked over once at the end; characters of them shown
 PLANNED_FROM = 4  # the same for a task that was planned first: "research and draft" ended after one search, with no draft
 NOT_FOUND_YET = ("Not finished yet: something they asked for wasn't found. That one page doesn't show it is no answer. {how} Only what they asked "
@@ -11257,6 +11284,8 @@ MORE_LIKE_IT = " {more} more open window(s) are called the same: if you mean ano
 OTHER_TABS_TOO = "Not closed, as this browser window has other tabs in it too: {titles}. To close only that page, go to it with switch_window and press ctrl+w."
 SAME_NAMES = (" The newest frame shows all of them on one sheet, each with its number in its corner, and windows says what each one shows. Go to one with its number in which; close some with "
               "close_windows, what: numbered, all their numbers in one call. Numbers stay the same.")
+ONLY_NUMBERS = (" windows gives each one's number, and the user chose not to share what they show. Is it the one in front, or the only one that isn't minimized? Else ask them which one they mean. Go to one with "
+                "its number in which; close some with close_windows, what: numbered, all their numbers in one call.")
 NO_SUCH_WINDOW = ("Not switched: no window is called '{name}' now, and you're in '{title}' already. What you mean may have been in this window before you went on in it: "
                   "do the next step here, or go back in it with alt+left.")
 STAYS = {"a", "c", "x", "v", "z", "y", "b", "i", "u", "home", "end", "left", "right", "down", "space", "tab", "backspace",
@@ -12174,6 +12203,7 @@ def keep_fact(note, forget, prompt):
             return {"ok": False, "error": "Nothing forgotten: " + ("it isn't clear which one is meant. " if best >= 0.5 else "there's no such fact. ")
                     + "What you remember: " + ("; ".join(m["note"] for _, m in kept)[:1500] or "nothing") + ". Tell the user in done, or give the right one's exact words."}
         agent.answer_memory.forget_memory(same[0]["id"])
+        agent.can_take_back(forgot=same[0]["note"])
         agent.log_line("FAST forgot a fact the user told it")
         return {"ok": True, "forgotten": same[0]["note"], "next": "Say so in a few words with done."}
     if secret_in(note, ""):
@@ -12181,10 +12211,13 @@ def keep_fact(note, forget, prompt):
     told = words - ABOUT_THEM or words  # "btw im vegetarian" comes as "The user is vegetarian."
     if len(told & set(re.findall(r"\w+", str(prompt).casefold()))) < 0.6 * len(told):
         return {"ok": False, "error": "Not kept: the note has to be what the user just told you, in their own words and language."}
+    known = any(m["note"] == note for m in agent.answer_memory.memories())
     try:
         agent.answer_memory.add_memory(note)
     except ValueError as error:
         return {"ok": False, "error": f"Not kept: {error}"}
+    if not known:
+        agent.can_take_back(note=note)
     agent.log_line("FAST remembers a fact the user told it")
     return {"ok": True, "next": "Kept. Asked for anything else too? Do that now. Else say in a few words with done that you'll remember it."}
 
@@ -12259,7 +12292,13 @@ def run(prompt, emit, voice=False, part=""):
     task after task: what was heard goes out as "heard" events (live captions), each answer as a "said" event and
     into the history. The user can talk mid-task to steer it."""
     agent.new_task(prompt)
-    short = not voice and not part and not_a_task(prompt)
+    undoes = None if voice or part else getattr(agent.TASK, "undoes", None)
+    undoing = past_tasks.told(undoes)  # the user pressed Undo in the main window on something only the app itself can take back
+    if undoes and not undoing:
+        return agent.finish(prompt, "That can't be undone any more.", emit)
+    if undoing and desktop_apps.user32.IsWindow(past_tasks.WINDOWS.get(undoes) or 0):
+        agent.bring_up(past_tasks.WINDOWS[undoes])
+    short = not voice and not part and not undoing and not_a_task(prompt)
     if short and not small_ask.can_ask():
         return to_normal(prompt, emit, "not a task on the screen (normal urPal answers it in words)", [], failure=False)
     if short:
@@ -12269,12 +12308,13 @@ def run(prompt, emit, voice=False, part=""):
         raise ValueError(agent.NO_KEY)
     task, agent.TASK.tried = Task(prompt, emit, part), True
     agent.TASK.did = task.what_it_did  # what the next request is told about this one, however it ends
+    agent.TASK.left = task.what_it_left
     if part and mine():
         task.coming = mine().coming  # the site of its first page hasn't answered yet
     agent.warm_start_apps()  # the installed-apps list is read while the session connects, not when an app is opened
     tongue.warm()
     read_screen.READER.get_ready()
-    offer = "" if part else agents_offer()
+    offer = "" if part or undoing else agents_offer()
     may_split, wants_agents = bool(offer), offer == "auto"
     split_again = False  # told once to give both agents work from the start
     urged = False  # told once to look for two parts before it thinks
@@ -12763,8 +12803,8 @@ def run(prompt, emit, voice=False, part=""):
         except OSError as error:
             lost[:] = [f"sending failed, {type(error).__name__}"]
     try:
-        around = foresight.Around() if foresight.ON and not (voice or part or only_said) else None  # what's open, listed while the rest is got ready
-        task.foresaw = foresight.Ahead(task.job(), task.hwnd, task.numbered) if around else None  # a longer request is thought through meanwhile
+        around = foresight.Around() if foresight.ON and not (voice or part or only_said or library.shares_less()) else None  # what's open, listed while the rest is got ready
+        task.foresaw = foresight.Ahead(task.job(), task.hwnd, task.numbered) if around and not undoing else None  # a longer request is thought through meanwhile
         if task.foresaw:
             task.foresaw.story = task.steps_told
         png = None if only_said else task.picture()  # Gemini has the window in front of it before it hears the task
@@ -12803,7 +12843,7 @@ def run(prompt, emit, voice=False, part=""):
                 read = f"\n\n{PAGE_SAYS}{says}"
             over.wait(max(0.0, LOOK_FIRST - (time.time() - seen_at)))  # only what's left of it: the list was made meanwhile, not after it
             its_app = "" if part else task.app_of_site()
-            send("text", f"{task.job() if part else with_last(task.job())}\n\n{JUST_A_PICTURE}{its_app and chr(10) + its_app}\non_screen:\n{last_screen}{read}"
+            send("text", f"{task.job() if part else undoing or with_last(task.job())}\n\n{JUST_A_PICTURE}{its_app and chr(10) + its_app}\non_screen:\n{last_screen}{read}"
                  + (f"\n\n{STILL_COMING}" if task.coming else "") + ("\n\n" + opened_now if (opened_now := around.told() if around else "") else ""))
             emit("status", label="Looking at your screen")
             if task.hwnd:
@@ -13305,6 +13345,7 @@ def run(prompt, emit, voice=False, part=""):
                     reply, reports = crew.run() or (None, "")
                     agent.TASK.allowed = getattr(agent.TASK, "allowed", 0) + getattr(crew, "allowed", 0)  # what they sent with the user's OK was sent
                     task.reports = task.done, reports
+                    task.apart = task.done, [member.left for member in getattr(crew, "members", ()) if member.left]
                     found = reply
                     left = " Then: ".join(([after] if after and not crew.stopped.is_set() else []) + crew.later) \
                         if reply and not getattr(crew, "cooled", False) else ""
@@ -13623,6 +13664,7 @@ def run(prompt, emit, voice=False, part=""):
                     task.stop_listening()
                     agent.TASK.tried = not untried and not claims
                     task.not_done = args.get("did") == NOT_ABLE or args.get("undone") is True or args.get("missing") is True
+                    task.only_told = task.done if args.get("did") == IN_WORDS else None
                     if not part and task.nothing_tried():
                         agent.log_line(f"FAST answered with nothing done for it | {args.get('did')}{', told to try before' if task.idle_told else ''}")
                     reply = str(args.get("reply") or "").strip() or said.strip() or "Done."

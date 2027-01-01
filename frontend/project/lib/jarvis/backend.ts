@@ -49,14 +49,14 @@ export function getReady() {
 /** What a spoken Fast task sends as its prompt: the words heard replace it (see live_mode.py). */
 export const VOICE_PROMPT = '(spoken)'
 
-/** fast: a Fast urPal task; 'voice': one said out loud, the microphone streaming to Gemini Live while it runs. */
-export async function* sendPrompt(prompt: string, signal: AbortSignal, questionId?: string, fast: boolean | 'voice' = false): AsyncGenerator<JarvisEvent> {
+/** fast: a Fast urPal task; 'voice': one said out loud, the microphone streaming to Gemini Live while it runs. undo: the number of the earlier task it takes back. */
+export async function* sendPrompt(prompt: string, signal: AbortSignal, questionId?: string, fast: boolean | 'voice' = false, undo?: number): AsyncGenerator<JarvisEvent> {
 
   askedReady = 0
   const response = await fetch(`${JARVIS_BACKEND_URL}/${questionId ? 'answer' : 'chat'}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(questionId ? { id: questionId, answer: prompt } : fast ? { prompt, mode: fast === 'voice' ? 'voice' : 'fast' } : { prompt }),
+    body: JSON.stringify(questionId ? { id: questionId, answer: prompt } : fast ? { prompt, mode: fast === 'voice' ? 'voice' : 'fast', undo } : { prompt }),
     signal,
   })
   if (!response.ok) throw new Error(`urPal responded with ${response.status}.`)

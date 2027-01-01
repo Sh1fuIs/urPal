@@ -83,7 +83,7 @@ export function useJarvis() {
   }, [])
 
   const send = useCallback(
-    async (prompt: string, questionId?: string, fast: boolean | 'voice' = false) => {
+    async (prompt: string, questionId?: string, fast: boolean | 'voice' = false, undo?: number) => {
       requestRef.current?.abort()
       const controller = new AbortController()
       requestRef.current = controller
@@ -110,7 +110,7 @@ export function useJarvis() {
       let completed = false
       let hasSettled = false
       try {
-        for await (const event of sendPrompt(prompt, controller.signal, questionId, fast)) {
+        for await (const event of sendPrompt(prompt, controller.signal, questionId, fast, undo)) {
           if (controller.signal.aborted) return
 
           if (event.type === 'heard') {
@@ -189,7 +189,7 @@ export function useJarvis() {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
               explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk,
-              trust_folder: event.trust_folder, voice: event.voice }
+              trust_folder: event.trust_folder, voice: event.voice, click: event.click }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
           } else if (event.type === 'undo') {
             const undoEvent = event

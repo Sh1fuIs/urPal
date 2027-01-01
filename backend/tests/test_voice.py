@@ -1351,6 +1351,81 @@ class TheMicrophone(unittest.TestCase):
         self.assertEqual(self.listen(self.Winmm([12]), 0.08)[0].nothing, 0)
 
 
+class WhichMicrophone(unittest.TestCase):
+    """The one chosen in the main window; else whatever Windows uses."""
+
+    class Winmm:
+        """A PC with these microphones, Windows' own one being `usual`. fails: those that another program has to itself."""
+
+        def __init__(self, names, usual=0, fails=()):
+            self.names, self.usual, self.fails, self.opened = names, usual, fails, []
+
+        def waveInGetNumDevs(self):
+            return len(self.names)
+
+        def waveInMessage(self, number, message, first, second):
+            if message == 0x2015:
+                mic.ctypes.cast(first, mic.ctypes.POINTER(mic.w.DWORD))[0] = self.usual
+                return 0
+            return 1  # no id: the short name is taken
+
+        def waveInGetDevCapsW(self, number, about, size):
+            about._obj.szPname = self.names[number.value][:31]
+            return 0
+
+        def waveInOpen(self, handle, number, *a):
+            self.opened.append(number)
+            return 4 if number in self.fails else 0
+
+        def __getattr__(self, name):
+            return lambda *a: 0
+
+    def setUp(self):
+        import answer_memory
+        self.kept = {}
+        for change in (patch.object(answer_memory, "setting", side_effect=lambda name, default="": self.kept.get(name, default)), patch.object(answer_memory, "set_setting", side_effect=self.kept.__setitem__)):
+            change.start()
+            self.addCleanup(change.stop)
+        # functions of a class take no attributes, and mic says how waveInMessage is called
+        self.calls = lambda winmm: patch.object(mic, "_winmm", return_value=winmm)
+
+    def pc(self, *names, **more):
+        winmm = self.Winmm(list(names), **more)
+        message = winmm.waveInMessage
+        winmm.waveInMessage = lambda *a: message(*a)  # one of its own: a method can't be told its argtypes
+        return winmm
+
+    def opens(self, winmm):
+        """(what was opened, whether Windows' own filter is used) when it starts to listen."""
+        filters = []
+        plain = SimpleNamespace(plain=lambda sound: None, stop=lambda: None, fresh=lambda: None)
+        with self.calls(winmm), patch.object(mic, "WithoutThePC", side_effect=lambda on_sound, windows=True: filters.append(windows) or plain), patch.object(mic.Mic, "GONE", 0.1):
+            it = mic.Mic(None)
+            it.start()
+            it.stop()
+        return winmm.opened[:2], filters[-1]
+
+    def test_what_there_is_to_choose_from(self):
+        with self.calls(self.pc("Array", "Headset", "Headset", usual=1)):
+            self.assertEqual(mic.choices(), {"list": ["Headset", "Array", "Headset (2)"], "chosen": "", "usual": "Headset"})  # the one Windows uses first, and no two alike
+            self.assertEqual(mic.choose("Array")["chosen"], "Array")
+            self.assertRaises(ValueError, mic.choose, "One that was pulled out")
+            self.assertEqual(mic.choose("")["chosen"], "")
+        with self.calls(self.pc()):
+            self.assertEqual(mic.choices(), {"list": [], "chosen": "", "usual": ""})
+
+    def test_the_chosen_one_is_listened_to_while_its_there(self):
+        self.assertEqual(self.opens(self.pc("Array", "Headset")), ([mic.WAVE_MAPPER], True))  # none was chosen: as before
+        self.kept[mic.CHOSEN] = "Headset"
+        self.assertEqual(self.opens(self.pc("Array", "Headset")), ([1], False))
+        self.assertEqual(self.opens(self.pc("Array")), ([mic.WAVE_MAPPER], True))  # pulled out: Windows' own, and the choice is kept for when it's back
+        self.assertEqual(self.opens(self.pc("Array", "Headset", usual=1)), ([mic.WAVE_MAPPER], True))  # Windows uses it anyway
+
+    def test_one_that_cant_be_opened_leaves_it_with_windows_own(self):
+        self.kept[mic.CHOSEN] = "Headset"
+        self.assertEqual(self.opens(self.pc("Array", "Headset", fails=(1,))), ([1, mic.WAVE_MAPPER], True))
+
+
 class TheBubble(unittest.TestCase):
     def test_it_steps_aside_when_the_user_talks_and_an_update_never_wipes_an_answer(self):
         root = Path(__file__).resolve().parents[2]

@@ -6,6 +6,7 @@ import threading
 import time
 
 import agent
+import library
 
 ANSWER = {"type": "OBJECT", "properties": {
     "heard": {"type": "STRING", "description": "The exact words of the person close to the microphone, in their own language. Empty when nobody speaks."},
@@ -79,11 +80,16 @@ def meant(sound, says, to_us=None):
     return answers.pop() if len(answers) == 1 else "something_else", " / ".join(heard)
 
 
+def needs_a_click(says):
+    """Whether a spoken yes doesn't count for this card: it's a risky one, or the user turned that off in the main window. A spoken no always does."""
+    return bool(says.get("risk")) or not library.takes_a_spoken_yes()
+
+
 def no_answer(answer, heard, says, faint):
     """The line a card shows when words meant for it couldn't answer it; "" when nobody spoke to it. Real: "Send" was misheard, the card stayed up as if nothing had been said, and they said it
     again and again."""
     if answer == "yes":
-        return "This one needs a click." if says.get("risk") else "That was very soft. Say yes once more, a bit closer, or click." if faint else ""
+        return "This one needs a click." if needs_a_click(says) else "That was very soft. Say yes once more, a bit closer, or click." if faint else ""
     return f"Heard \u201c{heard}\u201d. Say yes or no, or click." if heard else ""
 
 
@@ -98,7 +104,7 @@ def settle(card, sound, faint=False):
         agent.log_line(f"CARD by voice: not understood ({type(error).__name__}: {str(error)[:80]})")
         agent.tell_card(ident, "I couldn't hear that. Say yes or no once more, or click.")
         return ""
-    why = "" if answer != "yes" else " (risky: only a click says yes)" if says.get("risk") else " (much softer than the user: not taken)" if faint else ""
+    why = "" if answer != "yes" else " (risky: only a click says yes)" if says.get("risk") else " (only a click says yes: the user's choice)" if needs_a_click(says) else " (much softer than the user: not taken)" if faint else ""
     agent.log_line(f"CARD by voice: {answer}{why}, {time.time() - began:.1f}s | {heard[:160]} | {str(says.get('title'))[:80]}")
     told = no_answer(answer, to_us[0] if to_us else "", says, faint) if why or answer == "nothing" else ""
     if told:

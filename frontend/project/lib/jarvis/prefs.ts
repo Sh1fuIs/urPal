@@ -9,10 +9,21 @@ import { library } from './library'
  */
 let saved: Record<string, string> | null = null
 let loading: Promise<void> | null = null
+// The island and the main window are two pages: what's chosen in one holds in the other at once.
+let others: BroadcastChannel | null = null
+
+function otherPage() {
+  if (!others) {
+    others = new BroadcastChannel('urpal-prefs')
+    others.onmessage = () => { loading = null; void loadPrefs() }
+  }
+  return others
+}
 
 const changed = () => window.dispatchEvent(new Event('urpal-prefs'))
 
 export function loadPrefs() {
+  otherPage()
   loading ??= library<{ prefs: Record<string, string> }>('prefs').then(({ prefs }) => {
     // Choices this page still has that the backend never got (from before they were kept there) move over once.
     const moved: Record<string, string> = {}
@@ -40,6 +51,6 @@ export function setPrefValue(key: string, value: string | null) {
   if (value) saved[key] = value
   else delete saved[key]
   try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key) } catch { /* kept by the backend */ }
-  void library('set_prefs', { prefs: { [key]: value ?? '' } }).catch(() => {})
+  void library('set_prefs', { prefs: { [key]: value ?? '' } }).then(() => otherPage().postMessage(key)).catch(() => {})
   changed()
 }

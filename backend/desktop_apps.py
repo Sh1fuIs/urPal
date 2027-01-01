@@ -803,7 +803,7 @@ def without_urpal(look, left, top, wide, high):
     """look, which gives the pixels of this part of the screen, but with urPal's own island blacked out where it lies over it and copies of the screen show it. Real: with the island recorded, its moving text made a
     game that stands still look like one that moves by itself: no way through it was played, and each of 36 keys waited .7 s for it to come to rest."""
     try:
-        own = [hwnd for hwnd in keys.windows(lambda _, program: is_urpal(program)) if user32.IsWindowVisible(hwnd) and shown_in_copies(hwnd)]
+        own = [hwnd for hwnd in keys.windows(lambda _, program: is_urpal(program)) if user32.IsWindowVisible(hwnd) and shown_in_copies(hwnd) and (floats(hwnd) or in_sight(hwnd))]
     except (OSError, TypeError, ctypes.ArgumentError):
         own = []
     if not own:
@@ -825,6 +825,12 @@ def without_urpal(look, left, top, wide, high):
                     pixels[4 * (y * wide + x1):4 * (y * wide + x2)] = black
         return bytes(pixels) if isinstance(pixels, bytearray) else pixels
     return seen
+
+
+def in_sight(hwnd):
+    """Whether nothing lies over the middle of a window: the main window behind the one that's looked at is no part of the picture."""
+    place = RECT()
+    return bool(user32.GetWindowRect(hwnd, ctypes.byref(place))) and urpal_at((place.left + place.right) // 2, (place.top + place.bottom) // 2) == hwnd
 
 
 def shown_in_copies(hwnd):
@@ -1009,9 +1015,14 @@ def urpal_at(px, py):
     return top if top and is_urpal(keys.program(top)) else None
 
 
+def floats(hwnd):
+    """Whether a window stays on top of all others, as the island does. urPal's main window is an ordinary one: where it's in the way it goes behind the others, and it's never put on top."""
+    return bool(user32.GetWindowLongW(hwnd, -20) & 0x8)  # WS_EX_TOPMOST
+
+
 def make_way(px, py):
     """The island opens up at screen pixel (px, py) when it's over it, so what's under it gets the click, and then dives
-    away to another place (Launcher.cs). True once urPal isn't in the way there; False when it still is (an older urPal's
+    away to another place (Launcher.cs); the main window goes behind all others (MainWindow.cs). True once urPal isn't in the way there; False when it still is (an older urPal's
     island, or one that didn't answer in time). Next to nothing when it wasn't in the way."""
     try:
         island = urpal_at(px, py)
@@ -1042,6 +1053,10 @@ def jarvis_hidden(spots=()):
             and all(make_way(*spot) for spot in spots):
         yield
         return
+    for hwnd in own:
+        if not floats(hwnd) and not user32.IsIconic(hwnd):
+            user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # HWND_BOTTOM: the main window stays there, until the user wants it again
+    own = [hwnd for hwnd in own if floats(hwnd)]
     for hwnd in own:
         user32.ShowWindow(hwnd, 0)          # SW_HIDE
     try:

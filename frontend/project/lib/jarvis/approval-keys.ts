@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { postToLauncher } from './launcher'
+import { loadPrefs, prefValue } from './prefs'
 
 /** Which shortcut keys urPal's window could borrow for the waiting card. */
 export type ApprovalKeys = { run: boolean; cancel: boolean }
@@ -42,17 +43,24 @@ export function useApprovalKeys(active: boolean, risky: boolean, onKey: (decisio
   return keys
 }
 
-/** The voice mode shortcut that works on this PC (Ctrl+Alt+M, or Ctrl+Alt+U when another app owns it), or '' when
- *  neither does or urPal isn't running in its own window. */
+/** The shortcut chosen for voice mode in the main window, as Windows counts it ("3.77"); nothing: Ctrl+Alt+M. */
+export const VOICE_KEY = 'urpal-voice-key'
+
+/** The voice mode shortcut that works on this PC (the chosen one; else Ctrl+Alt+M, or Ctrl+Alt+U when another app owns it), or ''
+ *  when none does or urPal isn't running in its own window. */
 export function useVoiceKey() {
   const [key, setKey] = useState('')
   useEffect(() => {
     const got = (event: Event) => {
       const detail = String((event as CustomEvent).detail || '')
-      if (detail.startsWith('voice:')) setKey(detail.slice(6))
+      if (/^voice:(taken|letter|no)$/.test(detail)) postToLauncher('keys approval voice')  // another app has the chosen one by now: which one works?
+      else if (detail.startsWith('voice:')) setKey(detail.slice(6))
     }
     window.addEventListener('urpal-approval-keys', got)
-    postToLauncher('keys approval voice')
+    void loadPrefs().then(() => {
+      const chosen = prefValue(VOICE_KEY)
+      postToLauncher(chosen ? `keys approval voice ${chosen}` : 'keys approval voice')
+    })
     return () => window.removeEventListener('urpal-approval-keys', got)
   }, [])
   return key

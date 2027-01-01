@@ -49,6 +49,8 @@ export type Approval = {
   risk?: string
   /** Voice mode listens: a spoken yes or no answers it too (a risky one: only the no). */
   voice?: boolean
+  /** Only a click says yes to it, though voice mode is on: the user's choice in the main window. */
+  click?: boolean
   /** Voice mode: what was heard for this card and couldn't answer it, with what to do. */
   heard?: string
   /** A command card can offer to trust the one folder the command works in (its full path). */

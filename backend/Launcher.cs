@@ -30,7 +30,7 @@ class IslandWindow : Form {
     // below, and the page is told, which dives away to a free place. The user's own clicks work everywhere else on it meanwhile.
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern uint RegisterWindowMessage(string name);
-    static readonly uint MakeWay = RegisterWindowMessage("urPal make way");
+    internal static readonly uint MakeWay = RegisterWindowMessage("urPal make way");
     const int HoleTime = 1200;  // milliseconds a spot stays open: the island has dived away by then
     public Action<Point> InTheWay;  // tells the page
     public int HoleSize = 26;       // from its middle to its edge
@@ -159,6 +159,8 @@ class Jarvis {
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int process);
+    [DllImport("user32.dll")]
     static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(IntPtr window);
@@ -260,13 +262,16 @@ document.addEventListener('DOMContentLoaded', function () {
     static void Main(string[] args) {
         string root = AppDomain.CurrentDomain.BaseDirectory;
         // One at a time: Chrome's extension talks to the urPal that was there first, so a second island never got Chrome. Opening urPal
-        // again opens the island of the one that runs.
+        // again opens the island and the main window of the one that runs.
         string mine = "urPal in " + root.ToLowerInvariant().Replace('\\', '/');
         bool first, again = false;
         using (var opened = new EventWaitHandle(false, EventResetMode.AutoReset, mine + " again"))
         using (new Mutex(true, mine, out first)) {
             if (first) again = Run(root, opened, args.Length > 0 && args[0] == "again");
-            else opened.Set();
+            else {
+                AllowSetForegroundWindow(-1);  // the one that runs may come to the front: this one was just clicked
+                opened.Set();
+            }
         }
         if (again) Process.Start(Application.ExecutablePath, "again");
     }
@@ -284,7 +289,13 @@ document.addEventListener('DOMContentLoaded', function () {
         backend.Start();  // it gets up while the window and its browser do
         try {
             Uri address = null;
+            float scale;
+            using (var screenGraphics = Graphics.FromHwnd(IntPtr.Zero)) scale = screenGraphics.DpiX / 96f;
+            Icon sign = null;
+            using (var logo = typeof(Jarvis).Assembly.GetManifestResourceStream("urpal.ico"))
+                if (logo != null) sign = new Icon(logo, 48, 48);
             using (var window = new IslandWindow())
+            using (var main = new MainWindow("urPal", sign, scale))
             using (var view = new WebView2()) {
                 window.Text = appName;
                 // Float the island at the top of the screen, above other windows, with no frame.
@@ -297,8 +308,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.Shape(new Region(Rectangle.Empty));
                 window.StartPosition = FormStartPosition.Manual;
                 Rectangle screen = Screen.PrimaryScreen.WorkingArea;
-                float scale;
-                using (var screenGraphics = Graphics.FromHwnd(IntPtr.Zero)) scale = screenGraphics.DpiX / 96f;
                 // The whole work area, so the island can dive away to a free place;
                 // clicks outside the island pass through.
                 window.ClientSize = new Size(screen.Width, screen.Height);
@@ -319,6 +328,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 window.Icon = tray.Icon;
                 tray.ContextMenuStrip = new ContextMenuStrip();
                 bool quitting = false;
+                // The main window: with a click on the icon, from its menu, and when somebody starts urPal once more.
+                Action open = delegate { if (view.CoreWebView2 != null) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-open-page',{detail:'home'}))"); };
+                Action openMain = delegate { if (main.Allowed) main.Open(); else open(); };  // before they agreed to what's shared, the island asks
+                tray.MouseClick += (sender, e) => { if (e.Button == MouseButtons.Left) openMain(); };
+                tray.ContextMenuStrip.Items.Add("Open urPal", null, delegate { openMain(); });
                 // Report a problem: opens the island's report panel (the island itself may be what's stuck).
                 tray.ContextMenuStrip.Items.Add("Report a problem", null, delegate {
                     if (view.CoreWebView2 != null) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-report'))");
@@ -328,8 +342,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 bool unseen = false;
                 var recorded = new ToolStripMenuItem("Show in screen recordings");
                 recorded.CheckOnClick = true;
-                Action pictures = delegate { SetWindowDisplayAffinity(window.Handle, unseen && !recorded.Checked ? 0x11u : 0u); };  // WDA_EXCLUDEFROMCAPTURE
-                recorded.CheckedChanged += delegate { pictures(); };
+                Action pictures = delegate {
+                    SetWindowDisplayAffinity(window.Handle, unseen && !recorded.Checked ? 0x11u : 0u);  // WDA_EXCLUDEFROMCAPTURE
+                    main.Unseen(unseen && !recorded.Checked);
+                };
+                recorded.CheckedChanged += delegate { pictures(); main.Tell("recordings:" + (recorded.Checked ? "on" : "off")); };
                 tray.ContextMenuStrip.Items.Add(recorded);
                 tray.ContextMenuStrip.Items.Add("Quit " + appName, null, delegate { quitting = true; window.Close(); });
                 // Only the tray's Quit and the red close button quit urPal: Alt+F4 meant for another app
@@ -401,6 +418,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     ApprovalKeys.Message("keys approval off");
                     Buddy.Message("buddy idle");
                     view.CoreWebView2.Navigate(address.AbsoluteUri);
+                    main.Home(address);
                 };
                 backend.Up = up => window.BeginInvoke(new Action(delegate {
                     bool before = address != null;
@@ -413,15 +431,34 @@ document.addEventListener('DOMContentLoaded', function () {
                     quit();
                 }));
                 window.Load += delegate { backend.Heard.Set(); };
-                Action open = delegate { if (ready) view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-open-page',{detail:'home'}))"); };
+                Action again = delegate { if (ready) { open(); if (main.Allowed) main.Open(); } };
                 RegisteredWaitHandle waits = null;
-                window.Load += delegate { waits = ThreadPool.RegisterWaitForSingleObject(opened, delegate { window.BeginInvoke(open); }, null, -1, false); };
+                window.Load += delegate { waits = ThreadPool.RegisterWaitForSingleObject(opened, delegate { window.BeginInvoke(again); }, null, -1, false); };
                 window.FormClosing += (sender, e) => { if (!e.Cancel && waits != null) waits.Unregister(null); };
                 window.Shown += async delegate {
                     try {
                         string profile = Path.Combine(Data, @"Jarvis\WebView");
                         var env = await CoreWebView2Environment.CreateAsync(null, profile);
                         await view.EnsureCoreWebView2Async(env);
+                        main.Ready(env);
+                        // Which keys work now. Both pages show the voice shortcut; one that was refused ("voice:taken") is only for the page that asked.
+                        Action<string> island = got => view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-keys',{detail:'" + got + "'}))");
+                        Predicate<string> works = got => got == "voice:" || got.StartsWith("voice:") && got.Contains("+");
+                        main.Said = text => {
+                            if (text.StartsWith("recordings ")) {
+                                if (text.EndsWith(" on") || text.EndsWith(" off")) recorded.Checked = text.EndsWith(" on");
+                                main.Tell("recordings:" + (recorded.Checked ? "on" : "off"));
+                            }
+                            else if (text.StartsWith("keys wanted ")) main.WantsKeys = text == "keys wanted on";
+                            else if (text.StartsWith("keys approval voice")) {
+                                main.WantsKeys = false;
+                                string got = ApprovalKeys.Message(text);
+                                main.Tell(got);
+                                if (works(got)) island(got);
+                            }
+                            else if (text == "window away") main.Away();
+                            else if (text == "quit") quit();
+                        };
                         // The page reports the island's box (and any open dialog's); the window takes exactly that shape.
                         view.CoreWebView2.WebMessageReceived += (sender, message) => {
                             string text = message.TryGetWebMessageAsString() ?? "";
@@ -435,7 +472,16 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (text.StartsWith("keys approval ")) {
                                 if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) {
                                     string got = ApprovalKeys.Message(text);
-                                    view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-keys',{detail:'" + got + "'}))");
+                                    island(got);
+                                    if (works(got)) main.Tell(got);
+                                }
+                                return;
+                            }
+                            // The main window (MainWindow.cs) may be opened now, or comes along at once.
+                            if (text.StartsWith("window ")) {
+                                if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) {
+                                    main.Allowed = true;
+                                    if (text == "window start") main.Begin();
                                 }
                                 return;
                             }
@@ -500,7 +546,8 @@ document.addEventListener('DOMContentLoaded', function () {
                         ready = true;
                         show();
                         ApprovalKeys.Pressed = which => {
-                            if (view.CoreWebView2 != null)
+                            if (which == "voice" && main.WantsKeys) { main.WantsKeys = false; main.Tell(ApprovalKeys.Message("keys approval voice")); }
+                            else if (view.CoreWebView2 != null)
                                 view.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('urpal-approval-key',{detail:'" + which + "'}))");
                         };
                     } catch (WebView2RuntimeNotFoundException) {

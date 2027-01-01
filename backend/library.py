@@ -30,6 +30,7 @@ import remote
 import answer_memory
 import autopilot
 import folders
+import past_tasks
 
 # Google doesn't tell apps how much free quota is left, so the bar is urPal's own count of requests
 # against a typical free-tier daily budget. The free quota resets at midnight Pacific time.
@@ -273,7 +274,8 @@ def connections():
         "settings": {"weather": answer_memory.setting("weather", "on") == "on",
                      "updates": answer_memory.setting("updates", "on") == "on",
                      "checkup": answer_memory.setting("checkup", "on") == "on",
-                     "work_style": agent.work_style(), "folder": str(folders.urpal_folder())},
+                     "work_style": agent.work_style(), "folder": str(folders.urpal_folder()),
+                     "agents": 1 if answer_memory.setting("agent_mode", "auto") == "off" else 2},
         "remote": remote.info(),
     }
 
@@ -515,6 +517,16 @@ def prefs():
             and isinstance(v, str) and PREF_VALUE.fullmatch(v)} if isinstance(saved, dict) else {}
 
 
+def takes_a_spoken_yes():
+    """Whether a card can be answered by voice (the main window; on by itself). A risky one always needs the click."""
+    return prefs().get("urpal-voice-yes") != "off"
+
+
+def shares_less():
+    """The switch in the main window: Gemini gets only the windows a request is about, and not what else is open."""
+    return prefs().get("urpal-share-less") == "on"
+
+
 def set_prefs(changes):
     """Saves {name: value}; an empty value forgets the choice."""
     if not isinstance(changes, dict) or len(changes) > 20:
@@ -611,6 +623,9 @@ def set_tiles(value):
     return clean
 
 
+UNTRUSTED = set()  # the folders taken off the trusted list since urPal started
+
+
 def handle(payload):
     """One library request from the page. Returns (status code, JSON-ready result)."""
     action = payload.get("action")
@@ -677,6 +692,34 @@ def handle(payload):
         if action == "set_checkup":
             answer_memory.set_setting("checkup", "on" if payload.get("on") is True else "off")
             return 200, {"on": payload.get("on") is True}
+        if action == "forget_everything":
+            answer_memory.clear_task_history()
+            for note in answer_memory.memories():
+                answer_memory.forget_memory(note["id"])
+            agent.clear()
+            agent.forget_log()
+            return 200, {"memories": [], "tasks": []}
+        if action == "tasks":  # what urPal did, for the main window (past_tasks.py)
+            return 200, {"tasks": past_tasks.listed(text("query", 200))}
+        if action == "undo_task":
+            return 200, past_tasks.take_back(payload.get("id") if type(payload.get("id")) is int else 0)
+        if action == "microphones":
+            import mic
+            return 200, mic.choices()
+        if action == "set_microphone":
+            import mic
+            return 200, mic.choose(text("name", 200))
+        if action == "folders":  # those urPal may change files in without asking
+            return 200, {"folders": folders.trusted()}
+        if action == "untrust_folder":
+            before = folders.trusted()
+            UNTRUSTED.update(set(before) - set(folders.untrust(text("path", 1000))))
+            return 200, {"folders": folders.trusted()}
+        if action == "trust_folder":  # Undo, for one that was just taken off the list: any other is only trusted on a card
+            if text("path", 1000) not in UNTRUSTED:
+                raise ValueError("That folder wasn't trusted.")
+            folders.trust(text("path", 1000))
+            return 200, {"folders": folders.trusted()}
         if action == "history":
             return 200, {"tasks": answer_memory.task_history(text("query", 200), app_of=autopilot.from_action)}
         if action == "autopilot":

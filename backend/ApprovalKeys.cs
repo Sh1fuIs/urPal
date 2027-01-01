@@ -7,7 +7,8 @@ using System.Windows.Forms;
 // these two keys are borrowed from Windows only while a card waits, then given back. The page asks for them
 // ("keys approval on", or "cancel-only" for a risky card that needs a click) and lets them go ("keys approval off").
 // Ctrl+Alt+M (M for mic) turns Fast urPal's voice mode on and off; if another app owns it, Ctrl+Alt+U. It's held from
-// the start and reaches the page as "voice"; the page asks which one works ("keys approval voice").
+// the start and reaches the page as "voice"; the page asks which one works ("keys approval voice"). Another one can be chosen in the
+// main window ("keys approval voice 3.77": its Ctrl, Alt and Shift as Windows counts them, and the key's number; "... usual": back to the first).
 static class ApprovalKeys {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
@@ -32,13 +33,14 @@ static class ApprovalKeys {
     // A "}" and then Enter with AltGr still down isn't an OK for the card that waits.
     static bool AltGr(uint key) {
         return (GetAsyncKeyState(0xA5) & 0x8000) != 0  // VK_RMENU
-            && Types(key == M || key == U ? key : 0, GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero)));
+            && Types(key == voice ? key : 0, GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero)));
     }
 
     const int Approve = 0x7501, Cancel = 0x7502, Voice = 0x7503;
-    const uint Alt = 0x1, Ctrl = 0x2, NoRepeat = 0x4000;
+    const uint Alt = 0x1, Ctrl = 0x2, Shift = 0x4, NoRepeat = 0x4000;
     const uint Enter = 0x0D, Backspace = 0x08, M = 0x4D, U = 0x55;
     static string voiceKey = "";   // the voice shortcut that's held, or "" if both are taken
+    static uint voice, voiceWith;  // its key, and what's held with it
 
     // A message-only window: it can't be seen or focused, it only receives the two keys.
     class Sink : NativeWindow {
@@ -60,22 +62,59 @@ static class ApprovalKeys {
         get { return pressed; }
         set {
             pressed = value;
-            if (sink == null) sink = new Sink();
-            UnregisterHotKey(sink.Handle, Voice);
-            // Not the one that types a letter with AltGr on a keyboard of this PC ("\u00b5" is AltGr+M in German) while the other is free: held here, nobody could type it.
-            var layouts = new IntPtr[32];
-            Array.Resize(ref layouts, GetKeyboardLayoutList(layouts.Length, layouts));
-            voiceKey = "";
-            foreach (bool any in new[] { false, true })
-                foreach (uint key in new[] { M, U })
-                    if (voiceKey == "" && (any || !Array.Exists(layouts, layout => Types(key, layout))) && RegisterHotKey(sink.Handle, Voice, Ctrl | Alt | NoRepeat, key))
-                        voiceKey = "Ctrl+Alt+" + (char)key;
+            Usual();
         }
+    }
+
+    static void Usual() {
+        if (sink == null) sink = new Sink();
+        UnregisterHotKey(sink.Handle, Voice);
+        voiceKey = "";
+        // Not the one that types a letter with AltGr on a keyboard of this PC ("\u00b5" is AltGr+M in German) while the other is free: held here, nobody could type it.
+        foreach (bool any in new[] { false, true })
+            foreach (uint key in new[] { M, U })
+                if (voiceKey == "" && (any || !TypesHere(key))) Hold(Ctrl | Alt, key);
+    }
+
+    static bool TypesHere(uint key) {
+        var layouts = new IntPtr[32];
+        Array.Resize(ref layouts, GetKeyboardLayoutList(layouts.Length, layouts));
+        return Array.Exists(layouts, layout => Types(key, layout));
+    }
+
+    static bool Hold(uint with, uint key) {
+        if (!RegisterHotKey(sink.Handle, Voice, with | NoRepeat, key)) return false;
+        voice = key;
+        voiceWith = with;
+        voiceKey = ((with & Ctrl) != 0 ? "Ctrl+" : "") + ((with & Alt) != 0 ? "Alt+" : "") + ((with & Shift) != 0 ? "Shift+" : "")
+            + (key == 0x20 ? "Space" : key >= 0x70 && key <= 0x87 ? "F" + (key - 0x6F) : ((char)key).ToString());
+        return true;
+    }
+
+    // Another shortcut for voice mode. One that can't be had leaves the one before as it was, and the answer says why: "voice:taken" (another program has it),
+    // "voice:letter" (on a keyboard of this PC it types a letter), "voice:no" (it isn't one).
+    static string Choose(string asked) {
+        if (asked == "usual") { Usual(); return "voice:" + voiceKey; }
+        uint with, key;
+        string[] part = asked.Split('.');
+        if (part.Length != 2 || !uint.TryParse(part[0], out with) || !uint.TryParse(part[1], out key) || with > 7 || (with & (Ctrl | Alt)) == 0
+            || !(key == 0x20 || key >= 0x30 && key <= 0x39 || key >= 0x41 && key <= 0x5A || key >= 0x70 && key <= 0x87)) return "voice:no";
+        if (voiceKey != "" && key == voice && with == voiceWith) return "voice:" + voiceKey;
+        if (with == (Ctrl | Alt) && TypesHere(key)) return "voice:letter";
+        if (sink == null) sink = new Sink();
+        string before = voiceKey;
+        uint beforeKey = voice, beforeWith = voiceWith;
+        UnregisterHotKey(sink.Handle, Voice);
+        voiceKey = "";
+        if (Hold(with, key)) return "voice:" + voiceKey;
+        if (before != "") Hold(beforeWith, beforeKey);
+        return "voice:taken";
     }
 
     // Returns which keys work now: "run,cancel", "cancel" or "" (another app may already own a combination).
     public static string Message(string text) {
         if (text == "keys approval voice") return "voice:" + voiceKey;   // which voice shortcut works; nothing changes
+        if (text.StartsWith("keys approval voice ")) return Choose(text.Substring(20));
         if (sink == null) sink = new Sink();
         UnregisterHotKey(sink.Handle, Approve);
         UnregisterHotKey(sink.Handle, Cancel);

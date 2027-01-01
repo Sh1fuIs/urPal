@@ -618,6 +618,7 @@ class Member:
         self.other, self.other_told = "", False  # the thing it reports on, when that isn't the one its part names
         self.noted = []  # what it told the others while working
         self.change, self.task = None, None  # what the user said that changes its part, until it's told
+        self.left = None  # what can be taken back of its part, once it's done (live_mode.Task.what_it_left)
         self.ahead = None  # its session, connected already
         self.arriving, self.since, self.coming = [], 0, None  # what's left to see to in its first window: whether it's really going to the address; when that window was asked for
         self.tools = [SHARE, WAIT_NOTE] if crew.notes else []  # next to every tool a single agent has, except think and split
@@ -1029,6 +1030,7 @@ class Member:
             agent.log_line(f"AGENT {self.name} failed: {error}")
         finally:
             agent.TASK.crew = None
+            self.left = dict(self.task.what_it_left(), back=list(getattr(agent.TASK, "back", None) or [])) if getattr(self, "task", None) else None
         self.took += time.time() - began
         agent.log_line(f"AGENT {self.name} reports after {self.took:.1f}s: {' '.join(report.split())[:400]}")
         self.say("Done: " + report)

@@ -157,6 +157,37 @@ class TheMicrophoneAnswers(CardSetup):
         self.assertTrue(self.until(lambda: allowed))
         self.assertEqual(allowed, [False])
 
+    def test_only_a_click_says_yes_when_the_user_wants_it_so(self):
+        # The switch in the main window: a spoken yes counts for no card then, and the card says so. A spoken no still does.
+        with patch.object(card_ear.library, "prefs", return_value={"urpal-voice-yes": "off"}):
+            allowed = self.ask()
+            shown = next(card for kind, card in self.events if kind == "approval")
+            pieces, live, asked = self.ears({"heard": "yes", "answer": "yes"})
+            self.say(pieces)
+            self.assertTrue(self.until(self.lines))
+            self.assertIn("click", self.lines()[0])
+            self.assertEqual(allowed, [])
+            agent.decide(shown["id"], "run")
+            self.step.join(3)
+            self.assertEqual(allowed, [True])
+
+    def test_a_spoken_no_counts_all_the_same(self):
+        with patch.object(card_ear.library, "prefs", return_value={"urpal-voice-yes": "off"}):
+            allowed = self.ask()
+            pieces, live, asked = self.ears({"heard": "no", "answer": "no"})
+            self.say(pieces)
+            self.step.join(3)
+            self.assertEqual(allowed, [False])
+
+    def test_the_card_says_whether_it_can_be_answered_out_loud(self):
+        with patch.object(agent, "VOICE_ON") as listening:
+            listening.is_set.return_value = True
+            self.assertEqual(agent.by_voice(), {"voice": True})
+            with patch.object(agent.library, "prefs", return_value={"urpal-voice-yes": "off"}):
+                self.assertEqual(agent.by_voice(), {"voice": True, "click": True})
+            listening.is_set.return_value = False
+            self.assertEqual(agent.by_voice(), {})
+
     def test_a_yes_takes_both_listeners(self):
         # Real Gemini, asked once: nothing but a fan was "enter", yes (it had read that word on the card), and "Yes Mom, I'm coming" was a yes too.
         yes = {"heard": "yes", "answer": "yes"}

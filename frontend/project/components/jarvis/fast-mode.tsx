@@ -5,7 +5,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { getReady } from '@/lib/jarvis/backend'
 import { postToLauncher, useCursor } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
-import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
+import { setPrefValue } from '@/lib/jarvis/prefs'
+import { FAST_LOOK, FAST_LOOKS, type FastLook } from '@/lib/jarvis/looks'
 import { KoiPond, POND_SIZE } from '@/lib/jarvis/koi-pond'
 import { library, type Quota } from '@/lib/jarvis/library'
 import { quotaLeft, quotaTitle } from '@/lib/jarvis/quota'
@@ -21,36 +22,11 @@ import { VoiceIntro } from './voice-intro'
 
 /** The user said OK on the sharing card (FastConsent) once: it isn't shown again. */
 export const FAST_OK = 'urpal-fast-ok'
-export const FAST_LOOK = 'urpal-fast-look'
-export type FastLook = 'citrus' | 'sunset' | 'tangerine' | 'peach'
-export const FAST_LOOKS: { id: FastLook; name: string; swatch: string }[] = [
-  { id: 'sunset', name: 'Sunset', swatch: 'linear-gradient(90deg,#ff7a30,#ff5478)' },
-  { id: 'citrus', name: 'Citrus pop', swatch: '#ff8c00' },
-  { id: 'tangerine', name: 'Tangerine dusk', swatch: 'linear-gradient(90deg,#ff8c00,#ff5e62)' },
-  { id: 'peach', name: 'Peach pop', swatch: 'linear-gradient(90deg,#ff9628,#ff708c)' },
-]
-const LOOK_IDS = new Set<string>(FAST_LOOKS.map(look => look.id))
 
 /** How long a finished task's reply can still be read by pointing at the orb (its bubble goes away much sooner). */
 const REPLY_HOLD_MS = 5 * 60_000
 /** How long Pal's eyes show how the task went. */
 const REPLY_FRESH_MS = 9000
-
-/** The chosen look (the dots behind the three dots); Sunset until another is picked. */
-export function useFastLook(): [FastLook, (look: FastLook) => void] {
-  const [look, setLook] = useState<FastLook>('sunset')
-  useEffect(() => {
-    const update = () => {
-      const saved = prefValue(FAST_LOOK)
-      setLook(saved && LOOK_IDS.has(saved) ? saved as FastLook : 'sunset')
-    }
-    update()
-    void loadPrefs()
-    window.addEventListener('urpal-prefs', update)
-    return () => window.removeEventListener('urpal-prefs', update)
-  }, [])
-  return [look, (next: FastLook) => setPrefValue(FAST_LOOK, next)]
-}
 
 /** What is shared, once before the first task: Cancel, or OK, start. */
 export function FastConsent({ look, onCancel, onContinue }: { look: FastLook; onCancel: () => void; onContinue: () => void }) {

@@ -12,7 +12,7 @@ export function openReport(task?: string) {
 
 /** Report a problem: what went wrong, and the task's log, which the person can read, edit or leave out. urPal
  *  sends nothing itself: GitHub opens in the browser with it filled in, and the person presses Submit there. */
-function useReport(task: string | null) {
+export function useReport(task: string | null) {
   const [what, setWhat] = useState('')
   const [log, setLog] = useState('')
   const [include, setInclude] = useState(true)

@@ -417,7 +417,8 @@ class Handler(SimpleHTTPRequestHandler):
                     execute(saved["task"], emit, saved)
             else:
                 # "voice": a spoken task (the microphone, live_mode.py); its prompt is only a placeholder.
-                agent.run(prompt, emit, fast=True, voice=payload.get("mode") == "voice")
+                # "undo": the number of an earlier task, from the Undo in the main window (past_tasks.py).
+                agent.run(prompt, emit, fast=True, voice=payload.get("mode") == "voice", undoes=payload["undo"] if type(payload.get("undo")) is int else None)
 
         try:
             guarded(work, emit)

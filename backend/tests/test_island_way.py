@@ -17,7 +17,7 @@ import desktop_apps
 import live_mode
 
 ROOT = Path(__file__).resolve().parents[2]
-ISLAND, APP = 111, 222
+ISLAND, APP, MAIN = 111, 222, 333  # MAIN: urPal's main window, an ordinary one
 LAUNCHER = (ROOT / "backend/Launcher.cs").read_text(encoding="utf-8")
 
 
@@ -25,7 +25,7 @@ class Screen:
     """An app with urPal's island over part of it. The island opens up when it's asked, unless it's an old one."""
 
     def __init__(self, program="fast urpal.exe", answers=True):
-        self.program, self.answers, self.open, self.asked, self.shown = program, answers, set(), [], []
+        self.program, self.answers, self.open, self.asked, self.shown, self.placed, self.own = program, answers, set(), [], [], [], [ISLAND]
 
     def at(self, px, py):
         return ISLAND if px < 500 and (px, py) not in self.open else None
@@ -44,8 +44,9 @@ class MakesWay(unittest.TestCase):
         for target, name, value in [
                 (desktop_apps, "urpal_at", screen.at), (desktop_apps.user32, "SendMessageTimeoutW", screen.message),
                 (desktop_apps.user32, "ShowWindow", lambda hwnd, how: screen.shown.append((hwnd, how))),
-                (desktop_apps.user32, "SetWindowPos", lambda *a: None), (desktop_apps.time, "sleep", lambda s: None),
-                (desktop_apps.keys, "windows", lambda match: [ISLAND]), (desktop_apps.keys, "program", lambda hwnd: screen.program)]:
+                (desktop_apps.user32, "SetWindowPos", lambda hwnd, after, *a: screen.placed.append((hwnd, after))), (desktop_apps.time, "sleep", lambda s: None),
+                (desktop_apps.user32, "GetWindowLongW", lambda hwnd, index: 0x8 if hwnd == ISLAND and index == -20 else 0), (desktop_apps.user32, "IsIconic", lambda hwnd: False),
+                (desktop_apps.keys, "windows", lambda match: screen.own), (desktop_apps.keys, "program", lambda hwnd: screen.program)]:
             patcher = patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -86,6 +87,29 @@ class MakesWay(unittest.TestCase):
         screen = self.on(Screen())
         with desktop_apps.jarvis_hidden():
             self.assertEqual(screen.shown, [(ISLAND, 0)])
+
+    def test_the_main_window_goes_behind_the_others_and_is_never_put_on_top(self):
+        screen = self.on(Screen())
+        screen.own = [ISLAND, MAIN]
+        with desktop_apps.jarvis_hidden():
+            self.assertEqual(screen.shown, [(ISLAND, 0)])  # only the island goes off the screen
+            self.assertEqual(screen.placed, [(MAIN, 1)])
+        self.assertEqual(screen.shown, [(ISLAND, 0), (ISLAND, 8)])
+        self.assertEqual(screen.placed, [(MAIN, 1), (ISLAND, -1)])
+
+    def test_the_main_window_behind_another_is_no_part_of_a_picture(self):
+        # Its place was blacked out in the pictures of a game in front of it.
+        screen, pixels = self.on(Screen()), bytes(range(256)) * 4 * 4
+        screen.own = [MAIN]
+
+        def place(hwnd, rect):
+            rect._obj.left, rect._obj.top, rect._obj.right, rect._obj.bottom = 0, 0, 32, 32
+            return 1
+        with patch.object(desktop_apps.user32, "GetWindowRect", place), patch.object(desktop_apps.user32, "IsWindowVisible", return_value=True), \
+                patch.object(desktop_apps.user32, "GetWindowRgnBox", return_value=0), patch.object(desktop_apps, "shown_in_copies", return_value=True):
+            for top, black in ((APP, False), (MAIN, True)):
+                with patch.object(desktop_apps, "urpal_at", lambda x, y: top if top == MAIN else None):
+                    self.assertEqual(desktop_apps.without_urpal(lambda: pixels, 0, 0, 32, 32)() != pixels, black)
 
     def test_every_way_to_click_asks_first(self):
         asked = []

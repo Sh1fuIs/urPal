@@ -30,6 +30,12 @@ mic.real_muted = mic.muted
 mic.muted = lambda: False
 
 
+# What a task did is written down at once, not behind it: the folder of a test was gone by then, or still held open.
+import past_tasks  # noqa: E402
+
+past_tasks.later = lambda write: write()
+
+
 def voice(loudness=6000, high=150):
     """100 ms that sound like somebody speaking: a tone with overtones. A flat, loud sound has no pitch and isn't taken for speech."""
     import array
