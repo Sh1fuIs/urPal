@@ -41,7 +41,7 @@ export class Fish {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     this.pen = canvas.getContext('2d')
-    this.koi.forEach((koi, i) => { const [x, y] = this.spot(i, 0); place(koi, x, y, Math.PI / 2 + this.ways[i].at) })
+    this.koi.forEach((koi, i) => { const [x, y] = this.spot(i); place(koi, x, y, Math.PI / 2 + this.ways[i].at) })
     window.addEventListener('urpal-voice-level', this.heard)
     if (!this.calm) this.frame = window.requestAnimationFrame(this.tick)
   }
@@ -59,7 +59,11 @@ export class Fish {
     if (!this.calm) return
     this.wide = beside ? BESIDE : FISH_SIZE.width
     this.middle = (tall ? FISH_OPEN : FISH_SIZE).height / 2
-    this.koi.forEach((koi, i) => { const [x, y] = this.spot(i, -Math.PI / 2); koi.size = .5; place(koi, x, y, i * Math.PI) })
+    this.koi.forEach((koi, i) => {  // still: one in the middle, two above each other
+      const way = i ? -1 : 1
+      koi.size = .5
+      place(koi, this.wide / 2 + way * koi.long * koi.size / 2, this.middle - (count > 1 ? way * 7.5 : 0), i * Math.PI)
+    })
     this.draw()
   }
 
@@ -71,8 +75,8 @@ export class Fish {
 
   private heard = (event: Event) => { this.level = clamp(Number((event as CustomEvent).detail) / LOUDEST || 0) }
 
-  private spot(i: number, ahead: number): [number, number] {
-    const at = this.ways[i].at + ahead
+  private spot(i: number): [number, number] {
+    const at = this.ways[i].at
     return [this.wide / 2 + (this.wide / 2 - 20) * Math.cos(at), this.middle + 7.5 * Math.sin(at)]
   }
 
@@ -92,7 +96,7 @@ export class Fish {
       way.at += dt * fast
       koi.beat += dt * (4 + fast * 4.5)
       koi.size += (.5 - koi.size) * ease
-      const [x, y] = this.spot(i, 0)
+      const [x, y] = this.spot(i)
       if (Math.hypot(x - koi.x, y - koi.y) > .01) koi.turn = Math.atan2(y - koi.y, x - koi.x)
       Object.assign(koi, { x, y })
       follow(koi)
