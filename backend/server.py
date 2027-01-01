@@ -404,6 +404,12 @@ class Handler(SimpleHTTPRequestHandler):
         # Paired phones follow the task too (remote.py).
         emit, finish = remote.tap(write, prompt.strip(), source="pc")
 
+        def over():
+            try:
+                self.connection.shutdown(socket.SHUT_WR)  # the task hangs, this thread with it: the page takes the end of the stream for the end of the task
+            except OSError:
+                pass
+
         def work():
             if is_answer:
                 saved = answer_memory.save(payload["id"], prompt.strip())
@@ -418,7 +424,7 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 # "voice": a spoken task (the microphone, live_mode.py); its prompt is only a placeholder.
                 # "undo": the number of an earlier task, from the Undo in the main window (past_tasks.py).
-                agent.run(prompt, emit, fast=True, voice=payload.get("mode") == "voice", undoes=payload["undo"] if type(payload.get("undo")) is int else None)
+                agent.run(prompt, emit, fast=True, voice=payload.get("mode") == "voice", undoes=payload["undo"] if type(payload.get("undo")) is int else None, over=over)
 
         try:
             guarded(work, emit)

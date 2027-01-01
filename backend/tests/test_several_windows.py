@@ -253,7 +253,7 @@ class PutInPlace(unittest.TestCase):
             return 1
         user32 = types.SimpleNamespace(GetWindowRect=rect_of, SetWindowPos=move, IsZoomed=lambda h: zoomed, IsIconic=lambda h: 0, ShowWindow=lambda h, how: now["shown"].append(how))
         with patch.object(window_set, "user32", user32), patch.object(window_set, "seen", side_effect=seen), patch.object(window_set, "room", return_value=(0, 0, 1707, 1019)), \
-                patch.object(window_set, "byref", side_effect=lambda box: types.SimpleNamespace(_obj=box)):
+                patch.object(window_set, "byref", side_effect=lambda box: types.SimpleNamespace(_obj=box)), patch.object(window_set.desktop_apps.keys, "answers", return_value=True):
             said = window_set.put(5, where)
         return said, seen(5), now["shown"]
 

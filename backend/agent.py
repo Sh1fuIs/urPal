@@ -92,7 +92,38 @@ def stop():
         switch.set()
     for entry in waiting:
         entry["event"].set()  # a card that was waiting: its task sees the stop and ends
+    for switch in switches:
+        if isinstance(switch, Switch):
+            timer = threading.Timer(STOP_SURE, let_go, (switch,))
+            timer.daemon = True
+            timer.start()
     return len(switches)
+
+
+STOP_SURE = 4  # seconds a task gets to end by itself after Stop; it takes a tenth of one, unless it hangs in something that Windows doesn't give back
+
+
+class Switch(threading.Event):
+    """A task's stop switch, with what it takes to end the task for the user when it can't do so itself."""
+    emit = over = None
+    ended = gone = False  # its end was told; it was let go
+
+
+def let_go(switch):
+    """The task was stopped and hangs: its end is told from here, and whatever it still says later is dropped. Real: "Stopping" stayed up for minutes, until urPal was restarted."""
+    with LOCK:
+        if switch not in RUNNING or switch.ended:
+            return
+        RUNNING.discard(switch)
+    log_line("STOPPED by the user, and let go: it hangs in something")
+    try:
+        switch.emit("reply", text=STOPPED_REPLY)
+        switch.emit("done", label="Stopped", completed=False)
+    except Exception:  # noqa: BLE001 - the page is gone: nobody to tell
+        pass
+    switch.gone = True
+    if switch.over:
+        switch.over()
 
 
 def stopping():
@@ -1040,7 +1071,7 @@ def open_app_fresh(name, emit, prompt, wait=None):
 def bring_up(hwnd):
     """Brings a window urPal opened to the front, restored if it was minimized. True if it's in front."""
     try:
-        if desktop_apps.user32.IsIconic(hwnd):
+        if desktop_apps.user32.IsIconic(hwnd) and desktop_apps.keys.answers(hwnd):
             desktop_apps.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         return bool(desktop_apps.bring_to_front(hwnd))
     except (OSError, ValueError, ctypes.ArgumentError):
@@ -5155,12 +5186,19 @@ def reply_to_reaction(prompt, emit):
     return finish(prompt, said or "👋 What would you like me to do next?", emit)
 
 
-def run(prompt, emit, fast=False, voice=False, undoes=None):
+def run(prompt, emit, fast=False, voice=False, undoes=None, over=None):
     """One task. fast: sent from Fast urPal, done over Gemini Live (live_mode.py), which hands anything it can't do
-    back to normal urPal. undoes: the number of the earlier task it takes back (past_tasks.py)."""
+    back to normal urPal. undoes: the number of the earlier task it takes back (past_tasks.py). over: called when it had to be let go (let_go), so its end reaches the page."""
     log_line(("FAST TASK " if fast else "TASK ") + prompt)
-    emit = logged(emit)
-    switch = TASK.stop = threading.Event()
+    told = logged(emit)
+    switch = TASK.stop = Switch()
+    switch.emit, switch.over = told, over
+
+    def emit(kind, **fields):
+        if switch.gone:
+            return None
+        switch.ended = switch.ended or kind in ("done", "error")
+        return told(kind, **fields)
     TASK.did = TASK.left = None  # what this one does; nothing yet
     TASK.undoes = undoes
     with LOCK:
@@ -5174,6 +5212,8 @@ def run(prompt, emit, fast=False, voice=False, undoes=None):
             return live_mode.run(prompt, emit, voice=voice)
         return _run(prompt, emit)
     except Stopped:
+        if switch.gone:
+            return None
         log_line("STOPPED by the user")
         return finish(prompt, STOPPED_REPLY, emit, label="Stopped", completed=False)
     except Exception as error:

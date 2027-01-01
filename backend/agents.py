@@ -651,7 +651,7 @@ class Member:
         if not hwnd:
             return False
         over = covering(hwnd, self)
-        if not over:
+        if not over or not desktop_apps.keys.answers(hwnd):
             return False
         name, began = desktop_apps.keys.title(over)[:60] or "a window", time.time()
         desktop_apps.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
@@ -1098,6 +1098,8 @@ def where_it_was(hwnd):
 def place(hwnd, area):
     """Puts a window in an area exactly, in front, without Windows' own snapping (a few ms)."""
     user32 = desktop_apps.user32
+    if not desktop_apps.keys.answers(hwnd):
+        return
     if user32.IsZoomed(hwnd) or user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, 9)
     user32.SetWindowPos(hwnd, 0, *area, 0x0040)
@@ -1503,10 +1505,10 @@ class Crew:
         goes back where it was."""
         user32 = desktop_apps.user32
         for member in reversed(self.members):
-            for hwnd in member.pulled:  # an ordinary window again
-                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            for hwnd in member.pulled:  # an ordinary window again, a frozen one as soon as it answers
+                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x4000)
             for hwnd in member.windows:
-                if split or not live_mode.usable(hwnd):
+                if split or not live_mode.usable(hwnd) or not desktop_apps.keys.answers(hwnd):
                     continue
                 was = member.borrowed.get(hwnd)
                 if was:

@@ -5359,7 +5359,7 @@ class Task:
             return {"ok": False, "error": NO_SUCH_WINDOW.format(name=name[:80], title=shown[:100])}
         began = time.time()
         if not agent.bring_up(hwnd):
-            return {"ok": False, "error": f"Windows wouldn't bring '{title}' to the front."}
+            return {"ok": False, "error": f"Not switched to '{title[:80]}': {FROZEN}" if desktop_apps.user32.IsHungAppWindow(hwnd) else f"Windows wouldn't bring '{title}' to the front."}
         self.hwnd = hwnd
         point_at(self.emit, hwnd, "Switched to " + title[:40])
         now, tab = tab_name(self.title()), tab_name(title)

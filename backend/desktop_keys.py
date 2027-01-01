@@ -307,7 +307,18 @@ def tap(*keys, until=None):
             time.sleep(0.02)
 
 
+ANSWER_WAIT = 3000  # ms an app that is busy gets to answer; one that Windows calls Not Responding isn't waited for at all
+
+
+def answers(hwnd, wait=ANSWER_WAIT):
+    """Whether the app of this window answers; about 10 µs when it does. Asked before anything that Windows makes the caller wait for, without a limit: moving, showing and bringing up a window,
+    and a picture of it. Real: Paint froze in the middle of a drawing, and the whole task hung with it, Stop included, for as long as Paint was there."""
+    return bool(user32.SendMessageTimeoutW(wintypes.HWND(hwnd), 0, wintypes.WPARAM(0), None, 2, wait, ctypes.byref(ctypes.c_size_t())))  # WM_NULL, SMTO_ABORTIFHUNG
+
+
 def focus(hwnd):
+    if not answers(hwnd):
+        return False
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
     # Windows only lets the process that received the last input change the foreground window.

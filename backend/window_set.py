@@ -44,6 +44,9 @@ def empty(pixels, width, height):
     return not rows or all(row == rows[0][:4] * (len(row) // 4) for row in rows)
 
 
+GIVES_PICTURE = 300  # ms: an app that doesn't answer gives no picture of itself either, and Windows would wait for it forever
+
+
 def shot(hwnd):
     """(pixels, width, height) of a window as it is, behind others too: blue, green, red and one more byte each. None when it gives none. About 20 ms."""
     rect = desktop_apps.RECT()
@@ -57,7 +60,7 @@ def shot(hwnd):
     bitmap = gdi32.CreateDIBSection(screen, header(width, height), 0, byref(bits), None, 0)
     old = gdi32.SelectObject(memory, bitmap) if bitmap else None
     try:
-        if not bitmap or not user32.PrintWindow(hwnd, memory, 2):  # 2: with what the graphics card drew, as browsers and new apps are
+        if not bitmap or not desktop_apps.keys.answers(hwnd, GIVES_PICTURE) or not user32.PrintWindow(hwnd, memory, 2):  # 2: with what the graphics card drew, as browsers and new apps are
             return None
         gdi32.GdiFlush()
         pixels = ctypes.string_at(bits, width * height * 4)
@@ -233,6 +236,8 @@ def area_of(where, screen):
 
 def put(hwnd, where):
     """Puts a window there at once, without Windows' own question which one goes beside it. "" when it's there, else what it did instead. A few ms."""
+    if not desktop_apps.keys.answers(hwnd):
+        raise OSError("its app isn't answering")
     if where == AWAY:
         user32.ShowWindow(hwnd, 6)
         return ""

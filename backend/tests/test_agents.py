@@ -959,7 +959,7 @@ class Windows(unittest.TestCase):
             was = agents.Placement()
             crew.members[0].windows, crew.members[0].pulled = [20], {20}
             crew.members[1].windows, crew.members[1].borrowed = [10, 30], {10: was, 30: None}
-            with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps, "user32") as user32:
+            with patch.object(live_mode, "usable", return_value=True), patch.object(agents.desktop_apps.keys, "answers", return_value=True), patch.object(agents.desktop_apps, "user32") as user32:
                 crew.tidy(split)
             self.assertEqual([c.args for c in user32.ShowWindow.call_args_list], full)
             self.assertEqual([c.args[0] for c in user32.SetWindowPlacement.call_args_list], back)
