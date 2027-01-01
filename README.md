@@ -73,25 +73,32 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 
 ## See it work
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-receipt.png">
+  <img src="docs/media/fast-receipt.webp" width="100%" alt="The cursor writes a guest list, saves a recipe and adds a date to the calendar. A paper slip prints each step, and at the end it is stamped Done and has an Undo">
+</picture>
+
+<sub>Each finished step is printed on a slip. At the end you get the whole receipt, with an Undo. (An animated demo with made-up apps, not a screen recording.)</sub>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-koi.png">
+  <img src="docs/media/fast-koi.webp" width="100%" alt="A small dark island at the top of the screen with one koi in it. It shows the spoken request, and the koi darts off as each step is done">
+</picture>
+
+<sub>Say it, and the koi gets going. It darts off with every finished step. (Animated demo.)</sub>
+
+<img src="docs/media/fast-window.png" width="100%" alt="urPal's own window: a list of the last tasks with their answers, and an Undo beside those that can be taken back">
+
+<sub>urPal's own window, with an Undo for what can be taken back. (The real window of 0.8.0, with made-up tasks.)</sub>
+
 <table>
 <tr>
-<td width="50%"><img src="docs/media/fast-island.png" alt="The Fast urPal island: one line to type in, three dots, the mic, the four looks and Report, on koi water"><br><sub>The island: hover it and ask.</sub></td>
-<td width="50%"><img src="docs/media/fast-voice.png" alt="Voice mode: koi swim round the request and the step urPal is on"><br><sub>Voice mode: just say the task.</sub></td>
-</tr>
-<tr>
-<td><img src="docs/media/fast-maps.png" alt="Fast urPal adding stops on a map"><br><sub>Adding stops on a map.</sub></td>
+<td width="50%"><img src="docs/media/fast-maps.png" alt="Fast urPal adding stops on a map"><br><sub>Adding stops on a map.</sub></td>
 <td><img src="docs/media/fast-send-waits.png" alt="A card asking before a message is sent"><br><sub>Sending waits for you: "You decide whether to send."</sub></td>
 </tr>
 </table>
 
-<sub>The top two are the real island in 0.2.0. The bottom two are stills from the <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838">concept animation</a>.</sub>
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-dive.png">
-  <img src="docs/media/fast-dive.webp" width="100%" alt="The koi pond covers a search box, dives away with a splash and comes up at the side while the words are typed">
-</picture>
-
-<sub>In the way of a click? It dives. (The real animation, over a drawn page.)</sub>
+<sub>These two are stills from the <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838">concept animation</a>.</sub>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-draws.png">
@@ -222,6 +229,9 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 - **Every setting in one place:** the microphone and the shortcut, one agent or two, people, trusted folders, colours, the cursor, Chrome, your phone and updates. Click Pal's eyes in the taskbar, by the clock.
 
 **Share less with Gemini**
+
+<img src="docs/media/fast-privacy.png" width="100%" alt="The Privacy page: the switch Share less with Gemini, a list of what Gemini gets, what urPal remembers, and Forget everything">
+
 - **The privacy switch that 0.7.0 promised is here,** in the window under **Privacy**. Turned on, Gemini gets only the windows your request is about. You may have to name the others yourself.
 - **Forget everything** deletes your task history, the conversation, urPal's notes and the log. Your key, contacts, trusted folders and settings stay, and so do the backups of files until their 30 days are over. Earlier tasks can't be undone after that.
 - **Yes by voice can be turned off.** Then every card needs your click.
