@@ -301,6 +301,7 @@ export function useJarvis() {
           postToLauncher('buddy idle')  // back to your cursor
           setAgents(0)
           setVoice(null)
+          setStopping(false)  // it has stopped: the main window went on saying "Stopping" until the next task
         }
       }
     },

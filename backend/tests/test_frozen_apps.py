@@ -113,6 +113,11 @@ class StopAlwaysWorks(unittest.TestCase):
             kept.assert_not_called()
         self.assertEqual([line for line in later if line.startswith("STOPPED")], ["STOPPED by the user, and let go: it hangs in something"])
 
+    def test_the_page_doesnt_go_on_saying_stopping(self):
+        page = (Path(__file__).resolve().parents[2] / "frontend/project/lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8")
+        over = page[page.index("postToLauncher('buddy idle')"):]
+        self.assertIn("setStopping(false)", over[:over.index("[appendMessage, settleStatus, draw, wipe]")])
+
     def test_one_that_ends_by_itself_is_told_once(self):
         told = []
 
