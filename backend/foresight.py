@@ -620,9 +620,15 @@ class Ahead:
         one = self.turning.get(hwnd)
         if one is None or one.round.is_set() and len(one.pages.seen) < 2:
             one = self.turning[hwnd] = Turning(hwnd, lambda: self.closed)
-        until = time.time() + 2 * READ_AT
-        while not one.round.wait(.1) and time.time() < until and not job.get("dropped"):
-            pass
+        import small_ask  # here: it's only needed for this
+        until, says = time.time() + 2 * READ_AT, (job.get("said") or {}).get(hwnd, "")
+        while not one.round.is_set() and time.time() < until and not job.get("dropped"):
+            if small_ask.pages_not_needed(self.request, title, says):
+                # Real: a paused film was in front as they asked for a drawing and for tents. Its picture changed, something else wasn't seen yet, and the first step came after 38 s.
+                agent.log_line(f"FAST a window that changes by itself has nothing to do with it: not watched any longer, after {time.time() - one.began:.1f}s")
+                job["reading"] = False
+                return []
+            one.round.wait(.1)
         told = one.pages.told() if not job.get("dropped") else []
         agent.log_line(f"FAST watched a display by itself: {len(told)} pages in {time.time() - one.began:.1f}s, {one.why} | " + " // ".join(told).replace("\n", " / ")[:1500])
         if len(told) < 2 or job.get("dropped"):

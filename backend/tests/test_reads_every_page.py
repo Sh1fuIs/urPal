@@ -180,6 +180,20 @@ class ThoughtOver(unittest.TestCase):
         self.assertTrue(ahead.job["done"].wait(3))
         self.assertIn("sheet 12 done", foresight.lines(ahead.job["got"]))
 
+    def test_a_film_in_front_isnt_watched(self):
+        """Real: a paused film was in front as they asked for a drawing and for tents, and the first step came after 38 s."""
+        for needed, soon in (("no", True), ("yes", False), ("unclear", False)):
+            small_ask.ask.side_effect = lambda words, fields, *a, **k: {"needed": needed} if fields is small_ask.PAGES else {"kind": "thought"}
+            self.took, self.answers = .05, [notes(steps=["open the drawing"], not_seen="what the tents cost")]
+            ahead = foresight.Ahead(LONG, SHEET)
+            film = ahead.turning[BOARD] = self.pages(["a film 1:50:30", "paused"])
+            film.round.clear()  # it goes on and on
+            self.assertEqual(ahead.job["done"].wait(1), soon, needed)
+            film.round.set()
+            self.assertTrue(ahead.job["done"].wait(3))
+            self.assertEqual((ahead.job["got"]["steps"] == ["open the drawing"], ahead.job["reading"]), (soon, not soon), needed)
+            self.assertEqual((foresight.ALL_PAGES, "Board") in ahead.read, not soon)
+
     def test_a_window_that_shows_all_it_has_costs_nothing(self):
         self.took, self.answers = .1, [notes(steps=["close sheet 12"], turning=0)]
         ahead = foresight.Ahead(LONG, SHEET)
