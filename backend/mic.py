@@ -278,6 +278,7 @@ class Pieces:
     It goes by how loud the sound is against the room and against this user's own voice, and by its pitch, never by words. Loudness against
     the room alone took a breath, a key or a mouse click for the user: each held back every step for 4 s and cut off what Gemini was deciding."""
     FIRST, REST = 5, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it. 3 cut 16 of 43 pieces while the user was still talking
+    PAUSE, OWN_WAIT = 2, 0.3  # this much quiet, and urPal's own listener gets what was said so far; seconds the end of a piece waits for its words at most
     STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
     VOICED = 2              # of the last pieces, how many need a voice's pitch
     SOFT, SUNG = 1.3, 3     # a voice's pitch counts from this many times the room (anything else from 3 times), and this many of them are speech by
@@ -372,6 +373,9 @@ class Pieces:
         self.slow, self.replied = 0, 0  # seconds added to HOLD; the last piece Gemini began to answer
         self.expecting = lambda: False  # whether a card waits for an answer: one short, soft word is enough then, and it waits for nothing
         self.on_voice, self.told = None, False  # called once in each piece, as soon as it sounds like the user; whether it was
+        self.ear, self.asked = None, None  # urPal's own listener (own_ear.py), and what it was asked about the piece being said now
+        self.wrote = collections.OrderedDict()  # number: what it was asked about that piece, with its words once they're there
+        self.on_own = None  # called with its words just before the end of a piece
         self.on_wordless = None  # called with the number and the sound of a piece that somebody said and that has no words yet
 
     def loud(self, sound):
@@ -565,6 +569,7 @@ class Pieces:
             self.speaking, self.noisy, self.gap, self.length, self.under = True, False, 0, 0, 0
             self.tops, self.unsung = ([0, 0] + sorted(was for _, _, sung, was in self.recent if sung))[-2:], 0
             self.top = self.height() or max(was for _, _, _, was in self.recent)
+            self.asked = None
             self.tones, self.played = [sung for _, _, sung, _ in self.recent if sung], self.playing()
             self.sung = len(self.tones)  # what made it speech counts too. Real: "open YouTube" has six of them, four were counted, and for "pause it" one of three:
                                          # nobody was asked for the words of a request that short. In 24 minutes that was so for 47 of 192, and 45 had words in them
@@ -592,6 +597,8 @@ class Pieces:
         goes_on = loud and level * self.DIP > self.top and (self.unsung <= self.BRIDGE or not self.tops[1])  # somebody who whispers has no pitch at all
         self.gap, self.length, self.sung = 0 if goes_on else self.gap + 1, self.length + 1, self.sung + (voiced > 0)
         self.under = self.under + 1 if level <= self.music * self.ABOVE else 0
+        if self.ear and (not self.gap or self.gap == self.PAUSE):  # at the first quiet moment, so that its words are there when the piece ends and nothing waits for them
+            self.asked = self.ear.ask(b"".join(self.saying)) if self.gap else None
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST \
@@ -602,6 +609,12 @@ class Pieces:
             self.said.append((self.count, b"".join(self.saying)))
             if self.on_soft and self.faint():
                 self.on_soft()
+            if self.ear and self.sung >= self.SUNG:
+                asked = self.wrote[self.count] = self.asked or self.ear.ask(b"".join(self.saying))
+                while len(self.wrote) > 40:
+                    self.wrote.popitem(last=False)
+                if asked.done.wait(self.OWN_WAIT) and asked.words and self.on_own and not self.faint():
+                    self.on_own(asked.words)
             self.mark("activityEnd")
             if self.on_wordless and self.sung >= self.SUNG and not self.faint():
                 late = threading.Timer(self.patience(), self.wordless, (self.count, b"".join(self.saying)))
@@ -648,8 +661,13 @@ class Pieces:
         """The sound of the pieces from this one on, at most the last `most` seconds."""
         return b"".join(sound for one, sound in list(self.said) if one >= number)[-most * RATE * 2:]
 
+    def own_words(self, number):
+        """What urPal's own listener wrote down for this piece, "" when there's nothing (yet)."""
+        return self.wrote[number].words if number in self.wrote else ""
+
     def forget(self):
         """The last piece was an answer to a card and didn't go to Gemini: nothing waits for its words, and no step is judged by it."""
+        self.wrote.pop(self.count, None)
         self.count, self.deciding = self.count - 1, 0
         self.story.pop()
         self.said.pop()
