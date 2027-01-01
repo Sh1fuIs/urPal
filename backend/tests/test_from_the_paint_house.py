@@ -382,6 +382,24 @@ class TheHouse(InADrawingApp):
             self.start(patch.object(desktop_apps, "drag", self.app.drag))
             self.assertIn("Pick the right tool last", self.do("drag", "something", (350, 350), (450, 450))["error"])
 
+    def test_a_tool_needed_again_after_something_was_drawn_isnt_refused(self):
+        for n in range(6):
+            self.pick("Rectangle")
+            self.assertTrue(self.do("drag", "Rectangle", (320 + 50 * n, 500), (350 + 50 * n, 560))["ok"])
+            self.pick("Fill")
+        said = [self.do("click", "Fill").get("ok") for _ in range(5)]  # nothing is drawn between these
+        self.assertFalse(said[-1], said)
+
+    def test_a_fill_on_the_line_says_so(self):
+        self.pick("Brown", "Rectangle")
+        self.do("drag", "Rectangle", (350, 500), (500, 600))
+        self.pick("Red", "Fill")
+        self.assertIn("closeup", self.do("click", "Fill", (350, 550)))
+        said = self.task.act("click", {"name": "Fill", "x": 350, "y": 550, "closeup_x": 500, "closeup_y": 500})
+        self.assertEqual(self.app.at(350, 550), RED)
+        self.assertIn(live_mode.LINE_COLOURED, str(said))
+        self.assertNotIn(live_mode.LINE_COLOURED, str(self.do("click", "Fill", (425, 550))))
+
     def test_one_name_at_three_spots_of_a_picture_is_three_clicks(self):
         self.task.listing()
         fill = lambda **where: self.task.aim(dict(name="Fill", **where))  # noqa: E731
@@ -463,6 +481,31 @@ class WhatTheLastLookGets(InADrawingApp):
         self.assertNotIn("marks", words)  # the frame and the squares are gone: it was put down for the picture
         self.assertEqual(picture_facts.pixels(picture)[:2], (400, 400))
         self.assertEqual(self.app.at(350, 550), BROWN)
+
+    def test_the_drawing_behind_another_window(self):
+        """Real: a finished house was drawn over twice, as the browser was in front when it was looked over."""
+        self.pick("Brown", "Rectangle")
+        self.do("drag", "Rectangle", (350, 500), (500, 600))
+        self.pick("Fill")
+        self.do("click", "Fill", (425, 550))
+
+        def shot(hwnd):  # with a frame of 7 pixels around what shows
+            shows, wide = self.app.screen(), SIDE + 14
+            rows = [b"\0" * 4 * wide] * 7 + [b"\0" * 28 + b"".join(bytes((*INKS[p][::-1], 0)) for p in shows[y * SIDE:(y + 1) * SIDE]) + b"\0" * 28 for y in range(SIDE)] + [b"\0" * 4 * wide] * 7
+            return b"".join(rows), wide, SIDE + 14
+
+        def rect(hwnd, to):
+            to._obj.left, to._obj.top, to._obj.right, to._obj.bottom = -7, -7, SIDE + 7, SIDE + 7
+            return 1
+        self.task.hwnd = WINDOW + 1
+        with patch.object(live_mode.window_set, "shot", side_effect=shot) as taken, patch.object(desktop_apps.user32, "GetWindowRect", side_effect=rect):
+            words, picture = self.looked()
+        taken.assert_called_once_with(WINDOW)
+        self.assertIn("The picture you got is the drawing in the window 'Untitled - Easel', which is open behind that one, as it is now", words)
+        self.assertIn("an area filled with brown RGB(185, 122, 87)", words)
+        self.assertEqual(picture_facts.pixels(picture)[:2], (400, 400))
+        with patch.object(live_mode.window_set, "shot", return_value=None):  # it's closed
+            self.assertIsNone(self.task.drawing())
 
     def test_a_spoken_task_gets_it_too(self):
         self.pick("Red", "Triangle")

@@ -168,18 +168,18 @@ IN_ANSWER = "say in the answer"  # how a fix begins that is about the answer alo
 DRAWING = "the drawing"  # name for look(): png isn't a file, it's what was drawn in the window, not saved
 
 
-def look(task, did, files, screen, png=None, name="", kept=None, answer=None, more=None):
+def look(task, did, files, screen, png=None, name="", kept=None, answer=None, more=None, behind=""):
     """What to tell the quick session when something isn't right, "" when all of it is, None when nobody could say. name: of the picture file png is, or DRAWING; "" for
     a look at the window. kept: what this look and the ones before it at the same task found, for the next one. answer: what the user is about to be told. Real: without it
     "tell me the top three with prices" was missing on the screen three times over, 27 s, and then typed into a file nobody had asked for. more: {"shots": [(which window, PNG), ...], "known": what
-    was read and worked out at the start} of a request that was thought through ahead."""
+    was read and worked out at the start} of a request that was thought through ahead. behind: the title of the window the drawing is in, when another one is in front of it."""
     began = time.time()
     words = f"The task: \"{task[:3000]}\"\n\nWhat was done: {did}\n\n{files.strip() or 'No files were saved.'}\n\nThe window in front now:\n{screen[:6000]}"
     if more:
         words += (f"\n\nBelow are large pictures of all the windows it was done in, as they are now: go by them.\nRead and worked out from such pictures at the start, so mostly right:\n{more['known'][:5000]}"
                   if more["shots"] else "")
     if png and (name or not more):
-        words += "\n\nThe picture you got is " + ("that window." if not name else ("the drawing in that window as it is now, as much of it as shows, not saved as a file" if name is DRAWING
+        words += "\n\nThe picture you got is " + ("that window." if not name else (f"the drawing in {f'the window {behind[:100]!r}, which is open behind that one,' if behind else 'that window'} as it is now, as much of it as shows, not saved as a file" if name is DRAWING
                                                else f"the file {name} as it was saved") + f", {size(png) or 'its size unknown'}.")
     if answer is not None:
         words += f"\n\nThe answer, which the user gets as soon as you're done: \"{answer.strip()[:2000] or 'none'}\""

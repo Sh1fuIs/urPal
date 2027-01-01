@@ -4164,7 +4164,8 @@ class Task:
             self.look_kept = self.done, {}
         wrong = last_look.look(" ".join(self.job().split()), did, self.files_now(), f"{self.title()}\n{self.listing()}",
                                saved[1] if saved else self.picture(), saved[0] if saved else "", self.look_kept[1], answer,
-                               **({"more": more} if (more := self.for_check()) else {}))
+                               **({"more": more} if (more := self.for_check()) else {}),
+                               **({"behind": desktop_keys.title(self.drew[0])} if saved and saved[0] is last_look.DRAWING and self.drew[0] != self.hwnd else {}))
         if wrong is None:
             # Nobody had room to look. What was drawn shows in no list, so it's looked at once more when something is done to it. Real: two loose lines went out as a finished roof.
             drew, first = self.pictured(), self.not_looked is not self.done
@@ -4362,6 +4363,8 @@ class Task:
         """(last_look.DRAWING, a PNG) of what this task drew in the window in front and didn't save: the drawing area alone, every pixel of it; None when there's none, or it can't be
         measured (a photo, a map). In the frame of the whole window, a third as sharp and with nothing measured, a red roof was seen that wasn't there."""
         area = getattr(self, "canvas", None)
+        if self.pictured() and self.drew[0] != self.hwnd:
+            return self.drawing_behind()
         if not area or not self.drew or self.drew[0] != self.hwnd or self.drew[1] is not self.done or getattr(self, "marks_for", None) != self.hwnd:
             return None
         if self.drawn and self.drawn[0] == self.hwnd and self.squared:
@@ -4375,6 +4378,31 @@ class Task:
                 pixels[2 - n::3] = look[n * wide * high:(n + 1) * wide * high]
             png = marks.encode(wide, high, pixels)
         except Exception:  # noqa: BLE001 - can't be taken: the window's own frame, as before
+            return None
+        return (last_look.DRAWING, png) if len(png) <= PICTURE_MOST and picture_facts.facts(png) else None
+
+    drew_area = None  # (the window it drew in, its drawing area)
+
+    def drawing_behind(self):
+        """drawing(), of a window that another one is in front of now. Real: a house was drawn, then tents were looked up in the browser. The last look got the browser only, said there was no house, and it was
+        drawn over twice more. About 30 ms."""
+        hwnd, area = self.drew_area or (None, None)
+        if not area or hwnd != self.drew[0]:
+            return None
+        try:
+            pixels, width, height = window_set.shot(hwnd)
+            frame = desktop_apps.RECT()
+            desktop_apps.user32.GetWindowRect(hwnd, ctypes.byref(frame))
+            (left, top), (right, bottom) = desktop_apps.screen_point(hwnd, *area[:2]), desktop_apps.screen_point(hwnd, *area[2:])
+            left, top, right, bottom = max(0, left - frame.left), max(0, top - frame.top), min(width, right - frame.left), min(height, bottom - frame.top)
+            wide, high = right - left, bottom - top
+            seen = b"".join(pixels[(y * width + left) * 4:(y * width + right) * 4] for y in range(top, bottom))
+            out = bytearray(3 * wide * high)
+            for n in range(3):  # blue, green, red and one more byte
+                out[2 - n::3] = seen[n::4]
+            png = marks.encode(wide, high, out)
+        except Exception as error:  # noqa: BLE001 - it's closed, or gives no picture
+            agent.log_line(f"FAST the drawing behind can't be pictured: {type(error).__name__}: {str(error)[:80]}")
             return None
         return (last_look.DRAWING, png) if len(png) <= PICTURE_MOST and picture_facts.facts(png) else None
 
@@ -8945,7 +8973,9 @@ class Task:
                 # A flat line has nothing to measure, and is held all the same. Real: the bottom wall of a house was carried off by the door drawn on it.
                 held = shows or ("a flat line" if not way and min(abs(ends[0][n] - ends[1][n]) for n in (0, 1)) <= FLAT else "")  # anything else may be an area that was selected, to be moved
                 self.drew, self.drawn, self.squared = (self.hwnd, self.done), (self.hwnd, self.done, reach, held), self.squares_at(reach)
+                self.drew_area = self.hwnd, area
                 if shows:
+                    self.got_on()
                     agent.log_line(f"FAST drawn | {shows}")
                     hint = ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else ""
                     result = noting(result, f"{first}In the picture there now: {shows}.{self.once(hint)}")
@@ -9092,7 +9122,7 @@ class Task:
             self.story_of, self.story = self.done, []
         changed = self.changed_share(before, area)
         if changed:
-            self.drew = self.hwnd, self.done
+            self.drew, self.drew_area = (self.hwnd, self.done), (self.hwnd, area)
         if changed < WHOLE_SHARE:
             return self.made_there(before, area, result) if changed else result
         agent.log_line(f"FAST one click changed {changed:.0%} of the picture")
@@ -9120,13 +9150,21 @@ class Task:
             shows = picture_facts.drawn(self.drag_look(ends), self.look_wide)
         except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
             shows = ""
+        if shows.startswith("only a line") and picture_facts.mostly(shows, [(self.area_now[2 * size + n], self.area_now[size + n], self.area_now[n]) for n in spots]):
+            agent.log_line(f"FAST that click only coloured a line | {shows}")
+            return noting(result, LINE_COLOURED)
         # The text tool's own bar pushed the picture down a little: a click for a text on its empty part was told to have made the red box above it.
         if not shows.startswith(("an area", "a shape")) or not picture_facts.mostly(shows, [(red, green, blue) for red, green, blue in (
                 (self.area_now[2 * size + n], self.area_now[size + n], self.area_now[n]) for n in spots)]):
             return result
         self.drawn = None  # it's down: no click on the empty canvas before the next pick, which would pour colour on it
+        self.got_on()
         agent.log_line(f"FAST that click made | {shows}")
         return noting(result, f"In the picture there now, from {ends[0]} to {ends[1]} in the window: {shows}.")
+
+    def got_on(self):
+        """Something was drawn: picking the same tool again is no going round in circles (agent.same_spot). Real: the bucket, needed for the fourth time, was refused six times, and the task given up."""
+        agent.TASK.spots = []
 
     def picture_before(self, undo):
         """(the drawing area, a sharp look at it) right before an undo or a redo there; None for any other step."""
@@ -9310,6 +9348,7 @@ class Task:
         if tall <= 0 or max(abs(box[0] - made[2][0]), abs(box[1] - made[2][1])) > tall:
             return False  # it doesn't start where the click went: one that was there already
         self.drew = self.words_on = self.hwnd, self.done
+        self.drew_area = self.hwnd, area
         (left, top), (right, bottom) = desktop_apps.screen_point(self.hwnd, *area[:2]), desktop_apps.screen_point(self.hwnd, *area[2:])
         across = [tall * sum(1 if unicodedata.east_asian_width(c) in "WF" else LETTER_WIDE for c in line) for line in text.rstrip().split("\n")]
         need = min(max(across) + tall, right - box[0])
@@ -11266,6 +11305,8 @@ NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
 NOT_LOOKED = " (I couldn't check the drawing, so please have a look at it.)"
 LISTED_NEAR = 200  # letters of a page between a name and what's said of it
+LINE_COLOURED = ("That click only gave a line another colour: the spot was on the line, and no area was filled. To fill a shape, click well inside it, away from its lines. "
+                 "A triangle is narrow near its tip: there its middle, low down, is the place.")
 DRAWN_SHARE = .0005  # of a drawing area's pixels: with so many of another colour something is drawn there
 NEW_PICTURE = ("Not done yet: a picture was in that window already, so a new, empty window of the same app was opened for this one, and it's in front now. Work only in this one, and leave the other as it is. "
                "What you picked there (a tool, a colour) has to be picked here again, with the numbers of the newest list.")
