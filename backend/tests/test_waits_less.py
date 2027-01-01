@@ -150,6 +150,17 @@ class NotLookedOverTwice(test_from_the_third_live_run.Helped):
         asked, held = self.looks("Paid 40.", "Paid 45.", fix=f"- {last_look.IN_ANSWER} that 45 was paid")
         self.assertEqual((asked, held), (1, ["2029.pdf is left"]))
 
+    def test_also_when_the_second_opinion_said_it_in_its_own_words(self):
+        part = {"part": "the price", "shows": "40", "right": False}
+        kept = {}
+        with patch.object(last_look, "asked", side_effect=[{"checked": [part], "fix": f"{last_look.IN_ANSWER}: 45 was paid"}, {"points": [{"wrong": True, "now": "different"}], "fix": "Tell them 45 was paid"}]):
+            test_from_the_third_live_run.LOOK("what was paid", "1. x", "", "a page", kept=kept)
+        self.assertEqual((kept["fix"], kept["only_answer"]), ("Tell them 45 was paid", True))
+        task = live_mode.Task("what was paid", lambda *a, **k: None)
+        task.look_kept, task.look_told = (task.done, kept), (task.done, 0, "wrong", "Paid 40.")
+        self.assertEqual(task.told_before("Paid 45."), "")
+        self.assertIn("wrong", task.told_before("Paid 40."))
+
     def test_the_same_answer_again_does_not(self):
         asked, held = self.looks("Paid 40.", "Paid  40.", fix=f"{last_look.IN_ANSWER} that 45 was paid")
         self.assertEqual((asked, held[1]), (1, live_mode.NOTHING_SINCE + "2029.pdf is left"))

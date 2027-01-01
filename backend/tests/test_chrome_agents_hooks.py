@@ -226,6 +226,27 @@ class OneAgentOpensInUrPalsChromeWindow(unittest.TestCase):
         self.assertIsNone(got)
         self.assertFalse(open_window.called)
 
+    def test_no_tab_of_urpals_in_a_window_of_theirs(self):
+        """Real: a search went into the window with their film."""
+        def pressed(task, ready=True, tabs=False):
+            with patch.object(chrome_agents, "ready", return_value=ready), patch.object(live_mode, "is_browser", return_value=True), patch.object(task, "asks", return_value=tabs):
+                return task.tab_in_theirs()
+        task = live_mode.Task("find three tents", lambda *a, **k: None)
+        task.hwnd = 4
+        self.assertFalse(pressed(task, ready=False))  # there's no other window for it
+        self.assertFalse(pressed(task, tabs=True))
+        self.assertTrue(pressed(task))
+        self.assertFalse(pressed(task))  # told once
+        for own in ("new_windows", "chrome_windows"):
+            task = live_mode.Task("find three tents", lambda *a, **k: None)
+            task.hwnd = 4
+            getattr(task, own).add(4)
+            self.assertFalse(pressed(task), own)
+        task = live_mode.Task("find three tents", lambda *a, **k: None)
+        task.hwnd = 4
+        with patch.object(task, "tab_in_theirs", return_value=True), patch.object(agent, "log_line"), patch.object(live_mode, "front_window", return_value=4):
+            self.assertIn("open_url", task.act("press_keys", {"keys": "ctrl+t"})["error"])
+
     def test_open_url_goes_through_urpals_window(self):
         task = live_mode.Task("open youtube", lambda *a, **k: None)
         with patch.object(task, "open_in_chrome", return_value=9) as through, \

@@ -4194,7 +4194,7 @@ class Task:
         that is another one now, or when it was told twice. Real: 8.6 and 14.7 s went by for a second check of the very same windows."""
         _, count, wrong, was = self.look_told
         todo = [line.strip(" -\u2022").casefold() for line in str(self.look_kept[1].get("fix") or "").splitlines() if line.strip()]
-        only_said = bool(todo) and all(line.startswith(last_look.IN_ANSWER) for line in todo) and " ".join(str(answer or "").split()) != " ".join(str(was or "").split())
+        only_said = bool(todo) and (self.look_kept[1].get("only_answer") or all(line.startswith(last_look.IN_ANSWER) for line in todo)) and " ".join(str(answer or "").split()) != " ".join(str(was or "").split())
         if was is None or only_said:
             agent.log_line(f"FAST not checked again, nothing was done since: {'the answer is another one now' if only_said else 'it was told twice'}")
             return ""
@@ -5237,6 +5237,16 @@ class Task:
             read.append(plain_words(ui_tree.document_text(self.hwnd, FIND_PAGE_LENGTH)))  # further down a long page
         return bool(parts) and (all(any(p in text for text in read) for p in parts) or self.listed_there(words, read))
 
+    def in_a_name(self, told, at, places):
+        """Whether the number at this place of an answer's words stands on a page with the two words before it and the one after, or the one before and the two after; other numbers don't count as words."""
+        left, right = at, at
+        while left > 0 and told[left - 1].isdigit():
+            left -= 1
+        while right < len(told) - 1 and told[right + 1].isdigit():
+            right += 1
+        near = [told[left - before:right + after + 1] for before, after in ((2, 1), (1, 2)) if left >= before and right + after < len(told)]
+        return any(f" {' '.join(words)} " in text for words in near for place in places for text in self.read_words.get(place, ()))
+
     @staticmethod
     def listed_there(words, read):
         """Whether these words are a list whose things each stand on a page with what's said of them close by: "the blue tent (2,499), the red one (1,878)". Real: three names with their prices, each as it was on the page,
@@ -5277,6 +5287,8 @@ class Task:
         told = plain_words(reply).split()
         known = numbers_in(self.prompt) | {n for i, n in enumerate(told) if n.isdigit() and (
             i and f" {told[i - 1]} {n} " in names or f" {n} {' '.join(told[i + 1:i + 2])} " in names)}
+        # Nor the number in a name as a page has it, with the words on both sides of it. Real: "Camping tent 2-3 People" was sent back for its 2 and its 3.
+        known |= {n for i, n in enumerate(told[1:-1], 1) if len(n) < 3 and n.isdigit() and self.in_a_name(told, i, places)}
         said, quoted = numbers_in(reply) - known, numbers_in(LIST_NUMBER.sub("", seen))
         kind = re.match(r"(?i)(picture|worked out)\s*:", seen)
         how = kind.group(1).casefold() if kind else ""
@@ -7866,6 +7878,16 @@ class Task:
         agent.log_line("FAST back in the tab it left: that key went to another one, from before this task")
         return noting(result, f"That went to a tab from before this task, so you're back in the one you left, '{name[:80]}'. If you meant the other one, press it again.")
 
+    theirs_told = None  # the task that was told to leave their browser window alone
+
+    def tab_in_theirs(self):
+        """Whether a new tab would open in a browser window of the user's while urPal can have its own. Told once: a tab they want there is opened the second time. Real: a search went into the window with their film."""
+        if self.part or self.theirs_told is self.done or not is_browser(self.hwnd) or self.hwnd in self.new_windows | self.chrome_windows | set(URPALS_WINDOWS) \
+                or not chrome_agents.ready() or self.asks("tabs"):
+            return False
+        self.theirs_told = self.done
+        return True
+
     def open_in_chrome(self, url):
         """With urPal's Chrome extension connected, the page opens in urPal's own Chrome window, in its orange tab group,
         and the rest of the task goes through the extension there (no wait for a frame, no keys, no clipboard). The first
@@ -8041,6 +8063,9 @@ class Task:
             return self.close_windows(str(args.get("what") or ""), str(args.get("name") or ""), args.get("keep"), args.get("which"))
         if name == "press_keys" and sound_keys(args.get("keys")):
             return self.sound_keys(sound_keys(args["keys"]))
+        if name == "press_keys" and str(args.get("keys") or "").replace(" ", "").casefold() == "ctrl+t" and self.tab_in_theirs():
+            agent.log_line("FAST ctrl+t refused: a browser window of theirs")
+            return {"ok": False, "error": THEIR_BROWSER}
         special = windows_key(args.get("keys")) if name == "press_keys" else ""
         if special == "all" and not mine():
             return self.minimize_all()
@@ -11399,6 +11424,8 @@ SOUGHT_STEPS = 10  # steps to look somewhere else after it wasn't found; half as
 STOP_LOOKING = "That's enough looking: call done now. " + HONEST
 NOT_FOUND_THERE = ("Not finished yet: something your part asks for wasn't found. Search for it once more on this site, in other words. Still not there? Call done "
                    "again. " + HONEST)
+THEIR_BROWSER = ("Not pressed: this browser window is the user's, and a new tab would open in the middle of what they have there. Call open_url with the address of the page, or of the search "
+                 "(https://www.google.com/search?q=...): it opens in urPal's own window. They asked for a tab in this very window? Then press it again.")
 NOTHING_SINCE = "Nothing was done since you were told this, so it still holds. Is it right after all, or can't it be done? Then call done again and say so in its reply.\n"
 LOOK_BACK = ("Before you finish: the task was \"{task}\" What you really did: {did}. Is every part of what they wanted there? Something to look up "
              "was read on real pages, not only seen in a list of results; a text they wanted is written out whole; what you found is in the "
@@ -11444,7 +11471,7 @@ NOTHING_TO_WRITE_IN = ("Nothing done: File Explorer is in front, and ctrl+n ther
                        "in first (open_app), then give these steps again.")
 NOTICES_MOST = 20  # messages in the way of a new document that are closed one after another, each in a moment
 DIALOG_SHOWS = 5.0  # seconds a dialog gets to be shown once it has switched its window off (1.2 on a slow PC, for a Save window)
-NEW_WINDOW = 1.0  # seconds an app that's open already gets to open its new window: Notepad's was there after 0.3, Calculator's and Paint's after 0.6
+NEW_WINDOW = 1.8  # seconds an app that's open already gets to open its new window: Notepad's was there after 0.3, Calculator's after 0.6, Paint's after 0.5 to 0.9
 FIRST_WINDOW = 5.0  # and one that isn't open, when only some other window has its name in the title
 ONE_WINDOW = {}  # app: the windows it had when no new one came in that time (it isn't waited for again)
 SAVE_SHOWS = 0.4  # seconds a saved file gets to be on the disk; only waited for when it isn't

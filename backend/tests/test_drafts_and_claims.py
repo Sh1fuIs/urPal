@@ -1163,6 +1163,12 @@ class PalTalks(FastSetup):
         self.go("https://github.com/a/c")
         self.assertEqual(self.task.unproven({"reply": "Playing Top 10 songs.", "seen": "nothing"}), "")
 
+    def test_a_number_in_a_name_on_the_page_needs_no_proof(self):
+        page = "Results\nCamping tent 2-3 People Nawbeda\n1,899\nDome Tent 4\n7 hours ago"
+        self.assertEqual(self.proof("The Camping tent 2-3 People Nawbeda costs 1,899.", "nothing", page=page), "")
+        for reply in ("There are 2 tents.", "It has 4 rooms for you.", "I found 7 of them there.", "The total is 3."):
+            self.assertIn("Never guess", self.proof(reply, "nothing", page=page), reply)
+
     def test_a_number_alone_doesnt_say_what_it_counts(self):
         # Real, the third time: the newest file's own downloads, read on the releases page and told as the total of them all.
         page = "Install\n1. Download FastUrPal-Setup.exe below.\nAssets\n3\nFastUrPal-Setup.exe\nCopy to clipboard digest\n1\n13 MB\n7 hours ago"

@@ -246,6 +246,8 @@ def look(task, did, files, screen, png=None, name="", kept=None, answer=None, mo
         f" | {str(p.get('part'))[:80]}: {str(p.get('shows'))[:80]}" for p in wrong[:4]) + (f" | to do: {fix[:200]} | the answer was: {' '.join(str(answer or '').split())[:200]}" if wrong else ""))
     if not wrong or not fix:
         return "" if parts else None
+    # Before the second opinion: its own words for what to do don't begin that way. Real: an answer put right was sent back once more for it.
+    kept["only_answer"] = all(line.strip(" -\u2022").casefold().startswith(IN_ANSWER) for line in fix.splitlines() if line.strip())
     wrong, fix = sure(words, wrong, fix, png if name or not more else None, more)
     if not wrong or not fix:
         return ""
