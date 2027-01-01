@@ -1,8 +1,7 @@
 'use client'
 
 import { useEffect, useRef, type RefObject } from 'react'
-import { Flight, plane } from '@/lib/jarvis/picture-canvas'
-import { HAND, type Point } from '@/lib/jarvis/picture-layouts'
+import { Flight, HAND, plane, type Point } from '@/lib/jarvis/plane'
 
 /** The voice introduction: 'done' once voice mode was used, otherwise how many times it was put off. */
 export const VOICE_INTRO = 'urpal-voice-intro'
@@ -31,7 +30,7 @@ function way(from: Point, mic: Point, f: number): Point {
 }
 
 /** Under the open island, the first time in the Fast urPal app once Chrome is connected or skipped: what voice mode does, and the
- *  paper plane that also draws the answers flies to the mic. */
+ *  paper plane flies to the mic. */
 export function VoiceIntro({ mic, onSkip }: { mic: RefObject<HTMLElement | null>; onSkip: () => void }) {
   const sky = useRef<HTMLCanvasElement>(null)
   useEffect(() => {

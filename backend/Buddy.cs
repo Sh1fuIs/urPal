@@ -560,7 +560,7 @@ static class Buddy {
             if (fast && part[2] == "note") Note(words); else if (fast) Say(words, part[2] == "answer");
         }
         else if (part[1] == "hush") { Hush(); Receipt.Away(true); }
-        else if (part[1] == "receipt" && part.Length >= 3) { if (part[2] == "away") Receipt.Away(true); else Receipt.Wanted(part[2] != "off"); }
+        else if (part[1] == "receipt" && part.Length >= 3) Receipt.Wanted(part[2] != "off");
         else if ((part[1] == "asked" || part[1] == "did") && part.Length >= 4) {
             string words = part[3] + (part.Length > 4 ? " " + part[4] : "");
             double ago;

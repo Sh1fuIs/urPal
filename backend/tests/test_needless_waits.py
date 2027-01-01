@@ -126,7 +126,7 @@ class MessagesToGemini(unittest.TestCase):
     def test_the_end_of_a_message_never_waits_for_the_answer_to_its_start(self):
         import socket
         raw = MagicMock()
-        with patch.object(live_mode.socket, "create_connection", return_value=raw), patch.object(live_mode.drawing, "stop"), \
+        with patch.object(live_mode.socket, "create_connection", return_value=raw), \
              patch.object(live_mode.ssl, "create_default_context", side_effect=OSError("far enough")), self.assertRaises(OSError):
             live_mode.Socket("key")
         raw.setsockopt.assert_any_call(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -135,7 +135,7 @@ class MessagesToGemini(unittest.TestCase):
         """A live_mode.Socket to a server on this PC, without encryption, that says hello as Gemini does."""
         import socket
         real = socket.create_connection
-        with patch.object(live_mode, "SEND_WAIT", limit), patch.object(live_mode.drawing, "stop"), \
+        with patch.object(live_mode, "SEND_WAIT", limit), \
              patch.object(live_mode.socket, "create_connection", side_effect=lambda *a, **k: real(server.getsockname(), timeout=5)), \
              patch.object(live_mode.ssl, "create_default_context", return_value=MagicMock(wrap_socket=lambda raw, server_hostname: raw)):
             return live_mode.Socket("key")

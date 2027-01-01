@@ -26,7 +26,6 @@ class Line:
 
     def __init__(self, key, aside=False):
         if not aside:
-            live_mode.drawing.stop()
             live_mode.Ready.drop()
         time.sleep(self.slow)
         self.aside, self.sent, self.came, self.over, self.closed = aside, [], queue.Queue(), False, ""

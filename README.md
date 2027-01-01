@@ -63,7 +63,6 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 - 🖱 **Leaves your mouse alone.** You can keep working while it does the task.
 - ✋ **You approve sends.** Sending, posting, buying or deleting stops on a card that shows the exact words. You decide, every time.
 - 🎙 **Voice or keyboard.** Say a task or type it. Voice mode keeps listening, task after task, until you turn it off.
-- ✏️ **It draws the answer.** When a picture says it better than words, a paper plane draws it under the island: steps, a comparison, a timeline, how something works. It decides by itself, and the answer never waits for it.
 - 🔒 **Private by design.** urPal shares the window it works in, and when a request needs them the other windows you have open, only with Gemini and only during a task. Windows with "password" or "API key" in the title are left out. Your key, your PC.
 - 🔶 **A cursor that shows what it's doing.** An arrow goes and clicks, a thin line types, a tile tumbles while it thinks, a tick says it's done. A few words beside it say what it's on.
 - 🧾 **A receipt.** Each finished step is printed on a paper slip at the edge of your screen. At the end you get the whole slip: what it did and how long it took.
@@ -99,13 +98,6 @@ In voice mode, say **“Check Croma instead of Flipkart.”** Pink switches. Ora
 </table>
 
 <sub>These two are stills from the <a href="https://github.com/user-attachments/assets/e4834b9b-f71c-4d54-a213-03af6b39a838">concept animation</a>.</sub>
-
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/fast-draws.png">
-  <img src="docs/media/fast-draws.webp" width="100%" alt="How does a letter get to my grandma? Under the island a paper plane draws a mailbox, a truck, an airplane and a postman, with arrows and words">
-</picture>
-
-<sub>"How does a letter get to my grandma?" The answer comes first, then the drawing. (The real card, with what Gemini picked in a test.)</sub>
 
 ## How it clicks fast and hits the right button
 
@@ -163,16 +155,6 @@ You talk, and one model does everything: **Gemini 3.8 Live** hears you, sees the
 | Stand-ins | Two short Live sessions, 3.1 and 3.8 | When those free requests are used up. They only count when both heard the same |
 
 When your words arrive normally, the second pair of ears isn't asked and adds no time. Your voice is never saved to a file: the last few seconds stay in memory while voice mode is on.
-
-## How it draws
-
-You ask *why it rains* or *where your salary goes*. urPal answers as fast as before. Then a second, short Gemini session looks at the answer and decides whether a picture would help. If it would, a paper plane draws it.
-
-- **You don't have to say "show me".** It's decided from the answer, in any language.
-- **Ten kinds:** steps, a loop, side by side, amounts, up or down, parts, a family tree, a timeline, what two things share, and a small scene.
-- **342 little drawings,** most of them drawn by people playing Google's *Quick, Draw!*. If none really fits, you get a number or just the word: a wrong drawing is worse than none.
-- **Nothing waits for it.** In our tests the drawing began about 2 s after the answer. If you ask the next thing, it's dropped at once.
-- **It goes away when you speak,** when you close it, or after a minute and a half.
 
 ## How it checks its work
 
@@ -486,7 +468,7 @@ Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", 
 ## What's new in 0.3.0
 
 **It draws**
-- **A paper plane draws the answer** when a picture helps: steps, comparisons, amounts, timelines, how something works. It decides by itself. [See how](#how-it-draws).
+- **A paper plane draws the answer** when a picture helps: steps, comparisons, amounts, timelines, how something works. It decides by itself. (Taken out again in 0.8.0.)
 - **The answer still comes first.** The drawing is made in a session of its own, so no task gets slower.
 
 **Voice: more precise, also over a video**
@@ -728,10 +710,6 @@ Each fix is made for every app, not just the one where the problem showed up.
 **Still not perfect:** Gemini can choose badly, so check before you book or buy. A short, soft word over a loud video can still be missed. Closing an app by voice works best in English for now. If a video is moving on screen, a click that did nothing can go unnoticed. Double-clicks aren't checked yet.
 
 Found a button it can't press? [Tell us](https://github.com/Sh1fuIs/urPal/issues), and we'll try to fix it for every app.
-
-## Credits
-
-The small drawings are from [The Quick, Draw! Dataset](https://github.com/googlecreativelab/quickdraw-dataset), made available by Google, Inc. under the [Creative Commons Attribution 4.0 International license](https://creativecommons.org/licenses/by/4.0/). We picked one drawing for each word and draw it with softer curves. A few drawings are our own.
 
 ## License
 

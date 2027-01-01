@@ -14,7 +14,6 @@ import { useDive } from '@/lib/jarvis/use-dive'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { CHROME_ASKED, CHROME_OK, ChromeConnect, chromeAskDue, lookForChrome } from './chrome-connect'
 import { FAST_OK, FastConsent, FastIsland } from './fast-mode'
-import { PictureCard } from './picture-card'
 import { EAR_SHOWN, earWanted, type EarNow } from '@/lib/jarvis/ear'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
@@ -37,7 +36,7 @@ const notAsked = async () => {}
 
 /** urPal's small orange island (fast-mode.tsx) at the top of the screen, and the cards that come up in its place or under it. */
 export function JarvisIsland() {
-  const { status, activity, step, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents, picture, wipePicture } = useJarvis()
+  const { status, activity, step, messages, send, decide, stop, stopping, pendingApproval, steps, voice, agents } = useJarvis()
   // What is shared was agreed to (FastConsent); the card is up.
   const [agreed, setAgreed] = usePref(FAST_OK, false)
   const [asking, setAsking] = useState(false)
@@ -229,8 +228,7 @@ export function JarvisIsland() {
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center px-3">
-      <UpdatePopup update={update} look={look} visible={agreed && settled && status === 'idle' && !chromeAsk && !loading && !hovered && !voiceIntro && !picture && !isOpen && !away} />
-      {picture && !away && !pendingApproval && <PictureCard shown={picture} island={mover} onClose={wipePicture} />}
+      <UpdatePopup update={update} look={look} visible={agreed && settled && status === 'idle' && !chromeAsk && !loading && !hovered && !voiceIntro && !isOpen && !away} />
       <div ref={mover} className="relative flex flex-col items-center" onPointerEnter={pointerEnters} onPointerLeave={pointerLeaves}
         onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Escape') closeIsland() }}>
         <div className="urpal-region pointer-events-auto relative" data-away={away || undefined} style={card || chromeAsk ? { borderRadius: 26 } : undefined}>

@@ -46,7 +46,6 @@ import marks
 import mic
 import own_ear
 import card_ear
-import drawing
 import drawn_box
 import last_look
 import library
@@ -1101,8 +1100,7 @@ class Socket:
     """The smallest WebSocket client that does the job: JSON text frames out, whole messages in."""
 
     def __init__(self, key, aside=False):
-        if not aside:  # a key allows only two sessions at once: the one that decides on a drawing and one that's only ready make room for any other
-            drawing.stop()
+        if not aside:  # a key allows only two sessions at once: one that's only ready makes room for any other
             Ready.drop()
         raw = socket.create_connection((HOST, 443), timeout=SETUP_WAIT)
         # Each message goes out whole at once. By itself Windows holds back the last piece of one until Gemini has answered for all
@@ -1525,7 +1523,6 @@ class Ready:
             try:
                 if ready.connected.is_set() and ready.good() and ready.live.forget() and ready.live.ws.there():
                     ready.gone.set()
-                    drawing.stop()  # as for any session that begins
                     return ready.live, ready.first
             except OSError:
                 pass
@@ -5980,11 +5977,6 @@ class Task:
         self.kept[1][title] = "\n".join(filter(None, page_words_in_order(text)))
 
     reports = None  # what the agents found, for the list of steps it belongs to
-
-    def pages_read(self):
-        """What the pages of this task said, and what its agents found: for the drawing that goes with the answer (drawing.py)."""
-        found = [self.reports[1]] if self.reports and self.reports[0] is self.done else []
-        return without_secrets("\n".join(found + (list(self.kept[1].values())[-4:] if self.kept and self.kept[0] is self.done else [])))
 
     document = ""  # the text in view of the document in the window (Word, Notepad, a PDF reader), from its last list; "" when it has none
 
@@ -13103,7 +13095,6 @@ def run(prompt, emit, voice=False, part=""):
         while handover is None and (reply is None or voice):
             if reply is not None:  # voice mode: one spoken task is over; keep listening for the next
                 reply = task.with_found(reply) + agent.tidy_downloads()
-                drawing.noted(task.pages_read())
                 emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
                 cursor_goes(emit, task.did_it)
                 task.did_it = False
@@ -14229,6 +14220,5 @@ def run(prompt, emit, voice=False, part=""):
         return voice_over(emit, ended)
     if part:
         return reply  # the agent's report: the main agent makes the one answer
-    drawing.noted(task.pages_read())
     cursor_goes(emit, task.did_it)
     return agent.finish(prompt, task.with_found(reply), emit)

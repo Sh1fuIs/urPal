@@ -168,7 +168,6 @@ class OnTheScreen(unittest.TestCase):
         self.assertEqual(len(re.findall(r"~0x20", self.receipt)), 1)  # clicks go through all of it but its button
         self.assertIn("bool hides = !ends && (mine.Contains(Cursor.Position) || there && mine.Contains(cursor));", self.receipt)
         self.assertIn("Receipt.Full(full);", text("backend/Launcher.cs"))  # a game or a video over the whole screen
-        self.assertIn("postToLauncher('buddy receipt away')", text("frontend/project/lib/jarvis/use-jarvis.ts"))  # a drawing comes up in the same place
         self.assertNotRegex(self.receipt, r"Thread\.Sleep|\.Wait\(|\.Result\b(?! =)")
 
     def test_its_letters_are_loaded_before_anything_is_clicked(self):
