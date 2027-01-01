@@ -973,6 +973,39 @@ def _read_start_apps():
     return [apps] if isinstance(apps, dict) else apps
 
 
+def app_of_program(want, apps):
+    """The installed app that a program's file name stands for (mspaint is Paint, winword is Word), as Windows itself has it noted; None when it's none. Real: "mspaint" had the whole list read anew
+    for 5.9 s, and wasn't found."""
+    program = want.removesuffix(".exe")
+    if not re.fullmatch(r"[\w.+-]{3,60}", program):
+        return None
+    alias = alias_of(program)
+    fits = [a for a in apps if str(a.get("AppID") or "") == alias] if alias else \
+        [a for a in apps if program in re.split(r"[\\/.]", str(a.get("AppID") or "").split("!")[0].casefold().removesuffix(".exe"))[1:]]
+    return fits[0] if len(fits) == 1 else None
+
+
+def alias_of(program):
+    """The AppID behind the name that an app of the Store can be started by (a link of a few hundred bytes that Windows keeps for it), "" without one."""
+    path = os.path.join(os.environ.get("LOCALAPPDATA") or "", "Microsoft", "WindowsApps", program + ".exe")
+    if not os.path.lexists(path):
+        return ""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateFileW.restype, kernel.CreateFileW.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.DeviceIoControl.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateFileW(path, 0x80, 7, None, 3, 0x02200000, None)  # the link itself, only to read what it says
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return ""
+    try:
+        told, size = ctypes.create_string_buffer(16384), ctypes.c_uint32()
+        if not kernel.DeviceIoControl(handle, 0x900A8, None, 0, told, len(told), ctypes.byref(size), None):
+            return ""
+        return next((part for part in told.raw[12:size.value].decode("utf-16-le", "replace").split("\0") if "!" in part), "")
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def open_app(name, emit, prompt, wait=None, again=True):
     want = name.casefold().strip()
     if not want:
@@ -980,7 +1013,7 @@ def open_app(name, emit, prompt, wait=None, again=True):
     apps = start_apps()
     exact = [a for a in apps if a["Name"].casefold() == want]
     close = sorted((a for a in apps if want in a["Name"].casefold()), key=lambda a: len(a["Name"]))
-    pick = (exact or close or [None])[0]
+    pick = (exact or close or [None])[0] or app_of_program(want, apps)
     if pick is None and again and apps is _apps_cache[1] and _apps_cache[0] and time.time() - _apps_cache[0] > 1:
         return open_app_fresh(name, emit, prompt, wait)  # installed since the list was read? read it again once
     if pick is None:

@@ -18,6 +18,20 @@ import desktop_apps
 NOTEPAD = [{"Name": "Notepad", "AppID": "n"}]
 
 
+class ByItsProgram(unittest.TestCase):
+    """Real: "mspaint" had the whole list read anew for 5.9 s, and wasn't found."""
+    APPS = [{"Name": "Paint", "AppID": "Microsoft.Paint_8wekyb3d8bbwe!App"}, {"Name": "Word", "AppID": "Microsoft.Office.WINWORD.EXE.15"},
+            {"Name": "Scan", "AppID": "{1AC1}\\one\\tool.exe"}, {"Name": "Scan (x86)", "AppID": "{D652}\\two\\tool.exe"}]
+
+    def test_its_found_by_what_windows_has_noted(self):
+        with patch.object(agent, "alias_of", side_effect=lambda program: self.APPS[0]["AppID"] if program == "mspaint" else ""):
+            for want, name in (("mspaint", "Paint"), ("mspaint.exe", "Paint"), ("winword", "Word"), ("tool", None), ("nothing like it", None), ("app", None), ("..\\x", None)):
+                self.assertEqual((agent.app_of_program(want, self.APPS) or {}).get("Name"), name, want)
+
+    def test_no_such_link(self):
+        self.assertEqual(agent.alias_of("no-such-program-here"), "")
+
+
 class InstalledAppsList(unittest.TestCase):
     def setUp(self):
         agent._apps_cache[:] = [0.0, []]

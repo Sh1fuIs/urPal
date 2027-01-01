@@ -910,13 +910,15 @@ class Ahead:
         """The same notes for a session that takes over, without moves: some of them are made."""
         return NOTES + lines(self.notes)
 
-    def wait(self, most):
-        """Waits for the notes that are on their way, `most` seconds counted from when they were asked for."""
+    def wait(self, most, needless=None):
+        """Waits for the notes that are on their way, `most` seconds counted from when they were asked for, or until needless() says that the step is right without them."""
         began = time.time()
         while True:
             job = self.job
             if job["done"].wait(.05) and self.job is job or time.time() - self.job["began"] >= most + (READ_AT if self.job.get("reading") else 0) or self.way_waits() and self.way.ready.is_set():
                 break  # another one takes its place while it's waited for when another page came up
+            if needless and needless():
+                break
             agent.check_stop()
         self.waited += time.time() - began
         return self.job["done"].is_set()
@@ -934,13 +936,19 @@ class Ahead:
             return ""  # new notes go along with the answer to this step then
         began, was_there = time.time(), self.job["done"].is_set()
         if not was_there:
-            self.wait(MOVE_WAIT if self.playing or drawn or first in HELD_AGAIN else OPEN_WAIT if first in OPENS else FIRST_WAIT)
+            self.wait(MOVE_WAIT if self.playing or drawn or first in HELD_AGAIN else OPEN_WAIT if first in OPENS else FIRST_WAIT, self.drag_stands(calls) if first == "drag" and self.job.get("beside") else None)
         if presses:
             self.way_ready(WAY_WAIT)
         told = self.take()
         if told or time.time() - began > .1:
             agent.log_line(f"FAST {'held' if told else 'not held'}: {first} {'was decided before the notes were there' if was_there else f'waited {time.time() - began:.1f}s for the notes'}")
         return told
+
+    def drag_stands(self, calls):
+        """Asks beside the wait whether a drag is right by the notes there are. Real: the walls of a house waited 6.9 and 6.1 s for the prices of tents."""
+        import small_ask
+        step, notes = json.dumps([{"name": c.get("name"), **(c.get("args") or {})} for c in calls][:3], ensure_ascii=False), lines(self.notes)
+        return lambda: small_ask.step_stands(self.request, notes, self.notes.get("not_seen"), step)
 
     def agrees(self, calls):
         """Whether what these steps write or type is there word for word in notes that nobody was told of yet: then they are done, and don't have to be sent once more."""

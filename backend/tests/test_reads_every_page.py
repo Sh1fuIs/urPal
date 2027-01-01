@@ -220,6 +220,28 @@ class ThoughtOver(unittest.TestCase):
         self.assertLess(time.time() - began, .2)
         self.assertIn("go on", ahead.before([{"name": "close_windows", "args": {"what": "numbered"}}]))
 
+    def dragged(self, waits):
+        """(whether the drag went on at once, what it was told, the notes)"""
+        small_ask.ask.side_effect = lambda words, fields, *a, **k: {"waits": waits} if fields is small_ask.STANDS else {"kind": "thought"}
+        ahead, began = self.noted(steps=["tell the prices"]), time.time()
+        told = ahead.before([{"name": "drag", "args": {"name": "draw the house", "x": 1, "y": 1, "to_x": 9, "to_y": 9}}], drawn=True)
+        return time.time() - began < .25, told, ahead
+
+    def test_a_drag_that_needs_nothing_of_it_goes_on(self):
+        """Real: the walls of a house waited 6.9 and 6.1 s for the prices of tents."""
+        soon, told, ahead = self.dragged("no")
+        self.assertEqual((soon, told), (True, ""))
+        self.assertTrue(ahead.job["done"].wait(3))
+        self.assertIn("tell the prices", ahead.for_next())  # they go along with its answer
+
+    def test_a_drag_that_needs_it_waits(self):
+        soon, told, _ = self.dragged("yes")
+        self.assertEqual((soon, "tell the prices" in told), (False, True))
+
+    def test_a_drag_nobody_is_sure_of_waits(self):
+        soon, told, _ = self.dragged("unclear")
+        self.assertEqual((soon, "tell the prices" in told), (False, True))
+
     def test_what_the_notes_say_too_is_done_at_once(self):
         self.answers = [notes(worked_out=["the total is 63.44"], steps=["press it in the calculator"])]
         ahead = foresight.Ahead(LONG, BOARD)

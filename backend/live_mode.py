@@ -4162,13 +4162,19 @@ class Task:
                                saved[1] if saved else self.picture(), saved[0] if saved else "", self.look_kept[1], answer,
                                **({"more": more} if (more := self.for_check()) else {}))
         if wrong is None:
-            self.looked = self.done, last_look.MOST, False  # it isn't asked again
+            # Nobody had room to look. What was drawn shows in no list, so it's looked at once more when something is done to it. Real: two loose lines went out as a finished roof.
+            drew, first = self.pictured(), self.not_looked is not self.done
+            self.looked = (self.done, times, True) if drew and first else (self.done, last_look.MOST, False)
+            self.not_looked = self.done if drew else None
+            self.look_told = (self.done, len(self.done), "", None) if drew and first else None
             return "" if times else self.review()
+        self.not_looked = None
         self.looked = self.done, times + 1, bool(wrong)
         self.put_right = self.done, wrong.casefold()
         self.look_told = (self.done, len(self.done), wrong, answer) if wrong else None
         return wrong
 
+    not_looked = None  # this task's actions, when it drew and nobody could say whether that's right
     look_told = None  # (this task's actions, how many there were, what the last look said is wrong, the answer it was held against; None for that once it was told again)
 
     def told_before(self, answer):
@@ -8794,6 +8800,11 @@ class Task:
         way = self.way(args.get("through"))
         if isinstance(way, str):
             return {"ok": False, "error": way}
+        # Its own start and end told once more as spots on the way: a straight drag all the same. Real: that hid that a line of a roof was still held, and the next one from its end pulled it flat.
+        while way and way[0] == ends[0]:
+            del way[0]
+        while way and way[-1] == ends[1]:
+            del way[-1]
         if ends[0] == ends[1] and not way:
             return {"ok": False, "error": "Not dragged: the start and the end are the same spot."}
         reach = [tuple(edge(spot[n] for spot in (*ends, *way)) for n in (0, 1)) for edge in (min, max)] if way else ends  # all it touches: a loop ends where it began
@@ -8829,8 +8840,20 @@ class Task:
             if before and before == after:
                 time.sleep(DRAG_LATE)  # Paint's text box can take a moment to show: one more look before saying it failed
                 after = self.drag_look(reach)
+            given = (*ends, *way)
+            if before and before == after and area and way and any(abs(ends[0][n] - ends[1][n]) <= 1 < reach[1][n] - reach[0][n] for n in (0, 1)) and all(a < b for a, b in zip(*reach)):
+                # Real: a triangle as its three corners, with the tip on the way: a shape tool sees only the two ends, which were at one height. The box around all its corners is what it takes.
+                agent.log_line(f"FAST a shape by its corners drew nothing: dragged once more across its box {reach[0]} to {reach[1]}")
+                ends, way = list(reach), []
+                result = desktop_apps.drag(self.hwnd, *ends)
+                if not result.get("ok"):
+                    return result
+                after = self.drag_look(reach)
+                if before == after:
+                    time.sleep(DRAG_LATE)
+                    after = self.drag_look(reach)
             if before and before == after:
-                self.failed_drag = ((*ends, *way), picked)
+                self.failed_drag = (given, picked)
                 flat = next((side for n, side in enumerate(("x", "y")) if area and not way and abs(ends[0][n] - ends[1][n]) <= 1), None)
                 if flat:
                     return {"ok": False, "error": FLAT_DRAG.format(way=flat, at=ends[0][flat == "y"], picked=picked or "nothing yet")}
@@ -11169,6 +11192,7 @@ LONE_NUMBER = re.compile(r"[^\w$\u20ac\u00a3\u00a5\u20b9%\u00b0]*\d+(?:[.,]\d+)*
 NOT_IN_WORDS = "your answer says {numbers}, and the words you gave in seen ('{seen}') don't (a list's own numbering is no amount)."
 NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened for this."
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
+NOT_LOOKED = " (I couldn't check the drawing, so please have a look at it.)"
 PROOF_TIMES = 2  # times an answer without proof is sent back; after that it goes out with NOT_CHECKED
 WORDS_KEPT = 40  # readings of one window kept to look the proof up in
 # The part of a note's words that was given or read, to be typed without thinking (notes of facts had 0.71 to 1, a plan, a post, a summary and a mail 0.23 to 0.58);
@@ -13697,6 +13721,9 @@ def run(prompt, emit, voice=False, part=""):
                         and args.get("missing") is not True and not getattr(task, "failed_last", None) and not says_undone(dict(args, reply=reply))
                     if task.unsure is task.done:
                         reply += NOT_CHECKED
+                    elif task.not_looked is task.done and not says_undone(dict(args, reply=reply)):
+                        agent.log_line("FAST nobody could look at the drawing: the user is told")
+                        reply += NOT_LOOKED
                     elif not part and task.unseen and task.unseen_told is task.done and not says_undone(args) and args.get("missing") is not True:
                         agent.log_line(f"FAST nothing shows that it worked: the user is told | {task.unseen.step}")
                         says_now = [one for one in task.came if len(one.split()) >= 3 or len(one) > 7 and one[0] > "\u2e7f"][:2]  # a sentence, not a name or a number: what the app itself says about it

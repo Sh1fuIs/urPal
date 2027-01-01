@@ -239,6 +239,44 @@ class TheHouse(InADrawingApp):
                          {"house": BROWN, "roof": RED, "its left side": RED, "tree": GREEN, "sky": WHITE})
         self.assertEqual(self.app.pressed, [])  # "Fill" with a spot was never the button
 
+    def test_a_roof_whose_lines_tell_their_start_twice(self):
+        """Real (1 January 2027): each line came with its own start as a spot on the way, so nobody noticed that the first one was still held: the second pulled it flat, and the house had no roof."""
+        self.pick("Brown", "Rectangle")
+        self.do("drag", "house", (350, 500), (500, 600), through=[{"x": 350, "y": 500}, {"x": 500, "y": 600}])
+        self.pick("Red", "Line")
+        self.do("drag", "roof left side", (350, 500), (425, 420), through=[{"x": 350, "y": 500}])
+        self.do("drag", "roof right side", (425, 420), (500, 500), through=[{"x": 425, "y": 420}])
+        self.pick("Fill")
+        self.do("click", "fill the roof", (425, 470))
+        self.assertEqual((self.app.at(388, 460), self.app.at(425, 470), self.app.at(550, 350)), (RED, RED, WHITE))
+
+    def test_a_triangle_by_its_corners(self):
+        """Real: from one foot over the tip to the other foot, three times, and nothing was drawn."""
+        self.pick("Red", "Triangle")
+        drag = self.app.drag
+        self.start(patch.object(desktop_apps, "drag", lambda hwnd, start, end, through=(): drag(hwnd, start, end)))
+        said = self.do("drag", "roof", (350, 500), (500, 500), through=[{"x": 350, "y": 500}, {"x": 425, "y": 420}])
+        self.assertTrue(said["ok"], said)
+        self.pick("Fill")
+        self.do("click", "fill the roof", (425, 470))
+        self.assertEqual((self.app.at(425, 470), self.app.at(360, 430), self.app.at(550, 350)), (RED, WHITE, WHITE))
+
+    def test_a_drawing_nobody_could_look_at(self):
+        self.pick("Red", "Rectangle")
+        self.do("drag", "house", (350, 500), (500, 600))
+        with patch.object(live_mode.last_look, "look", return_value=None) as look:
+            self.task.last_look("Drawn.")
+            self.assertIs(self.task.not_looked, self.task.done)
+            self.task.last_look("Drawn.")
+            self.assertEqual(look.call_count, 1)  # nothing was done since
+            self.task.done.append("click 'Yellow'")
+            self.task.last_look("Drawn.")
+            self.assertEqual(look.call_count, 2)
+            self.task.done.append("click 'Red'")
+            self.task.last_look("Drawn.")
+            self.assertEqual(look.call_count, 2)  # nobody is waited for a third time
+        self.assertIs(self.task.not_looked, self.task.done)
+
     def test_what_another_tool_put_down_isnt_put_down_again(self):
         self.pick("Brown", "Rectangle")
         self.do("drag", "Rectangle", (350, 500), (500, 600))
