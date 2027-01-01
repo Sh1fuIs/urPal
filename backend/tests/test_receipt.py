@@ -184,6 +184,12 @@ class OnTheScreen(unittest.TestCase):
         self.assertLess(did.index("there = there && moves;"), did.index("if (there) { flies = from;"))
         self.assertIn("float part = moves ? (float)Part(t, Move) : 1,", self.receipt)
 
+    def test_the_dark_island_has_no_orange_rim(self):
+        # Real: a thin orange line around it in voice mode, from the glass of the open box under it.
+        from pathlib import Path
+        style = (Path(__file__).resolve().parents[2] / "frontend/project/app/globals.css").read_text(encoding="utf-8")
+        self.assertIn('.fast-orb[data-fish="true"] > .fast-glass { border-radius: inherit; background: #070708; box-shadow: none; }', style)
+
     def test_it_can_be_turned_off(self):
         self.assertIn("usePref('urpal-receipt')", text("frontend/project/lib/jarvis/launcher.ts"))
         self.assertIn("buddy receipt ${printed ? 'on' : 'off'}", text("frontend/project/components/jarvis/fast-mode.tsx"))
