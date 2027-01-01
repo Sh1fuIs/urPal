@@ -90,7 +90,7 @@ SURE_RULES = (
 SURE = {"name": "sure", "description": "What of it really is wrong.", "parameters": {"type": "OBJECT", "properties": {
     "points": {"type": "ARRAY", "description": "Every point they made, in their order.", "items": {"type": "OBJECT", "properties": {
         "task_says": {"type": "STRING", "description": "The task's own words for it, copied exactly."},
-        "worked_out": {"type": "STRING", "description": "Only for a value that has to be worked out from several others: every one of these, one by one, with its value as you read it yourself, which side it goes to and why, then the calculation. '' for anything else."},
+        "worked_out": {"type": "STRING", "description": "Only for a value that has to be worked out from several others: every one of these, one by one, with its value as you read it yourself, which side it goes to and why, then the calculation. '' for anything else: a price, a name or a date that's only read off is not worked out."},
         "comes_to": {"type": "STRING", "description": "What that calculation of yours comes to: each value with whose or what it is, and nothing else. '' when there was none."},
         "there": {"type": "STRING", "description": "What is there now, copied exactly."},
         "now": {"type": "STRING", "enum": ["as asked", "different", "missing", "can't be seen from here"], "description": "How what is there now stands to those words. missing: the thing "
@@ -139,6 +139,15 @@ def same_values(there, comes_to):
         return False
 
 
+CALCULATED = re.compile(r"\d[^\w+\-\u2212\u00d7*/\u00f7]*[+\-\u2212\u00d7*/\u00f7][^\w+\-\u2212\u00d7*/\u00f7]*\d")  # 5.90 + 26.30
+
+
+def came_to_the_same(point):
+    """Whether the second opinion's own calculation gives what's there. Only a calculation counts: real, a price was read off the page as 1,799, the answer said 999, and as the 999 was written down as what
+    "it comes to", the point was dropped and the wrong price went out."""
+    return bool(CALCULATED.search(str(point.get("worked_out") or ""))) and same_values(point.get("there"), point.get("comes_to"))
+
+
 def sure(words, wrong, fix, png, more=None):
     """(what of `wrong` really is, how to put it right), by a second session that looks only at that. The first one asked for "favorite" where the task said to leave it, and
     to close two tabs that were there before: 60 s of undoing. Without an answer, what the first one said."""
@@ -152,7 +161,7 @@ def sure(words, wrong, fix, png, more=None):
     points = [p for p in got.get("points") or [] if isinstance(p, dict)]
     # A picture that was blue all over, its ellipse and its text gone, was let through: "blue ellipse <> background blue: not wrong".
     # Real: two amounts that were right were called wrong, with another sum of the look's own, and the second opinion agreed without having worked it out: what it comes to by itself decides that now.
-    kept = [w for w, p in zip(wrong, points) if (p.get("wrong") is not False or p.get("now") == "missing") and not same_values(p.get("there"), p.get("comes_to"))] + wrong[len(points):] if points else wrong
+    kept = [w for w, p in zip(wrong, points) if (p.get("wrong") is not False or p.get("now") == "missing") and not came_to_the_same(p)] + wrong[len(points):] if points else wrong
     agent.log_line(f"FAST second opinion ({time.time() - began:.1f}s): {len(kept)} of {len(wrong)} really wrong" + "".join(
         f" | {str(p.get('task_says'))[:80]} <> {str(p.get('there'))[:80]}: {p.get('now')}, {p.get('wrong')}" + (f" ({str(p.get('worked_out'))[:300]} = {str(p.get('comes_to'))[:60]})" if p.get("comes_to") else "") for p in points[:4]))
     return kept, str(got.get("fix") or "").strip() or (fix if len(kept) == len(wrong) else "")

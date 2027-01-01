@@ -201,6 +201,8 @@ class RightAfterAll(unittest.TestCase):
     def test_its_own_calculation_decides(self):
         self.assertEqual(self.sure(worked_out="5.90 + 26.30 = 32.20; the rest 31.24", comes_to="M 32.2, J 31.24"), [])
         self.assertTrue(self.sure(worked_out="20 + 24.62", comes_to="M 44.62, J 18.82"))
+        read = "the blue tent, item 77, shows \u20b91,799. The answer has \u20b9999. They are different."
+        self.assertTrue(self.sure(there="\u20b9999 blue tent price in answer", worked_out=read, comes_to="\u20b9999 blue tent price in answer"))  # read off, not worked out
         self.assertTrue(self.sure())  # nothing to work out
 
     def test_values_in_any_way_of_writing_them(self):
