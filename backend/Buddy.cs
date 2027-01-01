@@ -9,8 +9,8 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.WinForms;
 
 // The buddy: while urPal works, a purple cursor with a label ("Clicking Send") shows where it's about to click, type
-// or scroll, on any app. With Fast urPal on, it's an orange cursor with Pal's eyes and spinning sparks, which only moves when
-// urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small
+// or scroll, on any app. With Fast urPal on, it's the cursor that turns into what's being done (Shifter.cs), or the older orange one
+// with Pal's eyes and spinning sparks, whichever the user picked. It only moves when urPal acts, never with your mouse, and what urPal has to say (each update, its answer) is typed into a small
 // bubble in the island's colours, with Pal's face, a little below the middle of the screen, in the cursor's colour, and goes away by itself. The cursor only appears when urPal acts and hides when the task ends. Both are a
 // window that lets every click through, never takes focus and is left out of screenshots, so they never get in the way.
 static class Buddy {
@@ -111,6 +111,10 @@ static class Buddy {
     static DateTime heard = DateTime.Now, pointed = DateTime.MinValue;
     static int ticks;
     static bool fast;            // "buddy style fast": Fast urPal is on
+    static bool shifts = true;   // its cursor turns into what's being done (Shifter.cs); false: the older one with Pal's eyes
+    static string act;           // "buddy act": what it does at the next spot
+    static DateTime tickUntil = DateTime.MinValue;  // the task is done: until then the cursor shows a tick
+    static float seen, drawnSeen;  // 0 gone .. 1 fully there
     static RectangleF pillBox;   // where the label pill sits in ghostImage (the sparks run round its edge)
     static Bitmap frame;         // ghostImage plus this moment's sparks and eyes
     const double Linger = 8;  // seconds the cursor stays after urPal's last click, type or scroll
@@ -517,13 +521,14 @@ static class Buddy {
     }
 
     // Messages from the page: "buddy work", "buddy idle", "buddy point X Y label" (X Y are screen pixels, or "- -"
-    // when only the label changes), and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS", "buddy say note WORDS",
+    // when only the label changes), before it "buddy act tap|type|typed" (what it does there), at a task's end "buddy act done|over",
+    // "buddy style fast LOOK CURSOR", and for Fast urPal's bubble "buddy say step WORDS", "buddy say answer WORDS", "buddy say note WORDS",
     // "buddy place top|middle" (agents at work or not) and "buddy hush" (a question is up, or the user is talking).
     public static void Message(string text) {
         string[] part = text.Split(new[] { ' ' }, 5);
         if (part.Length < 2 || ghost == null) return;
         heard = DateTime.Now;
-        if (part[1] == "work") { working = true; highNext = false; Hush(); }
+        if (part[1] == "work") { working = true; highNext = false; Hush(); act = null; }
         else if (part[1] == "place" && part.Length >= 3) {
             highNext = part[2] == "top";
             // The agents have cursors of their own (cursors.py): urPal's own goes away, so there are never two in its colour.
@@ -535,10 +540,23 @@ static class Buddy {
             if (fast && part[2] == "note") Note(words); else if (fast) Say(words, part[2] == "answer");
         }
         else if (part[1] == "hush") Hush();
-        else if (part[1] == "style" && part.Length >= 3) { fast = part[2] == "fast"; if (part.Length > 3) Theme(part[3]); drawnLabel = null; }
+        else if (part[1] == "style" && part.Length >= 3) {
+            fast = part[2] == "fast";
+            if (part.Length > 3) Theme(part[3]);
+            shifts = part.Length < 5 || part[4] != "pal";
+            drawnLabel = null;
+        }
+        else if (part[1] == "act" && part.Length >= 3) {
+            if (part[2] == "done" && shown && fast && shifts) { Shifter.Told("done"); tickUntil = DateTime.Now.AddSeconds(Shifter.DoneStays); }
+            if (part[2] == "done" || part[2] == "over") shown = false;  // it comes back where urPal next acts
+            else act = part[2];
+        }
         else if (part[1] == "idle") { working = false; shown = false; if (!answer) Hush(); }
         else if (part[1] == "point" && part.Length == 5) {
             working = true;
+            tickUntil = DateTime.MinValue;
+            Shifter.Told(act ?? "go");
+            act = null;
             label = part[4].Length > 60 ? part[4].Substring(0, 60) + "\u2026" : part[4];
             int x, y;
             if (int.TryParse(part[2], out x) && int.TryParse(part[3], out y)) {
@@ -558,16 +576,18 @@ static class Buddy {
         // The cursor stays on screen for the whole task, where it last acted, so it never blinks out between steps (typing, keys, a
         // slow page). Before the page has said how it looks it hides a while after a click.
         if (shown && !fast && (DateTime.Now - pointed).TotalSeconds > Linger) shown = false;
-        if (!working || !shown) {
-            if (ghost.Visible) ghost.Hide();
+        DateTime now = DateTime.Now;
+        float dt = (float)Math.Min(0.05, Math.Max(0.001, (now - lastTick).TotalSeconds));
+        lastTick = now;
+        bool on = working && shown || now < tickUntil;
+        seen = Math.Max(0, Math.Min(1, seen + (on ? dt / 0.1f : -dt / 0.2f)));
+        if (!on && seen <= 0) {
+            if (ghost.Visible) { ghost.Hide(); Shifter.Anew(); }
             drawnLabel = null;
             return;
         }
         // A spring that eases out and in and keeps its speed when the spot changes mid-move, so a run of stops
         // (the buttons a run of keys presses) reads as one smooth path. It moves as urPal acts and never holds it up.
-        DateTime now = DateTime.Now;
-        float dt = (float)Math.Min(0.05, Math.Max(0.001, (now - lastTick).TotalSeconds));
-        lastTick = now;
         ghostAt.X = Glide(ghostAt.X, ghostTo.X, ref speedX, dt);
         ghostAt.Y = Glide(ghostAt.Y, ghostTo.Y, ref speedY, dt);
         if (Math.Abs(ghostTo.X - ghostAt.X) < 0.5f && Math.Abs(ghostTo.Y - ghostAt.Y) < 0.5f && Math.Abs(speedX) + Math.Abs(speedY) < 20f) {
@@ -575,8 +595,12 @@ static class Buddy {
             speedX = speedY = 0;
         }
         string wanted = fast ? "" : label;  // Fast urPal's cursor has no words: they're in the bubble
-        bool relabel = wanted != drawnLabel || ghostImage == null;
-        if (relabel) {
+        bool shifter = fast && shifts, relabel = wanted != drawnLabel || !shifter && ghostImage == null;
+        if (shifter) {
+            bool there = Math.Abs(ghostTo.X - ghostAt.X) < 3 * scale && Math.Abs(ghostTo.Y - ghostAt.Y) < 3 * scale;
+            if (Shifter.Next(now, dt, there, scale, Peel)) relabel = true;
+            drawnLabel = wanted;
+        } else if (relabel) {
             if (ghostImage != null) ghostImage.Dispose();
             ghostImage = fast ? Orange() : Ghost(label);
             drawnLabel = wanted;
@@ -584,12 +608,13 @@ static class Buddy {
         }
         bool appearing = !ghost.Visible;
         if (appearing) ghost.Show();  // Show moves the window to the form's own spot: draw (and place) it after
-        bool spin = fast && ticks % 2 == 0;  // the sparks move at about 30 frames a second
-        PointF at = fast ? Drift(now) : ghostAt;
-        if (relabel || appearing || spin || at != drawnAt) {
-            int tip = (int)(3 * scale);
-            ghost.Draw(fast ? Sparks() : ghostImage, (int)Math.Round(at.X) - tip, (int)Math.Round(at.Y) - tip);
+        bool spin = fast && !shifter && ticks % 2 == 0;  // the sparks move at about 30 frames a second
+        PointF at = fast && !shifter ? Drift(now) : ghostAt;
+        if (relabel || appearing || spin || at != drawnAt || seen != drawnSeen) {
+            int tip = (int)((shifter ? Shifter.Before : 3) * scale);
+            ghost.Draw(shifter ? Shifter.Picture : fast ? Sparks() : ghostImage, (int)Math.Round(at.X) - tip, (int)Math.Round(at.Y) - tip, (byte)(255 * seen));
             drawnAt = at;
+            drawnSeen = seen;
         }
         if (ticks % 30 == 0) ghost.KeepOnTop();
     }

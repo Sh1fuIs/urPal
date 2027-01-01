@@ -164,6 +164,8 @@ export function useJarvis() {
             continue
           }
           if (event.type === 'pointer') {
+            if (event.act) postToLauncher(`buddy act ${event.act}`)
+            if (event.act === 'done' || event.act === 'over') continue
             const at = typeof event.x === 'number' && typeof event.y === 'number' ? `${Math.round(event.x)} ${Math.round(event.y)}` : '- -'
             postToLauncher(`buddy point ${at} ${event.label.replace(/[\r\n]+/g, ' ').slice(0, 80)}`)
             if (at !== '- -') window.dispatchEvent(new CustomEvent('urpal-pointed', { detail: { x: event.x, y: event.y } }))

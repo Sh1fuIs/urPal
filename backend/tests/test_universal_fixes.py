@@ -488,7 +488,7 @@ class UniversalFixes(unittest.TestCase):
 
     def test_the_cursor_follows_keys_on_its_own_thread_without_holding_them(self):
         shown = []
-        with patch.object(live_mode, "point_at", side_effect=lambda e, h, label, x, y: shown.append((x, y))), \
+        with patch.object(live_mode, "point_at", side_effect=lambda e, h, label, x, y, act: shown.append((x, y))), \
              patch.object(live_mode, "CURSOR_HOP", 0.2):
             began = time.time()
             live_mode.follow_keys(None, 1, [(1, 1, "One"), (2, 2, "Two"), (3, 3, "Three")], "Pressing 123")

@@ -1991,7 +1991,7 @@ def type_in_window(query, text, new_document, emit, prompt, at=None, replace=Fal
     if desktop_apps.is_terminal(hwnd):
         return {"ok": False, "error": "Typing into a terminal could run commands. Use run_powershell instead."}
     emit("status", label="Typing into " + desktop_keys.title(hwnd)[:60])
-    show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50])
+    show_buddy(emit, "Typing in " + desktop_keys.title(hwnd)[:50], act="type")
     clicked = None
     if at and not new_document and focus_already_in(hwnd, at):
         log_line("TYPED where the focus already is: no click (it would undo what's highlighted)")
@@ -2208,7 +2208,7 @@ def press_keys(query, keys_text, explanation, emit, prompt, just_before=None):
         return error
     shown = ", ".join("+".join(combo) for combo in combos)
     window, exe = desktop_keys.title(hwnd), desktop_keys.program(hwnd)
-    show_buddy(emit, "Pressing " + shown)
+    show_buddy(emit, "Pressing " + shown, act="tap")
     stuck = clicking_streak("keys", window, exe)
     if stuck:
         return stuck
@@ -2536,9 +2536,9 @@ def thinking_level(struggling):
 POINT_LEAD = 0  # seconds urPal waits for its cursor before clicking: none, the cursor glides there as it clicks
 
 
-def show_buddy(emit, label, hwnd=None, x=None, y=None):
+def show_buddy(emit, label, hwnd=None, x=None, y=None, **act):
     """Shows the buddy's purple cursor, with what urPal is doing, at the spot it's about to act on (x, y from 0 to 1000
-    across the window). Without a spot only the label changes. The buddy is drawn outside screenshots and lets clicks
+    across the window). Without a spot only the label changes. act="tap" or "type": what it does there, for its shape. The buddy is drawn outside screenshots and lets clicks
     through, so it never gets in the way of the click it announces."""
     at = {}
     if hwnd is not None and x is not None and y is not None:
@@ -2547,7 +2547,7 @@ def show_buddy(emit, label, hwnd=None, x=None, y=None):
             at = {"x": int(sx), "y": int(sy)}
         except (ValueError, OSError, TypeError, ctypes.ArgumentError):
             at = {}
-    emit("pointer", label=" ".join(str(label).split())[:80], **at)
+    emit("pointer", label=" ".join(str(label).split())[:80], **at, **act)
     if at:
         time.sleep(POINT_LEAD)
 
@@ -3342,7 +3342,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
     spot = same_spot(exe or window, x, y, look, window)
     if spot:
         return with_screenshot(hwnd, spot, 0.2)
-    show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y)
+    show_buddy(emit, ("Double-clicking " if double else "Clicking ") + str(target or "here"), hwnd, x, y, act="tap")
     clicked_at = time.time()
     # A web page can ignore Windows' press (it sends only a click event; a picker such as Reddit's community box
     # opens on the mouse going down), and Windows still says "pressed", so Gemini clicked a dead box again and again.

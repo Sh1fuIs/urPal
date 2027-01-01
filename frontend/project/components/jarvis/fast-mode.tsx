@@ -3,7 +3,7 @@
 import { ArrowUp, Ellipsis, Flag, Mic, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { getReady } from '@/lib/jarvis/backend'
-import { postToLauncher } from '@/lib/jarvis/launcher'
+import { postToLauncher, useCursor } from '@/lib/jarvis/launcher'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { loadPrefs, prefValue, setPrefValue } from '@/lib/jarvis/prefs'
 import { KoiPond, POND_SIZE } from '@/lib/jarvis/koi-pond'
@@ -247,8 +247,9 @@ export function FastIsland({ look, loading, status, activity, stopping, messages
     return () => window.clearInterval(clock)
   }, [status])
 
-  // The orange buddy by the spot urPal works on, in the look's own colours.
-  useEffect(() => postToLauncher(`buddy style fast ${look}`), [look])
+  // urPal's cursor by the spot it works on, in the look's own colours: the one that turns into what's being done, or the older one.
+  const [cursor] = useCursor()
+  useEffect(() => postToLauncher(`buddy style fast ${look} ${cursor}`), [look, cursor])
 
   // When a task ends its reply comes up in the bubble (use-jarvis.ts), and here above the prompt box once pointed at.
   useEffect(() => {

@@ -632,8 +632,8 @@ class Member:
 
     def point(self, _kind, **fields):
         """Its cursor goes where it types an address."""
-        if fields.get("x") is not None and self.crew.cursors:
-            self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
+        if self.crew.cursors:
+            self.crew.cursors.move(self.name, fields.get("x"), fields.get("y"), fields.get("act"))
 
     def front(self):
         """Its front-most window; a dialog one of its windows opened counts as its own."""
@@ -1005,8 +1005,8 @@ class Member:
 
         def emit(kind, **fields):
             if kind == "pointer":
-                if fields.get("x") is not None and self.crew.cursors:
-                    self.crew.cursors.move(self.name, int(fields["x"]), int(fields["y"]))
+                if self.crew.cursors:
+                    self.crew.cursors.move(self.name, fields.get("x"), fields.get("y"), fields.get("act"))
                 return
             if kind == "approval":  # the same card in the agent's own page, beside what it would click
                 hwnd, x, y = getattr(agent.TASK, "approval_at", None) or (self.working_in, None, None)
@@ -1465,7 +1465,7 @@ class Crew:
         take_turns()
         began = time.time()
         self.emit("status", label=f"Working as {len(self.members)} agents", agents=len(self.members))  # urPal's own bubble goes up by the island
-        self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures)
+        self.cursors = cursors.Cursors([(m.name, m.colour, m.area) for m in self.members], self.in_pictures, library.prefs().get("urpal-cursor") == "pal")
         opened = False
         chrome_agents.close_left(spare=self.front)  # the last request's windows make room, unless the user has used them since
         chrome_agents.begin()

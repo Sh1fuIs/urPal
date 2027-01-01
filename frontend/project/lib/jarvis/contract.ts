@@ -78,8 +78,9 @@ export type JarvisEvent =
   | { type: 'said'; text: string; done?: boolean }
   /** Pal says something in the middle of a task (a slow connection, one agent instead of two), in its answer's bubble. */
   | { type: 'talk'; text: string }
-  /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. */
-  | { type: 'pointer'; label: string; x?: number; y?: number }
+  /** Where urPal is about to act on screen (screen pixels), for the buddy cursor. No x/y: only the label changes. act: what it does
+   *  there ('type' goes on until the next one), for the cursor's shape; done, over: the task ends, done or not. */
+  | { type: 'pointer'; label: string; x?: number; y?: number; act?: 'tap' | 'type' | 'typed' | 'done' | 'over' }
   | { type: 'answered'; id: string }
   | { type: 'answer_saved'; id: string }
   | { type: 'reply'; text: string }

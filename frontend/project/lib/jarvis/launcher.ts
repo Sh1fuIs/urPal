@@ -37,3 +37,19 @@ export function usePref(key: string, fallback = true): [boolean, (on: boolean) =
   }]
 }
 
+/** A choice of several kept on this PC: the first until another is picked. of: always the same list, not made anew each time. */
+export function useChoice<T extends string>(key: string, of: readonly T[]): [T, (next: T) => void] {
+  const [now, setNow] = useState<T>(of[0])
+  useEffect(() => {
+    const update = () => setNow(of.find(one => one === prefValue(key)) ?? of[0])
+    update()
+    void loadPrefs()
+    window.addEventListener('urpal-prefs', update)
+    return () => window.removeEventListener('urpal-prefs', update)
+  }, [key, of])
+  return [now, (next: T) => setPrefValue(key, next)]
+}
+
+/** urPal's cursor on the screen (Buddy.cs, cursors.py): the one that turns into what's being done, or the older one with Pal's eyes. */
+export const CURSORS = ['shifter', 'pal'] as const
+export const useCursor = () => useChoice('urpal-cursor', CURSORS)

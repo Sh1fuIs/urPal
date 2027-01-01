@@ -1747,14 +1747,14 @@ class timed:
         return False
 
 
-def point_at(emit, hwnd, label, x=500, y=500):
+def point_at(emit, hwnd, label, x=500, y=500, **act):
     """Puts urPal's cursor on the window it's working in (its middle unless a spot is given), with what it's doing:
-    in Fast mode it stays on screen for the whole task, so the user always sees where urPal is."""
+    in Fast mode it stays on screen for the whole task, so the user always sees where urPal is. act="tap": it presses there."""
     try:
         sx, sy = desktop_apps.screen_point(hwnd, x, y)
-        emit("pointer", label=label, x=int(sx), y=int(sy))
+        emit("pointer", label=label, x=int(sx), y=int(sy), **act)
     except Exception:  # noqa: BLE001 - no spot: only the label changes
-        emit("pointer", label=label)
+        emit("pointer", label=label, **act)
 
 
 FILE_EXTENSION = re.compile(r"(?i)\.(txt|md|csv|log|json|html?|docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|rtf|py|js)$")
@@ -1823,7 +1823,7 @@ def file_name_as_shown(text, focus):
     return shown
 
 
-def point_at_focus(emit, label):
+def point_at_focus(emit, label, **act):
     """Moves urPal's cursor to the box that has the keyboard focus (where typing or keys go), about 5 ms; when
     there's none, only the label changes."""
     try:
@@ -1832,9 +1832,9 @@ def point_at_focus(emit, label):
         focus = None
     if focus and focus.get("rect"):
         l, t, r, b = focus["rect"]
-        emit("pointer", label=label, x=int((l + r) / 2), y=int((t + b) / 2))
+        emit("pointer", label=label, x=int((l + r) / 2), y=int((t + b) / 2), **act)
         return True
-    emit("pointer", label=label)
+    emit("pointer", label=label, **act)
     return False
 
 
@@ -2378,12 +2378,17 @@ def shortcut_spot(combos, items):
     return None
 
 
+def cursor_goes(emit, did):
+    """The task is over: urPal's cursor shows a tick where it last was, when the task was done, and goes."""
+    emit("pointer", label="", act="done" if did else "over")
+
+
 def follow_keys(emit, hwnd, spots, label):
     """Moves urPal's cursor over the buttons the keys press, one after another, on its own thread: the keys go out at
     full speed and never wait for it. The cursor glides between stops (Buddy.cs eases it), so it reads as one move."""
     def run():
         for x, y, _ in spots:
-            point_at(emit, hwnd, label, x, y)
+            point_at(emit, hwnd, label, x, y, act="tap")
             time.sleep(CURSOR_HOP)
     threading.Thread(target=run, daemon=True, name="urPal cursor").start()
 
@@ -2694,7 +2699,7 @@ def type_address(hwnd, url, emit, fresh=False, later=None):
         elif not ready and ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
             problem = {"ok": False, "error": "The address bar didn't take the cursor, so nothing was typed. Get there by clicking."}
         else:
-            point_at_focus(emit, "Typing the address")
+            point_at_focus(emit, "Typing the address", act="typed")
             shown = re.sub(r"(?i)^https://(www\.)?", "", url)  # what a person types; Chrome adds https
             if fresh:
                 shown = shown.rstrip("/")
@@ -6876,7 +6881,7 @@ class Task:
         l, t, r, b = info["rect"]
         if not ui_tree.press_named(self.hwnd, info["name"], (l + r) // 2, (t + b) // 2):
             return ""
-        point_at(self.emit, self.hwnd, "Closed a message", ok["x"], ok["y"])
+        point_at(self.emit, self.hwnd, "Closed a message", ok["x"], ok["y"], act="tap")
         agent.log_line(f"FAST closed a message that was in the way | {said[:120]}")
         end = time.time() + NOTICE_GOES
         while time.time() < end and (ui_tree.focus_info() or {}).get("rect") == info["rect"]:
@@ -7037,7 +7042,7 @@ class Task:
                 if ui_focus.focus_in_text_box() is False:  # the letters would go to the page (YouTube takes them as shortcuts)
                     desktop_apps.keys.tap("escape")
                     return {"ok": False, "error": "The find bar didn't open, so nothing was typed. Read the text you have, or scroll."}
-                point_at_focus(self.emit, f"Finding {words[:40]}")
+                point_at_focus(self.emit, f"Finding {words[:40]}", act="typed")
                 if not type_letters(words, self.hwnd):
                     return {"ok": False, "error": "The browser lost the keyboard while the words were typed. Look and try again."}
                 time.sleep(FIND_SETTLE)
@@ -7116,7 +7121,7 @@ class Task:
         result = desktop_apps.press(self.hwnd, [("ctrl", "l")])
         if not result.get("ok"):
             return result
-        point_at_focus(self.emit, "Clicked the address bar")  # the cursor goes to it
+        point_at_focus(self.emit, "Clicked the address bar", act="tap")  # the cursor goes to it
         return {"ok": True, "clicked": "the address bar: its address is selected"}
 
     def words_to_nowhere(self, text):
@@ -7274,11 +7279,11 @@ class Task:
         newest = self.marks[-1] if self.marks and getattr(self, "marks_for", self.hwnd) == self.hwnd else {}
         button = shortcut_spot(combos, list(newest.values()))
         if button:
-            point_at(self.emit, self.hwnd, "Pressing " + text[:40], button[0], button[1])
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40], button[0], button[1], act="tap")
         elif shortcut_place(combos):
-            point_at(self.emit, self.hwnd, "Pressing " + text[:40], *shortcut_place(combos))
-        elif self.lists_nothing() or not point_at_focus(self.emit, "Pressing " + text[:40]):
-            point_at(self.emit, self.hwnd, "Pressing " + text[:40])  # nothing has the focus: the window's middle
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40], *shortcut_place(combos), act="tap")
+        elif self.lists_nothing() or not point_at_focus(self.emit, "Pressing " + text[:40], act="tap"):
+            point_at(self.emit, self.hwnd, "Pressing " + text[:40], act="tap")  # nothing has the focus: the window's middle
         moves = [tuple(c) for c in combos]
         if box is None and not typed and not seconds and len(moves) > 1 and moves[-1] == ("enter",) and set(moves[:-1]) <= ONWARD and program_of(self.hwnd) not in ENTER_IS_LOCAL and not self.lists_nothing():
             # What Tab goes to decides what Enter does there: judged before it, Enter was asked about for the page itself, and pressed a button nobody had looked at.
@@ -7338,7 +7343,7 @@ class Task:
         if len(spots) >= 2:  # a run of keys on buttons you can see (Calculator): the cursor follows them
             follow_keys(self.emit, self.hwnd, spots, f"Pressing {text[:40]}")
         else:
-            self.emit("pointer", label=f"Pressing {text[:40]}")
+            self.emit("pointer", label=f"Pressing {text[:40]}", act="tap")
         if ("ctrl", "shift", "n") in [tuple(c) for c in combos] and (program_of(self.hwnd) == "explorer.exe"
                                                                     or agent.is_save_dialog(self.title())):
             self.new_folder_at = time.time()  # the next typing names that folder
@@ -8174,12 +8179,12 @@ class Task:
             if box:
                 self.own_boxes.add(box)  # the user's own text was ruled out above
             if at:
-                point_at(self.emit, self.hwnd, "Typing " + text[:40], *at)
+                point_at(self.emit, self.hwnd, "Typing " + text[:40], *at, act="type")
             ends = self.typing_ends(text)
             if ends:
-                self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1])
+                self.emit("pointer", label="Typing " + text[:40], x=ends[0][0], y=ends[0][1], act="type")
             elif not at:
-                self.emit("pointer", label="Typing " + text[:40])
+                self.emit("pointer", label="Typing " + text[:40], act="type")
             began, plain = time.time(), desktop_apps.control_text(self.hwnd) is not None
             if self.titled[0] != self.hwnd:
                 self.titled = self.hwnd, str(self.title() or "").strip()
@@ -8194,8 +8199,8 @@ class Task:
                 elif not result.get("ok") and not result.get("draft"):
                     self.typed_last, self.typed_all = None, typed_before
                     return (self.set_drawn(into, text, spot, items) if into and drawn and drawn[0] else None if into else self.set_pressed(text)) or result
-            if ends and result.get("ok"):  # it glides along with the words
-                self.emit("pointer", label="Typing " + text[:40], x=ends[1][0], y=ends[1][1])
+            glides = {"x": ends[1][0], "y": ends[1][1]} if ends and result.get("ok") else {}  # along with the words
+            self.emit("pointer", label="Typing " + text[:40], **glides, act="typed")
             if result.get("draft"):  # nothing typed: the next try isn't a repeat
                 self.typed_last, self.typed_all = None, typed_before
                 return result
@@ -8380,7 +8385,7 @@ class Task:
         value = shown_value.number(text)
         if value is None or not (self.drawn_at() or not is_browser(self.hwnd) and only_title_bar(self.hwnd, items)):
             return None
-        point_at(self.emit, self.hwnd, "Setting " + into[:50], *(at or (500, 500)))
+        point_at(self.emit, self.hwnd, "Setting " + into[:50], *(at or (500, 500)), act="tap")
         begun, hwnd, last = time.time(), self.hwnd, []
 
         def read():
@@ -10041,7 +10046,7 @@ class Task:
                 except Exception:  # noqa: BLE001 - can't: said below
                     pressed = None
                 if pressed:
-                    point_at(self.emit, self.hwnd, "Clicked " + item["name"][:60], item["x"], item["y"])
+                    point_at(self.emit, self.hwnd, "Clicked " + item["name"][:60], item["x"], item["y"], act="tap")
                     agent.log_line(f"PRESSED by name ('{moved[:40]}' covers its spot) | {item['name'][:60]}")
                     return {"ok": True, "clicked": f"number {number}: '{item['name'][:80]}' (by name)"}
             if moved and self.suggestions_away(item):
@@ -10066,7 +10071,7 @@ class Task:
                 if not added:
                     return {"ok": False, "error": f"'{item['name'][:60]}' couldn't be added to the selection here. Do one "
                             "file at a time."}
-                point_at(self.emit, self.hwnd, "Also selecting " + item["name"][:50], item["x"], item["y"])
+                point_at(self.emit, self.hwnd, "Also selecting " + item["name"][:50], item["x"], item["y"], act="tap")
                 first = getattr(self, "picked", None) != (self.hwnd, self.title())
                 self.picked = (self.hwnd, self.title())
                 self.picked_at = (item["x"], item["y"])
@@ -12819,6 +12824,7 @@ def run(prompt, emit, voice=False, part=""):
                 reply = task.with_found(reply) + agent.tidy_downloads()
                 drawing.noted(task.pages_read())
                 emit("said", text=reply, **({"done": True} if task.did_it else {}))  # the island writes "Done" only then
+                cursor_goes(emit, task.did_it)
                 task.did_it = False
                 agent.remember(task.prompt, reply, tried=getattr(agent.TASK, "tried", True))
                 agent.TASK.tried = True
@@ -13928,4 +13934,5 @@ def run(prompt, emit, voice=False, part=""):
     if part:
         return reply  # the agent's report: the main agent makes the one answer
     drawing.noted(task.pages_read())
+    cursor_goes(emit, task.did_it)
     return agent.finish(prompt, task.with_found(reply), emit)

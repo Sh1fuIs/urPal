@@ -1,5 +1,5 @@
-"""What the user sees of every agent: urPal's own cursor (Buddy.cs: the same arrow, eyes, sparks, sizes and glide) in one of the
-colours of the island's look, and what it's doing in the same small bubble as urPal's own updates, filled with its colour and with Pal's face, at a fixed place at
+"""What the user sees of every agent: urPal's own cursor (Shifter.cs: an arrow that turns into what's being done; or the older one
+with Pal's eyes, Buddy.cs) in one of the colours of the island's look, and what it's doing in the same small bubble as urPal's own updates, filled with its colour and with Pal's face, at a fixed place at
 a little below the middle of its part of the screen. A bubble goes away by itself once it can have been read. The real mouse isn't touched, clicks go through all of it, and none of it is in the pictures Gemini gets.
 
 It's drawn by a process of its own (this file, run), so it can't hold an agent up: an agent looks at the open windows many times
@@ -27,11 +27,11 @@ def team(look=None):
 
 
 class Cursors:
-    """agents: [(name, "#RRGGBB", (left, top, width, height) of its part of the screen)], or none yet (add)."""
+    """agents: [(name, "#RRGGBB", (left, top, width, height) of its part of the screen)], or none yet (add). pal: the older cursor, with Pal's eyes."""
 
-    def __init__(self, agents=(), in_pictures=False):
+    def __init__(self, agents=(), in_pictures=False, pal=False):
         self.lock = threading.Lock()
-        self.shown = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + (["film"] if in_pictures else []),
+        self.shown = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + ["film"] * bool(in_pictures) + ["pal"] * bool(pal),
                                       stdin=subprocess.PIPE, creationflags=0x08000000)
         for name, colour, area in agents:
             self.add(name, colour, area)
@@ -39,8 +39,9 @@ class Cursors:
     def add(self, name, colour, area):
         self._tell("add", name, colour, *area)
 
-    def move(self, name, x, y):
-        self._tell("move", name, x, y)
+    def move(self, name, x=None, y=None, act=None):
+        """act: what it does there, for its shape (Shifter); without a spot it does it where it is."""
+        self._tell("move", name, "-" if x is None else x, "-" if y is None else y, act or "go")
 
     def say(self, name, text):
         self._tell("say", name, " ".join(str(text).split())[:200])
@@ -468,16 +469,145 @@ def eyes(canvas, left, middle, scale, colour, blink=False):
         plus.GdipDeletePath(bar)
 
 
-class Pal:
-    """One agent on the screen. Buddy.cs' Orange, Edge, Sparks, BlobArrow, Glide and Bubble, for this agent's colour."""
+# ---- the Shifter, as in Shifter.cs: the same shapes, times and sizes ----
+POINTS, TURNS, REST, TUMBLE, RING, DIP, DONE_STAYS, TYPES_AT_MOST = 72, 0.2, 1.0, 0.62, 0.5, 0.28, 1.6, 30  # seconds, but the first
+BIG, BEFORE, AFTER = 1.12, 20, 33  # its size; the room in its picture left of (above) its tip and right of (below) it
+SHADOW = (5, 4.2, 3.4, 2.6, 1.8, 1, 0.2)  # how far each layer of its soft shadow reaches
+DONE = 0xFF1FA79B
 
-    def __init__(self, colour, area, scale, film):
+
+def spread(corners):
+    """That many points, evenly along the outline through these corners: one shape can turn into another."""
+    sides = [(a, b, math.dist(a, b)) for a, b in zip(corners, corners[1:] + corners[:1])]
+    whole, made = sum(side[2] for side in sides), []
+    for n in range(POINTS):
+        at, side = whole * n / POINTS, 0
+        while at > sides[side][2] and side < len(sides) - 1:
+            at, side = at - sides[side][2], side + 1
+        (ax, ay), (bx, by), long = sides[side]
+        made.append((ax + (bx - ax) * at / long, ay + (by - ay) * at / long))
+    return made
+
+
+SHAPES = {"arrow": spread([(1.4, 1.4), (7.9, 19), (10.2, 10.2), (19, 7.9)]),
+          "line": spread([(-0.5, -9), (0.5, -9), (0.5, 9), (-0.5, 9)]),
+          "tile": spread([(4.6, 4.6), (15.4, 4.6), (15.4, 15.4), (4.6, 15.4)]),
+          "tick": spread([(2.6, 10.2), (4, 8.8), (8.4, 13.2), (17.4, 3.4), (18.9, 4.7), (8.5, 16.2)])}
+
+
+def paired(points, goal):
+    """The goal's points in the order that lets every point go the shortest way."""
+    best = min(range(POINTS), key=lambda turn: sum((points[n][0] - goal[(n + turn) % POINTS][0]) ** 2 + (points[n][1] - goal[(n + turn) % POINTS][1]) ** 2
+                                                   for n in range(0, POINTS, 3)))
+    return goal[best:] + goal[:best]
+
+
+def eased(part):
+    part = min(1.0, max(0.0, part))
+    return 2 * part * part if part < 0.5 else 1 - (2 - 2 * part) ** 2 / 2
+
+
+class Shifter:
+    """The cursor that turns into what's being done: an arrow goes and presses (a ring opens), a thin line types, a tile tumbles while
+    nothing moves it (the model thinks, a page loads), and a tick says it's done. Nothing ever waits for it."""
+
+    def __init__(self, scale, colour):
+        self.scale, self.colour, self.sheet = scale, colour, Picture((BEFORE + AFTER) * scale, (BEFORE + AFTER) * scale)
+        self.act, self.since, self.tiled, self.tapped = "go", time.time(), 0.0, 0.0
+        self.anew()
+
+    def anew(self):
+        """It went away: it comes back as an arrow."""
+        self.shape, self.points, self.old, self.new = "arrow", SHAPES["arrow"], SHAPES["arrow"], SHAPES["arrow"]
+        self.turned, self.armed, self.drawn = 1.0, False, None
+
+    def told(self, act):
+        """The next step. A press shows when the cursor is there (next), or at once when the step after it has come already."""
+        now = time.time()
+        if self.armed:
+            self.tapped = now
+        self.act, self.since, self.armed = act, now, act == "tap"
+
+    def over(self):
+        return self.act == "done" and time.time() - self.since >= DONE_STAYS
+
+    def wanted(self, now):
+        still = now - self.since
+        if self.act == "done":
+            return "tick"
+        if still < (TYPES_AT_MOST if self.act == "type" else REST if self.act == "typed" else 0):
+            return "line"
+        return "tile" if still >= REST else "arrow"
+
+    def next(self, now, dt, there):
+        """One moment further; there: the cursor has reached its spot. True when it looks different, and then it's drawn."""
+        if self.armed and there:
+            self.armed, self.tapped = False, now
+        want = self.wanted(now)
+        if want != self.shape:
+            self.old, self.new = self.points, paired(self.points, SHAPES[want])
+            self.shape, self.turned, self.tiled = want, 0.0, now
+        self.turned = min(1.0, self.turned + dt / TURNS)
+        part, turn = eased(self.turned), 0.0
+        if want == "tile":
+            rounds = (now - self.tiled) / TUMBLE
+            turn = (int(rounds) % 4 + eased((rounds - int(rounds)) * 1.5)) * math.pi / 2 * part
+        pressed, ring = (now - self.tapped) / DIP, (now - self.tapped) / RING
+        dip, ring = math.sin(pressed * math.pi) if 0 <= pressed < 1 else 0.0, ring if 0 <= ring < 1 else 1.0
+        look = (want, self.turned, round(turn, 3), round(dip, 3), ring)
+        if look == self.drawn:
+            return False
+        self.drawn = look
+        cos, sin = math.cos(turn), math.sin(turn)
+        self.points = []
+        for (ax, ay), (bx, by) in zip(self.old, self.new):
+            x, y = ax + (bx - ax) * part - 10, ay + (by - ay) * part - 10
+            self.points.append((10 + x * cos - y * sin, 10 + x * sin + y * cos))
+        self.draw(dip, ring, DONE if want == "tick" else self.colour)
+        return True
+
+    def draw(self, dip, ring, colour):
+        canvas, s, path = self.sheet.canvas, self.scale, V()
+        plus.GdipFlush(canvas, I(1))
+        ctypes.memset(self.sheet.bits, 0, self.sheet.size[0] * self.sheet.size[1] * 4)
+        k, tip = s * BIG * (1 - dip * 0.16), BEFORE * s
+        spots = [v for x, y in self.points for v in (tip + x * k, tip + y * k)]
+        plus.GdipCreatePath(I(0), ctypes.byref(path))
+        plus.GdipAddPathPolygon(path, (F * len(spots))(*spots), I(POINTS))
+        plus.GdipTranslateWorldTransform(canvas, F(0), F(2 * s), I(0))
+        for far in SHADOW:
+            outline(canvas, path, 0x0D000000, 6.4 * k + far * 2 * s)
+        plus.GdipResetWorldTransform(canvas)
+        if ring < 1:
+            pen, round_ = V(), (2 + 15 * (1 - (1 - ring) ** 3)) * s
+            plus.GdipCreatePen1(U(int(255 * (1 - ring)) << 24 | self.colour & 0xFFFFFF), F(2.2 * (1 - ring * 0.6) * s), I(0), ctypes.byref(pen))
+            plus.GdipDrawEllipse(canvas, pen, F(tip - round_), F(tip - round_), F(round_ * 2), F(round_ * 2))
+            plus.GdipDeletePen(pen)
+        outline(canvas, path, WHITE, 6.4 * k)
+        outline(canvas, path, colour, 3 * k)
+        fill(canvas, path, colour)
+        plus.GdipDeletePath(path)
+
+
+class Pal:
+    """One agent on the screen: its cursor, the Shifter or the older one (Buddy.cs' Orange, Edge, Sparks, BlobArrow), which glides
+    (Glide) to where it acts, and its bubble, in this agent's colour."""
+
+    def __init__(self, colour, area, scale, film, pal=False):
         self.area, self.scale = area, scale
         self.ink, self.peel, self.zest, self.rim, words = shades(colour)
         self.at = self.to = (area[0] + area[2] / 2, area[1] + area[3] / 2)
         self.speed, self.drawn_at, self.last, self.ticks = [0.0, 0.0], None, time.time(), 0
         self.card, self.pointer = Layer(film), Layer(film)
         self.words = Bubble(self.card, area, scale, words, self.peel)
+        self.shifter = None if pal else Shifter(scale, self.peel)
+        if pal:
+            self.draw_arrow()
+            self.draw_pill()
+        self.say(STARTING)
+
+    def draw_arrow(self):
+        scale = self.scale
         f = 1.05 * scale
         self.arrow = V()
         plus.GdipCreatePath(I(0), ctypes.byref(self.arrow))
@@ -497,11 +627,19 @@ class Pal:
             plus.GdipSetPenLineCap197819(pen, I(2), I(2), I(0))
             self.pens.append(pen)
 
-        self.draw_pill()
-        self.say(STARTING)
-
     def say(self, text):
         self.words.say(text)
+        if self.shifter and text.startswith("Done"):
+            self.shifter.told("done")
+
+    def move(self, x, y, act):
+        if x is not None:
+            if self.shifter and self.shifter.over():  # it had gone: it comes back where it acts
+                self.at, self.speed = (x, y), [0.0, 0.0]
+                self.shifter.anew()
+            self.to = (x, y)
+        if self.shifter:
+            self.shifter.told(act)
 
     def draw_pill(self):
         s, k = self.scale, self.scale * 1.35
@@ -559,7 +697,9 @@ class Pal:
         self.at = tuple(at)
         if max(abs(self.to[n] - self.at[n]) for n in (0, 1)) < 0.5 and sum(map(abs, self.speed)) < 20:
             self.at, self.speed = self.to, [0.0, 0.0]
-        if self.ticks % 2 == 0 or self.at != self.drawn_at:
+        if self.shifter:
+            self.shift(now, dt)
+        elif self.ticks % 2 == 0 or self.at != self.drawn_at:
             self.sparks()
             tip = int(3 * self.scale)
             self.pointer.show(self.frame, round(self.at[0]) - tip, round(self.at[1]) - tip)
@@ -570,8 +710,18 @@ class Pal:
                 self.card.keep_on_top()
             self.pointer.keep_on_top()
 
+    def shift(self, now, dt):
+        if self.shifter.over():
+            self.drawn_at = None
+            return self.pointer.hide()
+        changed = self.shifter.next(now, dt, max(abs(self.to[n] - self.at[n]) for n in (0, 1)) < 3 * self.scale)
+        if changed or self.at != self.drawn_at:
+            tip = int(BEFORE * self.scale)
+            self.pointer.show(self.shifter.sheet, round(self.at[0]) - tip, round(self.at[1]) - tip)
+            self.drawn_at = self.at
 
-def show(film):
+
+def show(film, pal=False):
     drawing()
     user.SetProcessDPIAware()
     user.GetDC.restype, gdi.GetDeviceCaps.argtypes = w.HDC, [w.HDC, I]
@@ -597,17 +747,17 @@ def show(film):
             if job == "close":
                 return
             if job == "add" and len(rest) == 6:
-                pals[rest[0]] = Pal(rest[1], [int(v) for v in rest[2:]], scale, film)
+                pals[rest[0]] = Pal(rest[1], [int(v) for v in rest[2:]], scale, film, pal)
             elif len(rest) >= 2 and rest[0] in pals:
-                pal = pals[rest[0]]
-                if job == "move" and len(rest) == 3:
-                    pal.to = (float(rest[1]), float(rest[2]))
+                one = pals[rest[0]]
+                if job == "move" and len(rest) == 4:
+                    one.move(*(None if v == "-" else float(v) for v in rest[1:3]), rest[3])
                 elif job == "say" and rest[1]:
-                    pal.say(rest[1])
-        for pal in pals.values():
-            pal.tick()
+                    one.say(rest[1])
+        for one in pals.values():
+            one.tick()
         user.MsgWaitForMultipleObjectsEx(0, None, 12, 0x04FF, 4)
 
 
 if __name__ == "__main__":
-    show("film" in sys.argv[1:])
+    show("film" in sys.argv[1:], "pal" in sys.argv[1:])
