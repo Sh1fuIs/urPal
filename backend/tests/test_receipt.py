@@ -171,6 +171,12 @@ class OnTheScreen(unittest.TestCase):
         self.assertIn("postToLauncher('buddy receipt away')", text("frontend/project/lib/jarvis/use-jarvis.ts"))  # a drawing comes up in the same place
         self.assertNotRegex(self.receipt, r"Thread\.Sleep|\.Wait\(|\.Result\b(?! =)")
 
+    def test_its_letters_are_loaded_before_anything_is_clicked(self):
+        # Measured on the real screen: the first picture held the program up for 19 ms, just when a click may wait for the island to make way.
+        self.assertIn('Receipt.Asked("", 0); }', self.buddy[self.buddy.index('if (part[1] == "work")'):self.buddy.index('else if (part[1] == "place"')])
+        asked = self.receipt[self.receipt.index("public static void Asked("):self.receipt.index("public static void Did(")]
+        self.assertRegex(asked, r"if \(image != null \|\| !wanted\) return;[^}]*Paint\(g,")
+
     def test_it_can_be_turned_off(self):
         self.assertIn("usePref('urpal-receipt')", text("frontend/project/lib/jarvis/launcher.ts"))
         self.assertIn("buddy receipt ${printed ? 'on' : 'off'}", text("frontend/project/components/jarvis/fast-mode.tsx"))

@@ -68,6 +68,10 @@ static class Receipt {
         over = undone = DateTime.MinValue;
         size = rows = 0;
         button.Gone();
+        if (image != null || !wanted) return;
+        // The first picture of all takes some 15 ms more, for its letters: made when the first request begins, while nothing is clicked yet.
+        Anew(8, 8);
+        using (Graphics g = Graphics.FromImage(image)) Paint(g, 1, Head, Near, began, Ink);
     }
 
     // One more step is finished. agent: its colour, or "-"; from: urPal's cursor, when it's there. A dot flies from it to the new line.

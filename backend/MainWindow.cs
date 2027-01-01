@@ -89,6 +89,7 @@ class MainWindow : Form {
         Page();
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 9);  // SW_RESTORE: to the size it had
+        BringToFront();  // one that made way (WndProc) can still have the keyboard: Activate alone left it behind the others
         Activate();
     }
 

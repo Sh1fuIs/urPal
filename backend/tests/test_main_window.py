@@ -154,6 +154,12 @@ class ItsOwnWindow(unittest.TestCase):
         self.assertIn("message.Msg != IslandWindow.MakeWay", window)
         self.assertIn("main.Unseen(unseen && !recorded.Checked);", launcher)
 
+    def test_opening_it_brings_it_up_again_after_it_made_way(self):
+        # Found on the real screen: it lay behind the others, and a click on the icon by the clock did nothing.
+        window = text("backend/MainWindow.cs")
+        opens = window[window.index("public void Open()"):window.index("public void Away()")]
+        self.assertLess(opens.index("BringToFront();"), opens.index("Activate();"))
+
     def test_only_urpals_own_page_is_shown_and_listened_to(self):
         window = text("backend/MainWindow.cs")
         for guard in ("if (!Ours(goes.Uri)) goes.Cancel = true;", "asks.Handled = true;", "if (Ours(message.Source) && Said != null)"):
