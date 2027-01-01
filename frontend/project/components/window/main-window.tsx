@@ -7,6 +7,7 @@ import { FAST_LOOKS, useFastLook } from '@/lib/jarvis/looks'
 import { Home } from './home'
 import { About, chromeOf, Connections } from './links'
 import { calm, glide } from './parts'
+import { Recommend } from './recommend'
 import { Look, Privacy, Tasks, Voice } from './settings'
 import { spaced, stateOf, useShared, type Shared } from './shared'
 
@@ -104,6 +105,7 @@ export function MainWindow() {
           </button>
         ))}
       </nav>
+      <Recommend ear={shared.ear} seen={shared.seen} />
       {Inside && (
         <section key={page} ref={inside} className="in" aria-label={name}>
           <div className="scroll">

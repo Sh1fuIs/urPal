@@ -22,6 +22,7 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 import agent
 import chrome_agents
@@ -421,10 +422,24 @@ def setup_asset(release):
     return None
 
 
-def fetch_setup(setup, target):
+def windows_learns(url):
+    """Has Windows look at a site itself, once. It fetches an authority it doesn't have yet then, and Python, which only knows those Windows has, trusts the site from there on. Only the
+    top of the site is asked for, and nothing of the answer is used."""
+    parts = urlsplit(url)
+    try:
+        subprocess.run([str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"), "-sI", "-m", "10", "-o", "NUL", f"{parts.scheme}://{parts.netloc}/"],
+                       timeout=15, creationflags=0x08000000, stdin=subprocess.DEVNULL)  # CREATE_NO_WINDOW
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+fetching = {"got": 0, "size": 0}  # how far the update's download is, for the page's bar
+
+
+def fetch_setup(setup, target, more=None):
     """Writes the Setup to target and gives its size and SHA-256. It's asked for where the update check asks (api.github.com) and only then at github.com: another authority vouches for that
-    one, and Python knows just the ones Windows has fetched for its own programs so far. On such a PC the card came up and the download failed. A broken connection goes on where it stopped."""
-    ways, digest, size, most, moved = list(setup["urls"]), hashlib.sha256(), 0, 0, time.time()
+    one, and Python knows just the ones Windows has fetched for its own programs so far. On such a PC the card came up and the download failed. A broken connection goes on where it stopped. more: called with the bytes there are so far."""
+    ways, digest, size, most, moved, taught = list(setup["urls"]), hashlib.sha256(), 0, 0, time.time(), set()
     with open(target, "wb") as out:
         while size < setup["size"]:
             way, why, refused = ways[0], ConnectionError("the connection ended too early"), False
@@ -443,10 +458,16 @@ def fetch_setup(setup, target):
                         out.write(chunk)
                         if size > most:
                             most, moved = size, time.time()
+                        if more:
+                            more(size)
             except HTTPError as error:
                 why, refused = error, error.code < 500
             except (OSError, HTTPException) as error:
                 why, refused = error, isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError)
+                if refused and len(ways) == 1 and way not in taught:  # no other address left
+                    taught.add(way)
+                    windows_learns(way)
+                    refused = False
             if size >= setup["size"]:
                 break
             ways = ways[1:] + ([] if refused else [way])  # the other address next; one that says no isn't asked again
@@ -483,7 +504,8 @@ def update_now():
     try:
         folder.mkdir(parents=True, exist_ok=True)
         clear()
-        size, digest = fetch_setup(setup, target)
+        fetching.update(got=0, size=setup["size"])
+        size, digest = fetch_setup(setup, target, lambda got: fetching.update(got=got))
         if size != setup["size"] or digest != setup["sha256"]:
             problem = "The download didn't match the one on GitHub, so urPal deleted it. Try again later."
             raise ValueError(f"{size} bytes instead of {setup['size']}, or other ones")
@@ -652,6 +674,11 @@ def handle(payload):
             return 200, {"opened": True}
         if action == "update_now":
             return update_now()
+        if action == "update_progress":
+            return 200, dict(fetching)
+        if action in ("ear", "ear_get", "ear_stop", "set_ear"):  # urPal's own listener
+            import ear_files  # here, not at the top: it imports library
+            return 200, {"ear": ear_files.now, "ear_get": ear_files.get, "ear_stop": ear_files.stop}[action]() if action != "set_ear" else ear_files.choose(payload.get("on") is True)
         if action == "prefs":
             return 200, {"prefs": prefs()}
         if action == "set_prefs":

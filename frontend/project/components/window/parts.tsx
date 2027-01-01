@@ -186,6 +186,9 @@ export function Write({ name, placeholder, button, busy, secret, does, onLeave }
 }
 
 export const State = ({ children, off }: { children: ReactNode; off?: boolean }) => <span className="state" data-off={off || undefined}>{children}</span>
+/** A download: the classic bar that fills up. */
+export const Filling = ({ part, name }: { part: number; name: string }) =>
+  <span className="filling" role="progressbar" aria-label={name} aria-valuenow={Math.round(part)}><i style={{ width: `${part}%` }} /></span>
 export const Bar = ({ part }: { part: number }) => <span className="bar" role="img" aria-label={`${part}%`}><i style={{ width: `${part}%` }} /></span>
 
 /** Ctrl, Alt and the key, as they look on a keyboard. */

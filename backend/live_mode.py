@@ -293,9 +293,10 @@ SAID_MEANWHILE = ("(urPal: this was said just now, and it wasn't written down fo
 SAID_UNWRITTEN = ("(urPal: this was said just now, and it wasn't written down for you: {words}\nIs it a request to you? Do it now, if it isn't done already. Is it unfinished, or does it leave out what you "
                   "need? Then call done with a short question about the missing part as the reply (\"Open what?\"). Is it no request to you (a remark, a video, somebody else in "
                   "the room)? Call no tool and say nothing.)")
-EAR_WROTE = ("(urPal: a second, very exact listener wrote down what was just said: {words}\nGo by these words. Only the name of an app, a person or a site may be spelled wrong in them: take "
-             "the one that sounds like it. Did you hear another language, a video, or somebody who doesn't talk to you? Then go by the sound.)")
-OWN_LATE = 3  # seconds after a piece in which the Live session's words for it may still come
+EAR_WROTE = ("(urPal: a second listener wrote down what was just said: {words}\nIt's quick and can be wrong, most of all with names. Go by what you hear. Only where you aren't sure of a word, let this "
+             "help you.)")
+SAME_WORDS = 0.5  # this much of what the session wrote is also in what urPal's own listener wrote: then the session's are better. On 50 checked recordings each of the two had 33
+# right and this 36, and of 23 phrases said to it ten were better from the session ("how many downloads", "close Chrome") and none worse
 ITS_NAME = re.compile(r"(urpal)*(u|ur|urp|urpa)?")  # what a noise gets written down as: the first name on the listening list, or its beginning
 QUESTION_ENDS = ("?", "\uff1f", "\u061f")
 ANSWERS_SOON = 20  # seconds after a question of urPal's own in which words are taken for the answer to it, whoever's voice they sound like
@@ -12881,7 +12882,7 @@ def run(prompt, emit, voice=False, part=""):
     first_told = -1  # the task in which a question back, with nothing opened, was sent to look first
     half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
     old_answer = ""  # the last spoken task's answer, when steps were done for it
-    own_shown = 0  # voice mode: the last piece for which the words of urPal's own listener were taken
+    own_shown = (0, False)  # voice mode: the last piece that both wrote down, and whether the words of urPal's own listener were taken
     answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
     reopened, opened, leaving = 0, time.time(), False  # fresh sessions in a row, when this one began, whether Gemini said it will close it
 
@@ -12945,19 +12946,25 @@ def run(prompt, emit, voice=False, part=""):
         agent.log_line(f"FAST voice: words from the second listener after {time.time() - began:.1f}s{'' if waiting else ', not needed any more'}: {len(words)} letters")
 
     def own_words(words):
-        """Voice mode: the Live session wrote down some words, and urPal's own listener did too: its words count, once for each piece. In another alphabet the
-        user speaks a language it wasn't told about, and the session's own are right."""
+        """Voice mode: the Live session wrote down some words. They count, unless urPal's own listener heard something else altogether: then the session took the sound for another
+        language or for a noise. Real: "Can you open Roblox?" came back in French. Decided once for each piece."""
         nonlocal own_shown
         number = pieces.count - bool(pieces.speaking)
         ours = pieces.own_words(number)
-        if not ours or any(ch.isalpha() and ord(ch) > 0x24F for ch in words) and not any(ord(ch) > 0x24F for ch in ours):
+        if not ours:
             return words
-        if number <= own_shown:
-            return ""
-        late = [piece[0] for piece in list(pieces.story) if own_shown < piece[0] < number and piece[3] is None and pieces.ended - piece[2] < OWN_LATE]
-        own_shown = number
-        agent.log_line(f"FAST voice: own listener after {pieces.wrote[number].took:.2f} s: {ours[:120]} | the session: {words.strip()[:120]}")
-        return " " + " ".join([one for one in map(pieces.own_words, late) if one] + [ours])
+        if own_shown[0] != number:
+            plain = [" ".join(re.findall(r"\w+", one.casefold())) for one in (words, ours)]
+            same = sum(block.size for block in difflib.SequenceMatcher(None, *plain, autojunk=False).get_matching_blocks() if block.size > 1)
+            own_shown = (number, plain[0] not in plain[1] and same < SAME_WORDS * len(plain[0]))
+            agent.log_line(f"FAST voice: own listener after {pieces.wrote[number].took:.2f} s: {ours[:120]} | the session: {words.strip()[:120]} | taken: {'own' if own_shown[1] else 'the session'}")
+            return " " + ours if own_shown[1] else words
+        return "" if own_shown[1] else words
+
+    def live_words(words):
+        """Voice mode: what they're saying, on the island while they say it. Nothing is done about it, and the words that count take its place."""
+        if not answers.card:
+            emit("hearing", text=join_heard("" if task.idle or time.time() - last_words > CAPTION_GAP else caption, " " + words).strip()[-300:])
 
     def alike(one, other):
         plain = [re.sub(r"\W+", "", words.casefold()) for words in (one, other)]
@@ -13057,8 +13064,9 @@ def run(prompt, emit, voice=False, part=""):
             task.talking = lambda: bool(pieces) and pieces.talking()  # ends a wait: "pause it" was heard, and it went on waiting for the page
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
-            pieces.ear = own_ear.start(agent.DATA / "cohere", languages())
-            pieces.on_own = lambda words: answers.card or live.text(EAR_WROTE.format(words=words[:600]))
+            pieces.ear = own_ear.start(agent.DATA / "cohere", languages()) if agent.answer_memory.setting("own_ear", "on") == "on" else None
+            pieces.on_own = lambda words: answers.card or (live_words(words), live.text(EAR_WROTE.format(words=words[:600])))
+            pieces.on_live = live_words
             pieces.on_later = listen_aside
             pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
             feed.send_to(pieces)

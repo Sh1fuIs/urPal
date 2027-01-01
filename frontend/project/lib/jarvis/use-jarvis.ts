@@ -13,6 +13,7 @@ const ERROR_VISIBLE_MS = 4000
 const HEARD_VISIBLE_MS = 5000
 const SAID_VISIBLE_MS = 7000
 const SAID_LONGEST_MS = 20000
+const UNHEARD_MS = 4000  // words shown while they were said go again when none that count came by then
 const SAID_LEAST_MS = 700  // "Done" is up at least this long, so it's no flash when they speak at once
 const CONNECTION_ERROR_TEXT = "Couldn't reach urPal. Check that the backend is running."
 // Status lines a tool sends about itself; they replace its step's generic text ("Researching" → "Researching · …").
@@ -40,6 +41,7 @@ export function useJarvis() {
   const [voice, setVoice] = useState<{ heard: string; said: string; done?: boolean; speaking?: boolean } | null>(null)
   const voiceTurn = useRef(0)
   const saidAt = useRef(0)
+  const unheard = useRef<number | undefined>(undefined), counted = useRef('')  // words shown while they were said and that nothing confirms yet; the last ones that count
   const answerUp = useRef(false)  // voice mode: the bubble may still show the last answer
   // Fast urPal's drawing for the last answer (picture-card.tsx). It's asked for once the answer is up, so nothing waits for it.
   const [picture, setPicture] = useState<{ picture: Picture; high: boolean } | null>(null)
@@ -122,7 +124,16 @@ export function useJarvis() {
         for await (const event of sendPrompt(prompt, controller.signal, questionId, fast, undo)) {
           if (controller.signal.aborted) return
 
+          if (event.type === 'hearing') {
+            // Shown while it's being said. When no words that count follow (a TV, somebody else), it goes again.
+            window.clearTimeout(unheard.current)
+            unheard.current = window.setTimeout(() => setVoice(current => current && { ...current, heard: counted.current }), UNHEARD_MS)
+            setVoice({ heard: event.text, said: '' })
+            continue
+          }
           if (event.type === 'heard') {
+            window.clearTimeout(unheard.current)
+            counted.current = event.caption ?? event.text
             const words = event.text
             const turn = event.turn ?? 1
             setVoice({ heard: event.caption ?? words, said: '' })

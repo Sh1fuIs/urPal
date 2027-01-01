@@ -5,11 +5,12 @@ import { useEffect, useRef, useState } from 'react'
 import { VOICE_KEY } from '@/lib/jarvis/approval-keys'
 import { FULLSCREEN, SUMMON } from '@/lib/jarvis/away'
 import { CURSORS, postToLauncher, useCursor, useCursorWords, usePref, useReceipt } from '@/lib/jarvis/launcher'
+import { mb, progress, type Ear } from '@/lib/jarvis/ear'
 import { library } from '@/lib/jarvis/library'
 import { FAST_LOOKS, useFastLook } from '@/lib/jarvis/looks'
 import { useFromLauncher, useLevel } from '@/lib/jarvis/pages'
 import { setPrefValue } from '@/lib/jarvis/prefs'
-import { Choice, glide, Keys, Lines, Menu, Row, State, Switch, useAlive, why, Write } from './parts'
+import { Choice, Filling, glide, Keys, Lines, Menu, Row, State, Switch, useAlive, why, Write } from './parts'
 import type { Shared } from './shared'
 
 /* ---- voice ---- */
@@ -74,7 +75,22 @@ function Level() {
 
 type Microphones = { list: string[]; chosen: string; usual: string }
 
-export function Voice({ shared: { island, keys, seen } }: { shared: Shared }) {
+/** Who writes down what you say. With the download when Cohere isn't there yet. */
+function Writer({ ear: { ear, busy, part, get, stop, choose }, listening }: { ear: Ear; listening: boolean }) {
+  const [changed, setChanged] = useState(false)
+  if (!ear?.knows) return null
+  const below = busy ? <><Filling name="Cohere" part={part} /><p role="status">{progress(ear)}</p></>
+    : ear.state === 'stuck' ? <p role="alert">{ear.message} <button type="button" className="link" onClick={() => postToLauncher('restart')}>Restart Fast urPal</button></p>
+      : ear.message ? <p role="alert">{ear.message}</p> : changed && listening && <p>From the next time you turn listening on.</p>
+  return <Row title="Who writes down your words" below={below}
+    note={!ear.there ? 'Gemini alone. With Cohere on your PC, the two catch more of what you say.' : ear.on ? 'Cohere, on your PC, together with Gemini.' : 'Gemini alone.'}>
+    {ear.there && !busy ? <Choice name="Who writes down your words" value={ear.on ? 'both' : 'one'} options={[['both', 'Cohere and Gemini'], ['one', 'Gemini only']]} onChange={value => { setChanged(true); choose(value === 'both') }} />
+      : busy ? ear.state === 'getting' && <button type="button" className="btn" onClick={stop}>Cancel</button>
+        : <button type="button" className="btn" data-main onClick={get}>{`Download · ${mb(ear.size)} MB`}</button>}
+  </Row>
+}
+
+export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared }) {
   const [spoken, setSpoken] = usePref('urpal-voice-yes', true)
   const [said, setSaid] = useState(''), [trouble, setTrouble] = useState('')
   const [mics, setMics] = useState<Microphones | null>(null)
@@ -89,6 +105,7 @@ export function Voice({ shared: { island, keys, seen } }: { shared: Shared }) {
       {names.length > 0 && <Menu name="Microphone" value={mics!.chosen} onChange={choose}
         options={[['', 'The one Windows uses'], ...names.map((name): [string, string] => [name, mics!.list.includes(name) ? name : `${name} (not there now)`])]} />}
     </Row>
+    <Writer ear={ear} listening={listening} />
     <Row title="Say yes by voice" note={spoken ? 'For simple cards. Anything risky still needs your click.' : 'Every card needs your click. You can still say no.'}><Switch name="Say yes by voice" on={spoken} onChange={setSpoken} /></Row>
   </>)
 }

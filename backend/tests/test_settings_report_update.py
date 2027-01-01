@@ -187,9 +187,12 @@ class UpdateNow(unittest.TestCase):
             found.status, found.broken = status, broken
             return found
         with patch.object(library, "urlopen", side_effect=fake_urlopen), patch.object(library.subprocess, "Popen", side_effect=start) as started, \
-                patch.object(library, "FETCH_WAIT", 0), patch.object(agent, "log_line", side_effect=log.append):
+                patch.object(library, "FETCH_WAIT", 0), patch.object(library, "windows_learns", self.learned.append), patch.object(agent, "log_line", side_effect=log.append):
             code, result = library.update_now()
         return code, result, started, asked, log
+
+    def setUp(self):
+        self.learned = []  # the addresses Windows was asked to look at
 
     UNKNOWN = URLError(ssl.SSLCertVerificationError(1, "certificate verify failed: unable to get local issuer certificate"))
 
@@ -207,10 +210,19 @@ class UpdateNow(unittest.TestCase):
 
     def test_when_neither_is_trusted_it_says_so_at_once_and_the_log_says_why(self):
         code, result, started, asked, log = self.fetched(self.UNKNOWN)
-        self.assertEqual((code, len(asked)), (502, 2))  # each asked once: waiting doesn't help
+        self.assertEqual((code, len(asked)), (502, 3))  # each asked once, and the last one again after Windows had looked at it: waiting doesn't help
+        self.assertEqual(self.learned, [SETUP])
         self.assertIn("didn't finish", result["message"])
         self.assertIn("unable to get local issuer certificate", log[-1])
         started.assert_not_called()
+
+    def test_windows_gets_to_know_the_site_and_then_it_works(self):
+        code, result, _, asked, _ = self.fetched(self.UNKNOWN, self.UNKNOWN, self.BODY)
+        self.assertEqual((code, result["started"], len(asked)), (200, True, 3))
+
+    def test_the_page_can_ask_how_far_it_is(self):
+        self.fetched(self.BODY)
+        self.assertEqual(library.handle({"action": "update_progress"}), (200, {"got": len(self.BODY), "size": len(self.BODY)}))
 
     def test_a_broken_connection_goes_on_where_it_stopped(self):
         for broken in (ConnectionResetError("reset"), TimeoutError("timed out"), None):

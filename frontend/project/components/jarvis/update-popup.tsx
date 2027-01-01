@@ -38,10 +38,11 @@ export function UpdatePopup({ update, visible, look }: { update: UpdateInfo | nu
           <X className="size-[18px]" strokeWidth={2.6} aria-hidden="true" />
         </button>
         <p className="mt-1 text-[14.5px] font-semibold">Version {update.latest} is ready. You have {update.current}.</p>
-        <div className="mt-3.5 flex gap-2">
-          <button type="button" disabled={busy} onClick={() => void updater.start()} className="pond-card-first">{updater.state === 'working' ? 'Downloading…' : 'Update now'}</button>
-          <button type="button" onClick={() => setDismissed(true)} className="pond-card-second">Later</button>
-        </div>
+        {busy ? <div className="pond-card-bar" role="progressbar" aria-label="Download" aria-valuenow={Math.round(updater.part)}><i style={{ width: `${updater.part}%` }} /></div>
+          : <div className="mt-3.5 flex gap-2">
+            <button type="button" onClick={() => void updater.start()} className="pond-card-first">Update now</button>
+            <button type="button" onClick={() => setDismissed(true)} className="pond-card-second">Later</button>
+          </div>}
         <p className="mt-3 text-[12px] leading-snug font-medium" role="status">{about}{byHand}</p>
       </PondCard>
     </dialog>

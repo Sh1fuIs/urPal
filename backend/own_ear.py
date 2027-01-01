@@ -96,21 +96,26 @@ def serve(folder, language):
 class Asked:
     """One sound that was given to it, and its words once they're there."""
 
-    def __init__(self, sound):
-        self.sound, self.words, self.done, self.at, self.took = sound, "", threading.Event(), time.time(), 0
+    def __init__(self, sound, then=None):
+        self.sound, self.words, self.done, self.at, self.took, self.then = sound, "", threading.Event(), time.time(), 0, then
 
 
 class Ear:
     def __init__(self, folder, language):
         self.language, self.next, self.more, self.over, self.ready = language, collections.deque(maxlen=1), threading.Event(), False, False
+        self.working = False
         self.took = collections.deque(maxlen=200)
         self.process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(folder), language], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         threading.Thread(target=self._work, daemon=True, name="urPal own ear").start()
 
-    def ask(self, sound):
-        """Gives it a sound. Only the newest one waits: an older one was a pause in the middle of the same words."""
-        asked = Asked(sound)
+    def free(self):
+        """Whether it has nothing to do: the words that are shown while somebody speaks never make the ones that count wait."""
+        return self.ready and not self.working and not self.next
+
+    def ask(self, sound, then=None):
+        """Gives it a sound. Only the newest one waits: an older one was a pause in the middle of the same words. then: called with the words."""
+        asked = Asked(sound, then)
         if self.ready and not self.over:
             self.next.append(asked)
             self.more.set()
@@ -125,7 +130,7 @@ class Ear:
                 self.more.wait()
                 self.more.clear()
                 while self.next:
-                    asked = self.next.popleft()
+                    asked, self.working = self.next.popleft(), True
                     give(self.process.stdin, asked.sound)
                     words = part(self.process.stdout)
                     if words is None:
@@ -133,6 +138,12 @@ class Ear:
                     asked.words, asked.took = words.decode("utf-8", "replace"), time.time() - asked.at
                     self.took.append(asked.took)
                     asked.done.set()
+                    self.working = False
+                    if asked.then and asked.words:
+                        try:
+                            asked.then(asked.words)
+                        except Exception:  # noqa: BLE001 - only the words on the island: the page may be gone
+                            pass
         except (OSError, ValueError):
             pass
         self.close()

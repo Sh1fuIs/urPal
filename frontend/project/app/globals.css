@@ -326,6 +326,8 @@
 .pond-card-first { background: var(--card-ink); color: var(--card-on); }
 .pond-card-first:hover:not(:disabled) { background: #54210f; }
 .pond-card-first:disabled { opacity: 0.6; }
+.pond-card-bar { margin: 18px 0 4px; height: 8px; border-radius: 4px; background: var(--card-veil); overflow: hidden; }
+.pond-card-bar i { display: block; height: 100%; border-radius: 4px; background: var(--card-ink); transition: width .3s linear; }
 .pond-card-second { background: var(--card-veil); }
 .pond-card-second:hover { background: rgb(70 20 0 / 0.22); }
 .pond-card button:focus-visible { outline: 2px solid var(--card-ink); outline-offset: 2px; }

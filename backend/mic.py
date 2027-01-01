@@ -278,6 +278,7 @@ class Pieces:
     It goes by how loud the sound is against the room and against this user's own voice, and by its pitch, never by words. Loudness against
     the room alone took a breath, a key or a mouse click for the user: each held back every step for 4 s and cut off what Gemini was deciding."""
     FIRST, REST = 5, 5      # pieces of 100 ms: the quiet that ends the first piece, and the ones after it. 3 cut 16 of 43 pieces while the user was still talking
+    LIVE = 3  # pieces of 100 ms between two looks at what's being said, for the words on the island
     PAUSE, OWN_WAIT = 2, 0.3  # this much quiet, and urPal's own listener gets what was said so far; seconds the end of a piece waits for its words at most
     STARTS = 2              # loud pieces of the last 3 that make speech: a single click or tap isn't
     VOICED = 2              # of the last pieces, how many need a voice's pitch
@@ -376,6 +377,7 @@ class Pieces:
         self.ear, self.asked = None, None  # urPal's own listener (own_ear.py), and what it was asked about the piece being said now
         self.wrote = collections.OrderedDict()  # number: what it was asked about that piece, with its words once they're there
         self.on_own = None  # called with its words just before the end of a piece
+        self.on_live = None  # called with its words while they're still speaking, a few times a second
         self.on_wordless = None  # called with the number and the sound of a piece that somebody said and that has no words yet
 
     def loud(self, sound):
@@ -599,6 +601,9 @@ class Pieces:
         self.under = self.under + 1 if level <= self.music * self.ABOVE else 0
         if self.ear and (not self.gap or self.gap == self.PAUSE):  # at the first quiet moment, so that its words are there when the piece ends and nothing waits for them
             self.asked = self.ear.ask(b"".join(self.saying)) if self.gap else None
+        if self.ear and self.on_live and self.told and not self.gap and self.length % self.LIVE == 0 and self.ear.free():
+            number = self.count
+            self.ear.ask(b"".join(self.saying), lambda words: self.count == number and self.speaking and self.on_live(words))
         if self.length >= self.LONGEST and (self.sung < self.LONGEST / 5 or self.story and self.story[-1][3] is None and self.story[-1][4]):
             self.room = max(self.room, level / 2)  # 10 s and hardly any voice in it, or a second one this long and no words in the first: the room is this loud
         if self.gap >= (self.FIRST if self.first else self.REST) and not (self.joined and self.waiting) or self.length >= self.LONGEST \

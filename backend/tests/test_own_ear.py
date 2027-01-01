@@ -25,8 +25,16 @@ class Pretend:
     def __init__(self, *words, after=0.0):
         self.words, self.after, self.sounds = list(words), after, []
 
-    def ask(self, sound):
+    def free(self):
+        return self.live
+
+    live = False
+
+    def ask(self, sound, then=None):
         asked = own_ear.Asked(sound)
+        if then:
+            then("open")
+            return asked
         self.sounds.append(sound)
         asked.words, late = (self.words.pop(0) if len(self.words) > 1 else self.words[0]), self.after
         threading.Timer(late, asked.done.set).start() if late else asked.done.set()
@@ -37,10 +45,11 @@ class Pretend:
 
 
 class WithTheSound(unittest.TestCase):
-    def say(self, ear, *sounds, known=0):
+    def say(self, ear, *sounds, known=0, live=None):
         went = []
         pieces = mic.Pieces(lambda sound: went.append("sound"), went.append)
         pieces.ear, pieces.on_own, pieces.voice = ear, lambda words: went.append("words: " + words), known
+        pieces.on_live, pieces.on_voice = live, lambda: None
         for sound in [QUIET] * 8 + list(sounds) + [QUIET] * 8:
             pieces(sound)
         return pieces, [what for what in went if what != "sound"]
@@ -56,6 +65,13 @@ class WithTheSound(unittest.TestCase):
         pieces, went = self.say(ear, *[voice(5000)] * 6, QUIET, QUIET, QUIET, *[voice(5000)] * 6)
         self.assertEqual([what for what in went if what.startswith("words")], ["words: open YouTube"])
         self.assertGreater(len(ear.sounds[1]), 1.5 * len(ear.sounds[0]))
+
+    def test_the_words_are_shown_while_they_are_said(self):
+        ear, shown = Pretend("open YouTube"), []
+        ear.live = True
+        _, went = self.say(ear, *[voice(5000)] * 10, live=shown.append)
+        self.assertGreater(len(shown), 1)
+        self.assertEqual((set(shown), went), ({"open"}, ["activityStart", "words: open YouTube", "activityEnd"]))
 
     def test_a_slow_one_holds_nothing_up_for_long(self):
         with patch.object(mic.Pieces, "OWN_WAIT", 0.05):
@@ -80,20 +96,24 @@ class InVoiceMode(Spoken):
             (live,), events, steps = self.run_voice(fast.FakeLive(list(script)))
         return live, [fields["text"] for kind, fields in events if kind == "heard"], steps
 
-    def test_its_words_are_the_users_and_shown_once(self):
-        live, heard, steps = self.run_with(Pretend("Type in Claude."), said("I've been"), said(" cloned"), call("click", name="Write"), call("done", reply="Done."), self.CLOSED)
-        self.assertEqual(heard, ["Type in Claude."])
-        self.assertTrue([text for text in live.texts if "Type in Claude." in text and "second, very exact" in text])
-        self.assertEqual(steps, [("click", {"name": "Write"})])
+    def test_the_sessions_words_count_when_both_heard_about_the_same(self):
+        # Real: "How many dollars it has?" for "how many downloads it has".
+        live, heard, steps = self.run_with(Pretend("How many dollars it has?"), said("How many downloads"), said(" it has?"), call("click", name="Releases"), call("done", reply="Done."), self.CLOSED)
+        self.assertEqual(heard[-1], "How many downloads it has?")
+        self.assertTrue([text for text in live.texts if "dollars" in text and "can be wrong" in text])
+        self.assertEqual(steps, [("click", {"name": "Releases"})])
 
-    def test_another_language_stays_as_gemini_wrote_it(self):
-        self.assertEqual(self.run_with(Pretend("You to cola"), said("यूट्यूब खोलो"), call("done", reply="Done."), self.CLOSED)[1], ["यूट्यूब खोलो"])
+    def test_its_own_count_when_the_session_heard_something_else_altogether(self):
+        # Real: "Can you open Roblox?" was written down in French, and other requests in Hindi or Spanish.
+        for written in (("बहुत है।",), ("¿Qué leo", " ahora?")):
+            _, heard, _ = self.run_with(Pretend("Can you go back?"), *map(said, written), call("done", reply="Done."), self.CLOSED)
+            self.assertEqual(heard, ["Can you go back?"])
 
     def test_without_words_or_without_it_everything_is_as_before(self):
         for ear in (None, Pretend("")):
             live, heard, _ = self.run_with(ear, said("open the video"), call("done", reply="Done."), self.CLOSED)
             self.assertEqual(heard, ["open the video"])
-            self.assertFalse([text for text in live.texts if "second, very exact" in text])
+            self.assertFalse([text for text in live.texts if "a second listener wrote" in text])
 
 
 class ItsProcess(unittest.TestCase):

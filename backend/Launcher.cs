@@ -458,6 +458,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 if (works(got)) island(got);
                             }
                             else if (text == "window away") main.Away();
+                            else if (text == "restart") { startAgain = true; quit(); }
                             else if (text == "quit") quit();
                         };
                         // The page reports the island's box (and any open dialog's); the window takes exactly that shape.
@@ -482,7 +483,11 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (text.StartsWith("window ")) {
                                 if (message.Source.StartsWith(address.GetLeftPart(UriPartial.Authority) + "/", StringComparison.OrdinalIgnoreCase)) {
                                     main.Allowed = true;
-                                    if (text == "window start") main.Begin();
+                                    // "open": there's something new in it to be seen, so it comes to the front once. Not over a film, a game or a presentation.
+                                    int busy;
+                                    bool full = SHQueryUserNotificationState(out busy) == 0 && (busy == 2 || busy == 3 || busy == 4);
+                                    if (text == "window open" && !full) main.Open();
+                                    else if (text == "window start" || text == "window open") main.Begin();
                                 }
                                 return;
                             }

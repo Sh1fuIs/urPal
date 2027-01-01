@@ -8,7 +8,7 @@ import { library, type UpdateInfo } from '@/lib/jarvis/library'
 import { WINDOW_TOO } from '@/lib/jarvis/pages'
 import { quotaLeft } from '@/lib/jarvis/quota'
 import { useReport } from '../jarvis/report-problem'
-import { Act, Bar, Lines, Row, State, Switch, useAlive, why, Write } from './parts'
+import { Filling, Act, Bar, Lines, Row, State, Switch, useAlive, why, Write } from './parts'
 import type { Info, Remote, Shared } from './shared'
 
 /* ---- connections ---- */
@@ -149,7 +149,7 @@ export function About({ shared: { update, setUpdate, updater, info, reload } }: 
   }
   return (<>
     <Row title={update ? `Version ${update.current}` : 'Version'} note={update?.newer ? `${update.latest} is ready. Your key, history and settings are kept.` : update?.latest ? 'The newest one.' : undefined}
-      below={updater.message && <p role="status">{updater.message}{updater.state === 'error' && <> <button type="button" className="link" onClick={() => void library('open_releases').catch(() => {})}>Get it from GitHub</button></>}</p>}>
+      below={updater.message && <>{busy && <Filling name="Download" part={updater.part} />}<p role="status">{updater.message}{updater.state === 'error' && <> <button type="button" className="link" onClick={() => void library('open_releases').catch(() => {})}>Get it from GitHub</button></>}</p></>}>
       <button type="button" className="btn" onClick={() => void library('open_releases').catch(() => {})}>What’s new<ExternalLink aria-hidden="true" size={14} /></button>
       {update?.newer ? <button type="button" className="btn" data-main disabled={busy} onClick={() => void updater.start()}>{updater.state === 'working' ? 'Downloading' : updater.state === 'started' ? 'Installing' : 'Update now'}</button>
         : <Act busy="Looking" does={again}>Look again</Act>}

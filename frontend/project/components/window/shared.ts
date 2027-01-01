@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { useEar } from '@/lib/jarvis/ear'
 import { useUpdateNow } from '@/lib/jarvis/update-now'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { library, type Contact, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
@@ -34,6 +35,7 @@ export function useShared() {
     return () => document.removeEventListener('visibilitychange', look)
   }, [])
   const reload = useCallback(() => library<Info>('info').then(setInfo).catch(() => {}), [])
+  const ear = useEar(seen)
   const answers = island.now?.answers
   useEffect(() => { void reload() }, [reload, seen, answers])
   useEffect(() => { library<UpdateInfo>('update_check').then(setUpdate).catch(() => {}) }, [seen])
@@ -42,7 +44,7 @@ export function useShared() {
     else if (what === 'recordings') setFilm(value === 'on')
   })
   useEffect(() => { postToLauncher('keys approval voice'); postToLauncher('recordings ?') }, [seen])
-  return { island, updater, info, reload, update, setUpdate, keys: keys ?? 'Ctrl+Alt+M', film, draft, setDraft, seen, answers }
+  return { island, updater, info, reload, update, setUpdate, keys: keys ?? 'Ctrl+Alt+M', film, draft, setDraft, seen, answers, ear }
 }
 export type Shared = ReturnType<typeof useShared>
 
