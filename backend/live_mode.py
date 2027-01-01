@@ -628,11 +628,13 @@ SPLIT = {"name": "split", "description": "Give the parts of the request to your 
                       "website (Discord: discord.com/app, WhatsApp: web.whatsapp.com)."},
              "task": {"type": "STRING", "description": "The whole part, clear by itself: what to do there, every limit and number from the "
                       "request that matters for it, what to report or share, and what note to wait for, if any."},
+             "in_app": {"type": "BOOLEAN", "description": "true when it has to be done in a program of this PC that isn't a web browser (a drawing, writing or settings app, a folder), whatever window is in front now. "
+                        "false when it's done on a website."},
              "only_waits": {"type": "BOOLEAN", "description": "true when it has nothing to do until the other part has finished or made "
                             "something (checking a file the other one saves); false when it has work of its own from the start."},
              "steps": {"type": "INTEGER", "description": "About how many searches, clicks and pages to read it takes after its page is open; 0 "
                        "when the page only has to be open."}},
-             "required": ["open", "task", "only_waits", "steps"]}},
+             "required": ["open", "task", "in_app", "only_waits", "steps"]}},
              "after_in": {"type": "STRING", "description": "The app or address where the request wants the results put once both parts are finished "
                           "(Notepad, Gmail, the form's address). \"\" when it only wants to be told the answer: comparing and telling is done anyway."},
              "after": {"type": "STRING", "description": "With an after_in: what is to be done there, with every name and address the request gives for "

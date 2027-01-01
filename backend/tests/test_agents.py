@@ -260,6 +260,12 @@ class Split(FastSetup):
         self.assertEqual([x[0]["response"].get("next") for x in live.answers[:2]], [live_mode.SPLIT_AGAIN, live_mode.NOT_SPLIT])
         self.assertEqual((self.crews, self.finished), ([], ["Done."]))
 
+    def test_a_part_for_an_app_is_no_split_with_a_browser_in_front(self):
+        for in_app, two in ((True, False), (False, True)):
+            parts = [{"open": "this window", "task": "draw a house in Paint", "in_app": in_app}, dict(PARTS[1], in_app=False)]
+            with patch.object(live_mode, "is_browser", return_value=True):
+                self.assertEqual(bool(agents.parts_of({"parts": parts}, 7)), two)
+
     def test_a_part_that_only_waits_is_no_split(self):
         self.controls = [control("button", "Go", 100, 100)]
         waits = [PARTS[0], dict(PARTS[1], only_waits=True)]

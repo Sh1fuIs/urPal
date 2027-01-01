@@ -134,6 +134,9 @@ def parts_of(args, front=None, request=""):
     if any(p.get("only_waits") is True for p in parts):
         agent.log_line("AGENT not split: one part would only wait for the other")
         return []
+    if any(p.get("in_app") is True for p in parts):  # real: with a film in Chrome in front, "draw a house in Paint" came as a part for this window, and its agent can only open websites
+        agent.log_line("AGENT not split: a part is done in an app")
+        return []
     here = [in_this_window(p.get("open")) for p in parts]
     if sum(here) > 1 or any(here) and not live_mode.is_browser(front):
         return []  # one window for two agents, or an app
