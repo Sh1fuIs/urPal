@@ -116,7 +116,7 @@ class StopAlwaysWorks(unittest.TestCase):
     def test_the_page_doesnt_go_on_saying_stopping(self):
         page = (Path(__file__).resolve().parents[2] / "frontend/project/lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8")
         over = page[page.index("postToLauncher('buddy idle')"):]
-        self.assertIn("setStopping(false)", over[:over.index("[appendMessage, settleStatus, draw, wipe]")])
+        self.assertIn("setStopping(false)", over[:over.index("[appendMessage, settleStatus]")])
 
     def test_one_that_ends_by_itself_is_told_once(self):
         told = []

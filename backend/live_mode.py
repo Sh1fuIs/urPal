@@ -13169,7 +13169,7 @@ def run(prompt, emit, voice=False, part=""):
                         if is_muted != was:
                             agent.log_line(f"FAST voice: microphone {is_muted or 'works again'}")
                             emit("status", label=is_muted or "Listening")
-                    if pieces and preparing is None and turn and getattr(live, "pictures", 0) >= FULL and time.time() - calm_since > CALM and not drawing.now["live"] \
+                    if pieces and preparing is None and turn and getattr(live, "pictures", 0) >= FULL and time.time() - calm_since > CALM \
                             and time.time() - opened > LASTED:
                         preparing = turn
                         threading.Thread(target=prepare, args=(turn, recent_context(RECENT_LONG), agents_offer()), daemon=True, name="urPal fresh session").start()
