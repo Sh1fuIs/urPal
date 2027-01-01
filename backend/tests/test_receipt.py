@@ -177,6 +177,13 @@ class OnTheScreen(unittest.TestCase):
         asked = self.receipt[self.receipt.index("public static void Asked("):self.receipt.index("public static void Did(")]
         self.assertRegex(asked, r"if \(image != null \|\| !wanted\) return;[^}]*Paint\(g,")
 
+    def test_nothing_flies_with_animations_turned_off_in_windows(self):
+        # The page follows that setting by itself. Here: no dot from the cursor to the slip, and the receipt stands in the middle at once.
+        self.assertIn("moves = !SystemParametersInfo(0x1042, 0, out on, 0) || on;", self.receipt)
+        did = self.receipt[self.receipt.index("public static void Did("):self.receipt.index("public static void Over(")]
+        self.assertLess(did.index("there = there && moves;"), did.index("if (there) { flies = from;"))
+        self.assertIn("float part = moves ? (float)Part(t, Move) : 1,", self.receipt)
+
     def test_it_can_be_turned_off(self):
         self.assertIn("usePref('urpal-receipt')", text("frontend/project/lib/jarvis/launcher.ts"))
         self.assertIn("buddy receipt ${printed ? 'on' : 'off'}", text("frontend/project/components/jarvis/fast-mode.tsx"))

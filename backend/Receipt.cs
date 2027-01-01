@@ -12,6 +12,7 @@ using System.Windows.Forms;
 // just goes down again, as after a task that wasn't done. Every click goes through it but one on that button, it's in no picture of the screen, and nothing ever waits for it.
 static class Receipt {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint what, uint of, out bool value, uint change);
 
     // Sizes at 100 %: the paper's width, its head, a line, what comes under the last line; where the words begin, and the room at the right.
     const float W = 264, Head = 70, Row = 24, Foot = 82, Left = 20, Side = 16;
@@ -37,7 +38,7 @@ static class Receipt {
     static readonly List<Line> lines = new List<Line>();
     static string asked = "";                              // the request, in its head
     static DateTime began = DateTime.Now, over, torn, leaves, left, undone;  // MinValue: not yet
-    static bool wanted = true, full, done, down;
+    static bool wanted = true, moves = true, full, done, down;  // moves: not with "Animation effects" turned off in Windows
     static int rows;                                       // lines on it once it's torn off
     static float size, up, upSpeed, rolled, rolledSpeed, fromX, fromY, endY, wantY, endSpeed, clear = 1;  // up: how much of it is over the edge of the screen; rolled: how far the older lines are gone
 
@@ -68,6 +69,8 @@ static class Receipt {
         over = undone = DateTime.MinValue;
         size = rows = 0;
         button.Gone();
+        bool on;
+        moves = !SystemParametersInfo(0x1042, 0, out on, 0) || on;  // SPI_GETCLIENTAREAANIMATION
         if (image != null || !wanted) return;
         // The first picture of all takes some 15 ms more, for its letters: made when the first request begins, while nothing is clicked yet.
         Anew(8, 8);
@@ -77,6 +80,7 @@ static class Receipt {
     // One more step is finished. agent: its colour, or "-"; from: urPal's cursor, when it's there. A dot flies from it to the new line.
     public static void Did(string agent, string words, bool there, PointF from) {
         if (words.Length == 0 || !wanted || over != DateTime.MinValue) return;
+        there = there && moves;
         DateTime now = DateTime.Now;
         Color who = agent.Length == 6 ? ColorTranslator.FromHtml("#" + agent) : Color.Empty;
         Line line = lines.Count > 0 ? lines[lines.Count - 1] : null;
@@ -205,7 +209,7 @@ static class Receipt {
     // In the middle: it gets there large and a little askew, then the stamp comes down on it.
     static void Torn(DateTime now, float dt, float scale, Color main) {
         double t = (now - torn).TotalSeconds;
-        float part = (float)Part(t, Move), high = High(rows), lean = (float)Math.Sin(-Turn * Math.PI / 180), whole = size * scale;
+        float part = moves ? (float)Part(t, Move) : 1, high = High(rows), lean = (float)Math.Sin(-Turn * Math.PI / 180), whole = size * scale;
         part = part * part * (3 - 2 * part);
         RectangleF room = Buddy.Free(false);
         if (endY == 0 || now < Buddy.AnswersUntil) wantY = room.Top + lean * W * whole + Math.Max(0, (room.Height - (high + lean * W) * whole) / 2);
