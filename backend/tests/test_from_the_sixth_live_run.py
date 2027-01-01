@@ -186,6 +186,16 @@ class WhatTheLastLookLetsThrough(unittest.TestCase):
             self.assertEqual(self.look([dict(one, now=now)]), "", now)
         self.assertIn("now", last_look.SURE["parameters"]["properties"]["points"]["items"]["required"])
 
+    def test_a_drawn_thing_nobody_would_know_isnt_right(self):
+        """Real: a black sun and a house with its wall slid away, "no part is filled", and five parts were right."""
+        fine, sure = {"thing": "roof", "looks": "a red triangle", "colour_right": True, "recognised": True}, {"points": [{"task_says": "a sun", "now": "different", "wrong": True}], "fix": "fill it yellow"}
+        for things, told in (([fine], False), ([fine, dict(fine, thing="sun", looks="a black ring", colour_right=False)], True), ([dict(fine, thing="wall", looks="lies apart", recognised=False)], True), ([], False)):
+            answers = [{"actual": "x", "one_by_one": [], "checked": [dict(self.PART, right=True)], "drawn_things": things, "fix": ""}, sure]
+            with patch.object(agents, "ask", side_effect=lambda *a: answers.pop(0)), patch.object(agent, "log_line"):
+                said = LAST_LOOK("draw a house", "1. x", "", "Paint", None, "", None)
+            self.assertEqual("fill it yellow" in said, told, things)
+            self.assertEqual(said == "", not told, things)
+
     def test_the_next_look_knows_what_the_one_before_said_and_measured(self):
         kept, wrong = {}, [{"task_says": "a green tree", "there": "none", "now": "missing", "wrong": True}]
         self.look(wrong, kept, png(box(canvas(), 10, 10, 90, 100, BLUE)), "tree.png")

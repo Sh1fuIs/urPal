@@ -1030,7 +1030,9 @@ TOOLS = [{"functionDeclarations": [
                    "left out."}},
          "required": ["text"]}},
     {"name": "drag", "description": "Press the mouse at one spot, move to another and let go: draw a line or shape "
-     "with the tool picked, move a slider, resize something, select an area, or move a thing. Not for what a click, "
+     "with the tool picked, move a slider, resize something, select an area, or move a thing. A picture of things (a house, a tree, a sun) is made of whole shapes, one drag each: "
+     "the rectangle tool for walls, the triangle tool for a roof, the oval for a sun, corner to corner of their box and side by side so that they meet; never a shape line by line when there's a tool for it. "
+     "Each gets the colour it has in life unless they say another (a yellow sun), and is filled: the fill tool, one click inside it. Not for what a click, "
      "a key or a number typed in a box can do. Give each end by its number in on_screen, or by x and y.",
      "parameters": {"type": "OBJECT", "properties": {
          "name": {"type": "STRING", "description": "What this does, e.g. draw the red rectangle. For a listed thing: its name."},
@@ -4510,6 +4512,44 @@ class Task:
 
     new_files = ()  # files saved since the last what_was_saved()
 
+    pictures_seen = None  # (this task's actions, the windows of drawing apps it was looked at whether a picture was there already)
+
+    def another_picture(self):
+        """Before the first step in a drawing app's window that was open before the task: a new picture doesn't go on top of one that's there. Another window of the app is opened for it, and the one there is
+        left as it is, as it may be theirs and not saved. What to tell then; "" to go on. Real: a house was drawn over the one from the task before. A few ms, and a short question only when something is there."""
+        area = getattr(self, "canvas", None)
+        front = front_window() if area else None
+        if not area or front != self.hwnd or getattr(self, "marks_for", None) != front or is_browser(front):
+            return ""
+        if self.pictures_seen is None or self.pictures_seen[0] is not self.done:
+            self.pictures_seen = self.done, set()
+        own = self.apps_opened[1] if self.apps_opened and self.apps_opened[0] is self.done else {}
+        if front in self.pictures_seen[1] or front in own or front in self.new_windows or self.drew and self.drew[0] == front and self.drew[1] is self.done:
+            return ""
+        self.pictures_seen[1].add(front)
+        if not self.something_drawn(area) or not small_ask.new_picture(self.prompt, self.title()):
+            return ""
+        app = agent.app_of_program(program_of(front), agent.start_apps())
+        result = self.open_app(app["Name"]) if app else {}
+        if result.get("ok") and self.hwnd != front:
+            agent.log_line(f"FAST a picture was there already: another window of {app['Name'][:40]} for the new one")
+            return NEW_PICTURE
+        self.hwnd = front
+        if front_window() != front:
+            agent.bring_up(front)
+        agent.log_line("FAST a picture was there already, and no other window came")
+        return PICTURE_THERE
+
+    def something_drawn(self, area):
+        """Whether the drawing area shows more than one colour all over. About 20 ms."""
+        try:
+            (left, top), (right, bottom) = desktop_apps.screen_point(self.hwnd, *area[:2]), desktop_apps.screen_point(self.hwnd, *area[2:])
+            look = agent.window_sample(self.hwnd, right - left, (left, top, right - left, bottom - top))
+        except Exception:  # noqa: BLE001 - can't look: as if it was empty
+            return False
+        size = len(look) // 3
+        return bool(size) and any(collections.Counter(look[n * size:(n + 1) * size]).most_common(1)[0][1] < (1 - DRAWN_SHARE) * size for n in range(3))
+
     def what_was_saved(self):
         """For the answer to a step that saved a small text: what's in the file now, letter by letter. A model reads "alpha" as one piece: asked which files have an h
         in their text, it left that one out in half the runs, and the look at the end sent it back for it (30 s). Well under a ms for each file, once."""
@@ -7869,6 +7909,7 @@ class Task:
         self.know_tabs()
         self.click_went_somewhere()
         other = self.another_one(args) if name in ("click", "click_several", "type_text") else ""
+        other = other or (self.another_picture() if name in ("click", "click_several", "drag") else "")
         if other:
             return {"ok": False, "error": other}
         if name == "go_to":
@@ -8873,7 +8914,9 @@ class Task:
                     shows = "" if way or (ui_tree.focus_info() or {}).get("text") else picture_facts.drawn(after, self.look_wide, path, before)  # a text box: nothing yet
                 except Exception:  # noqa: BLE001 - not measured: Gemini has the picture
                     shows = ""
-                self.drew, self.drawn, self.squared = (self.hwnd, self.done), (self.hwnd, self.done, reach, shows), self.squares_at(reach)
+                # A flat line has nothing to measure, and is held all the same. Real: the bottom wall of a house was carried off by the door drawn on it.
+                held = shows or ("a flat line" if not way and min(abs(ends[0][n] - ends[1][n]) for n in (0, 1)) <= FLAT else "")  # anything else may be an area that was selected, to be moved
+                self.drew, self.drawn, self.squared = (self.hwnd, self.done), (self.hwnd, self.done, reach, held), self.squares_at(reach)
                 if shows:
                     agent.log_line(f"FAST drawn | {shows}")
                     hint = ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else ""
@@ -10837,6 +10880,7 @@ CANVAS_AT = ("from x {0} to {2} and from y {1} to {3}, as places in this window 
 DRAG_LATE = 0.2
 PUT_DOWN = " (after a click on the empty canvas, so what you drew before keeps its look)"
 LET_GO = "What you drew before was put down first, with a click on the empty canvas: it was still held, and this drag would have moved or stretched it. "
+FLAT = 6  # on the 0-1000 grid: a line that goes up or across by no more has nothing that can be measured
 DRAG_MARGIN, DRAG_LOOK_WIDTH = 10, 400  # around a drag, on the 0-1000 grid; pixels across its look, at most
 HANDLE, EDGE = 12, 20  # screen pixels the drawing area stays inside the canvas's edge; places around it that count as that edge
 RESIZES = re.compile(r"(?i)resiz|handle|\bcrop|(bigger|larger|smaller|wider|taller) canvas|canvas (size|bigger|larger|smaller|wider|taller)")
@@ -11193,6 +11237,11 @@ NOT_IN_WORDS = "your answer says {numbers}, and the words you gave in seen ('{se
 NOT_THERE = "the words you gave in seen ('{seen}') aren't on any page you opened for this."
 NOT_CHECKED = " (I couldn't check this on a page, so it may be wrong.)"
 NOT_LOOKED = " (I couldn't check the drawing, so please have a look at it.)"
+DRAWN_SHARE = .0005  # of a drawing area's pixels: with so many of another colour something is drawn there
+NEW_PICTURE = ("Not done yet: a picture was in that window already, so a new, empty window of the same app was opened for this one, and it's in front now. Work only in this one, and leave the other as it is. "
+               "What you picked there (a tool, a colour) has to be picked here again, with the numbers of the newest list.")
+PICTURE_THERE = ("Not done yet: a picture is in this window already, and the app opens no second window. Never clear, close or cover what's there. Draw in an empty part of it, beside what's there, and do this "
+                 "step again. With no empty part, say so to the user.")
 PROOF_TIMES = 2  # times an answer without proof is sent back; after that it goes out with NOT_CHECKED
 WORDS_KEPT = 40  # readings of one window kept to look the proof up in
 # The part of a note's words that was given or read, to be typed without thinking (notes of facts had 0.71 to 1, a plan, a post, a summary and a mail 0.23 to 0.58);

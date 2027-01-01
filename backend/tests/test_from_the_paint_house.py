@@ -250,6 +250,54 @@ class TheHouse(InADrawingApp):
         self.do("click", "fill the roof", (425, 470))
         self.assertEqual((self.app.at(388, 460), self.app.at(425, 470), self.app.at(550, 350)), (RED, RED, WHITE))
 
+    def test_a_flat_line_is_put_down_too(self):
+        """Real: the bottom wall was still held, and the sides of the door, which began on it, carried it off."""
+        self.pick("Black", "Line")
+        self.do("drag", "bottom wall", (350, 600), (500, 600))
+        self.do("drag", "door side", (420, 600), (420, 560))
+        self.do("drag", "door top", (420, 560), (450, 560))
+        self.assertEqual((self.app.at(360, 600), self.app.at(490, 600), self.app.at(420, 580), self.app.at(440, 560)), (BLACK,) * 4)
+
+    def another(self, where, opens):
+        """The first click in a window that was there before, with a picture in it: (what it was told, the apps opened)."""
+        self.app.rows[200][100:300] = b"\3" * 200
+        started = []
+
+        def start(task, name):
+            started.append(name)
+            task.hwnd = WINDOW + opens
+            return {"ok": True}
+        with patch.object(live_mode.small_ask, "ask", return_value={"where": where}), patch.object(agent, "start_apps", return_value=[]), patch.object(live_mode, "front_window", return_value=WINDOW), \
+                patch.object(agent, "app_of_program", return_value={"Name": "Easel"}), patch.object(live_mode.Task, "open_app", start):
+            return self.do("click", "Red"), started
+
+    def test_a_new_picture_gets_a_window_of_its_own(self):
+        """Real: the house was drawn on top of the one from the task before."""
+        told, started = self.another("new", 1)
+        self.assertEqual((told["ok"], started, self.task.hwnd), (False, ["Easel"], WINDOW + 1))
+        self.assertIn("a new, empty window", told["error"])
+
+    def test_one_they_mean_is_drawn_on(self):
+        for where in ("there", "unclear"):
+            told, started = self.another(where, 1)
+            self.assertEqual((told["ok"], started), (True, []), where)
+            self.task.pictures_seen = None
+
+    def test_an_app_with_one_window_keeps_what_is_there(self):
+        told, _ = self.another("new", 0)
+        self.assertIn("Never clear, close or cover", told["error"])
+        self.assertTrue(self.do("click", "Red")["ok"])  # told once
+
+    def test_an_empty_one_is_used(self):
+        with patch.object(live_mode.small_ask, "new_picture", return_value=True) as asked, patch.object(live_mode, "front_window", return_value=WINDOW):
+            self.task.listing()
+            self.assertEqual(self.task.another_picture(), "")
+            asked.assert_not_called()
+            self.app.rows[200][100:300], self.task.pictures_seen = b"\3" * 200, None
+            self.task.new_windows.add(WINDOW)  # one this task opened
+            self.assertEqual(self.task.another_picture(), "")
+            asked.assert_not_called()
+
     def test_a_triangle_by_its_corners(self):
         """Real: from one foot over the tip to the other foot, three times, and nothing was drawn."""
         self.pick("Red", "Triangle")
