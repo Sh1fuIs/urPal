@@ -1437,6 +1437,16 @@ class TheBubble(unittest.TestCase):
         self.assertIn("if (answer && DateTime.Now < sayUntil) next = text; else Say(text, true);", buddy)
 
 
+class WordsOnTheIsland(unittest.TestCase):
+    def test_they_also_show_while_a_task_runs_and_old_ones_never_come_back(self):
+        """Real: of 44 things said in one session 16 began while a task ran, and the island showed only the koi."""
+        page = Path(__file__).resolve().parents[2] / "frontend/project"
+        fish, events = (page / "components/jarvis/fish-view.tsx").read_text(encoding="utf-8"), (page / "lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8")
+        self.assertIn("const talks = voice && !!heard && !said && !muted && !asking && !stopping && (idle || !pointed)", fish)
+        self.assertIn("counted.current = ''; setVoice(current => current && { heard: '', said: '' })", events)
+        self.assertIn("counted.current = ''", events[events.index("if (event.type === 'said')"):][:200])
+
+
 class ListensOnceMore(Spoken):
     """Real, next to a loud fan: "type in Claude" was written down as "I've been Claude", and nothing at all came up."""
 

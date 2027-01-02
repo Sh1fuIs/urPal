@@ -47,7 +47,7 @@ export function useJarvis() {
   useEffect(() => {
     if (!voice || (!voice.heard && !voice.said && !voice.speaking)) return
     const visible = voice.said ? Math.min(SAID_LONGEST_MS, SAID_VISIBLE_MS + voice.said.length * 40) : HEARD_VISIBLE_MS
-    const timer = window.setTimeout(() => setVoice(current => current && { heard: '', said: '' }), visible)
+    const timer = window.setTimeout(() => { counted.current = ''; setVoice(current => current && { heard: '', said: '' }) }, visible)
     return () => window.clearTimeout(timer)
   }, [voice])
   const [steps, setSteps] = useState<TaskStep[]>([])
@@ -143,6 +143,7 @@ export function useJarvis() {
           }
           if (event.type === 'said') {
             const words = event.text
+            counted.current = ''
             saidAt.current = Date.now()
             setAgents(0)
             appendMessage('jarvis', words)

@@ -55,7 +55,8 @@ export function FishView({ look, agents, voice, heard, said, speaking, done, lis
     return () => window.clearTimeout(timer)
   }, [idle, ready, heard])
 
-  const talks = idle && !!heard && !said && !muted
+  // Also while a task runs: 16 of 44 things said in one real session began then, and only the koi was there. Pointing at it shows the step.
+  const talks = voice && !!heard && !said && !muted && !asking && !stopping && (idle || !pointed)
   const hint = !idle || talks ? '' : muted ? 'Mic is muted' : said && done && !over ? 'Done' : speaking ? 'Listening' : !ready ? 'One moment' : !known ? 'Say something' : pointed ? 'Listening' : ''
   const doing = asking ? 'Waiting for your answer' : stopping ? 'Stopping' : agents > 1 ? 'Two jobs at once' : step || 'Working on it'
   const text = talks ? heard : idle ? hint : pointed ? doing : ''
@@ -85,7 +86,7 @@ export function FishView({ look, agents, voice, heard, said, speaking, done, lis
 
   return (<>
     <canvas ref={water} aria-hidden="true" />
-    <p className="sr-only" aria-live="polite">{idle ? said || heard || [hint || 'Listening', keys].filter(Boolean).join('. ') : doing}</p>
+    <p className="sr-only" aria-live="polite">{talks ? heard : idle ? said || [hint || 'Listening', keys].filter(Boolean).join('. ') : doing}</p>
     {idle && !beside && <Mic aria-hidden="true" className="fish-mic" strokeWidth={2.4} />}
     {beside && (
       <div ref={line} className="fish-line">
