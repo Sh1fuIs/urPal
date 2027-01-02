@@ -679,6 +679,9 @@ def handle(payload):
         if action in ("ear", "ear_get", "ear_stop", "set_ear"):  # urPal's own listener
             import ear_files  # here, not at the top: it imports library
             return 200, {"ear": ear_files.now, "ear_get": ear_files.get, "ear_stop": ear_files.stop}[action]() if action != "set_ear" else ear_files.choose(payload.get("on") is True)
+        if action == "wake":  # the island waits for "Hey Pal"
+            import wake
+            return 200, wake.wait() if prefs().get("urpal-wake") == "on" else {"woke": False, "waiting": False}
         if action == "prefs":
             return 200, {"prefs": prefs()}
         if action == "set_prefs":

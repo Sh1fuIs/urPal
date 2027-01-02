@@ -12,6 +12,7 @@ These are kept in `%LOCALAPPDATA%\Jarvis` on your PC and are never uploaded by u
 - Your task history: what you asked, the answer, what urPal did (without the words of messages, passwords and keys) and what its **Undo** would put back. Also your saved contacts, memories and settings
 - The task log, a record of what you asked in words, every step, every choice you made on an approval card and the titles of the windows that were open. Your voice itself is never saved to a file. Text meant for password fields is never written to it.
 - What your PC plays, like a video or music, while Fast urPal's voice mode is on. urPal gets it straight from Windows, only to take it out of what the microphone hears, so a video's words aren't taken for yours. It stays in memory for 16 seconds at most and is never saved or sent. A faint rest of it can be left in the pieces of sound with your voice.
+- What your microphone hears while urPal waits for "Hey Pal". It's off until you turn it on, and your microphone then stays on. Cohere Transcribe writes down only how somebody begins to speak, on your PC, and it's forgotten within seconds: not saved, not logged and not sent. Once "Hey Pal" was heard, voice mode starts, and Gemini gets what you said with it.
 - What you say, for the optional listener Cohere Transcribe: it writes your words down on your PC, and your voice isn't sent to Cohere. Gemini still hears you too, as the table below says.
 - Backups of files urPal changed, kept for 30 days so you can undo the changes
 

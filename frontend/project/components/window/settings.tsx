@@ -10,6 +10,7 @@ import { library } from '@/lib/jarvis/library'
 import { FAST_LOOKS, useFastLook } from '@/lib/jarvis/looks'
 import { useFromLauncher, useLevel } from '@/lib/jarvis/pages'
 import { setPrefValue } from '@/lib/jarvis/prefs'
+import { WAKE } from '@/lib/jarvis/wake'
 import { Choice, Filling, glide, Keys, Lines, Menu, Row, State, Switch, useAlive, why, Write } from './parts'
 import type { Shared } from './shared'
 
@@ -92,6 +93,7 @@ function Writer({ ear: { ear, busy, part, get, stop, choose }, listening }: { ea
 
 export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared }) {
   const [spoken, setSpoken] = usePref('urpal-voice-yes', true)
+  const [wakes, setWakes] = usePref(WAKE, false)
   const [said, setSaid] = useState(''), [trouble, setTrouble] = useState('')
   const [mics, setMics] = useState<Microphones | null>(null)
   useEffect(() => { library<Microphones>('microphones').then(setMics).catch(() => {}) }, [seen])
@@ -100,6 +102,9 @@ export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared 
   const names = mics ? [...new Set(mics.chosen ? [...mics.list, mics.chosen] : mics.list)] : []
   return (<>
     <Row title="Talk to it" note="Turns listening on and off, from any app." below={said && <p role="alert">{said}</p>}><Shortcut keys={keys} onSaid={setSaid} /></Row>
+    {ear.ear?.knows && <Row title="Say “Hey Pal”" note={!ear.ear.there ? 'Turns listening on by voice. It needs Cohere, below.' : wakes ? 'Your microphone stays on. Only this PC hears it until you say it.' : 'Turns listening on by voice. Your microphone stays on for it.'}>
+      {ear.ear.there && <Switch name="Say Hey Pal" on={wakes} onChange={setWakes} />}
+    </Row>}
     <Row title="Microphone" note={!mics?.list.length ? mics ? 'No microphone found. Plug one in, or turn it on in Windows.' : 'The one it listens to.' : `It listens to ${mics.list.includes(mics.chosen) ? mics.chosen : mics.usual}.`} below={trouble && <p role="status">{trouble}</p>}>
       {listening && <Level />}
       {names.length > 0 && <Menu name="Microphone" value={mics!.chosen} onChange={choose}

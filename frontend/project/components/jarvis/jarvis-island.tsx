@@ -17,6 +17,7 @@ import { FAST_OK, FastConsent, FastIsland } from './fast-mode'
 import { EAR_SHOWN, earWanted, type EarNow } from '@/lib/jarvis/ear'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
+import { useWakeWord } from '@/lib/jarvis/wake'
 
 /** After the start: before Chrome is looked for and an update is mentioned. */
 const SETTLED_MS = 2950
@@ -132,6 +133,9 @@ export function JarvisIsland() {
     window.addEventListener('urpal-approval-key', pressed)
     return () => window.removeEventListener('urpal-approval-key', pressed)
   }, [])
+
+  // "Hey Pal" (backend/wake.py): only ever turns it on.
+  useWakeWord(agreed && !voice && status !== 'working' && !pendingApproval, () => { if (!voice) voiceKey.current() })
 
   // The main window (app/window) asks for its requests, its Undo and voice mode here.
   useMainWindow({ agreed, status, activity: step || activity, voice: voice !== null, waiting: pendingApproval, stopping, answers: messages.filter(message => message.role !== 'user' && !message.progress && !message.approval).length }, settled,

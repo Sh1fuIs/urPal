@@ -55,6 +55,7 @@ import read_screen
 import shown_value
 import small_ask
 import tongue
+import wake
 import window_set
 
 HOST = "generativelanguage.googleapis.com"
@@ -12514,6 +12515,11 @@ def agents_offer():
     return "auto" if agents_wanted() else "asked" if agents.wide_enough() else ""
 
 
+def gone_quiet(pieces, since):
+    """Voice mode that "Hey Pal" started: whether nobody has said anything for so long that it waits for the word again. since: when its last task ended."""
+    return not (pieces.speaking or pieces.talking() or pieces.unheard()) and time.time() - max(since, pieces.ended) > wake.REST
+
+
 def voice_over(emit, text=""):
     """Voice mode ends (the key again, Stop, or Gemini closing the session): a last line, not a task in the history."""
     agent.TASK.turns = None
@@ -12535,6 +12541,8 @@ class Opening:
             self.mic.start()
         except OSError as error:
             self.failed = error
+        finally:
+            wake.release()
 
     def ready(self):
         """The open microphone, or None when it wouldn't open."""
@@ -12588,6 +12596,7 @@ def run(prompt, emit, voice=False, part=""):
     started, ahead = time.time(), ""
     if voice:  # the microphone opens while the session connects; what's said meanwhile waits in the feed
         feed = mic.Feed(lambda level: emit("level", value=level))
+        woke = wake.hand_to(feed)  # "Hey Pal" started it: what was said with it comes first
         microphone = Opening(feed)
     try:
         with slow_net(task, SLOW_CONNECT):
@@ -13212,6 +13221,9 @@ def run(prompt, emit, voice=False, part=""):
                 message = {"_closed": "no answer any more"}
             if message is None:
                 if task.idle:  # voice mode: waiting for the user to speak
+                    if woke and pieces and not question and gone_quiet(pieces, calm_since):
+                        agent.log_line(f"FAST voice: quiet for {wake.REST} s, so it waits for the wake word again")
+                        break
                     found = next((one for one in closer if one[:2] == [turn, pieces.count] and one[5]), None) if pieces else None
                     if found and not pieces.speaking and not pieces.talking():  # an answer is up already: nothing is done now without their yes
                         closer.clear()
