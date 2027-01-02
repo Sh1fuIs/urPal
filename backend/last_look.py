@@ -12,6 +12,7 @@ FROM = 10  # actions: a shorter task is done and seen at once, unless it drew: n
 MOST = 3  # looks at one task, each one only when the one before found something: what was put right is held against the task too
 WAIT = 8.0  # seconds for its answer; without one the quick session looks it over itself, as before
 LARGE_WAIT = 14.0  # the same with the large pictures of all the windows
+ALONE_WAIT = 6.0  # the same once the Live session has no room, for anything but a drawing. Real: work that was done stood there for 14 s more, and nobody answered
 SOON = 4.0  # seconds after which another model is asked beside the first: the answer is there in 1.9 to 5.4 s, or it isn't coming. Real: the user looked at finished work for 8 to 17 s, nine times
 THINKING = "low"
 
@@ -135,7 +136,7 @@ def asked(system, tool, words, png, more, wait, others=True):
             agent.log_line(f"FAST last look: no Live session ({type(error).__name__}: {str(error)[:80]})")
             return None
     # With no room at any of the strong ones the small ones look, but never at a drawing: those they read wrong. Real: one of two greenhouse beds wasn't set at all, and nobody was left to see it.
-    got = foresight.last_look(system, tool["parameters"], words, [*named, *more["shots"]], LARGE_WAIT, live, small=not png, soon=SOON)
+    got = foresight.last_look(system, tool["parameters"], words, [*named, *more["shots"]], LARGE_WAIT, live, small=not png, soon=SOON, **({} if png else {"alone": ALONE_WAIT}))
     if not got:
         raise ConnectionError("nobody answered")
     return got

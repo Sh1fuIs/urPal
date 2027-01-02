@@ -117,6 +117,22 @@ class AskedBeside(unittest.TestCase):
         self.assertEqual(self.think({"big": (0, {"fix": "x"})}, lambda: time.sleep(.1) or {"fix": ""}, soon=.4)[0], "live")
         self.assertEqual(self.sent, [])
 
+    def test_the_others_get_only_a_moment_once_the_live_session_had_no_room(self):
+        """Real: a task was done, and its last look stood there for 14 s: no room, and the slow ones never answered."""
+        slow = {"big": (2.5, {"fix": "late"})}
+        model, took = self.think(slow, lambda: None, soon=.2, alone=.5)
+        self.assertEqual(model, "")
+        self.assertLess(took, 1)
+        self.assertEqual(self.think(slow, lambda: None, soon=.2)[0], "big")  # without it they get all the time, as before
+        self.assertEqual(self.think({"big": (.1, {"fix": ""})}, lambda: None, soon=.2, alone=.8)[0], "big")
+        self.assertEqual(self.think(slow, lambda: time.sleep(1) or {"fix": ""}, soon=3, alone=.2)[0], "live")  # one that only takes long had room
+
+    def test_a_drawing_keeps_the_whole_wait(self):
+        for png, more in ((None, {"alone": last_look.ALONE_WAIT}), (b"png", {})):
+            with patch.object(foresight, "last_look", return_value={"wrong": []}) as asked:
+                last_look.asked("rules", {"parameters": {}}, "words", png, {"shots": [("a window", b"png")]}, 8)
+            self.assertEqual({k: v for k, v in asked.call_args.kwargs.items() if k == "alone"}, more)
+
     def test_small_ones_come_closer_together(self):
         """Real: the first small one took 24 s, and the second was asked 9 s after it."""
         with patch.object(foresight, "NEXT_AFTER", 2.5), patch.object(foresight, "SMALL_AFTER", .1), patch.object(foresight, "SMALL_NEXT", .3):

@@ -364,12 +364,12 @@ def words(hwnd, shot, places=False):
     return "\n".join(filter(None, (" ".join(line.split()) for line in text.splitlines())))[:WORDS]
 
 
-def think(system, parts, fields, wait=WHOLE_WAIT, level=LEVEL, code=False, live=None, small=False, gone=None, soon=0):
+def think(system, parts, fields, wait=WHOLE_WAIT, level=LEVEL, code=False, live=None, small=False, gone=None, soon=0, alone=0):
     """(the answer in these fields, the model it's from) of the first of the stronger models that gives one; (None, "") when none did. parts: texts and PNGs, in order. Each model has a limit of its own each day, so
     the next one is asked when one is over it, or takes long. The small ones aren't asked: they read a floor plan wrong and are for short questions; small=True: only when none of the others has room, as they are
     better than nobody. Real: four of five long requests got no plan at all, with every strong model over its limit, and the small ones answered all night. gone: tells whether nobody needs the answer any more.
     live: asks a Live session that thinks, and goes first: it has no limit a day, and answered in 3.5 to 7 s where the others let a whole evening's requests wait 45 s for nothing. soon: seconds after which the
-    next one is asked as well, when the user stands waiting for the answer and one mostly comes sooner than that."""
+    next one is asked as well, when the user stands waiting for the answer and one mostly comes sooner than that. alone: the seconds the others get at the most, once the Live session had no room."""
     keys = [k for k in dict.fromkeys((agent.read_key("api_key.txt"), agent.read_key("api_key_backup.txt"))) if k]
     models = [m for m in agent.models() if "lite" not in m]
     now = time.time()
@@ -439,6 +439,8 @@ def think(system, parts, fields, wait=WHOLE_WAIT, level=LEVEL, code=False, live=
         due -= 1
         if got:
             return got, model
+        if model == "live" and alone:
+            end = min(end, time.time() + alone)
     return None, ""
 
 
@@ -1213,9 +1215,9 @@ def told_in(result, key=""):
     return [text for one in result for text in told_in(one, key)] if isinstance(result, (list, tuple)) else []
 
 
-def last_look(rules, fields, words_told, shots, wait, live=None, small=False, soon=0):
+def last_look(rules, fields, words_told, shots, wait, live=None, small=False, soon=0, alone=0):
     """The check of finished work by the same models, with every window it was done in: [(what the picture is, PNG), ...]. None when nobody answered in time."""
     parts = [words_told]
     for n, (what, png) in enumerate(shots, 1):
         parts += [f"\nPicture {n}: {what}", png]
-    return think(rules, parts, fields, wait, "low", live=live, small=small, soon=soon)[0]
+    return think(rules, parts, fields, wait, "low", live=live, small=small, soon=soon, **({"alone": alone} if alone else {}))[0]

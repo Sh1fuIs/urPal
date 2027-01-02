@@ -335,7 +335,7 @@ class LastLook(Clean):
             self.assertEqual([one.kwargs["small"] for one in large.call_args_list], [True, False])
 
     def test_a_live_session_is_asked_first(self):
-        def think(rules, parts, fields, wait, level, live, small, soon=0):
+        def think(rules, parts, fields, wait, level, live, small, soon=0, alone=0):
             return live(), "live"
         with patch.object(foresight, "think", think), patch.object(agents, "ask", return_value=self.RIGHT) as live, patch.object(agent, "log_line"):
             self.assertEqual(last_look.look("t", "d", "", "s", b"front", "", {}, "ok", more={"shots": [("window a", b"1"), ("window b", b"2")], "known": ""}), "")
