@@ -122,6 +122,9 @@ def same_twice(parts, request=""):
     return any(not task - set().union(*tasks[:n], *tasks[n + 1:]) for n, task in enumerate(tasks))
 
 
+ON_THIS_PC = re.compile(r"(?<![\w/])[A-Za-z]:[\\/](?!/)|%\w+%[\\/]|(?<![\\\w])\w[\w .-]*\\[\w.-]")  # a path of this PC: C:\x, %USERPROFILE%\x, Documents\x\y.txt
+
+
 def parts_of(args, front=None, request=""):
     """The parts the main agent made, when there are two to do side by side on the web; else []. Not in apps: Paint's menu
     closed each time the other agent typed or clicked, so a line came out for a filled circle. front: the window in front."""
@@ -136,6 +139,10 @@ def parts_of(args, front=None, request=""):
         return []
     if any(p.get("in_app") is True for p in parts):  # real: with a film in Chrome in front, "draw a house in Paint" came as a part for this window, and its agent can only open websites
         agent.log_line("AGENT not split: a part is done in an app")
+        return []
+    if any(ON_THIS_PC.search(p["task"]) for p in parts) or ON_THIS_PC.search(str(request)) and not after_of(args):
+        # Real: "save the license info to Documents\\...\\license.txt" was put in a part, whose agent only has its web page: the file was never written, and it took 30 s to say so.
+        agent.log_line("AGENT not split: a file or folder of this PC is in a part, or in nobody's")
         return []
     here = [in_this_window(p.get("open")) for p in parts]
     if sum(here) > 1 or any(here) and not live_mode.is_browser(front):

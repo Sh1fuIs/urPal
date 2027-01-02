@@ -369,6 +369,7 @@ class Pieces:
         self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST, its tones, whether the PC played]
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
         self.ended = 0     # when the last one ended
+        self.started = 0   # when the last one began
         self.resting = self.broken = False  # broken: the session ended while it was listening
         self.meanwhile = None  # who gets the sound while no session listens (agents.Ears)
         self.missed = collections.deque(maxlen=60)  # 6 s: what's said while the next session opens
@@ -615,6 +616,7 @@ class Pieces:
             self.sung = len(self.tones)  # what made it speech counts too. Real: "open YouTube" has six of them, four were counted, and for "pause it" one of three:
                                          # nobody was asked for the words of a request that short. In 24 minutes that was so for 47 of 192, and 45 had words in them
             self.count += 1
+            self.started = time.time()  # when they began to say it
             self.side, self.chatter = [self.side[0], 0, None], False
             self.mark("activityStart")
             self.told = False

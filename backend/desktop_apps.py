@@ -666,6 +666,8 @@ def text_box(hwnd):
     yet reports no focus) its one visible document area. None if neither."""
     info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
     thread = user32.GetWindowThreadProcessId(hwnd, None)
+    if not thread:
+        return None  # that window is gone: for 0 Windows tells of whatever is in front, and the words went in there
     if user32.GetGUIThreadInfo(thread, ctypes.byref(info)) and info.hwndFocus:
         if class_name(info.hwndFocus).casefold().startswith(TEXT_CLASSES):
             return info.hwndFocus
@@ -690,7 +692,8 @@ def document_box(hwnd):
 def focused_in(hwnd):
     """The part of hwnd's program that gets the keys (a window handle), None when none does or it doesn't say."""
     info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-    return info.hwndFocus if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)) else None
+    thread = user32.GetWindowThreadProcessId(hwnd, None)  # 0 for a window that's gone: see text_box
+    return info.hwndFocus if thread and user32.GetGUIThreadInfo(thread, ctypes.byref(info)) else None
 
 
 def cursor_in_document(hwnd):

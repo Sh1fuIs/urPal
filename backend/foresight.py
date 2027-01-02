@@ -41,6 +41,8 @@ SHOWS = .3  # how much of a window has to be in view for its picture to go along
 WORDS, WORDS_WAIT = 2500, .6  # characters of what each window says, and seconds one may take to tell them
 WHOLE_WAIT, NEXT_AFTER, LIVE_WAIT = 45, 9, 25  # seconds for an answer; after how many the next model is asked as well; seconds a Live session gets
 FIRST_WAIT, MOVE_WAIT = 14, 25  # seconds a step that writes, draws, presses or closes something waits for it at the most, counted from when it was asked; the same for the next moves in a game
+ALONE_WAIT = 5  # the same once no Live session has room: the other models mostly take far longer then, or never answer. Real: a list was typed 13 s late and the answer came 25 s late, both for notes that never came
+AGAIN_WAIT = 6  # the same for "done" while notes are made anew and the first ones still hold. Real: a form was filled in and looked over, and "done" waited 27 s more
 OPEN_WAIT = 9  # the same for a step that opens an app or a page they didn't name: what they mean may be open already
 PLACED_MOST = 150  # words that are read off a picture and told with where they stand; in a longer text that only takes room
 HIDDEN_SAYS = 900  # characters told of each window that isn't in view
@@ -568,7 +570,12 @@ class Ahead:
                           f"The words in it, as they were read:\n{said or '(none)'}" + (f"\n{squares}" if squares else "")]
             parts += shows
             gone = lambda: self.closed or bool(job.get("dropped"))  # noqa: E731
-            got, model = think(RULES, parts, FIELDS, code=True, live=lambda: self._live(parts, gone), small=True, gone=gone)
+
+            def live():
+                answer = self._live(parts, gone)
+                job["alone"] = answer is None and not gone()  # only the slow ones are left
+                return answer
+            got, model = think(RULES, parts, FIELDS, code=True, live=live, small=True, gone=gone)
             more = got and not job.get("dropped") and self.all_pages(job, got, {n: (one["hwnd"], one["title"]) for n, (one, *_) in enumerate(shown, 1)})
             if more:  # what's asked for is on pages that come one after the other: the notes are made once all of them were read
                 agent.log_line(f"FAST thought ahead ({why}): {time.time() - job['began']:.1f}s, and once more with all {len(more)} pages")
@@ -824,12 +831,16 @@ class Ahead:
         while not job["said"].get(front) and not job["done"].is_set() and time.time() - job["began"] < SAID_IN:
             time.sleep(.05)  # its picture is only being taken. Real: "today's board" was thought through with yesterday's in the picture, taken 0.4 s before the click that brought up today's was over
         try:
-            kept = kept_of(job["said"][front], words(front, window_set.shot(front)))
+            now = words(front, window_set.shot(front))
+            kept = kept_of(job["said"][front], now)
         except (OSError, AttributeError, ValueError, TypeError, KeyError):
             return
         if kept >= SAME_PAGE or self.job is not job or job["done"].is_set() or self.closed or self.hard is False or self.turned >= TURNS_MOST:
             if self.no_board(front):
                 self._board_came(front)
+            return
+        # Real: its own new tab, and the file it had just saved, were "another page": the notes that held were thrown away at the very end, and "done" waited 27 and 10 s for new ones.
+        if self.notes and not self.playing and not self.drawn and (front in self.anew or not self.is_old(job, front, now, kept) or self.job is not job or job["done"].is_set()):
             return
         self.turned, self.asked, job["dropped"] = self.turned + 1, self.asked - 1, True
         agent.log_line(f"FAST thinking ahead: another page came up meanwhile, {kept:.0%} of the words are still there")
@@ -861,7 +872,6 @@ class Ahead:
     def _gone_on(self, job, front):
         """A step was done in a window that the notes were made from, and they are there already: when it shows another page now and the request means that one, they're made anew. Real: "look at today's board" was thought
         through with yesterday's in the picture; the click on Today came once the notes were there, and yesterday's orders were opened. Asked of a small model, 0.4 s in the background, and only when most of the words changed."""
-        import small_ask
         time.sleep(TURNED)
         try:
             now = words(front, window_set.shot(front))
@@ -870,13 +880,18 @@ class Ahead:
             return
         if kept >= SAME_PAGE or not now or front in self.anew or self.closed or self.job is not job:
             return
+        if self.is_old(job, front, now, kept):
+            self.turned += 1
+            self.ask(front, ANOTHER_PAGE)
+
+    def is_old(self, job, front, now, kept):
+        """Whether the notes were made from a page that isn't the one the request means, now that another one is there. Asked once for each window, of a small model."""
+        import small_ask
         self.anew.add(front)
         told = {"words": self.request[:1500], "notes": lines(self.notes or {})[:3000], "was": job["said"][front][:WORDS], "now": now[:WORDS]}
         old = small_ask.ask(IS_IT_OLD.format(**{name: json.dumps(text, ensure_ascii=False) for name, text in told.items()}), OLD).get("old") is True
         agent.log_line(f"FAST thinking ahead: another page is there since the notes, {kept:.0%} of the words are the same: {'they are made anew' if old else 'they still hold'}")
-        if old:
-            self.turned += 1
-            self.ask(front, ANOTHER_PAGE)
+        return old
 
     def _live(self, parts, gone=None):
         """The question to a Live session that thinks."""
@@ -923,7 +938,8 @@ class Ahead:
         began = time.time()
         while True:
             job = self.job
-            if job["done"].wait(.05) and self.job is job or time.time() - self.job["began"] >= most + (READ_AT if self.job.get("reading") else 0) or self.way_waits() and self.way.ready.is_set():
+            least = min(most, ALONE_WAIT) if self.job.get("alone") and not (self.playing or self.drawn) else most
+            if job["done"].wait(.05) and self.job is job or time.time() - self.job["began"] >= least + (READ_AT if self.job.get("reading") else 0) or self.way_waits() and self.way.ready.is_set():
                 break  # another one takes its place while it's waited for when another page came up
             if needless and needless():
                 break
@@ -944,7 +960,9 @@ class Ahead:
             return ""  # new notes go along with the answer to this step then
         began, was_there = time.time(), self.job["done"].is_set()
         if not was_there:
-            self.wait(MOVE_WAIT if self.playing or drawn or first in HELD_AGAIN else OPEN_WAIT if first in OPENS else FIRST_WAIT, self.drag_stands(calls) if first == "drag" and self.job.get("beside") else None)
+            again = bool(self.job.get("beside"))
+            most = MOVE_WAIT if self.playing or drawn else AGAIN_WAIT if again and first == "done" else MOVE_WAIT if first in HELD_AGAIN else OPEN_WAIT if first in OPENS else FIRST_WAIT
+            self.wait(most, self.drag_stands(calls) if again and first == "drag" else self.done_stands(calls) if again and first == "done" else None)
         if presses:
             self.way_ready(WAY_WAIT)
         told = self.take()
@@ -957,6 +975,13 @@ class Ahead:
         import small_ask
         step, notes = json.dumps([{"name": c.get("name"), **(c.get("args") or {})} for c in calls][:3], ensure_ascii=False), lines(self.notes)
         return lambda: small_ask.step_stands(self.request, notes, self.notes.get("not_seen"), step)
+
+    def done_stands(self, calls):
+        """Asks beside the wait whether the answer is right by what was done and read already, when only notes that are made anew are still missing."""
+        import small_ask
+        reply = next((str((c.get("args") or {}).get("reply") or "") for c in calls if c.get("name") == "done"), "")
+        notes, steps = lines(self.notes), self.story()
+        return lambda: small_ask.done_stands(self.request, notes, steps, self.notes.get("not_seen"), reply)
 
     def agrees(self, calls):
         """Whether what these steps write or type is there word for word in notes that nobody was told of yet: then they are done, and don't have to be sent once more."""

@@ -635,7 +635,7 @@ SPLIT = {"name": "split", "description": "Give the parts of the request to your 
                       "website (Discord: discord.com/app, WhatsApp: web.whatsapp.com)."},
              "task": {"type": "STRING", "description": "The whole part, clear by itself: what to do there, every limit and number from the "
                       "request that matters for it, what to report or share, and what note to wait for, if any."},
-             "in_app": {"type": "BOOLEAN", "description": "true when it has to be done in a program of this PC that isn't a web browser (a drawing, writing or settings app, a folder), whatever window is in front now. "
+             "in_app": {"type": "BOOLEAN", "description": "true when it has to be done in a program of this PC that isn't a web browser (a drawing, writing or settings app, a folder), or when it writes or saves a file on this PC, whatever window is in front now. "
                         "false when it's done on a website."},
              "only_waits": {"type": "BOOLEAN", "description": "true when it has nothing to do until the other part has finished or made "
                             "something (checking a file the other one saves); false when it has work of its own from the start."},
@@ -3001,6 +3001,9 @@ class ReadAhead:
 NUMBERS = threading.Lock()  # a window's number is given once
 
 
+SAID_LATELY = 30  # seconds: "send it" said longer ago than this isn't taken as the answer to a card
+
+
 class Task:
     """One Fast task: the window being worked in, what was done, and the tools Gemini calls."""
 
@@ -3062,7 +3065,7 @@ class Task:
     to_show = None  # a picture to look over: (its name, its bytes), sent once in place of the next frame
 
     TOLD_ONCE = ("unsaved_told", "idle_told", "claims_told", "text_told", "unwritten_told", "keep_told", "wipe_told", "folder_told", "path_told",
-                 "history_told", "new_told", "failed_last", "failed_told", "spelled_told", "old_told", "anew_told", "others_told", "ones_told", "came_to", "start_page", "site_told", "halfway_told")
+                 "history_told", "new_told", "failed_last", "failed_told", "spelled_told", "old_told", "anew_told", "others_told", "sent_in", "ones_told", "came_to", "start_page", "site_told", "halfway_told")
     anew_told = False  # whether it was told to answer anew, as it only gave its last answer again
     idle_told = 0  # how often an answer with nothing tried was held: once it's told to try, then a fresh session is
     old_told = frozenset()  # (window, text) of what was in a box before, said once before it's sent
@@ -5006,6 +5009,26 @@ class Task:
         time.sleep(SOUND_TOLD)
         now = mic.pc_volume()
         return {"ok": True, **({"check": f"The PC's volume is {now[0]} of 100 now{', and it is muted' if now[1] else ''}."} if now else {})}
+
+    sent_in = None  # the window and its title in which this task sent their words: that one is no other one than they meant
+    typed_at, spoken = None, ()  # (when and where it last typed something, and what); voice mode: what they said since, as (piece, when it began, the words)
+
+    def note_spoken(self, piece, began, words):
+        """Voice mode: keeps what they say once something was typed for them (said_to_send)."""
+        if self.typed_at and began > self.typed_at[0]:
+            self.spoken = (*self.spoken, (piece, began, words))[-20:]
+
+    def said_to_send(self, question):
+        """Whether they said "send it" already, after their words were typed and before the card that asks for it came up. Only for exactly the words that urPal typed, in the same window, and only when saying yes to a card counts.
+        Real: "Yes, send" was said 2.6 s before the card was there: nobody heard it as an answer, and the message stayed unsent."""
+        asked = re.fullmatch(r"Send \u201c(.*)\u201d\?(?: It goes into: .*)?", question, re.S)
+        if not asked or not self.spoken or not self.typed_at or self.part or self.others_told or self.talking() or not library.takes_a_spoken_yes():
+            return False
+        at, where, typed = self.typed_at
+        spoken, self.spoken = self.spoken, ()  # they count once
+        if where != (self.hwnd, self.title()) or len(typed) > 300 or " ".join(asked[1].split()) != typed:
+            return False
+        return small_ask.says_send(" ".join(words.strip() for _, began, words in spoken if began > max(at, time.time() - SAID_LATELY)), typed)
 
     sent_now, sent_told = False, None  # whether the last step sent their words to somebody; the task that was told once that nothing comes after that
 
@@ -8104,6 +8127,8 @@ class Task:
             if args.get("new") is True:
                 return self.wait_for_new(args.get("seconds"), str(args.get("for") or ""))
             return self.after_wait(self.wait(args.get("seconds"), str(args.get("for") or "")))
+        if self.sent_now:
+            self.sent_in = self.hwnd, self.title()
         self.calm, self.waits, self.first_tab, self.coming, self.page_came, self.sent_now = None, 0, None, None, False, False
         self.new_waits = 0
         if not self.hwnd:
@@ -8433,6 +8458,7 @@ class Task:
                 if args.get("enter"):
                     self.box = self.for_searching(self.box)
                 self.note_filled(self.box, args.get("enter"))
+                self.typed_at, self.spoken = (time.time(), (self.hwnd, self.title()), (getattr(agent.TASK, "typed", None) or [""])[-1]), ()
                 self.sent_now = bool(args.get("enter")) and is_composer(self.box)
             if result.get("ok") and agent.saves_file(where):
                 name = os.path.basename(first_line(text).strip().strip('"'))
@@ -9025,8 +9051,7 @@ class Task:
                 if shows:
                     self.got_on()
                     agent.log_line(f"FAST drawn | {shows}")
-                    hint = ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else ""
-                    result = noting(result, f"{first}In the picture there now: {shows}.{self.once(hint)}")
+                    result = noting(result, f"{first}In the picture there now: {shows}.{self.about_shape(shows)}")
         return noting(result, first.strip()) if first and result.get("ok") and not result.get("told") else result
 
     def tool_meant(self, number, what, at):
@@ -9043,6 +9068,10 @@ class Task:
         return dict(item, on=item.get("on") is True or self.last_pick().endswith(f"'{item['name'][:60]}'"))  # an app can leave out which one is in use
 
     hints_given = None, ()  # the task, and the hints it got
+
+    def about_shape(self, shows):
+        """What to look at in a shape that was just drawn, by what was measured of it; each thing once in a task."""
+        return self.once(ONLY_OUTLINE if shows.startswith("only a line") else NOT_A_SHAPE if shows.startswith("a line") else FILLED_WITH.format(picked=self.last_pick() or "nothing yet") if shows.startswith("an area filled") else "")
 
     def once(self, hint):
         """The hint the first time in a task, "" after that: what it says is known by then."""
@@ -10110,6 +10139,8 @@ class Task:
         here = self.hwnd, self.title()
         if not self.done or here[1] in self.ones_told or here == self.start_page and not wait or self.a_windows_own():
             return ""
+        if self.sent_now or self.sent_in == here:
+            return ""  # their words went out here, and what they name may only be in those. Real: something named in a message that was sent already was looked for as a page, for 24 s
         if self.foresaw and self.foresaw.hard or not wait and self.ones_told or program_of(self.hwnd) == "explorer.exe":
             return ""  # it works in several places, and knows which is which; it was told once on the way, and is told again at the end; a folder is only the way there
         if wait and self.came_to and self.came_to[2:] == here and self.came_to[1] != " | ".join((here[1], *self.biggest)):
@@ -11214,6 +11245,8 @@ TOOLS_ARE = {"button", "splitbutton", "radio", "listitem", "menuitem", "tabitem"
 NOT_A_SHAPE = " If you meant a shape (a rectangle, an oval), its tool wasn't in use: press ctrl+z, pick that tool, then drag again."
 ONLY_OUTLINE = (" Should it be filled? Then don't draw it again: pick the fill tool (the paint bucket) and click inside it. A 'solid fill' set for shapes paints their "
                 "inside with the app's second colour, not with the one you picked.")
+FILLED_WITH = (" That's the colour of its inside; its edge can have another one. What you clicked last: {picked}. Is the inside another colour than this shape should have? Then the colour you picked only went to "
+               "the edge: pick that colour once more, then the fill tool (the paint bucket), and click inside the shape. Drawing it again gives the same.")
 DOCUMENT_APPS = {"mspaint.exe", "notepad.exe", "wordpad.exe", "winword.exe", "excel.exe", "powerpnt.exe"}
 BACK_IN_APP = "It was open already: this is the window you had opened for this task, as you left it. For another, new one, call open_app once more."
 OPENED_ON = ("It opened showing '{doc}', a file that already has its own content. If the task wants something new (a new "
@@ -13159,6 +13192,7 @@ def run(prompt, emit, voice=False, part=""):
             pieces.playing = lambda: bool(getattr(getattr(getattr(microphone, "mic", None), "without_pc", None), "playing", False))
             pieces.on_soft = lambda: answers.card or live.text(SOFT_NOTE)
             task.talking = lambda: bool(pieces) and pieces.talking()  # ends a wait: "pause it" was heard, and it went on waiting for the page
+            agent.TASK.said_so = task.said_to_send
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
             pieces.ear = own_ear.start(agent.DATA / "cohere", languages()) if agent.answer_memory.setting("own_ear", "on") == "on" else None
@@ -13498,6 +13532,8 @@ def run(prompt, emit, voice=False, part=""):
                 if time.time() - last_words > CAPTION_GAP:
                     caption = ""  # a follow-up is shown on its own; the task Gemini works on keeps both
                 last_words = time.time()
+                if pieces and "second" not in message and not pieces.faint():
+                    task.note_spoken(pieces.count, pieces.started, words)
                 turn_over = False  # these words begin a new turn: a nudge now made Gemini do the last step twice
                 if pieces and "counted" not in message:
                     pieces.words_came()

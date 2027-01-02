@@ -1459,8 +1459,13 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
         log_line(f"DECISION autopilot (no card, {app[1]} is on Autopilot) | {title} | {str(detail)[:300]}")
         TASK.last_card = ""
         return True
-    ident = uuid.uuid4().hex
     final = action in FOR_GOOD if final is None else bool(final)
+    said_so = getattr(TASK, "said_so", None)
+    if said_so and action in ("keys", "click") and not (always_ask or final or extra.get("risk") or getattr(TASK, "unknown_chat", False)) and said_so(str(explanation or "")):
+        log_line(f"DECISION said out loud before the card came | {title} | {str(detail)[:300]}")
+        TASK.last_card = ""
+        return True
+    ident = uuid.uuid4().hex
     if final:
         extra["final"] = True
     entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"), "emit": emit,
@@ -5293,7 +5298,7 @@ def new_task(prompt):
     TASK.researched = TASK.research_held = False
     TASK.honesty_held, TASK.unchecked_typing = 0, False
     TASK.made_it = None
-    TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card = [], set(), set(), ""
+    TASK.typed, TASK.sent, TASK.final_clicked, TASK.last_card, TASK.said_so = [], set(), set(), "", None
     TASK.unwanted_downloads = []
     TASK.declined = set()
     TASK.back, TASK.needed_yes = [], False
