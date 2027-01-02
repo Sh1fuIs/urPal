@@ -301,6 +301,7 @@ SAME_WORDS = 0.5  # this much of what the session wrote is also in what urPal's 
 ITS_NAME = re.compile(r"(urpal)*(u|ur|urp|urpa)?")  # what a noise gets written down as: the first name on the listening list, or its beginning
 QUESTION_ENDS = ("?", "\uff1f", "\u061f")
 ANSWERS_SOON = 20  # seconds after a question of urPal's own in which words are taken for the answer to it, whoever's voice they sound like
+CALLED_WAIT = 2  # seconds urPal's own listener gets for soft words, to say whether "Hey Pal" is in them: it takes 0.1 to 0.4
 SAID_AGAIN = 60  # seconds in which the same words, or the same step, once more mean that it was the user
 DID_YOU_SAY = 20  # seconds the card "Did you say this?" stays
 ASKED_WORDS = ("(urPal: just before, a card asked the user whether they had said this: {words}\nTheir words now: {answer}\nDo those mean yes? Then do what the card says, now; "
@@ -12951,6 +12952,7 @@ def run(prompt, emit, voice=False, part=""):
     first_told = -1  # the task in which a question back, with nothing opened, was sent to look first
     half = half_told = 0  # voice mode: the spoken task to which Gemini said nothing, and the one in which it was told that it may ask the user back
     old_answer = ""  # the last spoken task's answer, when steps were done for it
+    left_out = ("", 0)  # voice mode: the last soft words that weren't for urPal, and when: the same once more are
     own_shown = (0, False)  # voice mode: the last piece that both wrote down, and whether the words of urPal's own listener were taken
     answered_at = unclear = 0  # how many pieces of speech there were at the last answer, and when they were last asked to say it again
     reopened, opened, leaving = 0, time.time(), False  # fresh sessions in a row, when this one began, whether Gemini said it will close it
@@ -13025,7 +13027,8 @@ def run(prompt, emit, voice=False, part=""):
         if own_shown[0] != number:
             plain = [" ".join(re.findall(r"\w+", one.casefold())) for one in (words, ours)]
             same = sum(block.size for block in difflib.SequenceMatcher(None, *plain, autojunk=False).get_matching_blocks() if block.size > 1)
-            own_shown = (number, plain[0] not in plain[1] and same < SAME_WORDS * len(plain[0]))
+            over_video = pieces.with_video(number) and not (plain[1].isascii() and not re.search("[a-z]", plain[0]))  # in other letters altogether the session is still wrong
+            own_shown = (number, not over_video and plain[0] not in plain[1] and same < SAME_WORDS * len(plain[0]))
             agent.log_line(f"FAST voice: own listener after {pieces.wrote[number].took:.2f} s: {ours[:120]} | the session: {words.strip()[:120]} | taken: {'own' if own_shown[1] else 'the session'}")
             return " " + ours if own_shown[1] else words
         return "" if own_shown[1] else words
@@ -13060,12 +13063,29 @@ def run(prompt, emit, voice=False, part=""):
     def listen_aside(number, sound):
         """Voice mode: somebody spoke softly in the middle of a task. Gemini drops its step for every sound it gets. Real: seven of them in 100 s, a video or
         somebody in the room, each cost 3 to 6 s. A second listener hears it first; with none to ask, Gemini gets it as before."""
+        if pieces.calls:
+            threading.Thread(target=called_aside, args=(pieces, number, sound), daemon=True, name="urPal called").start()
+            return
         asked_for[:] = [at for at in asked_for if time.time() - at < 60]
         if len(asked_for) < WRITTEN_DOWN * 2 // 3:  # the rest is for the user's own words
             asked_for.append(time.time())
             threading.Thread(target=aside, args=(pieces, number, sound, task.prompt), daemon=True, name="urPal aside").start()
         else:
             pieces.nobody_listens(number)
+
+    def called_aside(listener, number, sound):
+        """Voice mode: somebody far away, or with another voice. Only "Hey Pal" makes it the user's, or the same words once more; it's listened to on this PC, and nobody
+        else's words are kept or written into the log."""
+        nonlocal left_out
+        asked = listener.ear.ask(sound)
+        if not asked.done.wait(CALLED_WAIT) and listener.ear.over or not listener.ear.ready:
+            return listener.nobody_listens(number)
+        words, now = asked.words or "", time.time()
+        again = not listener.playing() and len(words.split()) > 1 and now - left_out[1] < SAID_AGAIN and alike(words, left_out[0])
+        wanted = wake.called(words) or again
+        left_out = ("", 0) if wanted else (words, now)
+        agent.log_line(f"FAST voice: soft or another voice, {len(sound) / 32000:.1f} s | " + ("the same once more, so it's for urPal" if again else "called with Hey Pal" if wanted else "left out"))
+        listener.heard_later(number, wanted)
 
     def aside(listener, number, sound, doing):
         import agents
@@ -13134,9 +13154,9 @@ def run(prompt, emit, voice=False, part=""):
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
             pieces.ear = own_ear.start(agent.DATA / "cohere", languages()) if agent.answer_memory.setting("own_ear", "on") == "on" else None
-            pieces.on_own = lambda words: answers.card or (live_words(words), live.text(EAR_WROTE.format(words=words[:600])))
+            pieces.on_own = lambda words: answers.card or (live_words(words), pieces.with_video(pieces.count) or live.text(EAR_WROTE.format(words=words[:600])))
             pieces.on_live = live_words
-            pieces.on_later = listen_aside
+            pieces.on_later, pieces.calls = listen_aside, bool(pieces.ear)
             pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
             feed.send_to(pieces)
             task.idle = True

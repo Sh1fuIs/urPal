@@ -69,6 +69,12 @@ class WhatCounts(unittest.TestCase):
             self.assertIsNone(wake.after(words), words)
 
 
+class Called(unittest.TestCase):
+    def test_it_may_stand_anywhere(self):
+        for words, there in (("and that is why. Hey Pal, open the door", True), ("hey, Paul", True), ("hey my pal", False), ("a pal says hey", False), ("", False), (None, False)):
+            self.assertEqual(wake.called(words), there, words)
+
+
 class Waiting(Setup):
     def test_it_wakes_and_the_page_is_told_once(self):
         self.ear.words = "Hey pal!"

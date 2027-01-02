@@ -282,6 +282,40 @@ class WhatCountsAsSpeech(unittest.TestCase):
             self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
             self.assertLessEqual(marks[0][1], 8 + pieces.LATER + pieces.ANSWER)
 
+    def called(self, *said, wanted=False, mine=150, working=False, playing=False):
+        """Soft speech that only counts with "Hey Pal" in it, outside a task too. ([what Gemini gets, and when], [when it was listened to], the sounds sent, the pieces)."""
+        marks, asked, sent = [], [], []
+        pieces = mic.Pieces(sent.append, lambda what: marks.append((what, at)), working=lambda: working)
+        pieces.calls, pieces.voice, pieces.playing = True, 4500, lambda: playing
+        pieces.mine.extend([mine] * 10)
+        pieces.on_later = lambda number, sound: (asked.append(at), pieces.heard_later(number, wanted))
+        for at, sound in enumerate([*[QUIET] * 8, *said]):
+            pieces(sound)
+        return marks, asked, sent, pieces
+
+    def test_somebody_far_away_isnt_heard_between_tasks_either(self):
+        # Real: a voice from the other end of the room and a video went to Gemini, as the second listener's limit was used up.
+        marks, asked, _, pieces = self.called(*([voice(1300)] * 8 + [QUIET] * 12) * 4)
+        self.assertEqual((marks, pieces.talking()), ([], False))
+        self.assertGreater(len(asked), 1)
+
+    def test_with_hey_pal_somebody_far_away_is_heard(self):
+        marks, asked, _, pieces = self.called(*[voice(1300)] * 8, *[QUIET] * 12, wanted=True)
+        self.assertEqual([what for what, _ in marks], ["activityStart", "activityEnd"])
+        self.assertFalse(pieces.faint() or pieces.others(1))  # Gemini isn't told that it was a TV, and no card asks who it was
+
+    def test_the_users_own_voice_waits_for_nothing(self):
+        plain = self.beside_a_task(*[voice(4500)] * 6, *[QUIET] * 8)[0]
+        self.assertEqual(self.called(*[voice(4500)] * 6, *[QUIET] * 8)[0], plain)
+
+    def test_what_a_video_said_before_the_user_spoke_up_is_cut_off(self):
+        far, own, high = voice(1200, 260), voice(4500, 150), mic.tone(voice(1200, 260))[1]
+        marks, _, sent, _ = self.called(*[far] * 8, *[QUIET] * 3, *[own] * 6, *[QUIET] * 8, mine=150)
+        self.assertEqual((sent.count(far) <= 3, sent.count(own), len(marks)), (True, 6, 2))  # 0.6 s before they begin always stay
+        # As high as the user: their own sentence, begun softly.
+        _, _, sent, _ = self.called(*[far] * 8, *[QUIET] * 3, *[voice(6000, 260)] * 6, *[QUIET] * 8, mine=high)
+        self.assertEqual(sent.count(far), 8)
+
     def test_with_nobody_to_listen_soft_words_wait_no_longer(self):
         # The limit used up, no internet, or a ninth sound in a minute: they still waited for an answer that couldn't come, 7 s instead of 5.
         marks, pieces = [], mic.Pieces(lambda sound: None, lambda what: marks.append((what, at)), working=lambda: True)

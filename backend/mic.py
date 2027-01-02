@@ -345,6 +345,9 @@ class Pieces:
         self.on_later = None  # called with a number and the sound of soft speech that waits; heard_later(number, whether it's for urPal) is the answer
         self.chatter = False  # whether the last one was nothing for urPal, in this task
         self.side = [0, 0, None]  # that number, how many of the waiting pieces it was about (0: not asked), and the answer (None: not there yet)
+        self.calls = False  # whether soft speech and other voices only count with "Hey Pal" in them, which on_later listens for on this PC: then they always wait, not only
+                            # in a task. Real: the second listener's limit was used up, and everybody in the room and every video went to Gemini
+        self.called = 0  # the number of the last one that had it
         self.alone = 0  # the number of the last one that nobody could listen to
         self.went_on = 0  # the number of the last one that was the rest of the one before it
         self.on_soft = None  # called before the end of a piece that's much softer than the user's voice
@@ -439,6 +442,8 @@ class Pieces:
         self.deciding = 0
         while self.waiting and not self.deciding:
             waited, self.later = self.later, not self.speaking and self.softly()
+            if waited and not self.later and self.calls:
+                self.begin_with_them()
             if self.later:
                 if not self.not_for_us():
                     return
@@ -464,11 +469,29 @@ class Pieces:
             self.on_later(number + 1, b"".join(piece[0] for piece in [*self.recent, *self.waiting]))
         return False
 
+    def begin_with_them(self):
+        """The user speaks up while somebody soft is talking: what was said before that isn't theirs. Real: a video's words and "okay, pause" were one sentence."""
+        if self.side[2] or self.called == self.count + 1 or self.alone == self.side[0] and self.side[1]:
+            return
+        own = self.voice / (self.LEFTOVER if self.playing() else self.SOFTER)
+        waiting = list(self.waiting)
+        first = next((n for n, piece in enumerate(waiting) if piece[3] >= own), self.last_pause(waiting))
+        # Only up to a pause, and only what isn't as high as their voice: it may be their own sentence, begun softly. Real: "Can", a breath, "you pause it".
+        pause = next((n for n in range(first, self.PAUSE, -1) if not any(piece[1] for piece in waiting[n - self.PAUSE:n])), 0)
+        cut, own = max(0, min(pause, first - self.BEFORE)), sorted(self.mine)[len(self.mine) // 2] if len(self.mine) >= self.OWN else 0
+        tones = sorted(piece[2] for piece in waiting[:cut] if piece[2])
+        if not own or tones and own / self.LOWER < tones[len(tones) // 2] < own * self.HIGHER:
+            return
+        for _ in range(cut):
+            self.waiting.popleft()
+            self.recent.clear()
+
     def heard_later(self, number, wanted):
         """The answer to on_later, from another thread. One that comes too late, when the piece went to Gemini already, changes nothing."""
         side = self.side
         if side[0] == number and side[1]:  # nothing waits for it any more: it said "for urPal" of the next talk in the room, and that interrupted the task
             side[2] = wanted
+            self.called = number if wanted and self.calls else self.called
 
     def nobody_listens(self, number):
         """No answer will come: a used-up limit, no internet, or too many sounds in a minute. What waits goes to Gemini after LATER, as if nobody had been asked."""
@@ -477,11 +500,23 @@ class Pieces:
 
     def softly(self):
         """Whether what begins now is speech much softer than the user's, in the middle of a task."""
-        if not (self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] and self.alone != self.side[0] else 0) and self.speech([*self.recent, self.waiting[0]]) and self.working() and not self.expecting()):
+        if not (self.voice and not self.side[2] and len(self.waiting) < self.LATER + (self.ANSWER if self.side[1] and self.alone != self.side[0] else 0) and self.speech([*self.recent, self.waiting[0]]) and (self.calls or self.working()) and not self.expecting()):
             return False
         heard = [*self.recent, *self.waiting]
         top, tones = max(piece[3] for piece in heard), [piece[2] for piece in heard if piece[2]]
-        return self.not_theirs(top, tones, self.MORE) and not self.goes_on(heard, top, tones)
+        if self.playing() and not self.working() and top * self.LEFTOVER >= self.voice:
+            return False  # loud enough to be them, and over a video they speak higher: "you can skip that" was
+        if not self.not_theirs(top, tones, self.MORE) or self.goes_on(heard, top, tones):
+            return False
+        if self.calls and (since := self.last_pause(heard)):  # somebody far away, a pause, and then the user: together they counted as the other one
+            top, tones = max(piece[3] for piece in heard[since:]), [piece[2] for piece in heard[since:] if piece[2]]
+            return len(tones) < self.SUNG or self.not_theirs(top, tones, self.SUNG)
+        return True
+
+    def last_pause(self, pieces):
+        """Where the last stretch of speech in these begins, after a pause; 0 when there was none."""
+        spoke = next((n for n in range(len(pieces), 0, -1) if pieces[n - 1][1]), 0)
+        return next((n for n in range(spoke - 1, self.PAUSE - 1, -1) if not any(piece[1] for piece in pieces[n - self.PAUSE:n])), 0)
 
     def goes_on(self, heard, top, tones):
         """Whether it's the rest of the last piece, after a breath: Gemini got the first half, so it gets this one too. Once, or a TV that got one sentence in would
@@ -509,6 +544,8 @@ class Pieces:
 
     def others(self, number):
         """Whether all that was said from this piece on was said by somebody else in the room."""
+        if self.called >= number:
+            return False
         said = [piece for piece in list(self.story) if piece[0] >= number and (len(piece[5]) >= self.SUNG or piece[1] * self.SOFTER >= self.voice)]  # no noises
         return bool(said) and all(self.stranger(piece[1], piece[5], 0, piece[6]) for piece in said)
 
@@ -670,6 +707,10 @@ class Pieces:
         """What urPal's own listener wrote down for this piece, "" when there's nothing (yet)."""
         return self.wrote[number].words if number in self.wrote else ""
 
+    def with_video(self, number):
+        """Whether the PC played something during this piece. Real: over a video "Pause." was "Plus..." for urPal's own listener, and the session's right word wasn't taken."""
+        return any(piece[0] == number and piece[6] for piece in list(self.story))
+
     def forget(self):
         """The last piece was an answer to a card and didn't go to Gemini: nothing waits for its words, and no step is judged by it."""
         self.wrote.pop(self.count, None)
@@ -735,7 +776,7 @@ class Pieces:
 
     def faint(self):
         """Whether the last piece was much softer than the user's voice, or another one: a TV or somebody else, most likely."""
-        return self.softer() or bool(self.story) and self.stranger(self.story[-1][1], self.story[-1][5], self.SUNG, self.story[-1][6])
+        return self.called != self.count and (self.softer() or bool(self.story) and self.stranger(self.story[-1][1], self.story[-1][5], self.SUNG, self.story[-1][6]))
 
     def softer(self):
         """Whether the last piece was much softer than the user's voice."""

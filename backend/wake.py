@@ -32,6 +32,12 @@ def after(words):
     return said[3].strip() if said and said[1] in HEY and said[2] in PAL else None
 
 
+def called(words):
+    """Whether "Hey Pal" is anywhere in this: somebody calls from the other end of the room, and a video talks before it."""
+    each = re.findall(r"\w+", str(words or "").casefold())
+    return any(one in HEY and other in PAL for one, other in zip(each, each[1:]))
+
+
 def locked():
     """Whether Windows is locked or asks for a password: nobody there can see what voice mode does."""
     user32 = ctypes.WinDLL("user32")

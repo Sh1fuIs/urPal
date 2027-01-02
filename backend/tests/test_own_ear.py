@@ -16,6 +16,7 @@ import own_ear
 import test_fast_mode as fast
 from test_voice import QUIET, Spoken
 
+agent = live_mode.agent
 mic, call, said, voice = live_mode.mic, fast.call, fast.said, _isolate.voice
 
 
@@ -108,6 +109,36 @@ class InVoiceMode(Spoken):
         for written in (("बहुत है।",), ("¿Qué leo", " ahora?")):
             _, heard, _ = self.run_with(Pretend("Can you go back?"), *map(said, written), call("done", reply="Done."), self.CLOSED)
             self.assertEqual(heard, ["Can you go back?"])
+
+    def test_over_a_video_the_sessions_words_count(self):
+        # Real: "Pause." was "Plus..." for urPal's own listener, with a video on.
+        with patch.object(mic.Pieces, "with_video", return_value=True):
+            live, heard, _ = self.run_with(Pretend("Plus"), said("Pause."), call("done", reply="Done."), self.CLOSED)
+            self.assertEqual(heard, ["Pause."])
+            self.assertFalse([text for text in live.texts if "Plus" in text])
+            _, heard, _ = self.run_with(Pretend("Can you go back?"), said("बहुत है।"), call("done", reply="Done."), self.CLOSED)
+            self.assertEqual(heard, ["Can you go back?"])
+
+    def test_soft_words_are_listened_to_on_this_pc_for_hey_pal(self):
+        made, told, build = [], [], mic.Pieces
+
+        def pieces(*a, **k):
+            made.append(build(*a, **k))
+            made[-1].heard_later = lambda number, wanted: told.append((number, wanted))
+            made[-1].nobody_listens = lambda number: told.append((number, "nobody"))
+            return made[-1]
+
+        def act(name, args):
+            for number in (1, 2, 3, 4):
+                made[0].on_later(number, b"sound")
+                time.sleep(.05)
+            return {"ok": True}
+        ear = Pretend("nice weather today", "so he said hey Pal, open the door", "turn it up", "Turn it up!")
+        ear.ready, ear.over = True, False
+        with patch.object(mic, "Pieces", side_effect=pieces), patch.object(own_ear, "start", return_value=ear), patch.object(agent, "log_line") as log:
+            self.run_voice([said("press the first"), call("press", keys="1"), call("done", reply="Pressed."), self.CLOSED], acted=act)
+        self.assertEqual(told, [(1, False), (2, True), (3, False), (4, True)])  # the same once more: it's the user
+        self.assertNotIn("weather", str(log.call_args_list))  # what others say stays out of the log
 
     def test_without_words_or_without_it_everything_is_as_before(self):
         for ear in (None, Pretend("")):
