@@ -108,6 +108,7 @@ MARK_NAME = 70  # letters of each name in the list
 SAME_SPOT = 30  # 0-1000 grid: one thing listed twice by Windows (a link and its text) within this is listed once
 BIG = 0.4  # a control covering more of the window than this (a page, a video) isn't listed: it's a backdrop
 MARKS_KEPT = 5  # lists remembered: Gemini may click a number from the one before
+SAME_PLACE = 25  # 0-1000: two guesses this close are at the same thing
 SAME_NUMBERS = 3  # 0-1000: two spots this close are the same numbers given again
 CLOSE = 110  # 0-1000 grid: a close-up reaches this far on each side of Gemini's guess
 SLOW_CONNECT, SLOW_SEND = 3.0, 2.0  # seconds: a session is ready in about 0.8, and sending takes almost nothing. Longer: the connection is slow
@@ -3063,6 +3064,7 @@ class Task:
         for told in self.TOLD_ONCE:
             self.__dict__.pop(told, None)
         self.may_close = None
+        self.vain_at, self.rows_opened = (), ()
         self.repeat_told, self.judged_spot, self.worked_spots, self.unseen, self.unseen_told, self.key_stopped = set(), None, [], None, None, False
         self.drafts_told, self.switches_told, self.hours_told, self.back_told, self.missed, self.unsure_told, self.doubted = set(), set(), set(), set(), set(), set(), set()
 
@@ -10218,6 +10220,10 @@ class Task:
             if not label or not self.lists_nothing() and agent.find_named(items or [], label)[0] is None:
                 return {"ok": False, "error": f"There's no number {number} in on_screen. Use a number from the newest "
                         "list, or give x and y for where you see it."}
+        link = self.link_in(item, label, list(self.marks[-1].values()) if self.marks else []) if item is not None else None
+        if link:
+            agent.log_line(f"FAST number {number} only shows that address, its link is on the screen too: clicked that | {link['name'][:60]}")
+            return self.click(where, {"name": link["name"][:120], **({"final": args["final"]} if "final" in args else {})})
         if item is not None:
             exact = self.named_exactly(label)
             if exact and exact[1] is not item and not (item.get("read") and read_screen.wordless(item)) and (
@@ -10316,6 +10322,8 @@ class Task:
                                            double, self.emit, self.prompt, kind=self.click_kind(item), **({"words": words, "to": self.goes_to} if words else {}),
                                            **({"tool": True} if row and self.tool_in_a_list(item) else {}), **says)
             self.sent_now = bool(words and result.get("ok"))
+            if row and result.get("ok"):
+                self.rows_opened = (*self.rows_opened, (self.hwnd, item["name"]))
             if dropped and result.get("ok"):
                 result = dict(result, check=ONLY_THIS_ONE)
             slipped = self.another_pressed(item, result)
@@ -10333,6 +10341,7 @@ class Task:
                 if self.lists_nothing():
                     result = dict(result, check=DID_NOTHING)
                 self.missed.add((self.title(), label.casefold()))
+                self.vain_at = (*self.vain_at, (self.hwnd, x, y))
                 self.vain_look = agent.window_sample(self.hwnd)
             return dict(result, clicked="at the spot you picked in the close-up")
         items = self.listed(just_now=True)
@@ -10349,6 +10358,9 @@ class Task:
         item, why = agent.find_named(items, label) if label else (None, "missing")
         if item is None and label and why in ("missing", "several"):
             item = near_named(items, label, seen_x, seen_y)
+        link = item if item is not None and item.get("kind") == "link" and ADDRESS_IN.match(label) else link_to(items, label) or item is not None and self.link_in(item, label, items)
+        if link:  # a whole address says which one it is, wherever Gemini saw it
+            item, seen_x, seen_y, double, args = link, None, None, False, dict(args, double=False)
         if item is not None and None not in (seen_x, seen_y) and self.on_canvas(seen_x, seen_y) and not on_area(item, self.canvas):
             item = None  # "Fill" at a spot of the picture: the tool goes there. Its button isn't meant, also when it's near
         if item is not None and (seen_x is None or seen_y is None or
@@ -10378,6 +10390,8 @@ class Task:
                 where, item["x"], item["y"], label, double, self.emit, self.prompt, **shows, **({"words": words, "to": self.goes_to} if words else {}),
                 **({"tool": True} if item.get("kind") in agent.ROWS and not double and self.tool_in_a_list(item) else {}), **says)
             self.sent_now = bool(words and result.get("ok"))
+            if item.get("kind") in agent.ROWS and result.get("ok"):
+                self.rows_opened = (*self.rows_opened, (self.hwnd, item["name"]))
             return dict(result, clicked="by name" + put) if result.get("ok") else result
         self.vain_no_more()
         unlisted = not is_browser(self.hwnd) and not any(seen_x is None or seen_y is None or abs(i["x"] - seen_x) <= CLOSE and abs(i["y"] - seen_y) <= CLOSE for i in items)
@@ -10417,12 +10431,24 @@ class Task:
             result = self.click_spot(where, seen_x, seen_y, label, double, says, False)
             if result.get("check") == agent.NO_CHANGE:
                 self.doubted.add((self.title(), label.casefold()))
+                self.vain_at = (*self.vain_at, (self.hwnd, seen_x, seen_y))
                 self.vain_look = agent.window_sample(self.hwnd)
                 result = dict(result, check=LOOK_CLOSER)
             return dict(result, clicked="at the spot where you see it")
         return self.close_up(seen_x, seen_y, label)
 
     took = None  # (this task's actions, {(window, name): the title it had then}): what a click of this task has changed the screen with
+
+    rows_opened = ()  # (window, name) of the rows this task clicked
+
+    def link_in(self, item, label, there):
+        """The link that's meant when Gemini gives the number of a row that only shows its address (a chat, with its last message): the address is all it named, or the row was clicked already.
+        None when the row itself is meant, as on the way to that chat. Real: a chat was clicked twice more for the link in it."""
+        if item.get("kind") == "link" or not ADDRESS_IN.search(str(item.get("name") or "")):
+            return None
+        if not ADDRESS_IN.match(label) and (self.hwnd, item["name"]) not in self.rows_opened:
+            return None
+        return link_to(there, ADDRESS_IN.search(item["name"])[0])
 
     def took_before(self, args, result):
         """A click that changes nothing, on what a click of this task has already changed the screen with: it's chosen, or still at work. Real: "Today" on a board of orders showed "Loading
@@ -10444,6 +10470,13 @@ class Task:
         if getattr(agent.TASK, "judged", None) or result.get("pressed"):
             known[key] = self.title()
         return result
+
+    vain_at = ()  # (window, x, y) of the clicks by eye in this task that changed nothing. Only a reason to look closer, so a moving picture doesn't wipe them
+
+    def in_vain_near(self, x, y):
+        """Whether a click by eye near this spot has changed nothing in this task, whatever the thing was called then. Real: "YouTube link", then "YouTube link overlay", then "YouTube link"
+        again, each a guess at the same place and none with a close-up."""
+        return any(hwnd == self.hwnd and max(abs(at_x - x), abs(at_y - y)) <= SAME_PLACE for hwnd, at_x, at_y in self.vain_at)
 
     def vain_no_more(self):
         """What was clicked in vain is forgotten once the window shows something else."""
@@ -10602,7 +10635,10 @@ class Task:
             return False
         if not self.they_named(label) and not (self.reading and self.reading.items and self.lists_nothing()):  # what was read says that nothing else is written there
             return False
-        if not items and is_browser(self.hwnd) or any(abs(i["x"] - x) <= CLOSE and abs(i["y"] - y) <= CLOSE for i in items):
+        if is_browser(self.hwnd) and not self.lists_nothing() or self.in_vain_near(x, y):
+            # A page lists its buttons, so one that isn't listed is small or odd. Real: the link on a story, guessed three times on a picture 768 wide of a screen 2560 wide.
+            return False
+        if any(abs(i["x"] - x) <= CLOSE and abs(i["y"] - y) <= CLOSE for i in items):
             return False
         return not self.nothing_there(x, y)
 
@@ -12114,6 +12150,27 @@ def cell_of(box, rows):
 
 
 CELL_OUT = 6  # pixels a cell may stick out of its row
+
+
+ADDRESS_IN = re.compile(r"(?i)(?:https?://|www\.)\S+")
+
+
+def plain_address(text):
+    """An address as it's compared: without spaces a line break or a misreading put in, https, www, the part after # and a last slash."""
+    return re.sub(r"(?i)^https?://|(?<![^/])www\.", "", re.sub(r"\s+", "", str(text or ""))).split("#")[0].rstrip("/\u2026.")
+
+
+def link_to(items, address):
+    """The link on the screen whose name is this address, or None: also when one of the two is cut short, if only one address there begins so. Real: Gemini gave the right address with a space in
+    it, nothing was called so, and its guess hit the chat list."""
+    if not ADDRESS_IN.match(str(address or "").strip()):
+        return None
+    want = plain_address(address)
+    there = [(plain_address(i["name"]), i) for i in items if i.get("kind") == "link" and i.get("enabled", True) and ADDRESS_IN.match(str(i.get("name") or "").strip())]
+    same = [one for one in there if one[0] == want]
+    if not same and len(want.partition("/")[2]) >= SHORT_NAME:
+        same = [one for one in there if len(one[0].partition("/")[2]) >= SHORT_NAME and (one[0].startswith(want) or want.startswith(one[0]))]
+    return same[0][1] if len({name for name, _ in same}) == 1 else None
 
 
 def near_named(items, label, x, y):

@@ -83,6 +83,67 @@ class ClicksByEye(FastTask):
             self.assertEqual((task.missed, task.doubted), (set(), set()))
 
 
+    def on_a_page(self, *calls, checks=(), look=None, said="click the youtube link", listed=()):
+        """The same in a browser, where a page lists other things than the one that's meant."""
+        self.controls, results = [control("button", "Close", 985, 15), *listed], iter(checks)
+
+        def click(where, x, y, name, double, emit, prompt, **rest):
+            self.clicks.append((name, x, y, double))
+            check = next(results, "")
+            return dict({"ok": True}, **({"check": check} if check else {}))
+        with patch.object(live_mode.Task, "nothing_there", return_value=False), patch.object(live_mode, "is_browser", return_value=True), \
+                patch.object(agent, "click_in_window", side_effect=click), patch.object(agent, "window_sample", side_effect=look or (lambda *a, **k: b"")):
+            return self.fast(said, [*calls, call("done", reply="It is open.")])
+
+    def test_on_a_page_a_guess_gets_a_close_up_also_when_they_named_it(self):
+        """Real: "YouTube link" on a story, which the page doesn't list. They had said those words, so three guesses went without a close-up."""
+        live = self.on_a_page(call("click", name="YouTube link", x=500, y=690), call("click", name="YouTube link", closeup_x=400, closeup_y=300))
+        self.assertIn("closeup", live.answers[0][0]["response"])
+        self.assertEqual([(name, double) for name, x, y, double in self.clicks], [("YouTube link", False)])
+        self.assertNotEqual(self.clicks[0][1:3], (500, 690))  # where it is in the close-up
+
+    def test_a_miss_is_known_by_its_place_whatever_its_called_and_while_the_picture_moves(self):
+        self.controls, moving = [], iter(range(10 ** 6))
+        look = lambda *a, **k: agent.Colours(bytes([next(moving) * 90 % 256]) * 3 * 64 * 64)  # a video: never the same twice
+        live = self.play(call("click", name="Play", x=463, y=161), call("click", name="Press play", x=470, y=170), checks=[agent.NO_CHANGE], look=look)
+        self.assertEqual(self.clicks, [("Play", 463, 161, False)])
+        self.assertIn("closeup", live.answers[1][0]["response"])
+
+    def test_another_place_is_clicked_at_once_as_before(self):
+        self.controls = []
+        self.play(call("click", name="Play", x=463, y=161), call("click", name="Play all", x=463, y=400), checks=[agent.NO_CHANGE])
+        self.assertEqual([spot[:3] for spot in self.clicks], [("Play", 463, 161), ("Play all", 463, 400)])
+
+    ROW, LINK = "Priya 9:24 am https://example.com/trips/Kx81VbQq2HcZ", "https://example.com/trips/Kx81VbQq2HcZ#from_chat"
+
+    def test_an_address_with_a_space_in_it_is_still_that_link(self):
+        """Real: the right address, with a space that wasn't there, and a guess on the chat list: the chat was clicked instead of the link."""
+        listed = [control("listitem", self.ROW, 128, 229), control("link", self.LINK, 871, 860)]
+        for named in ("https://example.com/trips/Kx81V bQq2HcZ#from_chat", self.LINK):
+            with self.subTest(named):
+                self.clicks[:] = []
+                self.on_a_page(call("click", name=named, x=128, y=229), said="open the link", listed=listed)
+                self.assertEqual([spot[1:3] for spot in self.clicks], [(871, 860)])
+
+    def test_a_row_that_only_shows_the_address_opens_first_and_then_its_the_link(self):
+        listed = [control("listitem", self.ROW, 128, 229), control("link", self.LINK, 871, 860)]
+        self.on_a_page(call("click", mark=2, name=self.ROW), call("click", mark=2, name=self.ROW, double=True), said="open the link", listed=listed)
+        self.assertEqual([spot[1:] for spot in self.clicks], [(128, 229, False), (871, 860, False)])
+
+
+class WhichLink(unittest.TestCase):
+    def test_only_one_that_is_sure(self):
+        def there(*names):
+            return [control("link", name, 100 * n, 100) for n, name in enumerate(names)]
+        one, two = "https://example.com/trips/Kx81VbQq2HcZ", "https://example.com/trips/Kx81VbQq2Hother"
+        for names, asked, found in (((one, two), one, one), ((one,), "www.example.com/trips/Kx81VbQq2HcZ/", one), ((one, one), one, one), ((one,), one[:-4], one),
+                                    ((one, two), "https://example.com/trips/Kx81VbQq2H", None), ((one,), "https://example.com", None), ((one,), "trips", None), ((one,), "", None),
+                                    (("Trips",), one, None)):
+            with self.subTest(asked=asked, names=names):
+                item = live_mode.link_to(there(*names), asked)
+                self.assertEqual(item and item["name"], found)
+
+
 del FastTask
 
 
