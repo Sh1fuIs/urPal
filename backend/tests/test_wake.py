@@ -81,7 +81,7 @@ class Waiting(Setup):
         wake.wait()
         self.say(*[QUIET] * 4, *[VOICE] * 100)
         self.assertEqual(len(self.ear.asked), len(wake.ASKS))  # long talk, a film: nothing more of it is written down
-        self.say(*[QUIET] * 8, *[VOICE] * 5, *[QUIET] * 3)
+        self.say(*[QUIET] * (wake.OVER + 1), *[VOICE] * 5, *[QUIET] * 3)
         self.assertEqual(len(self.ear.asked), len(wake.ASKS) + 1)  # and after a pause somebody begins anew
 
     def test_silence_and_faint_sounds_ask_nobody(self):
