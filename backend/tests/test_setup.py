@@ -141,7 +141,24 @@ class Setup(unittest.TestCase):
         for chosen in ("$true", "$false"):
             got = self.install(startup=chosen, before=ask, after="$out.now = @((Setup-Call Setup AtStartup @($true)), (Setup-Call Setup AtStartup @($false)))")
             self.assertEqual(got["now"], [chosen == "$true"] * 2)
-        self.assertIn("Setup.Install(key, Setup.AtStartup(false)", (ROOT / "installer/FastSetupUi.cs").read_text(encoding="utf-8"))
+
+    def test_the_first_page_asks_whether_it_starts_with_windows(self):
+        """Real: it never started with Windows, and nothing had asked. Ticked on a new PC; on one that has urPal it shows how it is there now."""
+        page = """$form = [Activator]::CreateInstance($setup.GetType('FastSetupForm'), $true)
+$inside = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+function Chosen { $form.GetType().GetField('withWindows', $inside).GetValue($form) }
+$tick = $form.Controls | Where-Object { $_.GetType().Name -eq 'SunsetTick' }
+function Press { [void]$tick.GetType().GetMethod('OnClick', $inside).Invoke($tick, @([EventArgs]::Empty)) }
+$seen = @($tick.Text, $tick.Ticked, (Chosen)); Press; $seen += $tick.Ticked, (Chosen), "$($tick.AccessibilityObject.State)"; Press; $seen += (Chosen), "$($tick.AccessibilityObject.State)"
+$others = $form.Controls | Where-Object { $_ -ne $tick }
+$seen += @($others | Where-Object { $_.Bounds.IntersectsWith($tick.Bounds) }).Count
+$form.Dispose(); $out.seen = $seen
+"""
+        new = self.run_it(page)["seen"]
+        self.assertEqual(new[:5] + [new[6], new[8]], ["Start with Windows", True, True, False, False, True, 0])
+        self.assertEqual(("Checked" in new[5], "Checked" in new[7]), (False, True))  # said by a screen reader
+        self.assertEqual(self.install(startup="$false", after=page)["seen"][1:3], [False, False])
+        self.assertIn("Setup.Install(key, withWindows,", (ROOT / "installer/FastSetupUi.cs").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless(CSC.exists() and shutil.which("powershell"), "needs Windows' own C# compiler")

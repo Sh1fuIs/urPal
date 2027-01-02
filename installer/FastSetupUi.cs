@@ -73,7 +73,7 @@ static class Sunset {
 /// A pill: filled (ink with peach text) or a soft veil. The window paints it (DrawOn).
 class SunsetPill : Control {
     readonly bool filled;
-    bool hover;
+    protected bool hover;
 
     public SunsetPill(string text, bool filled) {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Selectable, true);
@@ -85,7 +85,7 @@ class SunsetPill : Control {
         Size = new Size(TextRenderer.MeasureText(text, Font).Width + Ui.S(36), Ui.S(40));
     }
 
-    void Changed() { if (Parent != null) Parent.Invalidate(); }
+    protected void Changed() { if (Parent != null) Parent.Invalidate(); }
     protected override void OnMouseEnter(EventArgs e) { hover = true; Changed(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hover = false; Changed(); base.OnMouseLeave(e); }
     protected override void OnGotFocus(EventArgs e) { Changed(); base.OnGotFocus(e); }
@@ -98,7 +98,7 @@ class SunsetPill : Control {
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
     /// keys: the keyboard is in use, so the pill it's on shows a line round it.
-    public void DrawOn(Graphics g, StringFormat middle, bool keys) {
+    public virtual void DrawOn(Graphics g, StringFormat middle, bool keys) {
         var r = new RectangleF(Left + .5f, Top + .5f, Width - 1, Height - 1);
         using (var path = Ui.Round(r, r.Height / 2))
         using (var fill = new SolidBrush(!filled ? Color.FromArgb(hover ? 62 : 34, 70, 20, 0) : !Enabled ? Color.FromArgb(120, Sunset.Ink) : hover ? Color.FromArgb(0x54, 0x21, 0x0F) : Sunset.Ink))
@@ -108,6 +108,49 @@ class SunsetPill : Control {
             if (!keys || !Focused) return;
             r.Inflate(Ui.S(3), Ui.S(3));
             using (var ring = Ui.Round(r, r.Height / 2)) using (var pen = new Pen(Sunset.Ink, Ui.K * 1.5f)) g.DrawPath(pen, ring);
+        }
+    }
+}
+
+/// A box to tick, with its words beside it. All of it takes the click.
+class SunsetTick : SunsetPill {
+    public bool Ticked;
+
+    public SunsetTick(string text, bool ticked) : base(text, false) {
+        Ticked = ticked;
+        AccessibleRole = AccessibleRole.CheckButton;
+        Font = Ui.Body(10f);
+        Width = TextRenderer.MeasureText(text, Font).Width + Ui.S(32);
+    }
+
+    protected override void OnClick(EventArgs e) {
+        Ticked = !Ticked;
+        Changed();
+        AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
+        base.OnClick(e);
+    }
+
+    protected override AccessibleObject CreateAccessibilityInstance() { return new Spoken(this); }
+    class Spoken : ControlAccessibleObject {
+        readonly SunsetTick tick;
+        public Spoken(SunsetTick tick) : base(tick) { this.tick = tick; }
+        public override AccessibleStates State { get { return base.State | (tick.Ticked ? AccessibleStates.Checked : AccessibleStates.None); } }
+    }
+
+    public override void DrawOn(Graphics g, StringFormat middle, bool keys) {
+        float side = Ui.S(20);
+        var box = new RectangleF(Left + .5f, Top + (Height - side) / 2f, side, side);
+        using (var path = Ui.Round(box, side * .32f)) using (var ink = new SolidBrush(Sunset.Ink))
+        using (var fill = new SolidBrush(Ticked ? Sunset.Ink : Color.FromArgb(hover ? 62 : 34, 70, 20, 0))) using (var rim = new Pen(Sunset.Ink, Ui.K * 1.4f)) {
+            g.FillPath(fill, path);
+            g.DrawPath(rim, path);
+            if (Ticked) using (var on = new Pen(Sunset.On, Ui.K * 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(on, new[] { new PointF(box.X + side * .27f, box.Y + side * .53f), new PointF(box.X + side * .44f, box.Y + side * .69f), new PointF(box.X + side * .74f, box.Y + side * .33f) });
+            var words = new RectangleF(box.Right + Ui.S(8), Top, Width, Height);
+            using (var line = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip }) g.DrawString(Text, Font, ink, words, line);
+            if (!keys || !Focused) return;
+            box.Inflate(Ui.S(3), Ui.S(3));
+            using (var ring = Ui.Round(box, box.Height * .32f)) g.DrawPath(rim, ring);
         }
     }
 }
@@ -133,6 +176,8 @@ class FastSetupForm : Form {
     readonly Font title, subtitle, body, small, icon;
     readonly StringFormat line = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoClip };
     readonly StringFormat middle = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+    bool withWindows = Setup.AtStartup(true);          // the box on the first page: ticked on a new PC, and as it is now on one that has urPal
 
     enum Page { Welcome, Key, How, Installing, Done, Problem }
     Page page = Page.Welcome;
@@ -252,7 +297,9 @@ class FastSetupForm : Form {
         cancel.Click += delegate { Close(); };
         var install = new SunsetPill("Install", true);
         install.Click += delegate { ShowKey(); };
-        Buttons(new SunsetPill[0], new[] { cancel, install });
+        var start = new SunsetTick("Start with Windows", withWindows);
+        start.Click += delegate { withWindows = start.Ticked; };
+        Buttons(new SunsetPill[] { start }, new[] { cancel, install });
         install.Select();
     }
 
@@ -358,7 +405,7 @@ class FastSetupForm : Form {
         var worker = new Thread(() => {
             var clock = Stopwatch.StartNew();
             try {
-                Setup.Install(key, Setup.AtStartup(false), (text, value) => BeginInvoke(new Action(() => {
+                Setup.Install(key, withWindows, (text, value) => BeginInvoke(new Action(() => {
                     progress = text.TrimEnd('.', '…') + "… " + value + "%";
                     percent = value;
                     Invalidate();
