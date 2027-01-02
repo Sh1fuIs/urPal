@@ -410,6 +410,7 @@ class HowMany(FastSetup):
         names = [[f["name"] for tool in s["tools"] for f in tool.get("functionDeclarations", [])] for s in sent]
         self.assertEqual(["set_agents" in n for n in names], [True, True, True, True, False])
         self.assertEqual(["split" in n for n in names], [False, True, False, True, False])
+        self.assertEqual(["stop_listening" in n for n in names], [False, False, True, True, False])  # only what listens can stop it
 
 
 class Together(FastSetup):

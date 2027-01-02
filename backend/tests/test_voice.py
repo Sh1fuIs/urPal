@@ -461,6 +461,44 @@ class Spoken(fast.FastSetup):
         return [k["text"] for kind, k in events if kind == "said"]
 
 
+class TurnsItselfOff(Spoken):
+    """Real: "Okay, can you turn off?" was answered with "I have turned off.", and it went on listening."""
+    def test_told_to_turn_off_it_does(self):
+        later = [fast.said("open YouTube"), fast.call("open_url", url="https://www.youtube.com")]
+        lives, events, steps = self.run_voice([fast.said("can you turn off?"), None, fast.call("stop_listening")] + later)
+        self.assertEqual(steps, [])  # nothing that came after it was heard
+        self.assertTrue(lives[0].closed)
+        self.assertFalse(agent.VOICE_ON.is_set())
+        self.assertEqual(events[-1], ("done", {"label": "Voice off", "completed": True}))
+        self.assertEqual(self.said(events), [])
+
+    def test_what_else_they_asked_for_comes_first(self):
+        both = {"toolCall": {"functionCalls": [{"id": "1", "name": "open_url", "args": {"url": "https://www.youtube.com"}}, {"id": "2", "name": "stop_listening", "args": {}}]}}
+        lives, events, steps = self.run_voice([fast.said("open YouTube and turn off"), None, both, None, fast.call("open_url", url="https://www.youtube.com"), None, fast.call("stop_listening")])
+        self.assertEqual([name for name, _ in steps], ["open_url"])
+        self.assertEqual([one["response"]["held"] for one in lives[0].answers[0]], [live_mode.REST_FIRST] * 2)
+        self.assertEqual(events[-1][1]["label"], "Voice off")
+
+    def test_half_a_sentence_doesnt_turn_it_off(self):
+        # "Turn off ... the Wi-Fi"
+        lines = []
+        with patch.object(mic.Pieces, "talking", side_effect=lambda *a: len(lines) < 1), \
+             patch.object(live_mode, "heard_in", side_effect=lambda m, real=live_mode.heard_in: lines.append(m) or real(m) if "Wi-Fi" in str(m) else real(m)):
+            lives, events, steps = self.run_voice([fast.said("turn off"), None, fast.call("stop_listening"), fast.said(" the Wi-Fi"), None, fast.call("open_app", name="Settings"), {"_closed": "1000 over"}])
+        self.assertIn(live_mode.GOES_ON, [one["response"].get("held") for answer in lives[0].answers for one in answer])
+        self.assertEqual([name for name, _ in steps], ["open_app"])
+
+    def test_a_video_that_goes_on_doesnt_keep_it_on(self):
+        with patch.object(mic.Pieces, "talking", return_value=True), patch.object(live_mode, "SECOND_WORDS", .2):
+            lives, events, steps = self.run_voice([fast.said("turn off"), None, fast.call("stop_listening"), None, None, None, None, None, None, None, None, fast.call("open_app", name="Settings")])
+        self.assertEqual((steps, events[-1][1]["label"]), ([], "Voice off"))
+
+    def test_nothing_is_left_over_from_it(self):
+        with patch.object(live_mode.Task, "cut_off", autospec=True) as over:
+            self.run_voice([fast.said("please close yourself"), None, fast.call("stop_listening")])
+        self.assertTrue(over.call_args[0][0].idle)
+
+
 class StepsAndSounds(Spoken):
     def test_soft_words_during_a_task_are_listened_to_by_somebody_else_first(self):
         import agents
