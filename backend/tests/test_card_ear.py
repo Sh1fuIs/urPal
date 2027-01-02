@@ -202,7 +202,8 @@ class TheMicrophoneAnswers(CardSetup):
     def test_which_buttons_only_send(self):
         for name, known, sends in (("Send", False, True), ("Post", False, True), ("Reply all", False, True), ("Senden", True, True), ("Senden", False, False), ("Send money", True, False),
                                    ("Send \u20b9500", True, False), ("Send payment", False, False), ("Delete", True, False), ("Pay now", True, False), ("Place order", False, False),
-                                   ("Confirm and send", True, False), ("", False, False)):
+                                   ("Confirm and send", True, False), ("", False, False),
+                                   ("Install it", False, True), ("Uninstall", False, False), ("Accept and install", False, False), ("Buy and install", False, False)):
             with self.subTest(name=name, known=known):
                 self.assertEqual(agent.only_sends(name, known), sends)
 

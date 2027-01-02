@@ -334,6 +334,7 @@ class Pieces:
     TUNES, JUMP, ABOVE, UNDER = 5, 2.2, 1.25, 10  # music from another device: this many of the 2.5 s before they began had a pitch in them, and they're this many times
                             # louder. Then what's no louder than it was (and a bit) isn't them. Their own recordings with a ring tone, an alarm or a video
                             # mixed in at a quarter of their voice: requests went out 0.6 to 1.4 s after the last word, half of them, and now 0.4 to 0.5
+    SURE = 2                # so many requests teach how the user sounds by their words alone; after that only what something was done about (learned)
     FIRSTS = 5              # the first requests with words: when most of them would count as a TV's, the loud one was a shout. After a shout as the very first
                             # one, the next ten normal requests were taken for a TV's
 
@@ -363,6 +364,7 @@ class Pieces:
         self.around, self.music, self.under = collections.deque(maxlen=25), 0, 0  # (how loud, whether with a pitch) of what isn't them; how loud the music is while
                             # they speak; how many in a row were no louder than that
         self.firsts = []    # how loud their first requests were
+        self.usual, self.untaught = collections.deque(maxlen=7), None  # how loud their last ones were; the last piece with words, until something is done about it
         self.sounds, self.noisy = 0, False  # sounds that weren't speech, and whether there's one now
         self.story, self.worded = collections.deque(maxlen=40), 0  # [number, loudest, when it ended, seconds to its words, cut at LONGEST, its tones, whether the PC played]
         self.count = self.known = 0  # pieces so far, and how many of them Gemini has written down
@@ -754,16 +756,31 @@ class Pieces:
         for piece in [one for one in self.story if one[0] <= self.known][-1:]:
             if piece[3] is None:
                 piece[3], self.worded = time.time() - piece[2], self.worded + 1
-                if piece[6] or self.stranger(piece[1], piece[5]):
+                if self.calls and len(self.firsts) >= self.SURE:
+                    self.untaught = piece  # words alone don't say that it was them: what's done about it does
                     continue
-                middle = sorted(piece[5])[len(piece[5]) // 2] if piece[5] else 0
-                if not piece[1] * self.SOFTER < self.voice and sum(middle / self.AGREE < was < middle * self.AGREE for was in piece[5]) * 2 > len(piece[5]):
-                    self.mine.extend(piece[5])
-                self.voice = max(min(piece[1], self.voice * self.RISE) if self.voice else piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
-                if len(self.firsts) < self.FIRSTS:
-                    self.firsts.append(piece[1])
-                    usual = sorted(self.firsts)[len(self.firsts) // 2]
-                    self.voice = usual if len(self.firsts) > 2 and usual * self.SOFTER < self.voice else self.voice
+                self.learn(piece)
+
+    def learned(self):
+        """Something was done about the last piece, so the user said it. Real: others in the room talked for a minute, and it took them for the user: half as loud as before, and higher."""
+        piece, self.untaught = self.untaught, None
+        if piece:
+            self.learn(piece)
+
+    def learn(self, piece):
+        if piece[6] or self.stranger(piece[1], piece[5]):
+            return
+        middle = sorted(piece[5])[len(piece[5]) // 2] if piece[5] else 0
+        if not piece[1] * self.SOFTER < self.voice and sum(middle / self.AGREE < was < middle * self.AGREE for was in piece[5]) * 2 > len(piece[5]):
+            self.mine.extend(piece[5])
+        self.voice = max(min(piece[1], self.voice * self.RISE) if self.voice else piece[1], self.voice * (0.95 if piece[1] * self.SOFTER < self.voice else 0.8))
+        if len(self.firsts) < self.FIRSTS:
+            self.firsts.append(piece[1])
+            usual = sorted(self.firsts)[len(self.firsts) // 2]
+            self.voice = usual if len(self.firsts) > 2 and usual * self.SOFTER < self.voice else self.voice
+        self.usual.append(piece[1])
+        if self.calls and len(self.usual) > 2:  # one loud "stop!" no longer makes the next, quieter words somebody else's
+            self.voice = sorted(self.usual)[len(self.usual) * 2 // 3]
 
     def wordy(self):
         """Whether Gemini wrote down words for the last piece."""

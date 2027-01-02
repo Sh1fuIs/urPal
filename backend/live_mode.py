@@ -296,8 +296,8 @@ SAID_UNWRITTEN = ("(urPal: this was said just now, and it wasn't written down fo
                   "the room)? Call no tool and say nothing.)")
 EAR_WROTE = ("(urPal: a second listener wrote down what was just said: {words}\nIt's quick and can be wrong, most of all with names. Go by what you hear. Only where you aren't sure of a word, let this "
              "help you.)")
-SAME_WORDS = 0.5  # this much of what the session wrote is also in what urPal's own listener wrote: then the session's are better. On 50 checked recordings each of the two had 33
-# right and this 36, and of 23 phrases said to it ten were better from the session ("how many downloads", "close Chrome") and none worse
+SAME_WORDS = 0.5  # less than this much of what the session wrote is also in what urPal's own listener wrote: they heard something else altogether. Its own words are only taken when the
+# session wrote another language then, or nothing: 36 of 50 checked recordings are right that way, against 34 when they were taken each time. Real: "Can you open Claude?" became "Kelly Owen Clark"
 ITS_NAME = re.compile(r"(urpal)*(u|ur|urp|urpa)?")  # what a noise gets written down as: the first name on the listening list, or its beginning
 QUESTION_ENDS = ("?", "\uff1f", "\u061f")
 ANSWERS_SOON = 20  # seconds after a question of urPal's own in which words are taken for the answer to it, whoever's voice they sound like
@@ -13027,11 +13027,18 @@ def run(prompt, emit, voice=False, part=""):
         if own_shown[0] != number:
             plain = [" ".join(re.findall(r"\w+", one.casefold())) for one in (words, ours)]
             same = sum(block.size for block in difflib.SequenceMatcher(None, *plain, autojunk=False).get_matching_blocks() if block.size > 1)
-            over_video = pieces.with_video(number) and not (plain[1].isascii() and not re.search("[a-z]", plain[0]))  # in other letters altogether the session is still wrong
-            own_shown = (number, not over_video and plain[0] not in plain[1] and same < SAME_WORDS * len(plain[0]))
+            # In letters that the language it's told to hear doesn't have, the session is wrong, or it isn't the user. Real: a video and talk in the room in another language became
+            # English words that nobody had said, and were taken for requests.
+            letters = plain[1].isascii() and any(one.isalpha() and not one.isascii() for one in words) and same < SAME_WORDS * len(plain[0])
+            if letters and pieces.voice and not pieces.theirs():
+                own_shown = (number, None)
+                pieces.known = max(pieces.known, number)  # no words to wait for, and nothing for a second listener
+                agent.log_line(f"FAST voice: another language, and not the user's voice: left out | {len(words)} letters")
+                return ""
+            own_shown = (number, letters)
             agent.log_line(f"FAST voice: own listener after {pieces.wrote[number].took:.2f} s: {ours[:120]} | the session: {words.strip()[:120]} | taken: {'own' if own_shown[1] else 'the session'}")
             return " " + ours if own_shown[1] else words
-        return "" if own_shown[1] else words
+        return words if own_shown[1] is False else ""
 
     def live_words(words):
         """Voice mode: what they're saying, on the island while they say it. Nothing is done about it, and the words that count take its place."""
@@ -13154,7 +13161,7 @@ def run(prompt, emit, voice=False, part=""):
             agent.VOICE_ON.set()
             pieces.on_wordless = write_down
             pieces.ear = own_ear.start(agent.DATA / "cohere", languages()) if agent.answer_memory.setting("own_ear", "on") == "on" else None
-            pieces.on_own = lambda words: answers.card or (live_words(words), pieces.with_video(pieces.count) or live.text(EAR_WROTE.format(words=words[:600])))
+            pieces.on_own = lambda words: answers.card or (live_words(words), pieces.with_video(pieces.count) or pieces.voice and not pieces.theirs() or live.text(EAR_WROTE.format(words=words[:600])))
             pieces.on_live = live_words
             pieces.on_later, pieces.calls = listen_aside, bool(pieces.ear)
             pieces.on_voice = lambda: task.idle and emit("speaking")  # "Done" goes as they begin to speak, not once their words are there
@@ -14135,6 +14142,8 @@ def run(prompt, emit, voice=False, part=""):
                     task.foresaw.after(name, args, result, task.hwnd, task.title(), drawn=task.lists_nothing() or bool(task.drawn_at()))
                 if worked:
                     task.done.append(step_words(name, args))
+                    if pieces:
+                        pieces.learned()
                     task.note_work(name, args)
                     if not voice and not part and not resting:
                         task.look_ready()

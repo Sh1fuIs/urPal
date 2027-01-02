@@ -106,9 +106,27 @@ class InVoiceMode(Spoken):
 
     def test_its_own_count_when_the_session_heard_something_else_altogether(self):
         # Real: "Can you open Roblox?" was written down in French, and other requests in Hindi or Spanish.
-        for written in (("बहुत है।",), ("¿Qué leo", " ahora?")):
+        for written in (("बहुत है।",), ("¿Qué leo", " después?")):
             _, heard, _ = self.run_with(Pretend("Can you go back?"), *map(said, written), call("done", reply="Done."), self.CLOSED)
             self.assertEqual(heard, ["Can you go back?"])
+
+    def test_its_own_never_replace_words_in_the_same_language(self):
+        # Real: "Can you open Claude?" became "Kelly Owen Clark", and nothing was opened.
+        _, heard, _ = self.run_with(Pretend("Kelly Owen Clark."), said("Can you open Claude?"), call("done", reply="Done."), self.CLOSED)
+        self.assertEqual(heard, ["Can you open Claude?"])
+
+    def test_another_language_in_another_voice_is_nobodys_request(self):
+        # Real: talk in the room in another language became English words that nobody had said, and urPal looked for what to do about it.
+        for theirs, expected in ((False, []), (True, ["Blue garden"])):
+            with patch.object(mic.Pieces, "theirs", return_value=theirs), patch.object(mic.Pieces, "voice", 1000, create=True):
+                build = mic.Pieces.__init__
+
+                def known(pieces, *a, **k):
+                    build(pieces, *a, **k)  # noqa: B023
+                    pieces.voice = 1000
+                with patch.object(mic.Pieces, "__init__", known):
+                    _, heard, _ = self.run_with(Pretend("Blue garden"), said("आज मौसम अच्छा है।"), call("done", reply="Done."), self.CLOSED)
+            self.assertEqual(heard, expected)
 
     def test_over_a_video_the_sessions_words_count(self):
         # Real: "Pause." was "Plus..." for urPal's own listener, with a video on.

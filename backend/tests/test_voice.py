@@ -308,6 +308,26 @@ class WhatCountsAsSpeech(unittest.TestCase):
         plain = self.beside_a_task(*[voice(4500)] * 6, *[QUIET] * 8)[0]
         self.assertEqual(self.called(*[voice(4500)] * 6, *[QUIET] * 8)[0], plain)
 
+    def test_only_what_something_was_done_about_teaches_how_the_user_sounds(self):
+        # Real: others in the room talked for a minute, and it took them for the user: half as loud as before, and higher.
+        pieces = mic.Pieces(lambda sound: None, lambda what: None)
+        pieces.calls = True
+
+        def say(loud, done):
+            pieces.count += 1
+            pieces.story.append([pieces.count, loud, 0, None, False, [130] * 8, False])
+            pieces.words_came()
+            if done:
+                pieces.learned()
+        for loud in (1200, 1300, 1250):
+            say(loud, True)
+        before = pieces.voice
+        for _ in range(10):
+            say(600, False)
+        self.assertEqual(pieces.voice, before)
+        say(2400, True)  # one shout
+        self.assertLess(pieces.voice, 1500)
+
     def test_what_a_video_said_before_the_user_spoke_up_is_cut_off(self):
         far, own, high = voice(1200, 260), voice(4500, 150), mic.tone(voice(1200, 260))[1]
         marks, _, sent, _ = self.called(*[far] * 8, *[QUIET] * 3, *[own] * 6, *[QUIET] * 8, mine=150)

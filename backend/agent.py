@@ -1421,9 +1421,10 @@ def waited_on_cards():
 
 
 # A card for a click is about a button that pays, deletes, accepts or installs (the other clicks show no card). Its yes is a click: no spoken one and no shortcut.
-# Only sending stays as easy as it was: "send", said out loud, sends (only_sends).
+# Only sending and installing stay as easy as they were: "send", said out loud, sends (only_sends).
 FOR_GOOD = {"click"}
 FINAL_KEYS = {"delete", "del", "backspace"}  # the keys that delete, on a card that asks about keys
+INSTALLING = {"install"}  # real: "yes" four times on "Install it?", and only the mouse did it
 SENDING = {"send", "sent", "post", "publish", "tweet", "reply"}
 MONEY = re.compile(r"(?i)\b(?:pay\w*|money|cash|funds?|tip)\b|[$\u20ac\u00a3\u00a5\u20b9]")
 
@@ -1433,7 +1434,7 @@ def only_sends(name, known=False):
     may be in any language."""
     lead = " ".join(str(name or "").split()[:RISKY_WORDS])
     does = {word.casefold() for word in RISKY_CLICK.findall(lead)}
-    return does <= SENDING and not MONEY.search(lead) and (known or bool(does))
+    return (does <= SENDING or does == INSTALLING) and not MONEY.search(lead) and (known or bool(does))
 
 
 def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, final=None, **extra):
