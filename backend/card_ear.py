@@ -81,7 +81,7 @@ def meant(sound, says, to_us=None):
 
 
 def needs_a_click(says):
-    """Whether a spoken yes doesn't count for this card: it's a risky one, it can't be called back (agent.FOR_GOOD), or the user turned that off in the main window.
+    """Whether a spoken yes doesn't count for this card: it's a risky one, it pays or deletes (agent.FOR_GOOD), or the user turned that off in the main window.
     A spoken no always does."""
     return bool(says.get("risk") or says.get("final")) or not library.takes_a_spoken_yes()
 
@@ -105,7 +105,7 @@ def settle(card, sound, faint=False):
         agent.log_line(f"CARD by voice: not understood ({type(error).__name__}: {str(error)[:80]})")
         agent.tell_card(ident, "I couldn't hear that. Say yes or no once more, or click.")
         return ""
-    why = "" if answer != "yes" else " (risky: only a click says yes)" if says.get("risk") else " (can't be called back: only a click says yes)" if says.get("final") else " (only a click says yes: the user's choice)" if needs_a_click(says) else " (much softer than the user: not taken)" if faint else ""
+    why = "" if answer != "yes" else " (risky: only a click says yes)" if says.get("risk") else " (pays or deletes: only a click says yes)" if says.get("final") else " (only a click says yes: the user's choice)" if needs_a_click(says) else " (much softer than the user: not taken)" if faint else ""
     agent.log_line(f"CARD by voice: {answer}{why}, {time.time() - began:.1f}s | {heard[:160]} | {str(says.get('title'))[:80]}")
     told = no_answer(answer, to_us[0] if to_us else "", says, faint) if why or answer == "nothing" else ""
     if told:

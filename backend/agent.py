@@ -1363,7 +1363,7 @@ def send_files(raw_paths, window, emit, prompt):
     if not ask_approval("attach", f"Send {len(paths)} files in {title[:60]}", names,
                         f"Send these {len(paths)} files one by one in {title[:60]}? urPal will click upload, attach "
                         "and press Enter for each, without asking again. It stops if the chat changes.",
-                        emit, confirm="Send all", always_ask=True, final=True):
+                        emit, confirm="Send all", always_ask=True):
         return {"ok": False, "error": "The user did not approve sending these files. Don't retry; explain or ask."}
     TASK.batch = {"window": title.casefold(), "files": {str(p).casefold() for p in paths}, "sends": len(paths),
                   "clicks": len(paths) * 2, "until": time.time() + BATCH_MINUTES * 60}
@@ -1420,17 +1420,27 @@ def waited_on_cards():
     return waited
 
 
-# What these cards let happen can't be called back: a message that goes out, or a button that sends, pays or deletes (the other clicks show no card).
-# Their yes is a click: no spoken one and no shortcut. Real: "yes", said out loud, sent a message, and the README had promised that it couldn't.
-FOR_GOOD = {"whatsapp", "gmail", "click"}
-FINAL_KEYS = {"enter", "return", "space", "delete", "del", "backspace"}  # the keys that send, press a button or delete, on a card that asks about keys
+# A card for a click is about a button that pays, deletes, accepts or installs (the other clicks show no card). Its yes is a click: no spoken one and no shortcut.
+# Only sending stays as easy as it was: "send", said out loud, sends (only_sends).
+FOR_GOOD = {"click"}
+FINAL_KEYS = {"delete", "del", "backspace"}  # the keys that delete, on a card that asks about keys
+SENDING = {"send", "sent", "post", "publish", "tweet", "reply"}
+MONEY = re.compile(r"(?i)\b(?:pay\w*|money|cash|funds?|tip)\b|[$\u20ac\u00a3\u00a5\u20b9]")
 
 
-def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, final=False, **extra):
+def only_sends(name, known=False):
+    """Whether a button only sends words, going by its name, and not money or a delete as well ("Send money", "Delete and send"). known: something else said already that it sends, so its name
+    may be in any language."""
+    lead = " ".join(str(name or "").split()[:RISKY_WORDS])
+    does = {word.casefold() for word in RISKY_CLICK.findall(lead)}
+    return does <= SENDING and not MONEY.search(lead) and (known or bool(does))
+
+
+def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, final=None, **extra):
     """ask_approval's card.
     For an app the user put on Autopilot, it's approved straight away and noted in task history,
     unless `always_ask` (a recipient the user never gave): then the card shows anyway.
-    final: it can't be called back, so only a click says yes (every action in FOR_GOOD is)."""
+    final: only a click says yes. Not given: for every action in FOR_GOOD."""
     # Cancel means no: within the same task, don't come back with the same kind of request.
     kind = "code" if action in ("powershell", "python") else action
     declined = getattr(TASK, "declined", None)
@@ -1449,7 +1459,7 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
         TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
-    final = bool(final) or action in FOR_GOOD
+    final = action in FOR_GOOD if final is None else bool(final)
     if final:
         extra["final"] = True
     entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"), "emit": emit,
@@ -3103,7 +3113,7 @@ def chrome_tool(name, args, emit, prompt):
                 if stop:
                     return stop
                 if not ask_approval("click", "Click in Chrome", label or target, warning + f"Click {label or target}?",
-                                    emit, confirm="Click", app=site, always_ask=bool(warning)):
+                                    emit, confirm="Click", app=site, always_ask=bool(warning), final=not only_sends(label or target)):
                     return {"ok": False, "error": "The user did not approve this click. Don't retry it; explain or ask."}
             emit("status", label="Clicking " + (label or target)[:60])
             result = chrome_bridge.call("click", tab=tab, ref=ref)
@@ -3123,7 +3133,7 @@ def chrome_tool(name, args, emit, prompt):
                     return stop
                 if not ask_approval("click", "Press Enter in Chrome", label or "a field", warning + "Type and press "
                                     "Enter (this may send it)?\n\n" + typed[:400], emit, confirm="Send", app=site,
-                                    always_ask=bool(warning)):
+                                    always_ask=bool(warning), final=False):
                     return {"ok": False, "error": "The user did not approve pressing Enter. Don't retry it; explain or "
                             "ask."}
             emit("status", label="Typing in Chrome")
@@ -3407,7 +3417,7 @@ def click_in_window(query, x, y, target, double, emit, prompt, kind="", covered=
             allowed = ask_approval("click", ("Double-click" if double else "Click") + " in " + window[:60], target,
                                    warning + (question + " " if question else "") + (
                                        f"Click {target}? It may send \u201c{words}\u201d." if words and unsure else f"Send \u201c{words}\u201d?" if words else f"Click {target}?"), emit, confirm="Click",
-                                   app=autopilot.from_window(window, exe), always_ask=bool(warning))
+                                   app=autopilot.from_window(window, exe), always_ask=bool(warning), final=not only_sends(target, known=bool(words) and not unsure))
         finally:
             TASK.approval_at = None
         if not allowed:

@@ -157,9 +157,9 @@ class TheMicrophoneAnswers(CardSetup):
         self.assertTrue(self.until(lambda: allowed))
         self.assertEqual(allowed, [False])
 
-    def test_what_cant_be_called_back_needs_a_click_for_yes(self):
-        # Real: "yes", said out loud, sent a message, though the README said that only a click can. Every such card, whatever the button is called and in any language.
-        for action, more in (("click", {}), ("whatsapp", {}), ("gmail", {}), ("keys", {"final": True}), ("attach", {"final": True}), ("files", {"final": True})):
+    def test_paying_and_deleting_need_a_click_for_yes(self):
+        # The README said so, and a spoken yes was enough. Every card for a click, whatever the button is called and in any language, unless it's known to only send.
+        for action, more in (("click", {}), ("keys", {"final": True}), ("files", {"final": True})):
             with self.subTest(action=action):
                 self.events.clear()
                 allowed = []
@@ -185,8 +185,29 @@ class TheMicrophoneAnswers(CardSetup):
         self.assertTrue(self.until(lambda: allowed))
         self.assertEqual(allowed, [True])
 
+    def test_sending_takes_a_spoken_yes(self):
+        # The user's own wish: saying "send" is how they send. In the apps, in Chrome, by key and by button.
+        for action, more in (("whatsapp", {}), ("gmail", {}), ("attach", {}), ("click", {"final": False})):
+            with self.subTest(action=action):
+                self.events.clear()
+                allowed = []
+                threading.Thread(target=lambda: allowed.append(agent.ask_approval(  # noqa: B023
+                    action, "Message to Priya", "Hello", "Send this?", lambda kind, **k: self.events.append((kind, k)), confirm="Send", always_ask=True, **more)), daemon=True).start()  # noqa: B023
+                self.until(card_ear.waiting)
+                pieces, _, _ = self.ears({"heard": "send", "answer": "yes"})
+                self.say(pieces)
+                self.assertTrue(self.until(lambda: allowed))  # noqa: B023
+                self.assertEqual(allowed, [True])
+
+    def test_which_buttons_only_send(self):
+        for name, known, sends in (("Send", False, True), ("Post", False, True), ("Reply all", False, True), ("Senden", True, True), ("Senden", False, False), ("Send money", True, False),
+                                   ("Send \u20b9500", True, False), ("Send payment", False, False), ("Delete", True, False), ("Pay now", True, False), ("Place order", False, False),
+                                   ("Confirm and send", True, False), ("", False, False)):
+            with self.subTest(name=name, known=known):
+                self.assertEqual(agent.only_sends(name, known), sends)
+
     def test_which_keys_need_a_click(self):
-        for keys, more, final in (("enter", {}, True), ("ctrl+enter", {}, True), ("tab, space", {}, True), ("shift+delete", {}, True), ("alt+f4", {}, False), ("ctrl+d", {"final": True}, True)):
+        for keys, more, final in (("enter", {}, False), ("ctrl+enter", {}, False), ("enter", {"final": True}, True), ("shift+delete", {}, True), ("alt+f4", {}, False), ("ctrl+d", {"final": True}, True)):
             with self.subTest(keys=keys), patch.object(agent, "target_window", return_value=(1, None)), patch.object(agent, "show_buddy"), patch.object(agent, "clicking_streak", return_value=None), \
                     patch.object(agent, "is_save_dialog", return_value=False), patch.object(agent, "final_hold", return_value=(None, "")), patch.object(agent.desktop_keys, "title", return_value="Chat"), \
                     patch.object(agent.desktop_keys, "program", return_value="chat.exe"), patch.object(agent, "ask_approval", return_value=False) as asked:

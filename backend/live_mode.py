@@ -7507,7 +7507,8 @@ class Task:
                 self.entered, self.enter_at = self.before_enter(box, asked=True) if ("enter",) in {tuple(c) for c in combos} else None, time.time()
                 self.sent_now = is_composer(box) and ("enter",) in {tuple(c) for c in combos}
                 self.note_sent(combos)
-            return agent.press_keys(where, text, send_words(box, held, new) if why == MAY_SEND else f"Fast urPal: {why}", self.emit, self.prompt, just_before=look, final=why != RISKY[("alt", "f4")])
+            sends = (not form or is_composer(box)) if why == MAY_SEND else why == RISKY[("ctrl", "enter")] or does in ("sends", "comment") and agent.only_sends(on.get("name"), known=True)
+            return agent.press_keys(where, text, send_words(box, held, new) if why == MAY_SEND else f"Fast urPal: {why}", self.emit, self.prompt, just_before=look, final=not sends and why != RISKY[("alt", "f4")])
         agent.log_line(f"DECISION no card (Fast: safe keys) | Press keys in {where[:60]} | {text[:60]}" + (f" | held for {', '.join(f'{s:g}' for s in (seconds if isinstance(seconds, list) else [seconds]))} s" if seconds else ""))
         self.emit("status", label=f"{'Holding' if seconds else 'Pressing'} {text[:40]}")
         spots = key_spots(combos, list(newest.values()))

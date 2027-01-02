@@ -51,7 +51,7 @@ export type Approval = {
   voice?: boolean
   /** Only a click says yes to it, though voice mode is on: the user's choice in the main window. */
   click?: boolean
-  /** It sends, pays or deletes, and can't be called back: only a click says yes, no voice and no shortcut. */
+  /** It pays, deletes or the like: only a click says yes, no voice and no shortcut. */
   final?: boolean
   /** Voice mode: what was heard for this card and couldn't answer it, with what to do. */
   heard?: string

@@ -171,7 +171,7 @@ Before urPal says "Done" after a longer task, a second Gemini session that think
 
 ## Safety built in
 
-- ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you say yes. For what can't be undone, only a click counts as yes.
+- ✋ **Asks before it acts for real.** Send, post, buy, delete, install: a card shows what's about to happen, and nothing goes until you say yes. In voice mode you can just say "send". Paying and deleting always need a click.
 - 🚫 **Skips ads and your tabs.** It never clicks ads, and it stays in the tabs and windows it opened unless you ask otherwise.
 - ⏹ **Stop any time.** One tap stops it. It also stops by itself when a step keeps failing, instead of guessing.
 

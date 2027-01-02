@@ -34,7 +34,7 @@ Google handles what is sent to Gemini under [Google's terms for the Gemini API](
 
 ## Your control
 
-- Anything that sends a message, runs a command or changes a file is shown to you first and waits for your yes (a click, or in voice mode a spoken yes, which you can turn off; what can't be undone always needs the click). Only what you trusted yourself, like a folder with **and trust this folder** on a card, runs without asking.
+- Anything that sends a message, runs a command or changes a file is shown to you first and waits for your yes (a click, or in voice mode a spoken yes, which you can turn off; paying and deleting always need the click). Only what you trusted yourself, like a folder with **and trust this folder** on a card, runs without asking.
 - **Share less with Gemini**, in urPal's window under Privacy, keeps your other open windows out of what is sent.
 - **Forget everything**, in the same place, deletes your task history, the conversation, what urPal remembers and the task log. Saved contacts, trusted folders, settings and your key stay, and so do the backups of files until their 30 days are over.
 - urPal never reads or types into key, password or sign-in files, or password fields.

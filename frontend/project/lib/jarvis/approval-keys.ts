@@ -13,7 +13,7 @@ const NONE: ApprovalKeys = { run: false, cancel: false }
  * Ctrl+Alt+Enter approves and Ctrl+Alt+Backspace cancels the card that's waiting, from any app. urPal never takes
  * focus, so plain Enter would go to the app in front (and could approve a send while you type elsewhere): urPal's
  * window borrows these two keys from Windows only while `active` (a card is waiting and its buttons are awake) and
- * gives them back after. A card that's risky or can't be called back can't be approved with a key, only cancelled: approving it needs a click.
+ * gives them back after. A card that's risky, pays or deletes can't be approved with a key, only cancelled: approving it needs a click.
  */
 export function useApprovalKeys(active: boolean, clickOnly: boolean, onKey: (decision: 'run' | 'cancel') => void): ApprovalKeys {
   const [keys, setKeys] = useState<ApprovalKeys>(NONE)
