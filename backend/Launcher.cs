@@ -29,7 +29,7 @@ class IslandWindow : Form {
     // says where it goes (desktop_apps.make_way): a spot under the island is cut out of it at once, so the click reaches the app
     // below, and the page is told, which dives away to a free place. The user's own clicks work everywhere else on it meanwhile.
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern uint RegisterWindowMessage(string name);
+    internal static extern uint RegisterWindowMessage(string name);
     internal static readonly uint MakeWay = RegisterWindowMessage("urPal make way");
     const int HoleTime = 1200;  // milliseconds a spot stays open: the island has dived away by then
     public Action<Point> InTheWay;  // tells the page

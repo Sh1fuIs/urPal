@@ -167,10 +167,59 @@ class CursorLost(unittest.TestCase):
         self.assertEqual(self.type([{"ok": True, "window": "YouTube"}])[1:], (1, []))
 
 
+class OutOfThePicture(unittest.TestCase):
+    """Real: the main window was gone from the user's own pictures of the screen for as long as urPal worked. Now it only goes out of the ones urPal takes."""
+    MAIN, OTHER = 91, 92
+
+    def asked(self, box, place=(100, 100, 900, 700), covers=lambda x, y: False, there=True, small=False):
+        def rect(hwnd, out):
+            out._obj.left, out._obj.top, out._obj.right, out._obj.bottom = place
+            return 1
+        sent, user32 = [], desktop_apps.user32
+        with patch.object(desktop_apps, "main_window", return_value=self.MAIN if there else None), patch.object(user32, "IsWindowVisible", return_value=1), patch.object(user32, "IsIconic", return_value=small), \
+                patch.object(user32, "GetWindowRect", side_effect=rect), patch.object(user32, "GetAncestor", side_effect=lambda hwnd, _: hwnd), \
+                patch.object(user32, "WindowFromPoint", side_effect=lambda point: self.OTHER if covers(point.x, point.y) or not (place[0] <= point.x < place[2] and place[1] <= point.y < place[3]) else self.MAIN), \
+                patch.object(user32, "SendMessageTimeoutW", side_effect=lambda hwnd, message, *_: sent.append((hwnd, message)) or 1):
+            desktop_apps.out_of_picture(*box)
+        return sent
+
+    def test_it_goes_when_its_to_be_seen_there(self):
+        gone = [(self.MAIN, desktop_apps.NOT_IN_THIS)]
+        self.assertEqual(self.asked((0, 0, 1920, 1080)), gone)
+        self.assertEqual(self.asked((850, 650, 1920, 1080)), gone)  # only a corner of it
+        self.assertEqual(self.asked((0, 0, 1920, 1080), covers=lambda x, y: x < 600), gone)  # half of it behind another window
+
+    def test_otherwise_its_left_alone(self):
+        self.assertEqual(self.asked((1000, 0, 1920, 1080)), [])  # beside it
+        self.assertEqual(self.asked((0, 0, 1920, 1080), covers=lambda x, y: True), [])  # behind the window that's looked at
+        self.assertEqual(self.asked((0, 0, 1920, 1080), small=True), [])
+        self.assertEqual(self.asked((0, 0, 1920, 1080), there=False), [])
+
+    def test_every_picture_asks_first(self):
+        import read_screen
+        with patch.object(desktop_apps, "out_of_picture", side_effect=InterruptedError) as asks, self.assertRaises(InterruptedError):
+            read_screen.grab(10, 20, 30, 40)
+        asks.assert_called_once_with(10, 20, 40, 60)
+
+    def test_a_folder_of_the_same_name_isnt_it(self):
+        found = iter([self.OTHER, self.MAIN])
+        with patch.object(desktop_apps, "main_found", [None, -99.0]), patch.object(desktop_apps.user32, "FindWindowExW", side_effect=lambda *_: next(found, None)), \
+                patch.object(desktop_apps.keys, "program", side_effect=lambda hwnd: "fast urpal.exe" if hwnd == self.MAIN else "explorer.exe"):
+            self.assertEqual(desktop_apps.main_window(), self.MAIN)
+
+    def test_its_back_by_itself_and_stays_out_only_while_urpal_works(self):
+        window = (ROOT / "backend/MainWindow.cs").read_text(encoding="utf-8")
+        self.assertIn("back.Tick += delegate { Gone(false); };", window)
+        self.assertIn("if (leaves) Gone(true);", window)
+        self.assertIn("main.Unseen(unseen && !recorded.Checked);", LAUNCHER)  # "Show in screen recordings" still keeps it in all of them
+
+
 class Launcher(unittest.TestCase):
     def test_both_sides_know_the_message(self):
-        name = re.search(r'RegisterWindowMessageW\("([^"]+)"\)', (ROOT / "backend/desktop_apps.py").read_text(encoding="utf-8")).group(1)
-        self.assertIn(f'RegisterWindowMessage("{name}")', LAUNCHER)
+        names = re.findall(r'RegisterWindowMessageW\("([^"]+)"\)', (ROOT / "backend/desktop_apps.py").read_text(encoding="utf-8"))
+        self.assertEqual(len(names), 2)
+        for name in names:
+            self.assertIn(f'RegisterWindowMessage("{name}")', LAUNCHER + (ROOT / "backend/MainWindow.cs").read_text(encoding="utf-8"))
 
     def test_the_island_makes_way(self):
         self.assertIn("window.InTheWay = spot => {", LAUNCHER)

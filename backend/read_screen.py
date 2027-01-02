@@ -45,7 +45,6 @@ KEY_FAR = 12  # times a key's own height: how far from it the words that say wha
 
 
 gdi32, user32 = ctypes.WinDLL("gdi32"), desktop_apps.user32
-user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [c_void_p], c_void_p
 gdi32.CreateDIBSection.argtypes, gdi32.CreateDIBSection.restype = [c_void_p, c_void_p, c_uint32, ctypes.POINTER(c_void_p), c_void_p, c_uint32], c_void_p
 gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [c_void_p, c_void_p], c_void_p
@@ -55,6 +54,7 @@ gdi32.DeleteObject.argtypes, gdi32.DeleteDC.argtypes = [c_void_p], [c_void_p]
 
 def grab(left, top, width, height):
     """The pixels of a part of the screen (blue, green, red and one more byte each). 38 ms for 2560 x 1600."""
+    desktop_apps.out_of_picture(left, top, left + width, top + height)
     info = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0) + b"\x00" * 16)
     screen, bits = user32.GetDC(None), c_void_p()
     memory = gdi32.CreateCompatibleDC(screen)
@@ -898,10 +898,7 @@ def wordless(item):
     return item["name"].startswith(NO_WORDS)
 
 
-def in_copies(hwnd):
-    """Whether a window is there in a copy of the screen: one can ask Windows to leave it out."""
-    hidden = wintypes.DWORD()
-    return not (user32.GetWindowDisplayAffinity(hwnd, byref(hidden)) and hidden.value)
+in_copies = desktop_apps.shown_in_copies
 
 
 def but_for_its_key(name):

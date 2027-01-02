@@ -271,3 +271,35 @@ html:has(.uw), html:has(.uw) body { height: 100%; background: #000; overflow: hi
   & .later:hover { color: var(--ink); }
 }
 @keyframes uw-sound { from { transform: scaleY(.45); } to { transform: scaleY(1); } }
+
+/* and what's new, after that (news.tsx) */
+.uw .news {
+  & > small { margin-top: 26px; color: var(--soft); font-size: 13.5px; }
+  & h1 { margin-top: 4px; font-size: 34px; }
+  & > p { max-width: 44ch; color: #b4b5bb; }
+  & .do { flex-flow: row wrap; justify-content: center; gap: 10px; width: auto; min-height: 0; }
+  & > .need { margin-top: 20px; color: var(--soft); font-size: 13px; }
+}
+.uw .calls { flex: none; display: flex; align-items: center; gap: 26px; height: 66px;
+  & > div { display: flex; align-items: center; gap: 5px; }
+  & > :first-child i { width: 4px; border-radius: 2px; background: var(--on); transform: scaleY(.12); animation: uw-calls 4.8s ease-in-out 5; }
+  & > :last-child { justify-content: center; gap: 7px; width: 66px; height: 66px; border-radius: 50%; background: linear-gradient(90deg, var(--on), var(--on2)); }
+  & > :last-child i { width: 8px; height: 14px; border-radius: 4px; background: #fff; animation: uw-wakes 4.8s ease-in-out 5; }
+}
+@keyframes uw-calls { 0%, 6%, 40%, 100% { transform: scaleY(.12); } 14%, 30% { transform: none; } 22% { transform: scaleY(.55); } }
+@keyframes uw-wakes { 0%, 34% { transform: scaleY(.18); } 40%, 100% { transform: none; } }
+
+/* the way there, after "Show me": a line that draws itself round what to click (ring.tsx) */
+.uw .way { position: absolute; overflow: visible; fill: none; stroke: var(--on); stroke-width: 3; stroke-linecap: round; pointer-events: none;
+  & path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: uw-way .75s .3s cubic-bezier(.6, .05, .3, 1) forwards; }
+}
+@keyframes uw-way { to { stroke-dashoffset: 0; } }
+.uw .ringed { position: relative; display: inline-flex; }
+.uw .all strong { position: relative; }
+.uw .all[data-guide]:not(:hover) button:not([data-guided]) :is(strong, span) { color: #55555c; }
+.uw .all[data-guide] [data-guided] { outline: 0; }
+.uw .all[data-guide] [data-guided] span { color: var(--ink); }
+.uw .row .what p b { color: var(--ink); font-weight: 500; }
+.uw .coming { width: 190px; color: var(--soft); font-size: 12.5px; text-align: right; font-variant-numeric: tabular-nums;
+  & span:last-child { display: block; margin-top: 6px; }
+}

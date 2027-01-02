@@ -833,8 +833,50 @@ def in_sight(hwnd):
     return bool(user32.GetWindowRect(hwnd, ctypes.byref(place))) and urpal_at((place.left + place.right) // 2, (place.top + place.bottom) // 2) == hwnd
 
 
+NOT_IN_THIS = user32.RegisterWindowMessageW("urPal not in this picture")  # the same name in MainWindow.cs
+MAIN_TITLE, MAIN_AGAIN = "urPal", 2.0  # its title there; seconds until it's looked for again when it wasn't there
+user32.FindWindowExW.argtypes, user32.FindWindowExW.restype = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR], w.HWND
+main_found = [None, 0.0]
+
+
+def main_window():
+    """urPal's main window (MainWindow.cs), or None. A folder called urPal has the same title."""
+    hwnd, looked = main_found
+    if hwnd and user32.IsWindow(hwnd):
+        return hwnd
+    if not hwnd and time.monotonic() - looked < MAIN_AGAIN:
+        return None
+    hwnd = None
+    while hwnd := user32.FindWindowExW(None, hwnd, None, MAIN_TITLE):
+        if is_urpal(keys.program(hwnd)):
+            break
+    main_found[:] = hwnd, time.monotonic()
+    return hwnd
+
+
+def out_of_picture(left, top, right, bottom):
+    """Before urPal takes a picture of this part of the screen: its main window goes out of it when it's to be seen there, for as long as pictures are taken. The user's own pictures show it otherwise.
+    About 5 ms the first time and next to nothing after that, or when it isn't there."""
+    try:
+        hwnd, place = main_window(), RECT()
+        if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd) or not user32.GetWindowRect(hwnd, ctypes.byref(place)):
+            return
+        x1, y1, x2, y2 = max(left, place.left + AROUND_IT), max(top, place.top + AROUND_IT), min(right, place.right - AROUND_IT) - 1, min(bottom, place.bottom - AROUND_IT) - 1
+        # One window over all four corners covers everything between them.
+        if x1 <= x2 and y1 <= y2 and any(user32.GetAncestor(user32.WindowFromPoint(POINT(x, y)), 2) == hwnd for x, y in ((x1, y1), (x2, y1), (x1, y2), (x2, y2), ((x1 + x2) // 2, (y1 + y2) // 2))):
+            leave_picture(hwnd)
+    except (OSError, TypeError, ctypes.ArgumentError):
+        pass
+
+
+def leave_picture(hwnd):
+    user32.SendMessageTimeoutW(hwnd, NOT_IN_THIS, 0, 0, 2, WAY_WAIT, ctypes.byref(ctypes.c_size_t()))
+
+
 def shown_in_copies(hwnd):
-    """Whether copies of the screen show this window: one can ask Windows to leave it out."""
+    """Whether the copies that urPal makes of the screen show this window: one can ask Windows to leave it out, and the main window goes when it's asked."""
+    if hwnd == main_window():
+        leave_picture(hwnd)
     hidden = w.DWORD()
     return not (user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(hidden)) and hidden.value)
 

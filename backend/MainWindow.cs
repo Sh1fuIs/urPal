@@ -28,7 +28,9 @@ class MainWindow : Form {
     readonly Timer later = new Timer();
     CoreWebView2Environment browser;
     Uri address;
-    bool began, asked, seen, unseen;
+    readonly Timer back = new Timer();
+    bool began, asked, seen, leaves, gone;
+    static readonly uint NotInThis = IslandWindow.RegisterWindowMessage("urPal not in this picture");  // the same name in desktop_apps.py
     public bool Allowed;            // the user agreed to what's shared with Gemini: nothing of urPal opens before that
     public bool WantsKeys;          // its page waits for a new shortcut: the one that works now is an answer too, and doesn't start voice mode
     public Action<string> Said;     // what its page asks the launcher for
@@ -49,6 +51,8 @@ class MainWindow : Form {
         Controls.Add(view);
         later.Interval = 4000;
         later.Tick += delegate { later.Stop(); Page(); };
+        back.Interval = 400;
+        back.Tick += delegate { Gone(false); };
     }
 
     // Black up to the edge, with nothing written in the title bar. What an older Windows doesn't know of this it leaves out.
@@ -60,13 +64,22 @@ class MainWindow : Form {
         DwmSetWindowAttribute(Handle, 34, ref edge, 4);   // DWMWA_BORDER_COLOR
         var nothing = new Caption { Flags = 3, Mask = 3 };  // neither text nor icon
         SetWindowThemeAttribute(Handle, 1, ref nothing, 8);
-        Unseen(unseen);
+        Gone(false);
     }
 
-    // While a task runs it's in no picture of the screen, like the island.
+    // While a task runs it isn't in the pictures urPal takes of the screen, but in the user's own ones it is: it goes out of a picture when urPal asks for that (WndProc),
+    // and is back a moment after the last one. Real: it was gone from Win+Shift+S for as long as urPal worked.
     public void Unseen(bool now) {
-        unseen = now;
-        if (IsHandleCreated) SetWindowDisplayAffinity(Handle, now ? 0x11u : 0u);  // WDA_EXCLUDEFROMCAPTURE
+        leaves = now;
+        if (!now) Gone(false);
+    }
+
+    void Gone(bool now) {
+        back.Stop();
+        if (now) back.Start();
+        if (!IsHandleCreated || now && gone) return;
+        gone = now;
+        SetWindowDisplayAffinity(Handle, now ? 0x11u : 0u);  // WDA_EXCLUDEFROMCAPTURE: it holds for the next picture already
     }
 
     public void Ready(CoreWebView2Environment environment) { browser = environment; }
@@ -157,6 +170,11 @@ class MainWindow : Form {
 
     // urPal is about to click what's under it (desktop_apps.make_way): it goes behind all the others.
     protected override void WndProc(ref Message message) {
+        if (message.Msg == NotInThis) {
+            if (leaves) Gone(true);
+            message.Result = new IntPtr(leaves ? 1 : 0);
+            return;
+        }
         if (message.Msg != IslandWindow.MakeWay) { base.WndProc(ref message); return; }
         SetWindowPos(Handle, new IntPtr(1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);  // HWND_BOTTOM, without the keyboard
         message.Result = new IntPtr(1);

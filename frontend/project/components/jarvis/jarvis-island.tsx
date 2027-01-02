@@ -14,7 +14,7 @@ import { useDive } from '@/lib/jarvis/use-dive'
 import { useJarvis } from '@/lib/jarvis/use-jarvis'
 import { CHROME_ASKED, CHROME_OK, ChromeConnect, chromeAskDue, lookForChrome } from './chrome-connect'
 import { FAST_OK, FastConsent, FastIsland } from './fast-mode'
-import { EAR_SHOWN, earWanted, type EarNow } from '@/lib/jarvis/ear'
+import { EAR_SHOWN, earWanted, newsDue, type EarNow } from '@/lib/jarvis/ear'
 import { UpdatePopup, useUpdate } from './update-popup'
 import { VOICE_INTRO, voiceIntroDue } from './voice-intro'
 import { useWakeWord } from '@/lib/jarvis/wake'
@@ -141,10 +141,12 @@ export function JarvisIsland() {
   useMainWindow({ agreed, status, activity: step || activity, voice: voice !== null, waiting: pendingApproval, stopping, answers: messages.filter(message => message.role !== 'user' && !message.progress && !message.approval).length }, settled,
     { ask: (prompt, undo) => void send(prompt, undefined, true, undo), voice: () => voiceKey.current(), stop: () => void stop() })
 
-  // Once after the update the main window comes to the front with what's new in it (window/recommend.tsx). Somebody new gets to know the island first.
+  // Once after the update the main window comes to the front with what's new in it (window/recommend.tsx, news.tsx). Somebody new gets to know the island first.
   useEffect(() => {
     if (agreed && settled) void loadPrefs().then(async () => {
-      if (prefValue(EAR_SHOWN) !== 'on' && !voiceIntroDue(prefValue) && earWanted(await library<EarNow>('ear'))) postToLauncher('window open')
+      if (voiceIntroDue(prefValue)) return
+      const ear = await library<EarNow>('ear')
+      if (prefValue(EAR_SHOWN) !== 'on' && earWanted(ear) || newsDue(ear)) postToLauncher('window open')
     }).catch(() => {})
   }, [agreed, settled])
 

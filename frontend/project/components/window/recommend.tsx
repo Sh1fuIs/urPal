@@ -19,11 +19,12 @@ const Picture = () => (
 )
 
 /** Shown before anything else in the main window, once: urPal's recommendation for listening. */
-export function Recommend({ ear: { ear, busy, part, get, stop }, seen }: { ear: Ear; seen: number }) {
+export function Recommend({ ear: { ear, busy, part, get, stop }, seen, onOpen }: { ear: Ear; seen: number; onOpen: (open: boolean) => void }) {
   const [open, setOpen] = useState(false), [began, setBegan] = useState(false)
   const wanted = earWanted(ear)
   useEffect(() => { if (wanted) void loadPrefs().then(() => { if (prefValue(EAR_ASKED) !== 'on') setOpen(true) }) }, [wanted])
   useEffect(() => { if (open && document.visibilityState === 'visible') setPrefValue(EAR_SHOWN, 'on') }, [open, seen])
+  useEffect(() => onOpen(open), [open, onOpen])
   if (!open || !ear) return null
   const close = () => { setPrefValue(EAR_ASKED, 'on'); setOpen(false) }
   const ready = began && ear.state === 'ready', stuck = ear.state === 'stuck'

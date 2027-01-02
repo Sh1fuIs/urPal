@@ -12,6 +12,7 @@ import { useFromLauncher, useLevel } from '@/lib/jarvis/pages'
 import { setPrefValue } from '@/lib/jarvis/prefs'
 import { WAKE } from '@/lib/jarvis/wake'
 import { Choice, Filling, glide, Keys, Lines, Menu, Row, State, Switch, useAlive, why, Write } from './parts'
+import { Ring } from './ring'
 import type { Shared } from './shared'
 
 /* ---- voice ---- */
@@ -77,23 +78,46 @@ function Level() {
 type Microphones = { list: string[]; chosen: string; usual: string }
 
 /** Who writes down what you say. With the download when Cohere isn't there yet. */
-function Writer({ ear: { ear, busy, part, get, stop, choose }, listening }: { ear: Ear; listening: boolean }) {
+function Writer({ ear: { ear, busy, get, stop, choose }, listening }: { ear: Ear; listening: boolean }) {
   const [changed, setChanged] = useState(false)
   if (!ear?.knows) return null
-  const below = busy ? <><Filling name="Cohere" part={part} /><p role="status">{progress(ear)}</p></>
-    : ear.state === 'stuck' ? <p role="alert">{ear.message} <button type="button" className="link" onClick={() => postToLauncher('restart')}>Restart Fast urPal</button></p>
+  const below = ear.state === 'stuck' ? <p role="alert">{ear.message} <button type="button" className="link" onClick={() => postToLauncher('restart')}>Restart Fast urPal</button></p>
       : ear.message ? <p role="alert">{ear.message}</p> : changed && listening && <p>From the next time you turn listening on.</p>
   return <Row title="Who writes down your words" below={below}
-    note={!ear.there ? 'Gemini alone. With Cohere on your PC, the two catch more of what you say.' : ear.on ? 'Cohere, on your PC, together with Gemini.' : 'Gemini alone.'}>
+    note={busy ? progress(ear) : !ear.there ? 'Gemini alone. With Cohere on your PC, the two catch more of what you say.' : ear.on ? 'Cohere, on your PC, together with Gemini.' : 'Gemini alone.'}>
     {ear.there && !busy ? <Choice name="Who writes down your words" value={ear.on ? 'both' : 'one'} options={[['both', 'Cohere and Gemini'], ['one', 'Gemini only']]} onChange={value => { setChanged(true); choose(value === 'both') }} />
       : busy ? ear.state === 'getting' && <button type="button" className="btn" onClick={stop}>Cancel</button>
-        : <button type="button" className="btn" data-main onClick={get}>{`Download · ${mb(ear.size)} MB`}</button>}
+        : <button type="button" className="btn" onClick={get}>{`Download · ${mb(ear.size)} MB`}</button>}
   </Row>
 }
 
-export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared }) {
-  const [spoken, setSpoken] = usePref('urpal-voice-yes', true)
+/** "Hey Pal": its switch, or how to get what it needs first. */
+function Called({ shared: { ear: { ear, busy, part, get }, guide, setGuide }, listening }: { shared: Shared; listening: boolean }) {
   const [wakes, setWakes] = usePref(WAKE, false)
+  const [fresh, setFresh] = useState<'got' | 'on' | null>(null), got = useRef(false)
+  useEffect(() => {
+    if (busy) got.current = true
+    else if (got.current && ear?.there) { got.current = false; setFresh('got') }
+  }, [busy, ear?.there])
+  useEffect(() => { if (listening) setFresh(null) }, [listening])
+  if (!ear?.knows) return null
+  const note = busy || !ear.there ? 'Optional. Turns listening on by voice. It needs Cohere, which listens on your PC.'
+    : wakes ? fresh === 'on' && !listening ? <b>Try it: say “Hey Pal”.</b> : 'Your microphone stays on. Only this PC hears it until you say it.'
+      : fresh === 'got' ? 'Ready. Turn it on when you like. Your microphone stays on for it.' : 'Turns listening on by voice. Your microphone stays on for it.'
+  const ring = guide === 'thing' && <Ring x={14} y={11} />
+  return <Row title="Say “Hey Pal”" note={note}>
+    {busy ? <div className="coming"><Filling name="Cohere" part={part} /><span>{progress(ear)}</span></div>
+      : <span className="ringed" data-guided={guide === 'thing' || undefined}>
+        {ear.there ? <Switch name="Say Hey Pal" on={wakes} onChange={on => { setGuide(null); setFresh(on ? 'on' : null); setWakes(on) }} />
+          : <button type="button" className="btn" onClick={() => { setGuide(null); get() }}>{`Get Cohere · ${mb(ear.size)} MB`}</button>}
+        {ring}
+      </span>}
+  </Row>
+}
+
+export function Voice({ shared }: { shared: Shared }) {
+  const { island, keys, seen, ear } = shared
+  const [spoken, setSpoken] = usePref('urpal-voice-yes', true)
   const [said, setSaid] = useState(''), [trouble, setTrouble] = useState('')
   const [mics, setMics] = useState<Microphones | null>(null)
   useEffect(() => { library<Microphones>('microphones').then(setMics).catch(() => {}) }, [seen])
@@ -102,9 +126,7 @@ export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared 
   const names = mics ? [...new Set(mics.chosen ? [...mics.list, mics.chosen] : mics.list)] : []
   return (<>
     <Row title="Talk to it" note="Turns listening on and off, from any app." below={said && <p role="alert">{said}</p>}><Shortcut keys={keys} onSaid={setSaid} /></Row>
-    {ear.ear?.knows && <Row title="Say “Hey Pal”" note={!ear.ear.there ? 'Turns listening on by voice. It needs Cohere, below.' : wakes ? 'Your microphone stays on. Only this PC hears it until you say it.' : 'Turns listening on by voice. Your microphone stays on for it.'}>
-      {ear.ear.there && <Switch name="Say Hey Pal" on={wakes} onChange={setWakes} />}
-    </Row>}
+    <Called shared={shared} listening={listening} />
     <Row title="Microphone" note={!mics?.list.length ? mics ? 'No microphone found. Plug one in, or turn it on in Windows.' : 'The one it listens to.' : `It listens to ${mics.list.includes(mics.chosen) ? mics.chosen : mics.usual}.`} below={trouble && <p role="status">{trouble}</p>}>
       {listening && <Level />}
       {names.length > 0 && <Menu name="Microphone" value={mics!.chosen} onChange={choose}

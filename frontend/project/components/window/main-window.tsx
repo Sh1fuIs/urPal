@@ -7,7 +7,9 @@ import { FAST_LOOKS, useFastLook } from '@/lib/jarvis/looks'
 import { Home } from './home'
 import { About, chromeOf, Connections } from './links'
 import { calm, glide } from './parts'
+import { News } from './news'
 import { Recommend } from './recommend'
+import { Ring } from './ring'
 import { Look, Privacy, Tasks, Voice } from './settings'
 import { spaced, stateOf, useShared, type Shared } from './shared'
 
@@ -17,12 +19,12 @@ const TRAVEL = 480, BACK = 420, LINE = 24, LINES = 14
 
 /** What each word says at the right: how it stands, without going in. */
 function useWords(shared: Shared): Record<Page, string> {
-  const { island, info, keys, update } = shared
+  const { island, info, keys, update, guide } = shared
   const [look] = useFastLook(), [cursor] = useCursor(), [less] = usePref('urpal-share-less', false)
   const chrome = chromeOf(info)
   return {
     home: stateOf(island.now, keys).word,
-    voice: keys ? spaced(keys) : 'The microphone in the bar',
+    voice: guide === 'word' ? '“Hey Pal” is in here' : keys ? spaced(keys) : 'The microphone in the bar',
     tasks: info ? (info.connections.settings.agents === 2 ? 'Two agents when it helps' : 'Always one agent') : '',
     look: `${FAST_LOOKS.find(one => one.id === look)?.name}, ${cursor === 'pal' ? 'Pal' : 'Shifter'}`,
     privacy: less ? 'Sharing less' : 'Sharing the normal way',
@@ -42,7 +44,9 @@ export function MainWindow() {
   const [look] = useFastLook(), tone = FAST_LOOKS.find(one => one.id === look)!
   const [page, setPage] = useState<Page | null>(null)
   const words = useRef(new Map<Page, HTMLElement>()), inside = useRef<HTMLElement>(null), title = useRef<HTMLHeadingElement>(null), rows = useRef<HTMLDivElement>(null), back = useRef<HTMLButtonElement>(null)
-  const leaving = useRef(false)
+  const leaving = useRef(false), [first, setFirst] = useState(false)
+  const { guide, setGuide } = shared
+  useEffect(() => { if (guide === 'word') words.current.get('voice')?.closest('button')?.focus({ preventScroll: true }) }, [guide])
 
   // The word travels up and becomes the title; the lines come in one after the other.
   useLayoutEffect(() => {
@@ -97,15 +101,16 @@ export function MainWindow() {
   const [, name, Inside] = PAGES.find(([id]) => id === page) ?? []
   return (
     <main className="uw" style={{ '--on': tone.from, '--on2': tone.to } as CSSProperties}>
-      <nav className="all" aria-label="urPal" inert={page !== null} onKeyDown={arrows}>
+      <nav className="all" aria-label="urPal" data-guide={guide === 'word' || undefined} inert={page !== null} onKeyDown={arrows}>
         {PAGES.map(([id, word]) => (
-          <button key={id} type="button" onClick={() => setPage(id)}>
-            <strong ref={element => { if (element) words.current.set(id, element) }}>{word}</strong>
+          <button key={id} type="button" data-guided={guide === 'word' && id === 'voice' || undefined} onClick={() => { setGuide(guide === 'word' && id === 'voice' ? 'thing' : null); setPage(id) }}>
+            <strong ref={element => { if (element) words.current.set(id, element) }}>{word}{guide === 'word' && id === 'voice' && <Ring x={18} y={0} />}</strong>
             <span data-now={id === 'home' && !stateOf(shared.island.now, shared.keys).calm || undefined}>{says[id]}</span>
           </button>
         ))}
       </nav>
-      <Recommend ear={shared.ear} seen={shared.seen} />
+      <Recommend ear={shared.ear} seen={shared.seen} onOpen={setFirst} />
+      <News shared={shared} waits={first} />
       {Inside && (
         <section key={page} ref={inside} className="in" aria-label={name}>
           <div className="scroll">

@@ -6,6 +6,7 @@ import { useUpdateNow } from '@/lib/jarvis/update-now'
 import { postToLauncher } from '@/lib/jarvis/launcher'
 import { library, type Contact, type Quota, type UpdateInfo } from '@/lib/jarvis/library'
 import { useFromLauncher, useIsland, type Now } from '@/lib/jarvis/pages'
+import { useGuide } from './ring'
 
 export type Phone = { id: string; name: string; online: boolean }
 export type Remote = { available: boolean; phones: Phone[]; screenshots: boolean; pairing: boolean }
@@ -27,7 +28,7 @@ export function useShared() {
   const [info, setInfo] = useState<Info | null>(null)
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   const [keys, setKeys] = useState<string | null>(null), [film, setFilm] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(''), [guide, setGuide] = useGuide()
   const [seen, setSeen] = useState(0)  // how often the window came into view: what it shows is read again each time
   useEffect(() => {
     const look = () => { if (document.visibilityState === 'visible') setSeen(times => times + 1) }
@@ -44,7 +45,7 @@ export function useShared() {
     else if (what === 'recordings') setFilm(value === 'on')
   })
   useEffect(() => { postToLauncher('keys approval voice'); postToLauncher('recordings ?') }, [seen])
-  return { island, updater, info, reload, update, setUpdate, keys: keys ?? 'Ctrl+Alt+M', film, draft, setDraft, seen, answers, ear }
+  return { island, updater, info, reload, update, setUpdate, keys: keys ?? 'Ctrl+Alt+M', film, draft, setDraft, seen, answers, ear, guide, setGuide }
 }
 export type Shared = ReturnType<typeof useShared>
 
