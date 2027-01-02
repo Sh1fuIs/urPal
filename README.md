@@ -13,6 +13,10 @@
 </p>
 
 <p align="center">
+  🌐 <a href="https://sh1fuis.github.io/urPal/"><strong>See the website</strong></a>
+</p>
+
+<p align="center">
   <a href="https://youtu.be/7kJHMbU-9XE"><img width="220" alt="Watch the 35-second demo, made of real recordings" src="docs/media/urpal-play.png"></a>&nbsp;&nbsp;
   <a href="https://github.com/Sh1fuIs/urPal/releases/latest"><img width="205" alt="Download Fast urPal for Windows" src="docs/media/urpal-download.png"></a>
 </p>
