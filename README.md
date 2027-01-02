@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.8.0 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.8.1 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -202,6 +202,37 @@ Fast urPal keeps a live view of the one window it's working in, and takes a look
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share. That goes for the other windows that are open, too.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.8.1
+
+**Say "Hey Pal"**
+
+<img src="docs/media/fast-hey-pal.png" width="100%" alt="urPal's window introduces Hey Pal: start talking to urPal without touching the keyboard, with Not now and Show me">
+
+- **Start talking without touching the keyboard.** Say "Hey Pal" and voice mode starts. You can say your request in the same breath.
+- **It's off until you turn it on,** in the window under **Voice**. The window shows it once after the update, and **Show me** leads you to the switch. Your microphone then stays on, and what it hears is checked on your PC: nothing is saved or sent before you say "Hey Pal".
+- **It needs Cohere Transcribe,** the free listener from 0.8.0 (353 MB).
+- **Tell urPal to turn off or stop listening,** in your own words, and voice mode ends.
+- The idea of a wake word came from venkatjayraghav1234. Thank you!
+
+**Starts with Windows**
+- **urPal is there when your PC is on.** The setup has a tick for it now, and it's on by default. If you update, it's turned on once. To turn it off, open Windows Settings, **Apps**, **Startup**.
+
+**Better at hearing you**
+- **Gemini's words count whenever it wrote any down.** The listener on your PC could put wrong words in their place.
+- **If your Windows has more than one language,** urPal no longer swaps what you said in one of them for English words.
+- **With Cohere Transcribe on, soft and far voices in the room** aren't taken for requests, unless they say "Hey Pal" or the same thing twice.
+- **Your words also show on the island while a task runs.**
+
+**Clicks land right**
+- **On web pages, urPal looks at a close-up before it clicks by eye,** and it knows by the place when a click missed.
+- **When a chat in a list only shows a link's address, it presses the link itself,** not the chat again. Of two links to parts of one page, it takes the one you named.
+
+**Cards**
+- **Paying, deleting and uninstalling always need a real click.** Saying "send" still sends, and a spoken yes can install an app.
+
+**Fixed**
+- **urPal's window disappeared from your own screenshots** while a task was running. Now it only steps aside for the pictures urPal takes itself.
 
 ## What's new in 0.8.0
 

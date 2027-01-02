@@ -25,7 +25,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("urPal Setup")]
 [assembly: AssemblyProduct("urPal")]
 [assembly: AssemblyCompany("Sh1fuIs")]
-[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyVersion("0.8.1.0")]
 
 static class Setup {
 #if TESTROOT
@@ -35,7 +35,7 @@ static class Setup {
 #else
     public const string Name = "Fast urPal";
 #endif
-    public const string Version = "0.8.0";
+    public const string Version = "0.8.1";
     public const string Exe = "Fast urPal.exe";
 #if TESTROOT
     const string UninstallKey = @"Software\urPal-installtest\Uninstall";
@@ -101,7 +101,7 @@ static class Setup {
     }
 
     /// Installs or updates with no window. An existing key, history and settings are kept, and so is an
-    /// update's start-with-Windows choice (a new install starts with Windows, as the setup window's default).
+    /// update's start-with-Windows choice (see AtStartup; a new install starts with Windows, as the setup window's default).
     /// If urPal was running, it starts again once updated; a new install isn't started.
     static int InstallQuietly() {
         try {
@@ -112,9 +112,14 @@ static class Setup {
         }
     }
 
-    /// Whether it starts with Windows: on a PC that has it, as it is there now; on a new one, `first`.
+    /// Whether it starts with Windows: on a PC that has it, as it is there now; on a new one, `first`. So also over a version from before 0.8.1:
+    /// its setup window left it off and never asked. Whoever turned it off in Windows' own settings keeps it off: Windows remembers that by itself.
     public static bool AtStartup(bool first) {
-        using (var installed = Registry.CurrentUser.OpenSubKey(UninstallKey)) if (installed == null) return first;
+        using (var installed = Registry.CurrentUser.OpenSubKey(UninstallKey)) {
+            if (installed == null) return first;
+            System.Version there;
+            if (System.Version.TryParse(installed.GetValue("DisplayVersion") as string ?? "", out there) && there < new System.Version(0, 8, 1)) return first;
+        }
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey)) return run != null && run.GetValue(Name) != null;
     }
 

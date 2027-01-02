@@ -92,8 +92,8 @@ class WithTheSound(unittest.TestCase):
 
 
 class InVoiceMode(Spoken):
-    def run_with(self, ear, *script):
-        with patch.object(own_ear, "start", return_value=ear):
+    def run_with(self, ear, *script, spoken=("en-US",)):
+        with patch.object(own_ear, "start", return_value=ear), patch.object(live_mode, "languages", lambda: list(spoken)):
             (live,), events, steps = self.run_voice(fast.FakeLive(list(script)))
         return live, [fields["text"] for kind, fields in events if kind == "heard"], steps
 
@@ -109,6 +109,12 @@ class InVoiceMode(Spoken):
         for written in (("बहुत है।",), ("¿Qué leo", " después?")):
             _, heard, _ = self.run_with(Pretend("Can you go back?"), *map(said, written), call("done", reply="Done."), self.CLOSED)
             self.assertEqual(heard, ["Can you go back?"])
+
+    def test_who_speaks_two_languages_is_understood_in_both(self):
+        # urPal's own listener writes down one language only: words in the other one became wrong English.
+        for spoken, expected in ((("en-US", "es-US"), "¿Qué leo después?"), (("en-US",), "Kelly old spray")):
+            _, heard, _ = self.run_with(Pretend("Kelly old spray"), said("¿Qué leo"), said(" después?"), call("done", reply="Done."), self.CLOSED, spoken=spoken)
+            self.assertEqual(heard[-1], expected)
 
     def test_its_own_never_replace_words_in_the_same_language(self):
         # Real: "Can you open Claude?" became "Kelly Owen Clark", and nothing was opened.

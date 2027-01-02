@@ -13029,7 +13029,8 @@ def run(prompt, emit, voice=False, part=""):
             same = sum(block.size for block in difflib.SequenceMatcher(None, *plain, autojunk=False).get_matching_blocks() if block.size > 1)
             # In letters that the language it's told to hear doesn't have, the session is wrong, or it isn't the user. Real: a video and talk in the room in another language became
             # English words that nobody had said, and were taken for requests.
-            letters = plain[1].isascii() and any(one.isalpha() and not one.isascii() for one in words) and same < SAME_WORDS * len(plain[0])
+            # Who speaks more than one language can mean it, and urPal's own listener writes down only one: with several languages on this PC, the session's words count.
+            letters = plain[1].isascii() and any(one.isalpha() and not one.isascii() for one in words) and same < SAME_WORDS * len(plain[0]) and len(languages()) < 2
             if letters and pieces.voice and not pieces.theirs():
                 own_shown = (number, None)
                 pieces.known = max(pieces.known, number)  # no words to wait for, and nothing for a second listener

@@ -142,6 +142,12 @@ class Setup(unittest.TestCase):
             got = self.install(startup=chosen, before=ask, after="$out.now = @((Setup-Call Setup AtStartup @($true)), (Setup-Call Setup AtStartup @($false)))")
             self.assertEqual(got["now"], [chosen == "$true"] * 2)
 
+    def test_who_was_never_asked_gets_it_with_the_update(self):
+        # Until 0.8.0 the setup window left it off and didn't ask.
+        got = self.install(startup="$false", after="""$key = 'HKCU:\\Software\\urPal-installtest\\Uninstall'
+$out.now = @(foreach ($was in '0.8.0', '0.7.0', '0.8.1', '0.10.0') { Set-ItemProperty $key DisplayVersion $was; Setup-Call Setup AtStartup @($true) })""")
+        self.assertEqual(got["now"], [True, True, False, False])
+
     def test_the_first_page_asks_whether_it_starts_with_windows(self):
         """Real: it never started with Windows, and nothing had asked. Ticked on a new PC; on one that has urPal it shows how it is there now."""
         page = """$form = [Activator]::CreateInstance($setup.GetType('FastSetupForm'), $true)
