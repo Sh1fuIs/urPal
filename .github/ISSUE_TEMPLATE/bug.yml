@@ -27,7 +27,7 @@ body:
     attributes:
       label: urPal version
       description: Windows Settings → Apps shows it, next to Fast urPal.
-      placeholder: "0.8.1"
+      placeholder: "0.8.2"
     validations:
       required: true
   - type: dropdown

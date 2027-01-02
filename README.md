@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.8.1 for Windows</a></sub>
+  <sub><strong>Latest:</strong> <a href="https://github.com/Sh1fuIs/urPal/releases/latest">Fast urPal 0.8.2 for Windows</a></sub>
 </p>
 
 https://github.com/user-attachments/assets/3c60e1c8-48b6-4b57-92c8-3f373ab105af
@@ -206,6 +206,19 @@ Fast urPal keeps a live view of the one window it's working in, and takes a look
 > Free Gemini keys let Google use what's sent to improve its products. Don't use Fast urPal on windows with things you wouldn't share. That goes for the other windows that are open, too.
 
 Fast urPal isn't code-signed yet. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+
+## What's new in 0.8.2
+
+**No more standing still.** Since 0.7.0, urPal could wait up to 27 seconds on a longer task when the work was already done.
+
+- **Longer tasks end sooner.** urPal thinks a longer request through while it works. It no longer throws those notes away when it opens a tab of its own or saves a file, and it stops waiting when no answer is coming.
+- **Saving a file works in tasks with two agents.** Agents only work on websites, so a part that saves a file on your PC now stays with urPal itself.
+- **Saying "send" early counts.** Say it right after your message is typed and before the card is up, and it's sent without asking again. Paying and deleting still need a real click.
+- **After your message is sent,** urPal no longer searches for something you only mentioned in it.
+- **"Open an app and turn off"** now does both.
+- **Drawn shapes:** urPal is told which colour a filled shape got and what it clicked last, so it can put a wrong one right.
+- **Two open urPal pages** no longer both answer "Hey Pal" and do everything twice.
+- **Keys meant for a window that's gone** no longer go into the one in front.
 
 ## What's new in 0.8.1
 
