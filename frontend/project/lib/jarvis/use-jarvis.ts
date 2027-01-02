@@ -193,7 +193,7 @@ export function useJarvis() {
             nextMessageId += 1
             const approval = { id: event.id, action: event.action, title: event.title, detail: event.detail,
               explanation: event.explanation, confirm: event.confirm || 'Run', changes: event.changes, risk: event.risk,
-              trust_folder: event.trust_folder, voice: event.voice, click: event.click }
+              trust_folder: event.trust_folder, voice: event.voice, click: event.click, final: event.final }
             setMessages(current => [...current, { id: nextMessageId, role: 'jarvis', text: event.explanation, approval, at: Date.now() }])
           } else if (event.type === 'undo') {
             const undoEvent = event

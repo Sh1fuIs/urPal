@@ -290,7 +290,7 @@ class InAGame(FastSetup):
             agent.TASK.typed = [*(getattr(agent.TASK, "typed", None) or []), text]
             return {"ok": True}
 
-        def asked(where, keys, explanation, emit, prompt, just_before=None):
+        def asked(where, keys, explanation, emit, prompt, just_before=None, final=False):
             self.cards.append(explanation)
             if self.allowed and just_before:
                 just_before()

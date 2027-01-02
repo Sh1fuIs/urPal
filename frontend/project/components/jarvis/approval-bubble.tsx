@@ -31,8 +31,9 @@ function useApproval(message: JarvisMessage, onDecide: Decide) {
     setSending(false)
   }
   const risky = !!approval.risk
-  const keys = useApprovalKeys(armed && !decided && !sending, risky, decision => void choose(decision))
-  const keysHint = approval.heard ? approval.heard : approval.voice ? (risky ? 'Risky: approve with a click, or say no' : approval.click ? 'Approve with a click, or say no' : 'You can just say yes or no') : approvalKeysHint(keys, risky)
+  const clickOnly = risky || !!approval.final
+  const keys = useApprovalKeys(armed && !decided && !sending, clickOnly, decision => void choose(decision))
+  const keysHint = approval.heard ? approval.heard : approval.voice ? (risky ? 'Risky: approve with a click, or say no' : approval.click || approval.final ? 'Approve with a click, or say no' : 'You can just say yes or no') : approvalKeysHint(keys, risky, clickOnly)
   return { approval, decided, sending, armed, choose, keysHint }
 }
 

@@ -157,6 +157,54 @@ class TheMicrophoneAnswers(CardSetup):
         self.assertTrue(self.until(lambda: allowed))
         self.assertEqual(allowed, [False])
 
+    def test_what_cant_be_called_back_needs_a_click_for_yes(self):
+        # Real: "yes", said out loud, sent a message, though the README said that only a click can. Every such card, whatever the button is called and in any language.
+        for action, more in (("click", {}), ("whatsapp", {}), ("gmail", {}), ("keys", {"final": True}), ("attach", {"final": True}), ("files", {"final": True})):
+            with self.subTest(action=action):
+                self.events.clear()
+                allowed = []
+                step = threading.Thread(target=lambda: allowed.append(agent.ask_approval(  # noqa: B023
+                    action, "Klicken in Shop", "Bestellen", "Bestellen?", lambda kind, **k: self.events.append((kind, k)), always_ask=True, **more)), daemon=True)  # noqa: B023
+                step.start()
+                self.until(card_ear.waiting)
+                shown = next(card for kind, card in self.events if kind == "approval")
+                self.assertTrue(shown["final"])  # the page says so, and lets its shortcut go
+                pieces, _, _ = self.ears({"heard": "yes", "answer": "yes"})
+                self.say(pieces)
+                self.assertTrue(self.until(self.lines))
+                self.assertIn("click", self.lines()[0])
+                self.assertEqual(allowed, [])
+                agent.decide(shown["id"], "run")
+                step.join(3)
+                self.assertEqual(allowed, [True])
+
+    def test_a_simple_card_still_takes_a_spoken_yes(self):
+        allowed, (pieces, _, _) = self.ask(), self.ears({"heard": "yes", "answer": "yes"})
+        self.assertNotIn("final", next(card for kind, card in self.events if kind == "approval"))
+        self.say(pieces)
+        self.assertTrue(self.until(lambda: allowed))
+        self.assertEqual(allowed, [True])
+
+    def test_which_keys_need_a_click(self):
+        for keys, more, final in (("enter", {}, True), ("ctrl+enter", {}, True), ("tab, space", {}, True), ("shift+delete", {}, True), ("alt+f4", {}, False), ("ctrl+d", {"final": True}, True)):
+            with self.subTest(keys=keys), patch.object(agent, "target_window", return_value=(1, None)), patch.object(agent, "show_buddy"), patch.object(agent, "clicking_streak", return_value=None), \
+                    patch.object(agent, "is_save_dialog", return_value=False), patch.object(agent, "final_hold", return_value=(None, "")), patch.object(agent.desktop_keys, "title", return_value="Chat"), \
+                    patch.object(agent.desktop_keys, "program", return_value="chat.exe"), patch.object(agent, "ask_approval", return_value=False) as asked:
+                agent.press_keys("Chat", keys, "", lambda *a, **k: None, "", **more)
+                self.assertEqual(asked.call_args.kwargs["final"], final)
+
+    def test_deleting_a_file_needs_a_click_and_an_edit_doesnt(self):
+        for action, final in (("delete", True), ("edit", False)):
+            with self.subTest(action=action), patch.object(agent.file_changes, "plan", return_value=[{"action": action}]), patch.object(agent, "no_card_needed", return_value=False), \
+                    patch.object(agent.file_changes, "summary", return_value=""), patch.object(agent.file_changes, "for_sheet", return_value=[]), patch.object(agent, "ask_approval", return_value=False) as asked:
+                agent.change_files([{}], "", lambda *a, **k: None, "")
+                self.assertEqual(asked.call_args.kwargs["final"], final)
+
+    def test_the_page_lets_no_shortcut_say_yes_to_it(self):
+        root = Path(__file__).resolve().parents[2] / "frontend/project"
+        self.assertIn("final: event.final", (root / "lib/jarvis/use-jarvis.ts").read_text(encoding="utf-8"))
+        self.assertIn("useApprovalKeys(armed && !decided && !sending, clickOnly", (root / "components/jarvis/approval-bubble.tsx").read_text(encoding="utf-8"))
+
     def test_only_a_click_says_yes_when_the_user_wants_it_so(self):
         # The switch in the main window: a spoken yes counts for no card then, and the card says so. A spoken no still does.
         with patch.object(card_ear.library, "prefs", return_value={"urpal-voice-yes": "off"}):

@@ -106,7 +106,7 @@ export function Voice({ shared: { island, keys, seen, ear } }: { shared: Shared 
         options={[['', 'The one Windows uses'], ...names.map((name): [string, string] => [name, mics!.list.includes(name) ? name : `${name} (not there now)`])]} />}
     </Row>
     <Writer ear={ear} listening={listening} />
-    <Row title="Say yes by voice" note={spoken ? 'For simple cards. Anything risky still needs your click.' : 'Every card needs your click. You can still say no.'}><Switch name="Say yes by voice" on={spoken} onChange={setSpoken} /></Row>
+    <Row title="Say yes by voice" note={spoken ? 'For simple cards. Sending, paying and deleting need your click.' : 'Every card needs your click. You can still say no.'}><Switch name="Say yes by voice" on={spoken} onChange={setSpoken} /></Row>
   </>)
 }
 

@@ -1363,7 +1363,7 @@ def send_files(raw_paths, window, emit, prompt):
     if not ask_approval("attach", f"Send {len(paths)} files in {title[:60]}", names,
                         f"Send these {len(paths)} files one by one in {title[:60]}? urPal will click upload, attach "
                         "and press Enter for each, without asking again. It stops if the chat changes.",
-                        emit, confirm="Send all", always_ask=True):
+                        emit, confirm="Send all", always_ask=True, final=True):
         return {"ok": False, "error": "The user did not approve sending these files. Don't retry; explain or ask."}
     TASK.batch = {"window": title.casefold(), "files": {str(p).casefold() for p in paths}, "sends": len(paths),
                   "clicks": len(paths) * 2, "until": time.time() + BATCH_MINUTES * 60}
@@ -1420,10 +1420,17 @@ def waited_on_cards():
     return waited
 
 
-def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, **extra):
+# What these cards let happen can't be called back: a message that goes out, or a button that sends, pays or deletes (the other clicks show no card).
+# Their yes is a click: no spoken one and no shortcut. Real: "yes", said out loud, sent a message, and the README had promised that it couldn't.
+FOR_GOOD = {"whatsapp", "gmail", "click"}
+FINAL_KEYS = {"enter", "return", "space", "delete", "del", "backspace"}  # the keys that send, press a button or delete, on a card that asks about keys
+
+
+def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=None, always_ask=False, final=False, **extra):
     """ask_approval's card.
     For an app the user put on Autopilot, it's approved straight away and noted in task history,
-    unless `always_ask` (a recipient the user never gave): then the card shows anyway."""
+    unless `always_ask` (a recipient the user never gave): then the card shows anyway.
+    final: it can't be called back, so only a click says yes (every action in FOR_GOOD is)."""
     # Cancel means no: within the same task, don't come back with the same kind of request.
     kind = "code" if action in ("powershell", "python") else action
     declined = getattr(TASK, "declined", None)
@@ -1442,8 +1449,11 @@ def ask_on_card(action, title, detail, explanation, emit, confirm="Run", app=Non
         TASK.last_card = ""
         return True
     ident = uuid.uuid4().hex
+    final = bool(final) or action in FOR_GOOD
+    if final:
+        extra["final"] = True
     entry = {"event": threading.Event(), "decision": None, "folder": extra.get("trust_folder"), "emit": emit,
-             "card": {"action": action, "title": title, "detail": detail, "explanation": explanation, "confirm": confirm, "risk": extra.get("risk"), "shown": time.time()}}
+             "card": {"action": action, "title": title, "detail": detail, "explanation": explanation, "confirm": confirm, "risk": extra.get("risk"), "final": final, "shown": time.time()}}
     with LOCK:
         PENDING[ident] = entry
     emit("status", label="Waiting for your approval")
@@ -2263,8 +2273,8 @@ def note_saved(result, since):
     return result
 
 
-def press_keys(query, keys_text, explanation, emit, prompt, just_before=None):
-    """just_before: called once the user has said yes, right before the keys go."""
+def press_keys(query, keys_text, explanation, emit, prompt, just_before=None, final=False):
+    """just_before: called once the user has said yes, right before the keys go. final: these keys can't be taken back, whichever they are."""
     try:
         combos = desktop_apps.parse_keys(keys_text)
     except ValueError as error:
@@ -2294,6 +2304,7 @@ def press_keys(query, keys_text, explanation, emit, prompt, just_before=None):
             return stop
     if not dialog and not ask_approval("keys", "Press keys in " + window[:60], shown, warning + explanation, emit,
                                        confirm="Press", app=autopilot.from_window(window, exe),
+                                       final=final or any(combo[-1] in FINAL_KEYS for combo in combos),
                                        always_ask=unsure or bool(warning)):
         return {"ok": False, "error": "The user did not approve these keys. Don't retry them; explain or ask."}
     if just_before:
@@ -3944,6 +3955,7 @@ def change_files(changes, explanation, emit, prompt):
         log_line(f"DECISION no card (new files or a trusted folder) | {title} | {file_changes.summary(planned)[:300]}")
         card = ""
     elif not ask_approval("files", title, file_changes.summary(planned), explanation, emit, confirm="Apply",
+                          final=any(change["action"] == "delete" for change in planned),
                           changes=file_changes.for_sheet(planned)):
         return {"ok": False, "error": DECLINED.format("file change")}
     else:
