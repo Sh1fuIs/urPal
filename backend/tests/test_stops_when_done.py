@@ -27,7 +27,7 @@ ROBLOX = {"only_opens": "Roblox", "is_open": "Roblox is open."}
 
 class Opening(Asked):
     """An app or a site is opened; what the small model says about the request is in `says`."""
-    says = {"open roblox": {"task": True, **ROBLOX}, "open roblox and join the first game": {"task": True}, "open youtube": {"task": True, "only_opens": "YouTube", "is_open": "YouTube is open."},
+    says = {"open roblox": {"task": True, **ROBLOX}, "open roblox and join the first game": {"task": True}, "open roblox and turn off": {"task": True, "turns": "off", **ROBLOX}, "open youtube": {"task": True, "only_opens": "YouTube", "is_open": "YouTube is open."},
             "abre roblox": {"task": True, "only_opens": "Roblox", "is_open": "Roblox está abierto."}, "open word": {"task": True, "only_opens": "Word", "is_open": "Word is open."},
             "go back to roblox": {"task": True, **ROBLOX}, "open google": {"task": True, "only_opens": "Google", "is_open": "Google is open."}}
     TITLES = {WINDOW: ("Claude", "Claude.exe"), GAME: ("Roblox", "RobloxPlayerBeta.exe"), PAGE: ("YouTube - Google Chrome", "chrome.exe")}
@@ -83,6 +83,11 @@ class ItEndsOnceItIsOpen(Opening):
         self.controls = [control("button", "First game", 300, 300)]
         live = self.fast("open roblox and join the first game", [call("open_app", name="Roblox"), call("click", name="First game", x=300, y=300), call("done", reply="Joined.", missing=False, seen="the game")])
         self.assertEqual((live.script, self.finished, [c[0] for c in self.clicks]), ([], ["Joined."], ["First game"]))
+
+    def test_what_is_to_be_turned_off_as_well_isnt_dropped(self):
+        """Real: an app was opened, the "and turn off" after it was forgotten, and they had to say it once more."""
+        live = self.fast("open roblox and turn off", [call("open_app", name="Roblox"), call("done", reply="Both done.", missing=False, seen="the game")])
+        self.assertEqual((live.script, self.finished), ([], ["Both done."]))
 
     def test_a_site_is_open_once_its_page_is_there(self):
         live = self.fast("open youtube", [call("open_url", url="https://www.youtube.com/"), call("click", mark=1, name="A video")])

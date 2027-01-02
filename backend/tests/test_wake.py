@@ -1,6 +1,7 @@
 """The wake word (wake.py): "Hey Pal" turns voice mode on. No test opens a microphone.
 Run: python -m unittest discover -s tests"""
 import sys
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -82,6 +83,20 @@ class Waiting(Setup):
         self.say(*[QUIET] * 4, *[VOICE] * 6, *[QUIET] * 3)
         self.assertEqual([wake.wait()["woke"], wake.wait()["woke"]], [True, False])
         self.assertEqual(len(FakeMic.opened), 1)  # one microphone, however often the page asks
+
+    def test_of_two_pages_only_one_is_told(self):
+        """Real: urPal's page was open a second time, both turned voice mode on, and everything was done twice."""
+        self.ear.words, told = "Hey pal!", []
+        wake.wait()
+        with patch.object(wake, "WAIT", 1):
+            pages = [threading.Thread(target=lambda: told.append(wake.wait()["woke"])) for _ in range(2)]
+            for page in pages:
+                page.start()
+            time.sleep(.2)  # both are waiting
+            self.say(*[QUIET] * 4, *[VOICE] * 6, *[QUIET] * 3)
+            for page in pages:
+                page.join(5)
+        self.assertEqual(sorted(told), [False, True])
 
     def test_only_the_beginning_is_listened_to(self):
         wake.wait()

@@ -3894,7 +3894,7 @@ class Task:
         got = small_ask.about(self.job(), wait=False)
         asked = " ".join(str(got.get("only_opens") or "").split())[:60]
         words, (goes_by, called) = set(re.findall(r"\w+", asked.casefold())), ([set(re.findall(r"\w+", name.casefold())) for name in names] for names in self.came_up[2:])
-        if not words or got.get("closes") not in (None, "nothing") or not (any(words <= name for name in goes_by) or words in called):
+        if not words or got.get("closes") not in (None, "nothing") or got.get("turns") not in (None, "nothing") or not (any(words <= name for name in goes_by) or words in called):
             return ""  # whole words: WordPad, for "open Word", isn't it
         return " ".join(str(got.get("is_open") or "").split())[:160] or f"{asked} is open."
 

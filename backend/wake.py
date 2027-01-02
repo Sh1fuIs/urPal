@@ -156,8 +156,10 @@ def wait():
                     return {"woke": False, "waiting": False}
                 here = waiter
         waiter.until = time.time() + WAIT + GRACE
-    woke = waiter.heard.wait(WAIT)
-    waiter.heard.clear()  # told once: a page that can't start voice mode now isn't told again and again
+    waiter.heard.wait(WAIT)
+    with waiter.lock:  # told once: a page that can't start voice mode now isn't told again and again, and of two pages only one. Real: both turned voice mode on, and everything was done twice
+        woke = waiter.heard.is_set()
+        waiter.heard.clear()
     return {"woke": woke, "waiting": True}
 
 
