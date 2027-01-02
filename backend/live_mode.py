@@ -12170,7 +12170,8 @@ def link_to(items, address):
     same = [one for one in there if one[0] == want]
     if not same and len(want.partition("/")[2]) >= SHORT_NAME:
         same = [one for one in there if len(one[0].partition("/")[2]) >= SHORT_NAME and (one[0].startswith(want) or want.startswith(one[0]))]
-    return same[0][1] if len({name for name, _ in same}) == 1 else None
+    whole = "".join(str(address).split())
+    return next((i for _, i in same if "".join(i["name"].split()) == whole), same[0][1]) if len({name for name, _ in same}) == 1 else None
 
 
 def near_named(items, label, x, y):

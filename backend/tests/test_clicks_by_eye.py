@@ -137,7 +137,7 @@ class WhichLink(unittest.TestCase):
             return [control("link", name, 100 * n, 100) for n, name in enumerate(names)]
         one, two = "https://example.com/trips/Kx81VbQq2HcZ", "https://example.com/trips/Kx81VbQq2Hother"
         for names, asked, found in (((one, two), one, one), ((one,), "www.example.com/trips/Kx81VbQq2HcZ/", one), ((one, one), one, one), ((one,), one[:-4], one),
-                                    ((one, two), "https://example.com/trips/Kx81VbQq2H", None), ((one,), "https://example.com", None), ((one,), "trips", None), ((one,), "", None),
+                                    ((one, two), "https://example.com/trips/Kx81VbQq2H", None), ((one,), "https://example.com", None), ((one,), "trips", None), ((one + "#food", one + "#hotels"), one + "#hotels", one + "#hotels"), ((one,), "", None),
                                     (("Trips",), one, None)):
             with self.subTest(asked=asked, names=names):
                 item = live_mode.link_to(there(*names), asked)
